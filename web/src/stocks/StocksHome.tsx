@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { MarketIndexCode, StockQuote } from '../lib/model.ts';
+import type { EconomyIndicator, MarketIndexCode, StockQuote } from '../lib/model.ts';
+import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/markets.ts';
+import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
   formatIndex,
   formatPrice,
@@ -37,6 +39,18 @@ const formatKrw = (value: number) => formatPrice(value, 'KRW');
 
 /** Home tab (board 1): market weather, indices, holdings, watchlist ranking and the side cards. */
 export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
+  const economy = useCached(caches.economy);
+  const indicators = economy.data ?? [];
+  const names = economyNamesOf({}, indicators);
+  const closingRate = indicators.find((indicator) => indicator.name === '원/달러 환율(종가)' &&
+    indicator.value !== null && indicator.value > 0);
+
+  useEffect(() => {
+    const stop = trackRefreshTarget('economy', {});
+    void requestRefresh('economy');
+    return stop;
+  }, []);
+
   return (
     <div className="stocks-home">
       <section className="stocks-panel stocks-weather" aria-labelledby="stocks-weather-h">
@@ -53,7 +67,25 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
           ))}
         </ul>
       </section>
-      <IndexCards />
+      <IndexCards closingRate={closingRate} />
+      <section className="stocks-panel stocks-card" aria-labelledby="stocks-economy-h">
+        <div className="stocks-card-head"><h2 id="stocks-economy-h">경제 지표 · 한국은행 ECOS</h2></div>
+        <CacheStatus cached={economy} label="ECOS 경제 지표" />
+        {economy.data === null && economy.error === null && <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>}
+        <ul className="stocks-weather-cards">
+          {names.map((name) => {
+            const indicator = indicators.find((row) => row.name === name);
+            if (!indicator || indicator.name.includes('원/달러')) return null;
+            return (
+              <li key={name}>
+                <span>{name}</span>
+                <strong>{formatEconomyValue(indicator)}</strong>
+                <span className="stocks-sub">기준 {formatEconomyPeriod(indicator.period)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
       <div className="stocks-home-cols">
         <div className="stocks-home-main">
           <HoldingsSummary selected={selected} onOpen={onOpen} />
@@ -91,7 +123,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
 }
 
 /** Index cards, the won-dollar rate and the US 10-year yield slot. No sparklines: indices have no candle source. */
-function IndexCards() {
+function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined }) {
   const indices = useCached(caches.stocksIndices);
   const usdKrw = useCached(caches.stocksPortfolio).data?.usdKrw ?? null;
   const byCode = new Map((indices.data ?? []).map((index) => [index.code, index] as const));
@@ -121,7 +153,12 @@ function IndexCards() {
         <li className="stocks-panel stocks-index-card">
           <span className="stocks-index-name">원/달러</span>
           {usdKrw === null ? (
-            <span className="stocks-note">환율 없음</span>
+            closingRate?.value != null ? (
+              <>
+                <strong className="stocks-index-value">{RATE_KRW.format(closingRate.value)}</strong>
+                <span className="stocks-sub">ECOS 종가 · {formatEconomyPeriod(closingRate.period)}</span>
+              </>
+            ) : <span className="stocks-note">환율 없음</span>
           ) : (
             <strong className="stocks-index-value">{RATE_KRW.format(usdKrw)}</strong>
           )}
