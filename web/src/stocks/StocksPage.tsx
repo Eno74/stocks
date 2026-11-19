@@ -7,19 +7,20 @@ import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { RefreshButton } from '../widgets/CacheStatus.tsx';
 import { HoldingsPanel } from './HoldingsPanel.tsx';
-import { MarketPanel } from './MarketPanel.tsx';
+import { PlannedNote } from './PlannedNote.tsx';
 import { StockDetail } from './StockDetail.tsx';
+import { StockSearch } from './StockSearch.tsx';
+import { StocksHome } from './StocksHome.tsx';
 import { TradesPanel } from './TradesPanel.tsx';
-import { WatchlistPanel } from './WatchlistPanel.tsx';
 
-type StocksTab = 'watchlist' | 'holdings' | 'trades' | 'market';
+type StocksTab = 'home' | 'stock' | 'holdings' | 'trades' | 'schedule';
 
-// Analysis and news tabs come later; adding one is a label here and a case below.
 const TABS: readonly { id: StocksTab; label: string }[] = [
-  { id: 'watchlist', label: '관심 종목' },
+  { id: 'home', label: '홈' },
+  { id: 'stock', label: '종목' },
   { id: 'holdings', label: '보유' },
   { id: 'trades', label: '매매 기록' },
-  { id: 'market', label: '시장' },
+  { id: 'schedule', label: '일정' },
 ];
 
 const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger'];
@@ -29,14 +30,23 @@ async function refreshAll(): Promise<boolean> {
   return results.every(Boolean);
 }
 
-/** Stocks page (#/stocks): tabs on the left, the selected symbol's quote and chart on the right. */
+/** "15:30 기준" for today, "11. 18. 15:30 기준" for an older quote. */
+function quoteTimeLabel(epochMs: number): string {
+  const at = new Date(epochMs);
+  const time = at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const sameDay = at.toDateString() === new Date().toDateString();
+  return sameDay ? `${time} 기준` : `${at.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })} ${time} 기준`;
+}
+
+/** Stocks page (#/stocks): home, one symbol's detail, holdings, trades and schedule tabs. */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
   const root = useRef<HTMLElement>(null);
-  const [tab, setTab] = useState<StocksTab>('watchlist');
+  const [tab, setTab] = useState<StocksTab>('home');
   const [selected, setSelected] = useState<string | null>(null);
   const watchlist = useCached(caches.stocksWatchlist);
   const portfolio = useCached(caches.stocksPortfolio);
+  const quotes = useCached(caches.stocksQuotes);
 
   useEffect(() => {
     const untrack = TARGETS.map((target) => trackRefreshTarget(target, {}));
@@ -48,6 +58,12 @@ export function StocksPage() {
 
   const firstHolding = portfolio.data?.accounts.flatMap((a) => a.holdings)[0]?.symbol ?? null;
   const symbol = selected ?? watchlist.data?.[0] ?? firstHolding;
+  const latestQuote = Math.max(...(quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at))).filter(Number.isFinite));
+
+  function openSymbol(next: string) {
+    setSelected(next);
+    setTab('stock');
+  }
 
   useDiveArrival(root);
   const leaving = useRef<AbortController | null>(null);
@@ -93,6 +109,10 @@ export function StocksPage() {
                 </button>
               ))}
             </div>
+            <div className="stocks-bar-search">
+              <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
+            </div>
+            {Number.isFinite(latestQuote) && <span className="stocks-sub">시세 {quoteTimeLabel(latestQuote)}</span>}
             <RefreshButton onRefresh={refreshAll} />
           </>
         )}
@@ -100,21 +120,25 @@ export function StocksPage() {
       {account === null ? (
         <LoginPanel session={session} />
       ) : (
-        <div className="stocks-body">
-          <section
-            className="stocks-main stocks-panel"
-            role="tabpanel"
-            id="stocks-tabpanel"
-            aria-labelledby={`stocks-tab-${tab}`}
-          >
-            {tab === 'watchlist' && <WatchlistPanel selected={symbol} onSelect={setSelected} />}
-            {tab === 'holdings' && <HoldingsPanel selected={symbol} onSelect={setSelected} />}
-            {tab === 'trades' && <TradesPanel />}
-            {tab === 'market' && <MarketPanel />}
-          </section>
-          <aside className="stocks-detail stocks-panel" aria-label="종목 상세">
-            <StockDetail key={account.id} accountId={account.id} symbol={symbol} />
-          </aside>
+        <div className="stocks-tabpanel" role="tabpanel" id="stocks-tabpanel" aria-labelledby={`stocks-tab-${tab}`}>
+          {tab === 'home' && <StocksHome selected={symbol} onOpen={openSymbol} />}
+          {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} />}
+          {tab === 'holdings' && (
+            <section className="stocks-panel stocks-card">
+              <HoldingsPanel selected={symbol} onSelect={openSymbol} />
+            </section>
+          )}
+          {tab === 'trades' && (
+            <section className="stocks-panel stocks-card">
+              <TradesPanel />
+            </section>
+          )}
+          {tab === 'schedule' && (
+            <section className="stocks-panel stocks-card" aria-labelledby="stocks-schedule-h">
+              <div className="stocks-card-head"><h2 id="stocks-schedule-h">일정</h2></div>
+              <PlannedNote what="실적 발표, 배당 기준일, 경제 지표, 옵션 만기" />
+            </section>
+          )}
         </div>
       )}
     </main>

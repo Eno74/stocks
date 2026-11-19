@@ -1,22 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 import { getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { StockCandle, StockInterval, StockQuote } from '../lib/model.ts';
+import type { StockCandle, StockCurrency, StockInterval, StockQuote } from '../lib/model.ts';
 import { loadStockCandles } from '../lib/stockCandles.ts';
-import { CHART_PERIODS, currencyOf, formatPrice, formatRate, formatSignedPrice, marketOf, periodCandles, toneOf } from '../lib/stocks.ts';
+import { atr, cloudPosition, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from '../lib/stockIndicators.ts';
+import {
+  CHART_PERIODS,
+  type ChartPeriod,
+  type ChartPeriodId,
+  currencyOf,
+  formatPrice,
+  formatRate,
+  holdingRows,
+  marketOf,
+  portfolioTotals,
+  toneOf,
+} from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { formatTime } from '../widgets/CacheStatus.tsx';
-import { StockChart } from './StockChart.tsx';
+import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
+import { ArrowChange } from './ArrowChange.tsx';
+import { PlannedNote } from './PlannedNote.tsx';
+import { type ChartShow, StockChart } from './StockChart.tsx';
+import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
-  { id: 'day', label: '일봉' },
-  { id: 'week', label: '주봉' },
-  { id: 'month', label: '월봉' },
+  { id: 'day', label: '일' },
+  { id: 'week', label: '주' },
+  { id: 'month', label: '월' },
 ];
 
-function defaultBars(interval: StockInterval): number | null {
-  return CHART_PERIODS[interval].find((p) => p.default)?.bars ?? null;
-}
+const TOGGLES: readonly { id: keyof ChartShow; label: string }[] = [
+  { id: 'ma', label: '이평선' },
+  { id: 'cloud', label: '일목균형표' },
+  { id: 'volume', label: '거래량' },
+];
+
+const CLOUD_TEXT = { above: '구름대 위', inside: '구름대 안', below: '구름대 아래' } as const;
+
+/** Key stats the app has no source for yet. */
+const PLANNED_STATS = ['시가총액', 'PER', 'PBR', '배당수익률'] as const;
 
 type ChartState =
   | { kind: 'loading' }
@@ -27,18 +50,41 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-/** Quote and candle chart of one symbol. */
+/** Candles of one symbol and interval; null interval loads nothing. Refreshes on every tick. */
+function useCandles(accountId: number, symbol: string | null, interval: StockInterval | null, tick: number | null): ChartState {
+  const [state, setState] = useState<ChartState>({ kind: 'loading' });
+  const loadedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (symbol === null || interval === null) return;
+    void tick;
+    let current = true;
+    const key = `${accountId}|${symbol}|${interval}`;
+    // A tick refresh keeps the drawn chart; only a new symbol or interval shows the loading text.
+    if (loadedKey.current !== key) setState({ kind: 'loading' });
+    loadedKey.current = key;
+    loadStockCandles(accountId, symbol, interval).then(
+      (candles) => { if (current) setState({ kind: 'done', candles }); },
+      (err: unknown) => {
+        if (current) setState({ kind: 'failed', message: messageOf(err, '차트를 가져오지 못했습니다.') });
+      },
+    );
+    return () => { current = false; };
+  }, [accountId, symbol, interval, tick]);
+  return state;
+}
+
+/** Stock tab: quote header, chart with signals, and the side cards, in the board-2 layout. */
 export function StockDetail({ accountId, symbol }: { accountId: number; symbol: string | null }) {
   const quotes = useCached(caches.stocksQuotes);
   const cachedQuote = symbol === null ? undefined : quotes.data?.find((q) => q.symbol === symbol);
   const [ownQuote, setOwnQuote] = useState<{ symbol: string; quote: StockQuote | null; error: string | null } | null>(null);
+  const [periodId, setPeriodId] = useState<ChartPeriodId>('3M');
   const [interval, setChartInterval] = useState<StockInterval>('day');
-  const [bars, setBars] = useState<number | null>(defaultBars('day'));
-  const [chart, setChart] = useState<ChartState>({ kind: 'loading' });
+  const [show, setShow] = useState<ChartShow>({ ma: true, cloud: false, volume: true });
+  const editor = useWatchlistEditor();
   // Each market refresh rewrites the indices cache, so its fetch time doubles as the refresh tick
   // for the symbol-specific requests below (a holding outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
-  const chartKey = useRef<string | null>(null);
 
   const needsQuote = symbol !== null && cachedQuote === undefined;
   useEffect(() => {
@@ -54,88 +100,289 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
     return () => { current = false; };
   }, [needsQuote, symbol, tick]);
 
-  useEffect(() => {
-    if (symbol === null) return;
-    void tick;
-    let current = true;
-    const key = `${accountId}|${symbol}|${interval}`;
-    // A tick refresh keeps the drawn chart; only a new symbol or interval shows the loading text.
-    if (chartKey.current !== key) setChart({ kind: 'loading' });
-    chartKey.current = key;
-    loadStockCandles(accountId, symbol, interval).then(
-      (candles) => { if (current) setChart({ kind: 'done', candles }); },
-      (err: unknown) => {
-        if (current) setChart({ kind: 'failed', message: messageOf(err, '차트를 가져오지 못했습니다.') });
-      },
-    );
-    return () => { current = false; };
-  }, [accountId, symbol, interval, tick]);
+  // Day candles always load: the 52-week range, the expected range and the signal chips use them.
+  const day = useCandles(accountId, symbol, 'day', tick);
+  const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, tick);
 
-  if (symbol === null) return <p className="stocks-note">종목을 고르면 시세와 차트가 여기에 보입니다.</p>;
+  if (symbol === null) {
+    return (
+      <section className="stocks-panel stocks-card">
+        <p className="stocks-note">홈에서 종목을 누르거나 위 검색창에서 종목을 찾으면 시세와 차트가 여기에 보입니다.</p>
+      </section>
+    );
+  }
 
   const own = ownQuote?.symbol === symbol ? ownQuote : null;
   const quote = cachedQuote ?? own?.quote ?? null;
   const currency = quote?.currency ?? currencyOf(symbol);
-  const shown = chart.kind === 'done' ? periodCandles(chart.candles, bars) : [];
+  const chart = interval === 'day' ? day : other;
+  const period = CHART_PERIODS.find((p) => p.id === periodId) ?? CHART_PERIODS[0];
+  const bars = period?.bars[interval] ?? 0;
+  const daily = day.kind === 'done' ? day.candles : null;
+  const range = daily === null ? null : expectedRange(daily);
+  const yearRange = daily === null ? null : fiftyTwoWeekRange(daily);
+  const inWatchlist = editor.symbols.includes(symbol);
+  const name = quote?.name ?? symbol;
+  const price = (value: number) => formatPrice(value, currency);
+
+  function pickPeriod(next: ChartPeriod) {
+    setPeriodId(next.id);
+    if (next.bars[interval] === undefined) {
+      setChartInterval(INTERVALS.find((item) => next.bars[item.id] !== undefined)?.id ?? 'day');
+    }
+  }
 
   return (
-    <div className="stocks-detail-body">
-      <header className="stocks-quote">
-        <h2>{quote?.name ?? symbol}</h2>
-        <p className="stocks-sub">{symbol} · {quote?.market ?? marketOf(symbol)}</p>
-        {quote !== null ? (
-          <p className="stocks-quote-line">
-            <strong className="stocks-quote-price">{formatPrice(quote.price, currency)}</strong>
-            <span className={`stock-${toneOf(quote.changeRate ?? quote.change)}`}>
-              {formatSignedPrice(quote.change, currency)} {formatRate(quote.changeRate)}
-            </span>
-            {quote.at !== null && <span className="stocks-sub">{formatTime(Date.parse(quote.at))} 기준</span>}
-          </p>
-        ) : own?.error ? (
-          <p className="cache-error" role="alert">{own.error}</p>
-        ) : own !== null ? (
-          <p className="stocks-note">시세 없음</p>
-        ) : (
-          <p className="stocks-note" role="status">시세를 불러오는 중입니다…</p>
-        )}
-      </header>
-      <div className="stocks-chart-controls">
-        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-        <div className="stocks-toggle" role="group" aria-label="봉 단위">
-          {INTERVALS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="pill pill-quiet"
-              aria-pressed={interval === item.id}
-              onClick={() => {
-                setChartInterval(item.id);
-                setBars(defaultBars(item.id));
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
+    <div className="stocks-detail-page">
+      <section className="stocks-panel stocks-weather-strip stocks-o-weather" aria-label="시장 날씨">
+        <strong>시장 날씨</strong>
+        <span className="stocks-sub">금리차 · 하이일드 스프레드 · VIX</span>
+        <PlannedNote />
+      </section>
+      <div className="stocks-detail-cols">
+        <div className="stocks-detail-main">
+          <section className="stocks-panel stocks-card stocks-quote stocks-o-quote" aria-labelledby="stocks-quote-h">
+            <div className="stocks-quote-head">
+              <div className="stocks-quote-title">
+                <h2 id="stocks-quote-h">{name}</h2>
+                <span className="stocks-sub">{symbol} · {quote?.market ?? marketOf(symbol)}</span>
+                {editor.known && (
+                  <button
+                    type="button"
+                    className="pill pill-quiet stocks-star"
+                    aria-pressed={inWatchlist}
+                    aria-label={inWatchlist ? `${name} 관심 종목에서 빼기` : `${name} 관심 종목에 추가`}
+                    title={inWatchlist ? '관심 종목에서 빼기' : '관심 종목에 추가'}
+                    disabled={editor.saving}
+                    onClick={() => void editor.commit(
+                      inWatchlist ? editor.symbols.filter((s) => s !== symbol) : [...editor.symbols, symbol],
+                    )}
+                  >
+                    {inWatchlist ? '★' : '☆'}
+                  </button>
+                )}
+              </div>
+              <div className="stocks-badges">
+                <span className="stocks-badge is-planned">등급 · 예정</span>
+                <span className="stocks-badge is-planned">이벤트 경고 · 예정</span>
+              </div>
+            </div>
+            {quote !== null ? (
+              <p className="stocks-quote-line">
+                <strong className="stocks-quote-price">{price(quote.price)}</strong>
+                <ArrowChange change={quote.change} rate={quote.changeRate} format={price} />
+                {quote.at !== null && <span className="stocks-sub">{formatTime(Date.parse(quote.at))} 기준</span>}
+              </p>
+            ) : own?.error ? (
+              <p className="cache-error" role="alert">{own.error}</p>
+            ) : own !== null ? (
+              <p className="stocks-note">시세 없음</p>
+            ) : (
+              <p className="stocks-note" role="status">시세를 불러오는 중입니다…</p>
+            )}
+            <dl className="stocks-stats">
+              {PLANNED_STATS.map((label) => (
+                <div key={label}><dt>{label}</dt><dd><PlannedNote compact /></dd></div>
+              ))}
+              <div>
+                <dt>52주 범위</dt>
+                <dd>
+                  {yearRange !== null
+                    ? `${price(yearRange.low)} – ${price(yearRange.high)}`
+                    : day.kind === 'loading' ? '…' : '—'}
+                </dd>
+              </div>
+              <div><dt>외국인 지분율</dt><dd><PlannedNote compact /></dd></div>
+            </dl>
+          </section>
+
+          <section className="stocks-panel stocks-card stocks-chart-card stocks-o-chart" aria-labelledby="stocks-chart-h">
+            <div className="stocks-chart-controls">
+              <h2 id="stocks-chart-h">차트</h2>
+              {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+              <div className="stocks-segment" role="group" aria-label="기간">
+                {CHART_PERIODS.map((item) => (
+                  <button key={item.id} type="button" aria-pressed={periodId === item.id} onClick={() => pickPeriod(item)}>
+                    {item.id}
+                  </button>
+                ))}
+              </div>
+              {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+              <div className="stocks-segment" role="group" aria-label="봉 간격">
+                {INTERVALS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={interval === item.id}
+                    disabled={period?.bars[item.id] === undefined}
+                    title={period?.bars[item.id] === undefined ? `${period?.id} 기간에는 쓸 수 없는 간격입니다` : undefined}
+                    onClick={() => setChartInterval(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+              <div className="stocks-chart-toggles" role="group" aria-label="보조 지표">
+                {TOGGLES.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`stocks-toggle-chip is-${item.id}`}
+                    aria-pressed={show[item.id]}
+                    onClick={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {chart.kind === 'loading' && <p className="stocks-note" role="status">차트를 불러오는 중입니다…</p>}
+            {chart.kind === 'failed' && <p className="cache-error" role="alert">{chart.message}</p>}
+            {chart.kind === 'done' && chart.candles.length === 0 && <p className="stocks-note">표시할 시세가 없습니다.</p>}
+            {chart.kind === 'done' && chart.candles.length > 0 && (
+              <StockChart candles={chart.candles} bars={bars} interval={interval} currency={currency} range={range} show={show} />
+            )}
+            {daily !== null && <SignalChips daily={daily} currency={currency} />}
+          </section>
+
+          <div className="stocks-detail-pair">
+            <section className="stocks-panel stocks-card stocks-o-flows" aria-labelledby="stocks-flows-h">
+              <div className="stocks-card-head"><h2 id="stocks-flows-h">수급</h2></div>
+              <PlannedNote what="외국인·기관·개인 순매수, 공매도, 대차잔고" />
+            </section>
+            <section className="stocks-panel stocks-card stocks-o-reports" aria-labelledby="stocks-reports-h">
+              <div className="stocks-card-head"><h2 id="stocks-reports-h">증권사 리포트</h2></div>
+              <PlannedNote what="목표주가, EPS 추정치 변화, AI 3줄 요약" />
+            </section>
+          </div>
+
+          <section className="stocks-panel stocks-card stocks-o-news" aria-labelledby="stocks-news-h">
+            <div className="stocks-card-head"><h2 id="stocks-news-h">뉴스</h2></div>
+            <PlannedNote />
+          </section>
         </div>
-        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-        <div className="stocks-toggle" role="group" aria-label="기간">
-          {CHART_PERIODS[interval].map((period) => (
-            <button
-              key={period.label}
-              type="button"
-              className="pill pill-quiet"
-              aria-pressed={bars === period.bars}
-              onClick={() => setBars(period.bars)}
-            >
-              {period.label}
-            </button>
-          ))}
+
+        <div className="stocks-detail-side">
+          <section className="stocks-panel stocks-card stocks-o-grade" aria-labelledby="stocks-grade-h">
+            <div className="stocks-card-head"><h2 id="stocks-grade-h">종합 등급</h2></div>
+            <GradeScale />
+            <PlannedNote what="종합 등급, 좋게 보는 이유·걸리는 이유, 최근 6개월 등급" />
+          </section>
+
+          <section className="stocks-panel stocks-card stocks-o-range" aria-labelledby="stocks-range-h">
+            <div className="stocks-card-head">
+              <h2 id="stocks-range-h">1개월 예상 범위</h2>
+              <span className="stocks-sub stocks-card-hint">68% 확률 · 최근 60거래일 변동성</span>
+            </div>
+            {range !== null ? (
+              <RangeCard range={range} current={quote?.price ?? range.close} currency={currency} />
+            ) : day.kind === 'loading' ? (
+              <p className="stocks-note" role="status">불러오는 중입니다…</p>
+            ) : day.kind === 'failed' ? (
+              <p className="cache-error" role="alert">{day.message}</p>
+            ) : (
+              <p className="stocks-note">일봉이 61개보다 적어 계산할 수 없습니다.</p>
+            )}
+          </section>
+
+          <section className="stocks-panel stocks-card stocks-o-events" aria-labelledby="stocks-events-h">
+            <div className="stocks-card-head"><h2 id="stocks-events-h">이 종목 일정</h2></div>
+            <PlannedNote what="실적 발표, 배당 기준일" />
+          </section>
+
+          <section className="stocks-panel stocks-card stocks-o-mine" aria-labelledby="stocks-mine-h">
+            <div className="stocks-card-head"><h2 id="stocks-mine-h">내 보유 · 규칙</h2></div>
+            <MyHolding symbol={symbol} />
+            <PlannedNote what="손절선·비중 한도 규칙" />
+          </section>
         </div>
       </div>
-      {chart.kind === 'loading' && <p className="stocks-note" role="status">차트를 불러오는 중입니다…</p>}
-      {chart.kind === 'failed' && <p className="cache-error" role="alert">{chart.message}</p>}
-      {chart.kind === 'done' && shown.length === 0 && <p className="stocks-note">표시할 시세가 없습니다.</p>}
-      {shown.length > 0 && <StockChart candles={shown} currency={currency} />}
+      {editor.saving && <Toast>관심 종목을 서버에 저장하는 중입니다…</Toast>}
+      <SaveMessage state={editor.state} />
+    </div>
+  );
+}
+
+/** Short-term chart signals from daily candles; a chip is left out when history is too short. */
+function SignalChips({ daily, currency }: { daily: StockCandle[]; currency: StockCurrency }) {
+  const aligned = isMaAligned(daily);
+  const cloud = cloudPosition(daily);
+  const lines = ichimoku(daily);
+  const tenkan = lastValue(lines.tenkan);
+  const kijun = lastValue(lines.kijun);
+  const range = atr(daily);
+  const close = daily[daily.length - 1]?.close ?? null;
+  let cross = '';
+  if (tenkan !== null && kijun !== null && tenkan !== kijun) cross = tenkan > kijun ? ' · 전환선 > 기준선' : ' · 전환선 < 기준선';
+
+  return (
+    <div className="stocks-signals">
+      {aligned !== null && (
+        <span className="stocks-signal">{aligned ? '이평선 정배열 (5 > 20 > 60)' : '이평선 정배열 아님 (5 > 20 > 60 아님)'}</span>
+      )}
+      {cloud !== null && <span className="stocks-signal">{CLOUD_TEXT[cloud]}{cross}</span>}
+      {range !== null && close !== null && close > 0 && (
+        <span className="stocks-signal">
+          ATR(14) {formatPrice(range, currency)} · 하루 평균 {(range / close * 100).toFixed(1)}%
+        </span>
+      )}
+      <span className="stocks-sub">차트 신호는 단기 참고용이에요. 일봉 기준입니다.</span>
+    </div>
+  );
+}
+
+function RangeCard({ range, current, currency }: { range: { low: number; high: number; close: number }; current: number; currency: StockCurrency }) {
+  const span = range.high - range.low;
+  const position = span > 0 ? Math.min(1, Math.max(0, (current - range.low) / span)) : 0.5;
+  const down = (1 - range.low / range.close) * 100;
+  const up = (range.high / range.close - 1) * 100;
+  return (
+    <>
+      <div className="stocks-range-values">
+        <strong>{formatPrice(range.low, currency)}</strong>
+        <span className="stocks-sub">−{down.toFixed(1)}% / +{up.toFixed(1)}%</span>
+        <strong>{formatPrice(range.high, currency)}</strong>
+      </div>
+      <div className="stocks-range-bar" aria-hidden="true">
+        <span className="stocks-range-now" style={{ left: `${position * 100}%` }}>현재</span>
+      </div>
+      <p className="stocks-sub">
+        마지막 종가 {formatPrice(range.close, currency)}에서 지난 60거래일 변동성으로 계산했어요. 실적 발표 같은 일정이 끼면 더 넓을 수 있어요.
+      </p>
+    </>
+  );
+}
+
+/** Average price, return and weight of a held symbol, across every account. */
+function MyHolding({ symbol }: { symbol: string }) {
+  const portfolio = useCached(caches.stocksPortfolio);
+  const p = portfolio.data;
+  if (p === null) return <p className="stocks-note">보유 자료를 아직 가져오지 않았습니다.</p>;
+  const row = holdingRows(p).find((r) => r.symbol === symbol);
+  if (row === undefined || row.quantity === 0) return <p className="stocks-note">보유하지 않은 종목</p>;
+  const total = portfolioTotals(p).value;
+  const rate = row.profitLoss === null || row.cost === 0 ? null : row.profitLoss / row.cost * 100;
+  const weight = row.valueKrw === null || total <= 0 ? null : row.valueKrw / total * 100;
+  return (
+    <dl className="stocks-stats is-three">
+      <div><dt>평균 단가</dt><dd>{formatPrice(row.cost / row.quantity, row.currency)}</dd></div>
+      <div><dt>수익률</dt><dd className={`stock-${toneOf(rate)}`}>{formatRate(rate)}</dd></div>
+      <div><dt>비중</dt><dd>{weight === null ? '—' : `${weight.toFixed(1)}%`}</dd></div>
+    </dl>
+  );
+}
+
+const GRADES = ['m3', 'm2', 'm1', '0', 'p1', 'p2', 'p3'] as const;
+const GRADE_LABELS = ['−3', '−2', '−1', '0', '+1', '+2', '+3'] as const;
+
+/** The seven-step grade colors, with nothing selected until grades exist. */
+function GradeScale() {
+  return (
+    <div className="stocks-grade-scale" aria-hidden="true">
+      {GRADES.map((grade, i) => (
+        <span key={grade} className={`stocks-grade is-${grade}`}>{GRADE_LABELS[i]}</span>
+      ))}
     </div>
   );
 }

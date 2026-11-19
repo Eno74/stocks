@@ -1,28 +1,137 @@
-import { type PointerEvent, useState } from 'react';
-import type { StockCandle, StockCurrency } from '../lib/model.ts';
-import { candleGeometry, formatPrice } from '../lib/stocks.ts';
+import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { StockCandle, StockCurrency, StockInterval } from '../lib/model.ts';
+import { type ExpectedRange, ichimoku, lastValue, movingAverage, volumeRatio } from '../lib/stockIndicators.ts';
+import { candleGeometry, formatPrice, toneOf } from '../lib/stocks.ts';
 
-const WIDTH = 640;
-const HEIGHT = 280;
-const BOX = { width: WIDTH, height: HEIGHT, padLeft: 8, padRight: 64, padTop: 12, padBottom: 24 };
+export interface ChartShow {
+  ma: boolean;
+  cloud: boolean;
+  volume: boolean;
+}
+
+export const MA_PERIODS = [5, 20, 60, 120] as const;
+
+const AXIS = 64;
+const VOLUME_GAP = 6;
+const VOLUME_HEIGHT = 64;
+const DATES_HEIGHT = 18;
+/** Share of the plot width kept on the right for the one-month range. */
+const FUTURE_SHARE = 0.2;
 const VOLUME = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+const AXIS_KRW = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+const AXIS_USD = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const UNIT: Readonly<Record<StockInterval, string>> = { day: '일', week: '주', month: '개월' };
 
-/** Candle chart; hovering picks the nearest bar and shows its values above the chart. */
-export function StockChart({ candles, currency }: { candles: StockCandle[]; currency: StockCurrency }) {
+function axisPrice(value: number, currency: StockCurrency): string {
+  return currency === 'KRW' ? AXIS_KRW.format(value) : AXIS_USD.format(value);
+}
+
+/** About `count` round price levels between min and max. */
+function niceTicks(min: number, max: number, count: number): number[] {
+  const span = max - min;
+  if (!(span > 0)) return [];
+  const raw = span / count;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * magnitude).find((s) => s >= raw) ?? 10 * magnitude;
+  const ticks: number[] = [];
+  for (let v = Math.ceil(min / step) * step; v <= max; v += step) ticks.push(Number(v.toPrecision(12)));
+  return ticks;
+}
+
+function dateLabel(date: string, interval: StockInterval): string {
+  const [y = '', m = '', d = ''] = date.split('-');
+  return interval === 'month' ? `${y.slice(2)}.${m}` : `${Number(m)}.${d}`;
+}
+
+/** Rendered width of an element, so the chart draws in real pixels and its text stays legible. */
+function useWidth<T extends HTMLElement>(fallback: number) {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(fallback);
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const w = Math.round(entry?.contentRect.width ?? 0);
+      if (w > 0) setWidth(w);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/**
+ * Candles with optional moving averages, Ichimoku cloud and volume, plus a dashed one-month
+ * range cone from the last close. `candles` is the whole series so averages exist from the first
+ * visible bar; `bars` is how many of the latest are shown.
+ */
+export function StockChart({ candles, bars, interval, currency, range, show }: {
+  candles: StockCandle[];
+  bars: number;
+  interval: StockInterval;
+  currency: StockCurrency;
+  range: ExpectedRange | null;
+  show: ChartShow;
+}) {
+  const [figureRef, width] = useWidth<HTMLElement>(640);
   const [hover, setHover] = useState<number | null>(null);
-  const geometry = candleGeometry(candles, BOX);
-  const first = candles[0];
-  const last = candles[candles.length - 1];
+  const clipId = `stocks-clip-${useId().replace(/[^\w-]/g, '')}`;
+  const averages = useMemo(() => MA_PERIODS.map((p) => movingAverage(candles, p)), [candles]);
+  const cloud = useMemo(() => ichimoku(candles), [candles]);
+
+  const start = Math.max(0, candles.length - bars);
+  const visible = candles.slice(start);
+  const first = visible[0];
+  const last = visible[visible.length - 1];
   if (first === undefined || last === undefined) return null;
-  const shownIndex = hover !== null && hover < candles.length ? hover : candles.length - 1;
-  const shown = candles[shownIndex] ?? last;
+
+  const priceHeight = width < 560 ? 240 : 360;
+  const height = priceHeight + (show.volume ? VOLUME_GAP + VOLUME_HEIGHT : 0) + DATES_HEIGHT;
+  const plotRight = width - AXIS;
+  const future = range === null ? 0 : Math.round(plotRight * FUTURE_SHARE);
+  const geometry = candleGeometry(
+    visible,
+    { width, height: priceHeight, padLeft: 4, padRight: AXIS + future, padTop: 12, padBottom: 12 },
+    { include: range === null ? [] : [range.low, range.high], padRatio: 0.04 },
+  );
+  const { yOf, step } = geometry;
+  const xOf = (i: number) => geometry.bars[i]?.x ?? 0;
+  const lastX = xOf(visible.length - 1);
+  const futureLeft = lastX + step / 2;
+  const ticks = niceTicks(geometry.min, geometry.max, priceHeight < 300 ? 3 : 5);
+  const prevClose = visible[visible.length - 2]?.close ?? null;
+  const lastTone = toneOf(prevClose === null ? null : last.close - prevClose);
+
+  const shownIndex = hover !== null && hover < visible.length ? hover : visible.length - 1;
+  const shown = visible[shownIndex] ?? last;
   const price = (value: number) => formatPrice(value, currency);
-  const labelX = WIDTH - BOX.padRight + 6;
+
+  function line(series: readonly (number | null)[]): string {
+    const points: string[] = [];
+    for (let i = 0; i < visible.length; i++) {
+      const v = series[start + i];
+      if (v != null) points.push(`${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`);
+    }
+    return points.join(' ');
+  }
+
+  function cloudPolygon(): string {
+    const upper: string[] = [];
+    const lower: string[] = [];
+    for (let i = 0; i < visible.length; i++) {
+      const a = cloud.spanA[start + i];
+      const b = cloud.spanB[start + i];
+      if (a == null || b == null) continue;
+      upper.push(`${xOf(i).toFixed(1)},${yOf(a).toFixed(1)}`);
+      lower.unshift(`${xOf(i).toFixed(1)},${yOf(b).toFixed(1)}`);
+    }
+    return [...upper, ...lower].join(' ');
+  }
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width === 0) return;
-    const x = (event.clientX - rect.left) / rect.width * WIDTH;
+    const x = (event.clientX - rect.left) / rect.width * width;
     let best = 0;
     geometry.bars.forEach((bar, index) => {
       if (Math.abs(bar.x - x) < Math.abs((geometry.bars[best]?.x ?? 0) - x)) best = index;
@@ -30,41 +139,134 @@ export function StockChart({ candles, currency }: { candles: StockCandle[]; curr
     setHover(best);
   }
 
+  const volumeTop = priceHeight + VOLUME_GAP;
+  const maxVolume = Math.max(1, ...visible.map((c) => c.volume));
+  const ratio = volumeRatio(candles);
+  const dateCount = width < 560 ? 3 : 5;
+  const dateIndices = [
+    ...new Set(Array.from({ length: dateCount }, (_, k) => Math.floor((k + 0.5) * visible.length / dateCount))),
+  ];
+
   return (
-    <figure className="stocks-chart">
+    <figure className="stocks-chart" ref={figureRef}>
+      <ul className="stocks-chart-legend" aria-label="범례">
+        {show.ma && MA_PERIODS.map((period, i) => {
+          const value = lastValue(averages[i] ?? []);
+          return (
+            <li key={period}>
+              <span className={`stocks-legend-line stocks-ma-${period}`} aria-hidden="true" />
+              MA{period} <strong>{value === null ? '—' : axisPrice(value, currency)}</strong>
+            </li>
+          );
+        })}
+        {show.cloud && (
+          <li><span className="stocks-legend-box stocks-legend-cloud" aria-hidden="true" />구름대 · 기준선</li>
+        )}
+        {range !== null && (
+          <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (68%)</li>
+        )}
+      </ul>
       <figcaption className="stocks-chart-info">
         {shown.date} 시 {price(shown.open)} 고 {price(shown.high)} 저 {price(shown.low)} 종 {price(shown.close)} 거래량{' '}
         {VOLUME.format(shown.volume)}
       </figcaption>
       <svg
-        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        width="100%"
+        viewBox={`0 0 ${width} ${height}`}
+        width={width}
+        height={height}
         role="img"
         aria-label={`${first.date}부터 ${last.date}까지 가격 차트`}
         onPointerMove={onPointerMove}
         onPointerLeave={() => setHover(null)}
       >
-        {geometry.bars.map((bar, index) => (
-          <g key={candles[index]?.date ?? index} className={bar.up ? 'stock-up' : 'stock-down'}>
-            <line x1={bar.x} x2={bar.x} y1={bar.wickTop} y2={bar.wickBottom} stroke="currentColor" />
-            <rect
-              x={bar.x - bar.width / 2}
-              y={bar.bodyTop}
-              width={bar.width}
-              height={bar.bodyHeight}
-              fill="currentColor"
-              opacity={index === shownIndex ? 1 : .85}
-            />
-          </g>
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={0} y={0} width={plotRight} height={priceHeight} />
+          </clipPath>
+        </defs>
+        <rect className="stocks-chart-pane" x={0} y={0} width={plotRight} height={priceHeight} rx={12} />
+        {ticks.map((tick) => (
+          <line key={tick} className="stocks-chart-grid" x1={0} x2={plotRight} y1={yOf(tick)} y2={yOf(tick)} />
         ))}
+        <g clipPath={`url(#${clipId})`}>
+          {range !== null && (
+            <>
+              <rect className="stocks-chart-future" x={futureLeft} y={0} width={plotRight - futureLeft} height={priceHeight} />
+              <line className="stocks-chart-future-edge" x1={futureLeft} x2={futureLeft} y1={0} y2={priceHeight} />
+              <text className="stocks-chart-labels" x={futureLeft + 6} y={16}>앞으로 1개월</text>
+            </>
+          )}
+          {show.cloud && (
+            <g className="stocks-chart-cloud">
+              <polygon points={cloudPolygon()} />
+              <polyline points={line(cloud.kijun)} />
+            </g>
+          )}
+          {range !== null && (
+            <polygon
+              className="stocks-chart-cone"
+              points={`${lastX},${yOf(range.close)} ${plotRight - 6},${yOf(range.high)} ${plotRight - 6},${yOf(range.low)}`}
+            />
+          )}
+          {geometry.bars.map((bar, index) => (
+            <g key={visible[index]?.date ?? index} className={bar.up ? 'stock-up' : 'stock-down'}>
+              <line x1={bar.x} x2={bar.x} y1={bar.wickTop} y2={bar.wickBottom} stroke="currentColor" />
+              <rect
+                x={bar.x - bar.width / 2}
+                y={bar.bodyTop}
+                width={bar.width}
+                height={bar.bodyHeight}
+                fill="currentColor"
+                opacity={index === shownIndex ? 1 : .85}
+              />
+            </g>
+          ))}
+          {show.ma && MA_PERIODS.map((period, i) => (
+            <polyline key={period} className={`stocks-chart-ma stocks-ma-${period}`} points={line(averages[i] ?? [])} />
+          ))}
+          {hover !== null && <line className="stocks-chart-cross" x1={xOf(shownIndex)} x2={xOf(shownIndex)} y1={0} y2={priceHeight} />}
+        </g>
+        {range !== null && (
+          <g className="stocks-chart-cone-labels">
+            <text x={plotRight - 8} y={yOf(range.high) - 6} textAnchor="end">{axisPrice(range.high, currency)}</text>
+            <text x={plotRight - 8} y={yOf(range.low) + 14} textAnchor="end">{axisPrice(range.low, currency)}</text>
+          </g>
+        )}
         <g className="stocks-chart-labels">
-          <text x={labelX} y={geometry.yOf(geometry.max)} dominantBaseline="hanging">{price(geometry.max)}</text>
-          <text x={labelX} y={geometry.yOf(geometry.min)}>{price(geometry.min)}</text>
-          <text x={labelX} y={geometry.yOf(last.close)} dominantBaseline="middle" className="stocks-chart-last">
-            {price(last.close)}
-          </text>
-          <text x={BOX.padLeft} y={HEIGHT - 6}>{first.date}</text>
-          <text x={WIDTH - BOX.padRight} y={HEIGHT - 6} textAnchor="end">{last.date}</text>
+          {ticks.map((tick) => (
+            <text key={tick} x={plotRight + 8} y={yOf(tick)} dominantBaseline="middle">{axisPrice(tick, currency)}</text>
+          ))}
+        </g>
+        <g className={`stocks-chart-tag is-${lastTone}`}>
+          <rect x={plotRight + 2} y={yOf(last.close) - 10} width={AXIS - 4} height={20} rx={6} />
+          <text x={plotRight + 8} y={yOf(last.close)} dominantBaseline="middle">{axisPrice(last.close, currency)}</text>
+        </g>
+        {show.volume && (
+          <g>
+            <rect className="stocks-chart-pane" x={0} y={volumeTop} width={plotRight} height={VOLUME_HEIGHT} rx={10} />
+            {geometry.bars.map((bar, index) => {
+              const h = (visible[index]?.volume ?? 0) / maxVolume * (VOLUME_HEIGHT - 18);
+              return (
+                <rect
+                  key={visible[index]?.date ?? index}
+                  className={`stocks-chart-volume ${bar.up ? 'stock-up' : 'stock-down'}`}
+                  x={bar.x - bar.width / 2}
+                  y={volumeTop + VOLUME_HEIGHT - h}
+                  width={bar.width}
+                  height={h}
+                  fill="currentColor"
+                />
+              );
+            })}
+            <text className="stocks-chart-labels" x={8} y={volumeTop + 13}>
+              거래량{ratio === null ? '' : ` · 20${UNIT[interval]} 평균 대비 ${Math.round(ratio)}%`}
+            </text>
+          </g>
+        )}
+        <g className="stocks-chart-labels">
+          {dateIndices.map((i) => (
+            <text key={i} x={xOf(i)} y={height - 4} textAnchor="middle">{dateLabel(visible[i]?.date ?? '', interval)}</text>
+          ))}
         </g>
       </svg>
     </figure>

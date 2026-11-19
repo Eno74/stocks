@@ -95,28 +95,61 @@ export function portfolioTotals(p: Portfolio): PortfolioTotals {
   return { value, cost, profit, rate: cost === 0 ? null : profit / cost * 100, excludedUsd, unpriced };
 }
 
-export interface ChartPeriod {
-  label: string;
-  /** Number of most recent candles; null shows all. */
-  bars: number | null;
-  default?: true;
+export interface HoldingRow {
+  symbol: string;
+  name: string;
+  currency: StockCurrency;
+  quantity: number;
+  /** Purchase cost in the holding's currency. */
+  cost: number;
+  price: number | null;
+  /** Null when any account holding this symbol has no price. */
+  marketValue: number | null;
+  profitLoss: number | null;
+  /** Market value in won; null without a price or, for dollars, without usdKrw. */
+  valueKrw: number | null;
 }
 
-export const CHART_PERIODS: Readonly<Record<StockInterval, readonly ChartPeriod[]>> = {
-  day: [
-    { label: '3개월', bars: 63 },
-    { label: '6개월', bars: 126, default: true },
-    { label: '1년', bars: null },
-  ],
-  week: [
-    { label: '1년', bars: 52, default: true },
-    { label: '3년', bars: null },
-  ],
-  month: [
-    { label: '5년', bars: 60 },
-    { label: '10년', bars: null, default: true },
-  ],
-};
+/** One row per symbol across every account, in first-seen order. */
+export function holdingRows(p: Portfolio): HoldingRow[] {
+  const rows = new Map<string, HoldingRow>();
+  for (const account of p.accounts) {
+    for (const h of account.holdings) {
+      const row = rows.get(h.symbol) ?? {
+        symbol: h.symbol, name: h.name, currency: h.currency, quantity: 0, cost: 0,
+        price: h.price, marketValue: 0, profitLoss: 0, valueKrw: null,
+      };
+      row.quantity += h.quantity;
+      row.cost += h.quantity * h.averagePrice;
+      row.price ??= h.price;
+      row.marketValue = row.marketValue === null || h.marketValue === null ? null : row.marketValue + h.marketValue;
+      row.profitLoss = row.profitLoss === null || h.profitLoss === null ? null : row.profitLoss + h.profitLoss;
+      rows.set(h.symbol, row);
+    }
+  }
+  for (const row of rows.values()) {
+    const rate = row.currency === 'KRW' ? 1 : p.usdKrw;
+    row.valueKrw = row.marketValue === null || rate === null ? null : row.marketValue * rate;
+  }
+  return [...rows.values()];
+}
+
+export type ChartPeriodId = '1M' | '3M' | '6M' | '1Y' | '3Y';
+
+export interface ChartPeriod {
+  id: ChartPeriodId;
+  /** Most recent candles shown per interval; an interval left out cannot cover the period. */
+  bars: Partial<Record<StockInterval, number>>;
+}
+
+// Day candles reach back about 1.6 years, weeks about 3 years, months about 10 years.
+export const CHART_PERIODS: readonly ChartPeriod[] = [
+  { id: '1M', bars: { day: 21 } },
+  { id: '3M', bars: { day: 63, week: 13 } },
+  { id: '6M', bars: { day: 126, week: 26 } },
+  { id: '1Y', bars: { day: 250, week: 52, month: 12 } },
+  { id: '3Y', bars: { week: 156, month: 36 } },
+];
 
 export function periodCandles(candles: readonly StockCandle[], bars: number | null): StockCandle[] {
   return bars === null ? [...candles] : candles.slice(-bars);
@@ -145,11 +178,20 @@ export interface CandleGeometry {
   bars: CandleBar[];
   min: number;
   max: number;
+  /** Horizontal distance between bar centers. */
+  step: number;
   yOf: (price: number) => number;
 }
 
+export interface GeometryOptions {
+  /** Extra prices the vertical scale must cover (an expected range, for example). */
+  include?: readonly number[];
+  /** Fraction of the price span added above and below. */
+  padRatio?: number;
+}
+
 /** Lays candles out left to right; x is each bar's center. */
-export function candleGeometry(candles: readonly StockCandle[], box: ChartBox): CandleGeometry {
+export function candleGeometry(candles: readonly StockCandle[], box: ChartBox, options: GeometryOptions = {}): CandleGeometry {
   const { width, height, padLeft, padRight, padTop, padBottom } = box;
   let min = Infinity;
   let max = -Infinity;
@@ -161,6 +203,13 @@ export function candleGeometry(candles: readonly StockCandle[], box: ChartBox): 
     min = 0;
     max = 1;
   }
+  for (const price of options.include ?? []) {
+    min = Math.min(min, price);
+    max = Math.max(max, price);
+  }
+  const pad = (max - min) * (options.padRatio ?? 0);
+  min -= pad;
+  max += pad;
   const plotHeight = height - padTop - padBottom;
   const span = max - min;
   const yOf = (price: number) => span === 0
@@ -181,5 +230,5 @@ export function candleGeometry(candles: readonly StockCandle[], box: ChartBox): 
       up: c.close >= c.open,
     };
   });
-  return { bars, min, max, yOf };
+  return { bars, min, max, step, yOf };
 }

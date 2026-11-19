@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Portfolio, StockCandle, StockHolding } from './model.ts';
-import { candleGeometry, marketOf, periodCandles, portfolioTotals } from './stocks.ts';
+import { candleGeometry, holdingRows, marketOf, periodCandles, portfolioTotals } from './stocks.ts';
 
 function holding(currency: 'KRW' | 'USD', marketValue: number, cost: number): StockHolding {
   return {
@@ -49,5 +49,16 @@ describe('stocks helpers', () => {
 
   it('keeps the last candles of a period', () => {
     expect(periodCandles(candles, 2)).toEqual(candles.slice(1));
+  });
+
+  it('merges a symbol held in two accounts and values dollars in won', () => {
+    const p = portfolio(1400);
+    const first = p.accounts[0];
+    if (first === undefined) throw new Error('fixture');
+    p.accounts.push({ ...first, id: 'manual:2', holdings: [holding('KRW', 500_000, 400_000)] });
+    expect(holdingRows(p)).toMatchObject([
+      { symbol: '005930', quantity: 2, cost: 1_300_000, marketValue: 1_500_000, profitLoss: 200_000, valueKrw: 1_500_000 },
+      { symbol: 'AAPL', marketValue: 100, valueKrw: 140_000 },
+    ]);
   });
 });
