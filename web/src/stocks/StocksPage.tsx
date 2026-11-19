@@ -1,11 +1,10 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LoginPanel } from '../dashboard/LoginPanel.tsx';
 import { caches } from '../lib/cache.ts';
 import { surfaceToDashboard, useDiveArrival } from '../lib/portalTransition.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
-import { RefreshButton } from '../widgets/CacheStatus.tsx';
 import { HoldingsPanel } from './HoldingsPanel.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { StockDetail } from './StockDetail.tsx';
@@ -24,11 +23,6 @@ const TABS: readonly { id: StocksTab; label: string }[] = [
 ];
 
 const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger'];
-
-async function refreshAll(): Promise<boolean> {
-  const results = await Promise.all(TARGETS.map((target) => requestRefresh(target)));
-  return results.every(Boolean);
-}
 
 /** "15:30 기준" for today, "11. 18. 15:30 기준" for an older quote. */
 function quoteTimeLabel(epochMs: number): string {
@@ -65,6 +59,11 @@ export function StocksPage() {
     setTab('stock');
   }
 
+  // The window keeps the dashboard's scroll across the route change; open at the top,
+  // before the arrival measures the panels.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
   useDiveArrival(root);
   const leaving = useRef<AbortController | null>(null);
   useEffect(() => () => leaving.current?.abort(), []);
@@ -87,10 +86,6 @@ export function StocksPage() {
     <main className="stocks" ref={root}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: double-click is a mouse shortcut for the back button */}
       <header className="stocks-bar stocks-panel" onDoubleClick={onBarDoubleClick}>
-        <button type="button" className="pill pill-quiet" aria-label="대시보드로 돌아가기" onClick={back}>
-          ← 대시보드
-        </button>
-        <h1>주식</h1>
         {account !== null && (
           <>
             <div className="stocks-tabs" role="tablist" aria-label="주식 화면">
@@ -113,9 +108,20 @@ export function StocksPage() {
               <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
             </div>
             {Number.isFinite(latestQuote) && <span className="stocks-sub">시세 {quoteTimeLabel(latestQuote)}</span>}
-            <RefreshButton onRefresh={refreshAll} />
           </>
         )}
+        <button
+          type="button"
+          className="pill pill-quiet stocks-bar-exit"
+          aria-label="대시보드로 돌아가기"
+          title="대시보드로 돌아가기"
+          onClick={back}
+        >
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="m21 3-7 7m0-7v7h7M3 21l7-7m-7 0h7v7" />
+          </svg>
+        </button>
       </header>
       {account === null ? (
         <LoginPanel session={session} />

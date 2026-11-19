@@ -132,8 +132,16 @@
   padding: 10px 14px;
   user-select: none;
 }
-.stocks-bar h1 { margin: 0 6px 0 0; font-size: 18px; }
 .stocks-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
+.stocks-bar-exit.pill {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin-inline-start: auto;
+}
 .stocks-tab {
   min-height: 40px;
   border: 1px solid transparent;
