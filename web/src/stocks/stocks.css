@@ -45,15 +45,53 @@
 }
 .stocks h2 { margin: 0; font-size: 1.0625rem; }
 
-/* Card frame from the design; no backdrop-filter so the sky is not resampled. */
+/* Same surface as a dashboard widget frame (tokens in style.css); no backdrop-filter. */
 .stocks-panel {
+  --widget-accent: #c3a6ff;
+  position: relative;
   box-sizing: border-box;
-  border-radius: 24px;
-  background: #0d1322eb;
-  border: 1px solid #e4ecff1f;
-  box-shadow: 0 8px 30px #00000012;
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
   padding: 1rem 1.25rem;
   min-width: 0;
+  transition: border-color .25s ease;
+}
+/* Top-edge highlight like the widget frame; it fades out before the rounded corners. */
+.stocks-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0 28px auto;
+  height: 1px;
+  background: var(--card-highlight);
+  pointer-events: none;
+}
+.stocks-panel:hover { border-color: var(--card-border-hover); }
+/* Section titles read like widget titles: small spaced label with the accent dot. */
+.stocks-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: .75rem;
+  font-weight: 600;
+  letter-spacing: .08em;
+  color: var(--card-title-color);
+}
+.stocks-panel h2::before {
+  content: '';
+  flex: none;
+  width: .45rem;
+  height: .45rem;
+  border-radius: 50%;
+  background: var(--widget-accent);
+  box-shadow: 0 0 8px var(--widget-accent);
+}
+@supports (corner-shape: squircle) {
+  .stocks-panel { corner-shape: squircle; border-radius: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stocks-panel { transition: none; }
 }
 .stocks-card { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }
 .stocks-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 12px; }
@@ -249,7 +287,6 @@
 /* Home: market weather */
 .stocks-weather { display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch; padding: 20px 22px; }
 .stocks-weather-title { flex: 1 1 240px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
-.stocks-weather-title h2 { font-size: 13px; font-weight: 500; color: #a7b4cc; }
 .stocks-weather-cards {
   flex: 999 1 560px;
   list-style: none;
@@ -313,7 +350,9 @@
 }
 .stocks-quote-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .stocks-quote-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.stocks-quote h2 { font-size: 1.5rem; }
+/* The stock name is the page heading, not a section label. */
+.stocks-quote h2 { font-size: 1.5rem; font-weight: 700; letter-spacing: normal; color: inherit; }
+.stocks-quote h2::before { content: none; }
 .stocks-star { min-width: 2.5rem; justify-content: center; }
 .stocks-star[aria-pressed='true'] { color: var(--stocks-warning); }
 .stocks-badges { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -447,7 +486,6 @@
   .stocks-bar { padding: 8px 10px; }
   .stocks-tabs { order: 5; flex: 1 1 100%; margin-right: 0; flex-wrap: nowrap; overflow-x: auto; }
   .stocks-bar-search { flex: 1 1 100%; order: 6; }
-  .stocks-panel { border-radius: 20px; }
   .stocks-card { padding: 14px 16px; }
   .stocks-weather-cards { grid-template-columns: minmax(0, 1fr); }
   .stocks-index-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
