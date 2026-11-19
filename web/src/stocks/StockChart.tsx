@@ -101,6 +101,12 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
   const ticks = niceTicks(geometry.min, geometry.max, priceHeight < 300 ? 3 : 5);
   const prevClose = visible[visible.length - 2]?.close ?? null;
   const lastTone = toneOf(prevClose === null ? null : last.close - prevClose);
+  // Labels share the axis column with the last-close tag (20px tall) and the cone ends share the
+  // plot's top-right corner with the "앞으로 1개월" caption; drop or nudge the ones that would collide.
+  const tagY = yOf(last.close);
+  const axisTicks = ticks.filter((tick) => Math.abs(yOf(tick) - tagY) >= 16);
+  const coneHighY = range === null ? 0 : Math.max(yOf(range.high) - 6, 32);
+  const coneLowY = range === null ? 0 : Math.max(Math.min(yOf(range.low) + 14, priceHeight - 4), coneHighY + 14);
 
   const shownIndex = hover !== null && hover < visible.length ? hover : visible.length - 1;
   const shown = visible[shownIndex] ?? last;
@@ -193,7 +199,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
             <>
               <rect className="stocks-chart-future" x={futureLeft} y={0} width={plotRight - futureLeft} height={priceHeight} />
               <line className="stocks-chart-future-edge" x1={futureLeft} x2={futureLeft} y1={0} y2={priceHeight} />
-              <text className="stocks-chart-labels" x={futureLeft + 6} y={16}>앞으로 1개월</text>
+              <text className="stocks-chart-labels" x={futureLeft + 6} y={16}>{plotRight - futureLeft >= 80 ? '앞으로 1개월' : '1개월'}</text>
             </>
           )}
           {show.cloud && (
@@ -228,18 +234,18 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
         </g>
         {range !== null && (
           <g className="stocks-chart-cone-labels">
-            <text x={plotRight - 8} y={yOf(range.high) - 6} textAnchor="end">{axisPrice(range.high, currency)}</text>
-            <text x={plotRight - 8} y={yOf(range.low) + 14} textAnchor="end">{axisPrice(range.low, currency)}</text>
+            <text x={plotRight - 8} y={coneHighY} textAnchor="end">{axisPrice(range.high, currency)}</text>
+            <text x={plotRight - 8} y={coneLowY} textAnchor="end">{axisPrice(range.low, currency)}</text>
           </g>
         )}
         <g className="stocks-chart-labels">
-          {ticks.map((tick) => (
+          {axisTicks.map((tick) => (
             <text key={tick} x={plotRight + 8} y={yOf(tick)} dominantBaseline="middle">{axisPrice(tick, currency)}</text>
           ))}
         </g>
         <g className={`stocks-chart-tag is-${lastTone}`}>
-          <rect x={plotRight + 2} y={yOf(last.close) - 10} width={AXIS - 4} height={20} rx={6} />
-          <text x={plotRight + 8} y={yOf(last.close)} dominantBaseline="middle">{axisPrice(last.close, currency)}</text>
+          <rect x={plotRight + 2} y={tagY - 10} width={AXIS - 4} height={20} rx={6} />
+          <text x={plotRight + 8} y={tagY} dominantBaseline="middle">{axisPrice(last.close, currency)}</text>
         </g>
         {show.volume && (
           <g>
