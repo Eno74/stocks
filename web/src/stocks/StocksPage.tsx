@@ -23,6 +23,8 @@ const TABS: readonly { id: StocksTab; label: string }[] = [
 ];
 
 const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger'];
+/** Blocks the dive transition flies in and out. */
+const PANELS = '.stocks-panel';
 
 /** "15:30 기준" for today, "11. 18. 15:30 기준" for an older quote. */
 function quoteTimeLabel(epochMs: number): string {
@@ -64,7 +66,7 @@ export function StocksPage() {
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
   }, []);
-  useDiveArrival(root);
+  useDiveArrival(root, PANELS);
   const leaving = useRef<AbortController | null>(null);
   useEffect(() => () => leaving.current?.abort(), []);
 
@@ -72,7 +74,7 @@ export function StocksPage() {
     if (leaving.current || !root.current) return;
     const controller = new AbortController();
     leaving.current = controller;
-    void surfaceToDashboard(root.current, controller.signal).finally(() => {
+    void surfaceToDashboard(root.current, PANELS, controller.signal).finally(() => {
       if (leaving.current === controller) leaving.current = null;
     });
   }
