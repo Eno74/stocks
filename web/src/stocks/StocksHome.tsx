@@ -17,6 +17,7 @@ import {
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
+import { MarketSchedule } from './MarketSchedule.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
@@ -106,7 +107,8 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         <aside className="stocks-home-side" aria-label="일정·규칙·뉴스">
           <section className="stocks-panel stocks-card" aria-labelledby="stocks-upcoming-h">
             <div className="stocks-card-head"><h2 id="stocks-upcoming-h">다가오는 일정</h2></div>
-            <PlannedNote what="실적 발표, 경제 지표, 수급 일정" />
+            <MarketSchedule days={30} limit={6} label="다가오는 일정" />
+            <PlannedNote what="내 종목 실적 발표·배당 기준일·보호예수 해제" />
           </section>
           <section className="stocks-panel stocks-card" aria-labelledby="stocks-rules-h">
             <div className="stocks-card-head"><h2 id="stocks-rules-h">내 규칙 감시</h2></div>

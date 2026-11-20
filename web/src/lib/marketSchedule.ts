@@ -1,0 +1,189 @@
+// Market calendar computed in the browser: official FOMC and CPI dates plus rule-based
+// option expiries and Korean export statistics. No upstream source; extend the tables each year.
+
+export type MarketEventCategory = 'economy' | 'flow';
+export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports';
+
+export interface MarketEvent {
+  id: string;
+  /** Korean (KST) calendar date, YYYY-MM-DD. */
+  date: string;
+  /** KST time HH:MM, null when the source publishes no fixed time. */
+  time: string | null;
+  kind: MarketEventKind;
+  category: MarketEventCategory;
+  region: 'KR' | 'US';
+  title: string;
+  detail: string;
+}
+
+/** Last date every table below covers. Events after it are not listed. */
+export const SCHEDULE_COVERAGE_END = '2027-12-31';
+
+// federalreserve.gov press releases 2025-09-05 (2026) and 2026-11-12 (revised 2027). Second day of each meeting.
+const FOMC_DECISION_DAYS = [
+  '2026-01-28', '2026-03-18', '2026-04-29', '2026-06-17', '2026-07-29', '2026-09-16', '2026-10-28', '2026-12-09',
+  '2027-01-27', '2027-03-17', '2027-04-28', '2027-06-09', '2027-07-28', '2027-09-15', '2027-11-17',
+];
+// The 2027-10-26..27 meeting is a strategy discussion with no policy decision.
+const FOMC_STRATEGY_DAYS = ['2027-10-27'];
+
+// bls.gov/schedule/news_release/cpi.htm, 08:30 ET. Key: release date, value: reference month.
+const CPI_RELEASES: readonly (readonly [string, string])[] = [
+  ['2026-11-10', '2026-10'], ['2026-12-10', '2026-11'], ['2027-01-13', '2026-12'], ['2027-02-11', '2027-01'],
+  ['2027-03-10', '2027-02'], ['2027-04-13', '2027-03'], ['2027-05-12', '2027-04'], ['2027-06-10', '2027-05'],
+  ['2027-07-14', '2027-06'], ['2027-08-11', '2027-07'], ['2027-09-14', '2027-08'], ['2027-10-14', '2027-09'],
+  ['2027-11-10', '2027-10'], ['2027-12-10', '2027-11'],
+];
+
+// KRX closed weekdays from 2026-11 (public holidays, substitute holidays, year-end close).
+const KRX_HOLIDAYS: readonly string[] = [
+  '2026-12-25', '2026-12-31',
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-05', '2027-05-13', '2027-08-16',
+  '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27', '2027-12-31',
+];
+
+// NYSE closed weekdays from 2026-11.
+const NYSE_HOLIDAYS: readonly string[] = [
+  '2026-11-26', '2026-12-25',
+  '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05',
+  '2027-09-06', '2027-11-25', '2027-12-24',
+];
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function ymd(year: number, month: number, day: number): string {
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/** Date arithmetic on YYYY-MM-DD strings in UTC so the host time zone never matters. */
+export function addDays(date: string, days: number): string {
+  const t = new Date(`${date}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + days);
+  return t.toISOString().slice(0, 10);
+}
+
+function weekday(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay();
+}
+
+function nthWeekday(year: number, month: number, dow: number, n: number): string {
+  const first = weekday(ymd(year, month, 1));
+  return ymd(year, month, 1 + ((dow - first + 7) % 7) + (n - 1) * 7);
+}
+
+function isOpen(date: string, holidays: readonly string[]): boolean {
+  const dow = weekday(date);
+  return dow !== 0 && dow !== 6 && !holidays.includes(date);
+}
+
+function previousOpen(date: string, holidays: readonly string[]): string {
+  let d = date;
+  while (!isOpen(d, holidays)) d = addDays(d, -1);
+  return d;
+}
+
+function nextOpen(date: string, holidays: readonly string[]): string {
+  let d = date;
+  while (!isOpen(d, holidays)) d = addDays(d, 1);
+  return d;
+}
+
+/** US daylight saving: second Sunday of March through the first Sunday of November. */
+function usDst(date: string): boolean {
+  const year = Number(date.slice(0, 4));
+  return date >= nthWeekday(year, 3, 0, 2) && date < nthWeekday(year, 11, 0, 1);
+}
+
+/** Converts a New York wall-clock time to the KST date and time. */
+export function easternToKst(date: string, hour: number, minute: number): { date: string; time: string } {
+  const kstHour = hour + (usDst(date) ? 13 : 14);
+  return { date: addDays(date, Math.floor(kstHour / 24)), time: `${pad(kstHour % 24)}:${pad(minute)}` };
+}
+
+/** Today's date in Korea. */
+export function kstToday(now: Date): string {
+  return new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+}
+
+/** Whole days from `today` to `date`; both YYYY-MM-DD. */
+export function daysUntil(today: string, date: string): number {
+  return Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+}
+
+export function ddayLabel(today: string, date: string): string {
+  const days = daysUntil(today, date);
+  return days === 0 ? 'D-day' : days > 0 ? `D-${days}` : `D+${-days}`;
+}
+
+function fomcEvents(): MarketEvent[] {
+  const decisions = FOMC_DECISION_DAYS.map((day): MarketEvent => {
+    const at = easternToKst(day, 14, 0);
+    return {
+      id: `fomc-${day}`, date: at.date, time: at.time, kind: 'fomc', category: 'economy', region: 'US',
+      title: 'FOMC 금리 결정', detail: `미국 연준 통화정책 발표 (현지 ${day.slice(5).replace('-', '/')} 14:00)`,
+    };
+  });
+  const strategy = FOMC_STRATEGY_DAYS.map((day): MarketEvent => ({
+    id: `fomc-${day}`, date: day, time: null, kind: 'fomc', category: 'economy', region: 'US',
+    title: 'FOMC 회의 (금리 결정 없음)', detail: '통화정책 전략 논의 회의 (현지 날짜)',
+  }));
+  return [...decisions, ...strategy];
+}
+
+function cpiEvents(): MarketEvent[] {
+  return CPI_RELEASES.map(([day, ref]) => {
+    const at = easternToKst(day, 8, 30);
+    return {
+      id: `cpi-${day}`, date: at.date, time: at.time, kind: 'cpi', category: 'economy', region: 'US',
+      title: '미국 CPI', detail: `${Number(ref.slice(5))}월 소비자물가 발표`,
+    };
+  });
+}
+
+function monthlyEvents(year: number, month: number): MarketEvent[] {
+  const quarter = month % 3 === 0;
+  const kr = previousOpen(nthWeekday(year, month, 4, 2), KRX_HOLIDAYS);
+  const us = previousOpen(nthWeekday(year, month, 5, 3), NYSE_HOLIDAYS);
+  const previousMonth = month === 1 ? 12 : month - 1;
+  const tenDay = nextOpen(ymd(year, month, 11), KRX_HOLIDAYS);
+  const twentyDay = nextOpen(ymd(year, month, 21), KRX_HOLIDAYS);
+  return [
+    {
+      id: `kr-expiry-${kr}`, date: kr, time: null, kind: 'option-expiry', category: 'flow', region: 'KR',
+      title: quarter ? '국내 선물·옵션 동시만기' : '국내 옵션 만기',
+      detail: quarter ? '코스피200 선물·옵션 분기 동시만기' : '코스피200 옵션 월물 만기',
+    },
+    {
+      id: `us-expiry-${us}`, date: us, time: null, kind: 'option-expiry', category: 'flow', region: 'US',
+      title: quarter ? '미국 트리플 위칭' : '미국 옵션 만기',
+      detail: quarter ? '주가지수 선물·옵션, 개별 옵션 분기 동시만기 (현지 날짜)' : '월물 옵션 만기 (현지 날짜)',
+    },
+    {
+      id: `kr-exports-month-${year}-${month}`, date: ymd(year, month, 1), time: null, kind: 'exports',
+      category: 'economy', region: 'KR', title: '한국 월간 수출입', detail: `${previousMonth}월 수출입 동향 (산업통상자원부)`,
+    },
+    {
+      id: `kr-exports-10-${year}-${month}`, date: tenDay, time: null, kind: 'exports', category: 'economy', region: 'KR',
+      title: '한국 10일 수출', detail: `${month}월 1~10일 수출입 현황 (관세청)`,
+    },
+    {
+      id: `kr-exports-20-${year}-${month}`, date: twentyDay, time: null, kind: 'exports', category: 'economy', region: 'KR',
+      title: '한국 20일 수출', detail: `${month}월 1~20일 수출입 현황 (관세청)`,
+    },
+  ];
+}
+
+/** Events from `today` through `until` (inclusive, capped at the coverage end), by date then time. */
+export function marketEvents(today: string, until: string): MarketEvent[] {
+  const last = until < SCHEDULE_COVERAGE_END ? until : SCHEDULE_COVERAGE_END;
+  const events = [...fomcEvents(), ...cpiEvents()];
+  for (let k = Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - 1; ymd(Math.floor(k / 12), (k % 12) + 1, 1) <= last; k++) {
+    events.push(...monthlyEvents(Math.floor(k / 12), (k % 12) + 1));
+  }
+  return events
+    .filter((e) => e.date >= today && e.date <= last)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '').localeCompare(b.time ?? '') || a.id.localeCompare(b.id));
+}

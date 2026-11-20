@@ -121,6 +121,37 @@
   font-weight: 400;
 }
 
+/* Market schedule (home card and schedule tab) */
+.stocks-schedule { display: flex; flex-direction: column; gap: 10px; }
+.stocks-schedule-filters { display: flex; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.stocks-schedule-filters button {
+  padding: 2px 12px;
+  border: 1px solid #e4ecff26;
+  border-radius: 999px;
+  background: transparent;
+  color: #a7b4cc;
+  font: inherit;
+  font-size: .8rem;
+  cursor: pointer;
+}
+.stocks-schedule-filters button:hover { background: #ffffff10; }
+.stocks-schedule-filters button[aria-pressed='true'] { border-color: #e4ecff66; background: #ffffff1a; color: #e4ecff; }
+.stocks-schedule-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.stocks-schedule-item {
+  display: grid;
+  grid-template-columns: 4.2rem 7.5rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding-left: 10px;
+  border-left: 3px solid #7fb4ff;
+}
+.stocks-schedule-item.is-flow { border-left-color: #f0b46a; }
+.stocks-schedule-dday { font-weight: 600; font-variant-numeric: tabular-nums; }
+.stocks-schedule-when { color: #a7b4cc; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.stocks-schedule-what { display: flex; flex-direction: column; min-width: 0; }
+.stocks-home-side .stocks-schedule-item { grid-template-columns: 3.6rem minmax(0, 1fr); }
+.stocks-home-side .stocks-schedule-what { grid-column: 1 / -1; }
+
 /* Top bar */
 .stocks-bar {
   position: relative;

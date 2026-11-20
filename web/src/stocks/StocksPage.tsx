@@ -6,6 +6,7 @@ import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/r
 import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { HoldingsPanel } from './HoldingsPanel.tsx';
+import { MarketSchedule } from './MarketSchedule.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
@@ -144,7 +145,8 @@ export function StocksPage() {
           {tab === 'schedule' && (
             <section className="stocks-panel stocks-card" aria-labelledby="stocks-schedule-h">
               <div className="stocks-card-head"><h2 id="stocks-schedule-h">일정</h2></div>
-              <PlannedNote what="실적 발표, 배당 기준일, 경제 지표, 옵션 만기" />
+              <MarketSchedule days={400} label="일정" />
+              <PlannedNote what="실적 발표, 배당 기준일, 보호예수 해제" />
             </section>
           )}
         </div>
