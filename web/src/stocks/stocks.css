@@ -355,6 +355,23 @@
   color: #c8d4ee;
   font-size: 13px;
 }
+.stocks-weather-cards li.is-risk { border-color: var(--stocks-warning-border); background: var(--stocks-warning-bg); }
+.stocks-weather-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stocks-weather-value { font-size: 20px; font-weight: 700; color: #e6ecf5; }
+.stocks-weather-chip {
+  padding: 1px 8px;
+  border: 1px solid #e4ecff26;
+  border-radius: 999px;
+  color: #a7b4cc;
+  font-size: .75rem;
+}
+.stocks-weather-chip.is-risk { border-color: var(--stocks-warning); color: var(--stocks-warning); font-weight: 600; }
+/* Verdict colours: green clear, warning yellow partly cloudy, red rain. */
+.stocks-weather-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; font-size: 1.4rem; }
+.stocks-weather-icon { font-size: 2rem; line-height: 1; }
+.stocks-weather-verdict.is-clear, .stocks-weather-badge.is-clear { color: var(--stocks-cloud); }
+.stocks-weather-verdict.is-partly-cloudy, .stocks-weather-badge.is-partly-cloudy { color: var(--stocks-warning); }
+.stocks-weather-verdict.is-rain, .stocks-weather-badge.is-rain { color: var(--stocks-up); }
 
 /* Home: indices */
 .stocks-index-strip { display: flex; flex-direction: column; gap: 6px; }
@@ -372,6 +389,7 @@
 .stocks-index-card .stock-up, .stocks-index-card .stock-down, .stocks-index-card .stock-flat { font-size: 13px; }
 .stocks-index-spark { display: block; width: 100%; height: 32px; overflow: visible; }
 .stocks-index-spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.stocks-index-card.is-risk { border-color: var(--stocks-warning-border); }
 
 /* Home: columns */
 .stocks-home { display: flex; flex-direction: column; gap: 12px; }
@@ -392,7 +410,10 @@
 .stocks-detail-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .stocks-weather-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 16px; font-size: 13px; }
 .stocks-weather-strip strong { color: var(--stocks-warning-fg); }
-.stocks-weather-strip .stocks-planned { padding: 1px 10px; border-radius: 999px; font-size: .75rem; }
+.stocks-weather-badge { font-weight: 600; }
+.stocks-weather-item { color: #c8d4ee; }
+.stocks-weather-item.is-risk { color: var(--stocks-warning); font-weight: 600; }
+.stocks-weather-item.is-risk::before { content: '⚠ '; }
 .stocks-detail-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 @media (min-width: 700px) {
   .stocks-detail-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }

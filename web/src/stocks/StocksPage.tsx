@@ -22,7 +22,7 @@ const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'schedule', label: '일정' },
 ];
 
-const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents'];
+const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents', 'stocksWeather'];
 /** Blocks the dive transition flies in and out. */
 const PANELS = '.stocks-panel';
 

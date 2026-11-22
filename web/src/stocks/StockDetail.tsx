@@ -23,6 +23,7 @@ import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
+import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
@@ -138,11 +139,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
 
   return (
     <div className="stocks-detail-page">
-      <section className="stocks-panel stocks-weather-strip stocks-o-weather" aria-label="시장 날씨">
-        <strong>시장 날씨</strong>
-        <span className="stocks-sub">금리차 · 하이일드 스프레드 · VIX</span>
-        <PlannedNote />
-      </section>
+      <MarketWeatherStrip />
       <div className="stocks-detail-cols">
         <div className="stocks-detail-main">
           <section className="stocks-panel stocks-card stocks-quote stocks-o-quote" aria-labelledby="stocks-quote-h">

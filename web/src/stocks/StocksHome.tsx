@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { EconomyIndicator, IndexClose, MarketIndexCode, StockQuote } from '../lib/model.ts';
+import type { EconomyIndicator, MarketIndexCode, StockQuote } from '../lib/model.ts';
 import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/markets.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
@@ -12,13 +12,13 @@ import {
   holdingRows,
   marketOf,
   portfolioTotals,
-  sparklinePoints,
   toneOf,
 } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
+import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
@@ -35,7 +35,6 @@ const INDEX_ERROR = {
   upstream: '가져오지 못했습니다.',
 } as const;
 
-const WEATHER_SIGNALS = ['장단기 금리차 (10년−2년)', '하이일드 스프레드', 'VIX'] as const;
 const RATE_KRW = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const formatKrw = (value: number) => formatPrice(value, 'KRW');
 
@@ -55,20 +54,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
 
   return (
     <div className="stocks-home">
-      <section className="stocks-panel stocks-weather" aria-labelledby="stocks-weather-h">
-        <div className="stocks-weather-title">
-          <h2 id="stocks-weather-h">시장 날씨</h2>
-          <PlannedNote />
-        </div>
-        <ul className="stocks-weather-cards">
-          {WEATHER_SIGNALS.map((name) => (
-            <li key={name}>
-              <span>{name}</span>
-              <PlannedNote compact />
-            </li>
-          ))}
-        </ul>
-      </section>
+      <MarketWeatherPanel />
       <IndexCards closingRate={closingRate} />
       <div className="stocks-home-cols">
         <div className="stocks-home-main">
@@ -148,7 +134,7 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
                 <>
                   <strong className="stocks-index-value">{index.value === null ? '—' : formatIndex(index.value)}</strong>
                   <ArrowChange change={index.change} rate={index.changeRate} format={formatIndex} />
-                  {index.history.length >= 2 && <IndexSparkline history={index.history} />}
+                  <Sparkline points={index.history.map(({ date, close }) => ({ date, value: close }))} what="종가" />
                   {index.at !== null && <span className="stocks-sub">{formatTime(Date.parse(index.at))}</span>}
                 </>
               )}
@@ -168,27 +154,10 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
             <strong className="stocks-index-value">{RATE_KRW.format(usdKrw)}</strong>
           )}
         </li>
-        <li className="stocks-panel stocks-index-card">
-          <span className="stocks-index-name">미국 10년물</span>
-          <PlannedNote />
-        </li>
+        <Us10yCard />
       </ul>
       <CacheStatus cached={indices} label="지수" />
     </section>
-  );
-}
-
-/** Daily closes as a line coloured by the change over the span. */
-function IndexSparkline({ history }: { history: readonly IndexClose[] }) {
-  const first = history[0];
-  const last = history[history.length - 1];
-  if (first === undefined || last === undefined) return null;
-  const tone = toneOf(last.close - first.close);
-  return (
-    <svg className={`stocks-index-spark stock-${tone}`} viewBox="0 0 100 32" preserveAspectRatio="none" role="img"
-      aria-label={`${first.date}부터 ${last.date}까지 종가 추이`}>
-      <polyline points={sparklinePoints(history.map((p) => p.close), 100, 32)} vectorEffect="non-scaling-stroke" />
-    </svg>
   );
 }
 
