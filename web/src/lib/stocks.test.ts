@@ -11,10 +11,9 @@ function holding(currency: 'KRW' | 'USD', marketValue: number, cost: number): St
 
 function portfolio(usdKrw: number | null): Portfolio {
   return {
-    brokers: { toss: true, kis: false },
     usdKrw,
     accounts: [{
-      id: 'manual:1', broker: 'manual', name: 'a', error: null,
+      id: 'manual:1', broker: 'manual', name: 'a',
       holdings: [holding('KRW', 1_000_000, 900_000), holding('USD', 100, 80)],
     }],
   };

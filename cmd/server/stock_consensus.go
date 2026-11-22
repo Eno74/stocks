@@ -14,7 +14,7 @@ import (
 
 // Broker consensus: once a day the server asks the configured consensus provider for the investment
 // opinion, broker target prices and 12-month forward EPS estimate of every tracked symbol (the union of
-// every stocks account's watchlist and holdings), stores the snapshot in stock_consensus and records what
+// every stocks account's watchlist and manual positions), stores the snapshot in stock_consensus and records what
 // moved since the previous snapshot in stock_consensus_changes. The snapshots are shared market data, but
 // GET /api/stocks/consensus answers only for symbols the session account tracks itself, so it never tells
 // one account what another one watches or holds.
@@ -392,8 +392,7 @@ func (s *server) getStockConsensus(w http.ResponseWriter, r *http.Request, uid i
 		http.Error(w, "invalid symbol", http.StatusBadRequest)
 		return
 	}
-	// Broker holdings are cached per user, so a closed request must not cut their fetch short.
-	tracked, err := s.userTrackedSymbols(context.WithoutCancel(r.Context()), uid, stockMarketOf(symbol))
+	tracked, err := s.userTrackedSymbols(r.Context(), uid, stockMarketOf(symbol))
 	if err != nil {
 		internalError(w, "read tracked symbols", err)
 		return

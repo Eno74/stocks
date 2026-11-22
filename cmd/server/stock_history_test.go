@@ -161,8 +161,11 @@ func TestCandleSyncBackfillAppendAndRebuild(t *testing.T) {
 }
 
 func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
-	s, h, _, _ := stocksTestServer(t, true, false)
+	s, h, _, kis := stocksTestServer(t, true, true)
 	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","MSFT"]`), http.StatusNoContent)
+	expect(t, do(h, http.MethodPost, "/api/stocks/accounts", `{"name":"미래에셋증권"}`), http.StatusCreated)
+	expect(t, do(h, http.MethodPost, "/api/stocks/manual-trades",
+		`{"accountId":1,"date":"2026-11-01","symbol":"AAPL","side":"buy","quantity":1,"price":100,"fee":0}`), http.StatusCreated)
 	c := &candleCollector{s: s}
 	ctx := context.Background()
 
@@ -174,14 +177,22 @@ func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// AAPL comes from the Toss holdings, MSFT from the watchlist.
+	// AAPL comes from the manual positions, MSFT from the watchlist.
 	if fmt.Sprint(kr) != "[005930]" || fmt.Sprint(us) != "[AAPL MSFT]" {
 		t.Fatalf("tracked KR %v US %v", kr, us)
 	}
 
+	// 12:00 Seoul is 22:00 on 11-18 in New York, past the US settle time.
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, seoul)
 	c.collect(ctx, "KR", now)
 	c.collect(ctx, "US", now)
+	// The KIS bars are every weekday; ten years back from 2026-11-18 starts on Fri 2016-11-18.
+	usDays := 0
+	for d := time.Date(2016, 11, 18, 0, 0, 0, 0, time.UTC); !d.After(fakeKisLastDay); d = d.AddDate(0, 0, 1) {
+		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			usDays++
+		}
+	}
 	for _, want := range []struct {
 		kind, symbol, lo, hi string
 		n                    int
@@ -192,15 +203,29 @@ func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 		// The 14:00 KST timestamps are New York midnights.
 		{"stock", "AAPL", "2026-11-13", "2026-11-16", 2},
 		{"stock", "MSFT", "", "", 0},
+		{"index", "SPX", "2016-11-18", "2026-11-18", usDays},
+		{"index", "COMP", "2016-11-18", "2026-11-18", usDays},
+		{"index", "DJI", "2016-11-18", "2026-11-18", usDays},
 	} {
 		if n, lo, hi := storedCandles(t, s, want.kind, want.symbol); n != want.n || lo != want.lo || hi != want.hi {
 			t.Errorf("%s %s: %d rows %s..%s", want.kind, want.symbol, n, lo, hi)
 		}
 	}
+	var djiClose float64
+	if err := s.db.QueryRow(`SELECT close FROM stock_daily_candles WHERE kind = 'index' AND symbol = 'DJI' AND date = '2026-11-18'`).Scan(&djiClose); err != nil {
+		t.Fatal(err)
+	}
 
-	value := 2610.0
-	at := "2026-11-19T10:00:00+09:00"
-	list := []MarketIndex{{Code: "KOSPI", Value: &value, At: &at}, {Code: "KOSDAQ"}, {Code: "SPX", Value: &value, At: &at}}
+	// The next run finds the stored newest close in the first page of each index and writes nothing.
+	before := kis.callCount(kisIndexPath)
+	c.collect(ctx, "US", now)
+	if n, _, _ := storedCandles(t, s, "index", "SPX"); n != usDays || kis.callCount(kisIndexPath)-before != 3 {
+		t.Fatalf("repeated run: SPX %d rows, %d calls", n, kis.callCount(kisIndexPath)-before)
+	}
+
+	value, spx := 2610.0, 5900.1
+	list := []MarketIndex{{Code: "KOSPI", Value: &value, date: "2026-11-19"}, {Code: "KOSDAQ"},
+		{Code: "SPX", Value: &spx, date: "2026-11-19"}, {Code: "COMP", Value: &spx}, {Code: "DJI", Value: &spx, date: "2026-11-18"}}
 	out, err := s.withIndexHistory(ctx, list, now)
 	if err != nil {
 		t.Fatal(err)
@@ -208,12 +233,21 @@ func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	if got := fmt.Sprint(out[0].History); got != "[{2026-11-17 2580} {2026-11-18 2600.5} {2026-11-19 2610}]" {
 		t.Fatalf("KOSPI history %s", got)
 	}
-	if len(out[1].History) != 2 || out[2].History == nil || len(out[2].History) != 0 || list[0].History != nil {
-		t.Fatalf("history KOSDAQ %v SPX %v, shared list touched: %v", out[1].History, out[2].History, list[0].History)
+	if len(out[1].History) != 2 || list[0].History != nil {
+		t.Fatalf("history KOSDAQ %v, shared list touched: %v", out[1].History, list[0].History)
+	}
+	// US sparklines: about three months of stored closes, then the current value of a newer trading date.
+	spxHist, djiHist := out[2].History, out[4].History
+	if len(spxHist) < 60 || spxHist[0].Date < "2026-08-19" || spxHist[len(spxHist)-2].Date != "2026-11-18" ||
+		spxHist[len(spxHist)-1] != (IndexClose{Date: "2026-11-19", Close: spx}) {
+		t.Fatalf("SPX history %v", spxHist)
+	}
+	if len(out[3].History) != len(spxHist)-1 || djiHist[len(djiHist)-1] != (IndexClose{Date: "2026-11-18", Close: djiClose}) {
+		t.Fatalf("COMP %d points, DJI ends %v", len(out[3].History), djiHist[len(djiHist)-1])
 	}
 	// Three months later the stored closes fall out of the sparkline span.
-	if out, _ := s.withIndexHistory(ctx, list, now.AddDate(0, 4, 0)); len(out[0].History) != 0 {
-		t.Fatalf("stale history %v", out[0].History)
+	if out, _ := s.withIndexHistory(ctx, list, now.AddDate(0, 4, 0)); len(out[0].History) != 0 || len(out[2].History) != 0 {
+		t.Fatalf("stale history %v %v", out[0].History, out[2].History)
 	}
 
 	rec := do(h, http.MethodGet, "/api/stocks/indices", "")
@@ -254,5 +288,32 @@ func TestTossRetriesRateLimited(t *testing.T) {
 	}
 	if got := retryAfter("30", tossRetryWait); got != tossRetryWait {
 		t.Fatalf("Retry-After 30 waits %v", got)
+	}
+}
+
+func TestKisRetriesThrottled(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":86400}`)
+			return
+		}
+		calls++
+		if calls <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}`)
+			return
+		}
+		fmt.Fprint(w, `{"rt_cd":"0","output1":{},"output2":[{"stck_bsop_date":"20261120","ovrs_nmix_prpr":"1","ovrs_nmix_oprc":"1","ovrs_nmix_hgpr":"1","ovrs_nmix_lwpr":"1","acml_vol":"0"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	kis := newKisClient("k", "s", srv.URL)
+	kis.gap, kis.throttleWait = 0, 0
+	if got, next, err := kis.indexDailyCandles(context.Background(), "SPX", "20261121"); err != nil || len(got) != 1 || next != "" || calls != 3 {
+		t.Fatalf("after two EGW00201: %d bars, next %q, err %v, %d calls", len(got), next, err, calls)
+	}
+	calls = -10 // keep refusing
+	if _, _, err := kis.indexDailyCandles(context.Background(), "SPX", "20261121"); !errors.Is(err, errStockUpstream) || calls != -7 {
+		t.Fatalf("persistent EGW00201: err %v, %d calls", err, calls+10)
 	}
 }

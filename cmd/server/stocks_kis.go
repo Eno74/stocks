@@ -12,32 +12,44 @@ import (
 	"time"
 )
 
-// Korea Investment & Securities Open API: holdings, fills and US indices. Order endpoints are never called.
+// Korea Investment & Securities Open API, market data only: US index quotes and daily candles. The
+// server key is not tied to any dashboard user's account, so no account, balance, fill or order
+// endpoint is called and no account number is read.
 
 const (
-	kisDomesticBalancePath = "/uapi/domestic-stock/v1/trading/inquire-balance"
-	kisOverseasBalancePath = "/uapi/overseas-stock/v1/trading/inquire-balance"
-	kisDomesticFillsPath   = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
-	kisOverseasFillsPath   = "/uapi/overseas-stock/v1/trading/inquire-ccnl"
-	kisIndexPath           = "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
+	kisIndexPath = "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
+	// kisIndexTR is the overseas index daily chart quotation.
+	kisIndexTR = "FHKST03030100"
+	// kisIndexPageSize is the most daily bars one chart call returns, newest first, ending at its end date.
+	kisIndexPageSize = 100
 	// kisExpiredToken is the msg_cd of an expired access token.
 	kisExpiredToken = "EGW00123"
 	// kisTokenRetryGap: KIS issues one token per minute, so a failed issue is not retried sooner.
 	kisTokenRetryGap = 61 * time.Second
-	kisMaxPages      = 10
+	// kisCallGap spaces every quotation call of the key. KIS allows a new key 3 calls per second for
+	// its first three days (notice of 2026-03-20) and refuses more with kisThrottled.
+	kisCallGap = 500 * time.Millisecond
+	// kisThrottled is the msg_cd of "calls per second exceeded", e.g. while another process uses the
+	// same key. The call waits kisThrottleWait and is sent again, at most twice.
+	kisThrottled    = "EGW00201"
+	kisThrottleWait = 1500 * time.Millisecond
+	kisDay          = "20060102"
 )
 
 type kisClient struct {
-	base, key, secret, cano, product string
-	mu                               sync.Mutex
-	token                            string
-	expires, failedAt                time.Time
+	base, key, secret string
+	gap, throttleWait time.Duration // kisCallGap and kisThrottleWait; tests set 0
+
+	mu                sync.Mutex // guards the token fields
+	token             string
+	expires, failedAt time.Time
+
+	paceMu   sync.Mutex
+	nextCall time.Time // earliest start of the next quotation call
 }
 
-// newKisClient takes the account as 8-2 digits (CANO-ACNT_PRDT_CD).
-func newKisClient(key, secret, account, base string) *kisClient {
-	cano, product, _ := strings.Cut(account, "-")
-	return &kisClient{base: base, key: key, secret: secret, cano: cano, product: product}
+func newKisClient(key, secret, base string) *kisClient {
+	return &kisClient{base: base, key: key, secret: secret, gap: kisCallGap, throttleWait: kisThrottleWait}
 }
 
 func (c *kisClient) accessToken(ctx context.Context) (string, error) {
@@ -88,16 +100,41 @@ func (c *kisClient) dropToken(used string) {
 	}
 }
 
-// call GETs one KIS page. next is "N" when the response says more pages follow.
-func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values, trCont string) ([]byte, string, error) {
-	for attempt := 0; ; attempt++ {
+// pace waits for this call's slot, gap after the previous call of any caller.
+func (c *kisClient) pace(ctx context.Context) error {
+	c.paceMu.Lock()
+	at := time.Now()
+	if c.nextCall.After(at) {
+		at = c.nextCall
+	}
+	c.nextCall = at.Add(c.gap)
+	c.paceMu.Unlock()
+	return sleepCtx(ctx, time.Until(at))
+}
+
+// holdOff delays every caller's next call until d from now.
+func (c *kisClient) holdOff(d time.Duration) {
+	c.paceMu.Lock()
+	defer c.paceMu.Unlock()
+	if at := time.Now().Add(d); at.After(c.nextCall) {
+		c.nextCall = at
+	}
+}
+
+// call GETs one KIS quotation.
+func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values) ([]byte, error) {
+	refreshed, throttled := false, 0
+	for {
 		token, err := c.accessToken(ctx)
 		if err != nil {
-			return nil, "", err
+			return nil, err
+		}
+		if err := c.pace(ctx); err != nil {
+			return nil, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+q.Encode(), nil)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		req.Header.Set("authorization", "Bearer "+token)
@@ -105,11 +142,10 @@ func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values, t
 		req.Header.Set("appsecret", c.secret)
 		req.Header.Set("tr_id", trID)
 		req.Header.Set("custtype", "P")
-		req.Header.Set("tr_cont", trCont)
-		data, status, header, err := readStockResponse(req)
+		data, status, _, err := readStockResponse(req)
 		if err != nil {
 			log.Printf("kis %s: %v", path, err)
-			return nil, "", errStockUpstream
+			return nil, errStockUpstream
 		}
 		var head struct {
 			RtCd  string `json:"rt_cd"`
@@ -117,59 +153,21 @@ func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values, t
 		}
 		_ = json.Unmarshal(data, &head)
 		if status/100 != 2 || head.RtCd != "0" {
-			if head.MsgCd == kisExpiredToken && attempt == 0 {
+			if head.MsgCd == kisExpiredToken && !refreshed {
+				refreshed = true
 				c.dropToken(token)
 				continue
 			}
+			if head.MsgCd == kisThrottled && throttled < 2 {
+				throttled++
+				c.holdOff(c.throttleWait)
+				continue
+			}
 			log.Printf("kis %s: status %d %s", path, status, head.MsgCd)
-			return nil, "", errStockUpstream
+			return nil, errStockUpstream
 		}
-		next := ""
-		if cont := header.Get("tr_cont"); cont == "F" || cont == "M" {
-			next = "N"
-		}
-		return data, next, nil
+		return data, nil
 	}
-}
-
-// kisArea is the continuation key pair KIS returns with a page.
-type kisArea struct {
-	FK100 string `json:"ctx_area_fk100"`
-	NK100 string `json:"ctx_area_nk100"`
-	FK200 string `json:"ctx_area_fk200"`
-	NK200 string `json:"ctx_area_nk200"`
-}
-
-// pages calls path until KIS reports no further page, at most kisMaxPages times. area is "100"
-// (domestic) or "200" (overseas): the suffix of the CTX_AREA_FK/NK pair carried to the next page.
-func (c *kisClient) pages(ctx context.Context, path, trID string, q url.Values, area string, each func([]byte) error) error {
-	q.Set("CTX_AREA_FK"+area, "")
-	q.Set("CTX_AREA_NK"+area, "")
-	trCont := ""
-	for range kisMaxPages {
-		body, next, err := c.call(ctx, path, trID, q, trCont)
-		if err != nil {
-			return err
-		}
-		if err := each(body); err != nil {
-			return err
-		}
-		if next == "" {
-			return nil
-		}
-		var a kisArea
-		if err := json.Unmarshal(body, &a); err != nil {
-			return badKis(path)
-		}
-		fk, nk := a.FK100, a.NK100
-		if area == "200" {
-			fk, nk = a.FK200, a.NK200
-		}
-		q.Set("CTX_AREA_FK"+area, fk)
-		q.Set("CTX_AREA_NK"+area, nk)
-		trCont = next
-	}
-	return nil
 }
 
 func badKis(path string) error {
@@ -177,257 +175,60 @@ func badKis(path string) error {
 	return errStockUpstream
 }
 
-func (c *kisClient) account() url.Values {
-	return url.Values{"CANO": {c.cano}, "ACNT_PRDT_CD": {c.product}}
+// kisIndexChart is one daily chart page of an overseas index: the latest quote and up to
+// kisIndexPageSize daily bars, newest first.
+type kisIndexChart struct {
+	Output1 struct {
+		Value  string `json:"ovrs_nmix_prpr"`
+		Change string `json:"ovrs_nmix_prdy_vrss"`
+		Sign   string `json:"prdy_vrss_sign"`
+		Rate   string `json:"prdy_ctrt"`
+	} `json:"output1"`
+	Output2 []struct {
+		Date   string `json:"stck_bsop_date"`
+		Open   string `json:"ovrs_nmix_oprc"`
+		High   string `json:"ovrs_nmix_hgpr"`
+		Low    string `json:"ovrs_nmix_lwpr"`
+		Close  string `json:"ovrs_nmix_prpr"`
+		Volume string `json:"acml_vol"`
+	} `json:"output2"`
 }
 
-func (c *kisClient) domesticHoldings(ctx context.Context) ([]StockHolding, error) {
-	q := c.account()
-	for k, v := range map[string]string{"AFHR_FLPR_YN": "N", "OFL_YN": "", "INQR_DVSN": "02", "UNPR_DVSN": "01",
-		"FUND_STTL_ICLD_YN": "N", "FNCG_AMT_AUTO_RDPT_YN": "N", "PRCS_DVSN": "00"} {
-		q.Set(k, v)
-	}
-	out := []StockHolding{}
-	err := c.pages(ctx, kisDomesticBalancePath, "TTTC8434R", q, "100", func(body []byte) error {
-		var res struct {
-			Output1 []struct {
-				Symbol       string `json:"pdno"`
-				Name         string `json:"prdt_name"`
-				Quantity     string `json:"hldg_qty"`
-				AveragePrice string `json:"pchs_avg_pric"`
-				Price        string `json:"prpr"`
-				MarketValue  string `json:"evlu_amt"`
-				ProfitLoss   string `json:"evlu_pfls_amt"`
-				ProfitRate   string `json:"evlu_pfls_rt"`
-			} `json:"output1"`
-		}
-		if json.Unmarshal(body, &res) != nil {
-			return badKis(kisDomesticBalancePath)
-		}
-		for _, r := range res.Output1 {
-			var p numParser
-			h := StockHolding{Symbol: strings.TrimSpace(r.Symbol), Currency: "KRW", Quantity: p.num(r.Quantity)}
-			if p.err == nil && h.Quantity <= 0 {
-				continue
-			}
-			h.Name = nameOr(r.Name, h.Symbol)
-			h.AveragePrice = p.num(r.AveragePrice)
-			h.Price, h.MarketValue = p.ptr(r.Price), p.ptr(r.MarketValue)
-			h.ProfitLoss, h.ProfitRate = p.ptr(r.ProfitLoss), p.ptr(r.ProfitRate)
-			if p.err != nil {
-				return badKis(kisDomesticBalancePath)
-			}
-			out = append(out, h)
-		}
-		return nil
-	})
-	return out, err
-}
-
-func (c *kisClient) overseasHoldings(ctx context.Context) ([]StockHolding, error) {
-	q := c.account()
-	q.Set("OVRS_EXCG_CD", "NASD")
-	q.Set("TR_CRCY_CD", "USD")
-	out := []StockHolding{}
-	err := c.pages(ctx, kisOverseasBalancePath, "TTTS3012R", q, "200", func(body []byte) error {
-		var res struct {
-			Output1 []struct {
-				Symbol       string `json:"ovrs_pdno"`
-				Name         string `json:"ovrs_item_name"`
-				Quantity     string `json:"ovrs_cblc_qty"`
-				AveragePrice string `json:"pchs_avg_pric"`
-				Price        string `json:"now_pric2"`
-				MarketValue  string `json:"ovrs_stck_evlu_amt"`
-				ProfitLoss   string `json:"frcr_evlu_pfls_amt"`
-				ProfitRate   string `json:"evlu_pfls_rt"`
-			} `json:"output1"`
-		}
-		if json.Unmarshal(body, &res) != nil {
-			return badKis(kisOverseasBalancePath)
-		}
-		for _, r := range res.Output1 {
-			var p numParser
-			h := StockHolding{Symbol: strings.TrimSpace(r.Symbol), Currency: "USD", Quantity: p.num(r.Quantity)}
-			if p.err == nil && h.Quantity <= 0 {
-				continue
-			}
-			h.Name = nameOr(r.Name, h.Symbol)
-			h.AveragePrice = p.num(r.AveragePrice)
-			h.Price, h.MarketValue = p.ptr(r.Price), p.ptr(r.MarketValue)
-			h.ProfitLoss, h.ProfitRate = p.ptr(r.ProfitLoss), p.ptr(r.ProfitRate)
-			if p.err != nil {
-				return badKis(kisOverseasBalancePath)
-			}
-			out = append(out, h)
-		}
-		return nil
-	})
-	return out, err
-}
-
-// kisSide maps sll_buy_dvsn_cd: 01 sell, 02 buy.
-func kisSide(code string) string {
-	switch code {
-	case "01":
-		return "sell"
-	case "02":
-		return "buy"
-	}
-	return ""
-}
-
-// kisDate turns YYYYMMDD into YYYY-MM-DD.
-func kisDate(s string) (string, bool) {
-	d, err := time.Parse("20060102", s)
-	if err != nil {
-		return "", false
-	}
-	return d.Format(dateLayout), true
-}
-
-// domesticFills returns the filled domestic orders between from and to (YYYYMMDD, at most three months back).
-func (c *kisClient) domesticFills(ctx context.Context, from, to string) ([]StockTrade, error) {
-	q := c.account()
-	for k, v := range map[string]string{"INQR_STRT_DT": from, "INQR_END_DT": to, "SLL_BUY_DVSN_CD": "00", "PDNO": "",
-		"CCLD_DVSN": "01", "INQR_DVSN": "00", "INQR_DVSN_3": "00", "ORD_GNO_BRNO": "", "ODNO": "", "INQR_DVSN_1": ""} {
-		q.Set(k, v)
-	}
-	out := []StockTrade{}
-	err := c.pages(ctx, kisDomesticFillsPath, "TTTC0081R", q, "100", func(body []byte) error {
-		var res struct {
-			Output1 []struct {
-				OrderDate string `json:"ord_dt"`
-				OrderNo   string `json:"odno"`
-				Side      string `json:"sll_buy_dvsn_cd"`
-				Symbol    string `json:"pdno"`
-				Name      string `json:"prdt_name"`
-				Quantity  string `json:"tot_ccld_qty"`
-				Price     string `json:"avg_prvs"`
-				Amount    string `json:"tot_ccld_amt"`
-			} `json:"output1"`
-		}
-		if json.Unmarshal(body, &res) != nil {
-			return badKis(kisDomesticFillsPath)
-		}
-		for _, r := range res.Output1 {
-			var p numParser
-			qty := p.num(r.Quantity)
-			side := kisSide(r.Side)
-			if p.err == nil && (qty <= 0 || side == "") {
-				continue
-			}
-			date, ok := kisDate(r.OrderDate)
-			t := StockTrade{
-				ID:        "kis:" + r.OrderDate + ":" + r.OrderNo,
-				AccountID: "kis",
-				Broker:    "kis",
-				Date:      date,
-				Symbol:    strings.TrimSpace(r.Symbol),
-				Name:      strings.TrimSpace(r.Name),
-				Side:      side,
-				Quantity:  qty,
-				Price:     p.ptr(r.Price),
-				Amount:    p.ptr(r.Amount),
-				Currency:  "KRW",
-			}
-			if p.err != nil || !ok {
-				return badKis(kisDomesticFillsPath)
-			}
-			out = append(out, t)
-		}
-		return nil
-	})
-	return out, err
-}
-
-// overseasFills returns the filled USD orders between from and to (YYYYMMDD, New York dates).
-func (c *kisClient) overseasFills(ctx context.Context, from, to string) ([]StockTrade, error) {
-	q := c.account()
-	for k, v := range map[string]string{"PDNO": "%", "ORD_STRT_DT": from, "ORD_END_DT": to, "SLL_BUY_DVSN": "00",
-		"CCLD_NCCS_DVSN": "01", "OVRS_EXCG_CD": "%", "SORT_SQN": "DS", "ORD_DT": "", "ORD_GNO_BRNO": "", "ODNO": ""} {
-		q.Set(k, v)
-	}
-	out := []StockTrade{}
-	err := c.pages(ctx, kisOverseasFillsPath, "TTTS3035R", q, "200", func(body []byte) error {
-		var res struct {
-			Output []struct {
-				OrderDate string `json:"ord_dt"`
-				OrderNo   string `json:"odno"`
-				Side      string `json:"sll_buy_dvsn_cd"`
-				Symbol    string `json:"pdno"`
-				Name      string `json:"prdt_name"`
-				Quantity  string `json:"ft_ccld_qty"`
-				Price     string `json:"ft_ccld_unpr3"`
-				Amount    string `json:"ft_ccld_amt3"`
-				Currency  string `json:"tr_crcy_cd"`
-			} `json:"output"`
-		}
-		if json.Unmarshal(body, &res) != nil {
-			return badKis(kisOverseasFillsPath)
-		}
-		for _, r := range res.Output {
-			if r.Currency != "USD" {
-				continue
-			}
-			var p numParser
-			qty := p.num(r.Quantity)
-			side := kisSide(r.Side)
-			if p.err == nil && (qty <= 0 || side == "") {
-				continue
-			}
-			date, ok := kisDate(r.OrderDate)
-			t := StockTrade{
-				ID:        "kis:us:" + r.OrderDate + ":" + r.OrderNo,
-				AccountID: "kis",
-				Broker:    "kis",
-				Date:      date,
-				Symbol:    strings.TrimSpace(r.Symbol),
-				Name:      strings.TrimSpace(r.Name),
-				Side:      side,
-				Quantity:  qty,
-				Price:     p.ptr(r.Price),
-				Amount:    p.ptr(r.Amount),
-				Currency:  "USD",
-			}
-			if p.err != nil || !ok {
-				return badKis(kisOverseasFillsPath)
-			}
-			out = append(out, t)
-		}
-		return nil
-	})
-	return out, err
-}
-
-// overseasIndex returns the latest value, change and change rate (%) of a KIS overseas index code.
-func (c *kisClient) overseasIndex(ctx context.Context, code string) (value, change, rate float64, err error) {
-	today := time.Now().In(newYork)
+// indexChart fetches the daily chart of a KIS index code between the New York dates from and to.
+func (c *kisClient) indexChart(ctx context.Context, code string, from, to time.Time) (kisIndexChart, error) {
 	q := url.Values{
 		"FID_COND_MRKT_DIV_CODE": {"N"},
 		"FID_INPUT_ISCD":         {code},
-		"FID_INPUT_DATE_1":       {today.AddDate(0, 0, -14).Format("20060102")},
-		"FID_INPUT_DATE_2":       {today.Format("20060102")},
+		"FID_INPUT_DATE_1":       {from.Format(kisDay)},
+		"FID_INPUT_DATE_2":       {to.Format(kisDay)},
 		"FID_PERIOD_DIV_CODE":    {"D"},
 	}
-	body, _, err := c.call(ctx, kisIndexPath, "FHKST03030100", q, "")
+	var res kisIndexChart
+	body, err := c.call(ctx, kisIndexPath, kisIndexTR, q)
 	if err != nil {
-		return 0, 0, 0, err
+		return res, err
 	}
-	var res struct {
-		Output1 struct {
-			Value  string `json:"ovrs_nmix_prpr"`
-			Change string `json:"ovrs_nmix_prdy_vrss"`
-			Sign   string `json:"prdy_vrss_sign"`
-			Rate   string `json:"prdy_ctrt"`
-		} `json:"output1"`
+	if json.Unmarshal(body, &res) != nil {
+		return res, badKis(kisIndexPath)
 	}
-	if json.Unmarshal(body, &res) != nil || strings.TrimSpace(res.Output1.Value) == "" {
-		return 0, 0, 0, badKis(kisIndexPath)
+	return res, nil
+}
+
+// overseasIndex returns the latest value, change and change rate (%) of a KIS index code, and the
+// New York trading date (YYYY-MM-DD) of its newest daily bar ("" when the chart has none).
+func (c *kisClient) overseasIndex(ctx context.Context, code string) (value, change, rate float64, date string, err error) {
+	today := time.Now().In(newYork)
+	res, err := c.indexChart(ctx, code, today.AddDate(0, 0, -14), today)
+	if err != nil {
+		return 0, 0, 0, "", err
+	}
+	if strings.TrimSpace(res.Output1.Value) == "" {
+		return 0, 0, 0, "", badKis(kisIndexPath)
 	}
 	var p numParser
 	value, change, rate = p.num(res.Output1.Value), p.num(res.Output1.Change), p.num(res.Output1.Rate)
 	if p.err != nil {
-		return 0, 0, 0, badKis(kisIndexPath)
+		return 0, 0, 0, "", badKis(kisIndexPath)
 	}
 	// Sign 4 (lower limit) and 5 (down) mark a fall that KIS may send as a positive magnitude.
 	if s := res.Output1.Sign; s == "4" || s == "5" {
@@ -438,5 +239,48 @@ func (c *kisClient) overseasIndex(ctx context.Context, code string) (value, chan
 			rate = -rate
 		}
 	}
-	return value, change, rate, nil
+	for _, r := range res.Output2 {
+		if d, err := time.Parse(kisDay, r.Date); err == nil {
+			date = d.Format(dateLayout)
+			break
+		}
+	}
+	return value, change, rate, date, nil
+}
+
+// indexDailyCandles returns up to kisIndexPageSize daily bars of a KIS index code, newest first, at
+// or before the New York date before (YYYYMMDD; "" is today), and the cursor for older ones ("" when
+// the page was the last). Bars are stamped at New York midnight like Toss daily candles.
+func (c *kisClient) indexDailyCandles(ctx context.Context, code, before string) ([]tossCandle, string, error) {
+	to := time.Now().In(newYork)
+	if before != "" {
+		d, err := time.ParseInLocation(kisDay, before, newYork)
+		if err != nil {
+			return nil, "", err
+		}
+		to = d
+	}
+	// The chart answers the newest kisIndexPageSize bars of the range, so the range starts at 1970.
+	res, err := c.indexChart(ctx, code, time.Date(1970, 1, 1, 0, 0, 0, 0, newYork), to)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]tossCandle, 0, len(res.Output2))
+	for _, r := range res.Output2 {
+		if strings.TrimSpace(r.Date) == "" {
+			continue // a row without a date carries no bar
+		}
+		at, err := time.ParseInLocation(kisDay, r.Date, newYork)
+		var p numParser
+		k := tossCandle{At: at, Open: p.num(r.Open), High: p.num(r.High), Low: p.num(r.Low), Close: p.num(r.Close), Volume: p.num(r.Volume)}
+		if err != nil || p.err != nil {
+			return nil, "", badKis(kisIndexPath)
+		}
+		out = append(out, k)
+	}
+	next := ""
+	if len(out) == kisIndexPageSize {
+		next = out[len(out)-1].At.AddDate(0, 0, -1).Format(kisDay)
+	}
+	return out, next, nil
 }

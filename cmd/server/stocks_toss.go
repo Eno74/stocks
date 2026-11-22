@@ -3,19 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Toss Securities Open API (read-only market data, holdings and closed orders). Order and
-// conditional-order endpoints are never called.
+// Toss Securities Open API, market data only (prices, candles, indices, FX, listings). Account, holding,
+// order and conditional-order endpoints are never called.
 
 // tossClient holds the one valid access token of the client; issuing a new token revokes the old one.
 type tossClient struct {
@@ -51,12 +49,6 @@ type tossPrice struct {
 type tossCandle struct {
 	At                             time.Time
 	Open, High, Low, Close, Volume float64
-}
-
-type tossAccount struct {
-	No   string `json:"accountNo"`
-	Seq  int64  `json:"accountSeq"`
-	Type string `json:"accountType"`
 }
 
 // tossErrorCode extracts error.code (API errors) or the OAuth2 error string for logs.
@@ -121,7 +113,7 @@ func (c *tossClient) dropToken(used string) {
 // call GETs path and decodes result into out. A 401 drops the token and retries once, a 429 waits
 // Retry-After (at most tossRetryWait) and retries twice; a 404 is errStockNotFound and every other
 // failure errStockUpstream.
-func (c *tossClient) call(ctx context.Context, path string, q url.Values, accountSeq int64, out any) error {
+func (c *tossClient) call(ctx context.Context, path string, q url.Values, out any) error {
 	throttled := 0
 	for attempt := 0; ; attempt++ {
 		token, err := c.accessToken(ctx)
@@ -138,9 +130,6 @@ func (c *tossClient) call(ctx context.Context, path string, q url.Values, accoun
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/json")
-		if accountSeq > 0 {
-			req.Header.Set("X-Tossinvest-Account", strconv.FormatInt(accountSeq, 10))
-		}
 		data, status, header, err := readStockResponse(req)
 		if err != nil {
 			log.Printf("toss %s: %v", path, err)
@@ -238,7 +227,7 @@ func (c *tossClient) stockInfos(ctx context.Context, symbols []string) ([]tossSt
 	var out []tossStockInfo
 	for _, batch := range tossBatches(symbols) {
 		var got []tossStockInfo
-		if err := c.call(ctx, "/api/v1/stocks", url.Values{"symbols": {strings.Join(batch, ",")}}, 0, &got); err != nil {
+		if err := c.call(ctx, "/api/v1/stocks", url.Values{"symbols": {strings.Join(batch, ",")}}, &got); err != nil {
 			return nil, err
 		}
 		out = append(out, got...)
@@ -270,7 +259,7 @@ func (c *tossClient) prices(ctx context.Context, symbols []string) ([]tossPrice,
 	var out []tossPrice
 	for _, batch := range tossBatches(symbols) {
 		var rows []tossPriceJSON
-		if err := c.call(ctx, "/api/v1/prices", url.Values{"symbols": {strings.Join(batch, ",")}}, 0, &rows); err != nil {
+		if err := c.call(ctx, "/api/v1/prices", url.Values{"symbols": {strings.Join(batch, ",")}}, &rows); err != nil {
 			return nil, err
 		}
 		got, err := parseTossPrices("/api/v1/prices", rows)
@@ -296,7 +285,7 @@ type tossCandlePage struct {
 
 func (c *tossClient) candlePage(ctx context.Context, path string, q url.Values) ([]tossCandle, string, error) {
 	var page tossCandlePage
-	if err := c.call(ctx, path, q, 0, &page); err != nil {
+	if err := c.call(ctx, path, q, &page); err != nil {
 		return nil, "", err
 	}
 	out := make([]tossCandle, 0, len(page.Candles))
@@ -328,7 +317,7 @@ func (c *tossClient) dailyCandles(ctx context.Context, symbol string, count int,
 func (c *tossClient) indicatorPrices(ctx context.Context, symbols []string) ([]tossPrice, error) {
 	const path = "/api/v1/market-indicators/prices"
 	var rows []tossPriceJSON
-	if err := c.call(ctx, path, url.Values{"symbols": {strings.Join(symbols, ",")}}, 0, &rows); err != nil {
+	if err := c.call(ctx, path, url.Values{"symbols": {strings.Join(symbols, ",")}}, &rows); err != nil {
 		return nil, err
 	}
 	return parseTossPrices(path, rows)
@@ -347,7 +336,7 @@ func (c *tossClient) usdKrw(ctx context.Context) (float64, error) {
 	var res struct {
 		MidRate string `json:"midRate"`
 	}
-	if err := c.call(ctx, "/api/v1/exchange-rate", url.Values{"baseCurrency": {"USD"}, "quoteCurrency": {"KRW"}}, 0, &res); err != nil {
+	if err := c.call(ctx, "/api/v1/exchange-rate", url.Values{"baseCurrency": {"USD"}, "quoteCurrency": {"KRW"}}, &res); err != nil {
 		return 0, err
 	}
 	var p numParser
@@ -358,155 +347,12 @@ func (c *tossClient) usdKrw(ctx context.Context) (float64, error) {
 	return rate, nil
 }
 
-// brokerageAccounts lists the BROKERAGE accounts in accountSeq order.
-func (c *tossClient) brokerageAccounts(ctx context.Context) ([]tossAccount, error) {
-	var all []tossAccount
-	if err := c.call(ctx, "/api/v1/accounts", nil, 0, &all); err != nil {
-		return nil, err
-	}
-	out := make([]tossAccount, 0, len(all))
-	for _, a := range all {
-		if a.Type == "BROKERAGE" {
-			out = append(out, a)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
-	return out, nil
-}
-
-func (c *tossClient) holdings(ctx context.Context, seq int64) ([]StockHolding, error) {
-	const path = "/api/v1/holdings"
-	var res struct {
-		Items []struct {
-			Symbol       string `json:"symbol"`
-			Name         string `json:"name"`
-			Currency     string `json:"currency"`
-			Quantity     string `json:"quantity"`
-			LastPrice    string `json:"lastPrice"`
-			AveragePrice string `json:"averagePurchasePrice"`
-			MarketValue  struct {
-				Amount string `json:"amount"`
-			} `json:"marketValue"`
-			ProfitLoss struct {
-				Amount string `json:"amount"`
-				Rate   string `json:"rate"`
-			} `json:"profitLoss"`
-		} `json:"items"`
-	}
-	if err := c.call(ctx, path, nil, seq, &res); err != nil {
-		return nil, err
-	}
-	out := make([]StockHolding, 0, len(res.Items))
-	for _, it := range res.Items {
-		var p numParser
-		h := StockHolding{
-			Symbol:       it.Symbol,
-			Name:         nameOr(it.Name, it.Symbol),
-			Currency:     stockCurrency(it.Currency, it.Symbol),
-			Quantity:     p.num(it.Quantity),
-			AveragePrice: p.num(it.AveragePrice),
-			Price:        p.ptr(it.LastPrice),
-			MarketValue:  p.ptr(it.MarketValue.Amount),
-			ProfitLoss:   p.ptr(it.ProfitLoss.Amount),
-		}
-		rate := p.num(it.ProfitLoss.Rate) * 100
-		h.ProfitRate = &rate
-		if p.err != nil {
-			return nil, badToss(path)
-		}
-		out = append(out, h)
-	}
-	return out, nil
-}
-
-// closedOrders returns the filled closed orders of one account as trades, following up to 10 pages.
-func (c *tossClient) closedOrders(ctx context.Context, seq int64, from, to string) ([]StockTrade, error) {
-	const path = "/api/v1/orders"
-	q := url.Values{"status": {"CLOSED"}, "from": {from}, "to": {to}, "limit": {"100"}}
-	out := []StockTrade{}
-	for range 10 {
-		var res struct {
-			Orders []struct {
-				OrderID   string `json:"orderId"`
-				Symbol    string `json:"symbol"`
-				Side      string `json:"side"`
-				Currency  string `json:"currency"`
-				OrderedAt string `json:"orderedAt"`
-				Execution struct {
-					FilledQuantity     string  `json:"filledQuantity"`
-					AverageFilledPrice *string `json:"averageFilledPrice"`
-					FilledAmount       *string `json:"filledAmount"`
-					Commission         *string `json:"commission"`
-					Tax                *string `json:"tax"`
-					FilledAt           *string `json:"filledAt"`
-				} `json:"execution"`
-			} `json:"orders"`
-			HasNext    bool    `json:"hasNext"`
-			NextCursor *string `json:"nextCursor"`
-		}
-		if err := c.call(ctx, path, q, seq, &res); err != nil {
-			return nil, err
-		}
-		for _, o := range res.Orders {
-			var p numParser
-			ex := o.Execution
-			filled := p.num(ex.FilledQuantity)
-			if p.err != nil {
-				return nil, badToss(path)
-			}
-			side := strings.ToLower(o.Side)
-			if filled <= 0 || (side != "buy" && side != "sell") {
-				continue
-			}
-			when := o.OrderedAt
-			if ex.FilledAt != nil {
-				when = *ex.FilledAt
-			}
-			at, err := time.Parse(time.RFC3339, when)
-			if err != nil {
-				return nil, badToss(path)
-			}
-			t := StockTrade{
-				ID:        "toss:" + o.OrderID,
-				AccountID: fmt.Sprintf("toss:%d", seq),
-				Broker:    "toss",
-				Date:      at.In(seoul).Format(dateLayout),
-				Symbol:    o.Symbol,
-				Side:      side,
-				Quantity:  filled,
-				Price:     p.opt(ex.AverageFilledPrice),
-				Amount:    p.opt(ex.FilledAmount),
-				Currency:  stockCurrency(o.Currency, o.Symbol),
-			}
-			commission, tax := p.opt(ex.Commission), p.opt(ex.Tax)
-			if commission != nil || tax != nil {
-				fee := 0.0
-				for _, v := range []*float64{commission, tax} {
-					if v != nil {
-						fee += *v
-					}
-				}
-				t.Fee = &fee
-			}
-			if p.err != nil {
-				return nil, badToss(path)
-			}
-			out = append(out, t)
-		}
-		if !res.HasNext || res.NextCursor == nil || *res.NextCursor == "" {
-			break
-		}
-		q.Set("cursor", *res.NextCursor)
-	}
-	return out, nil
-}
-
 func (c *tossClient) listed(ctx context.Context, market string) ([]StockSearchResult, error) {
 	var rows []struct {
 		Symbol string `json:"symbol"`
 		Name   string `json:"name"`
 	}
-	if err := c.call(ctx, "/api/v1/stocks/all", url.Values{"market": {market}}, 0, &rows); err != nil {
+	if err := c.call(ctx, "/api/v1/stocks/all", url.Values{"market": {market}}, &rows); err != nil {
 		return nil, err
 	}
 	out := make([]StockSearchResult, 0, len(rows))

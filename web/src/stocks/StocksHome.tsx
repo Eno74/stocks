@@ -102,7 +102,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   );
 }
 
-/** Index cards with three-month sparklines (domestic only: Toss has no US index candles), the won-dollar rate and the US 10-year yield slot. */
+/** Index cards with three-month sparklines (domestic from Toss, US from KIS daily candles), the won-dollar rate and the US 10-year yield slot. */
 function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined }) {
   const indices = useCached(caches.stocksIndices);
   const usdKrw = useCached(caches.stocksPortfolio).data?.usdKrw ?? null;

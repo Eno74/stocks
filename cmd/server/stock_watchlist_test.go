@@ -9,7 +9,7 @@ import (
 
 func enableStocks(t *testing.T, s *server) {
 	t.Setenv("DASHBOARD_STOCKS_EMAIL", "a@example.com")
-	s.stocks = newStocksService(s.db)
+	s.stocks = newStocksService()
 	// Tests drive the event collector themselves; a request must not start a background run.
 	s.events = newEventCollector(s)
 	s.events.autoKick = false

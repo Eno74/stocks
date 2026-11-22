@@ -208,6 +208,10 @@ func eventsTestServer(t *testing.T, f *fakeEventUpstreams, withKeys bool) (*serv
 	t.Setenv("DART_API_KEY", dart)
 	t.Setenv("DATA_GO_KR_API_KEY", gokr)
 	s, h, _, _ := stocksTestServer(t, true, false)
+	// AAPL is tracked as a manual position.
+	expect(t, do(h, http.MethodPost, "/api/stocks/accounts", `{"name":"미래에셋증권"}`), http.StatusCreated)
+	expect(t, do(h, http.MethodPost, "/api/stocks/manual-trades",
+		`{"accountId":1,"date":"2026-11-01","symbol":"AAPL","side":"buy","quantity":1,"price":100,"fee":0}`), http.StatusCreated)
 	for _, src := range s.events.sources {
 		switch v := src.(type) {
 		case *edgarSource:
@@ -367,7 +371,7 @@ func TestStockEventsUnconfiguredAndFailed(t *testing.T) {
 	s.events.collect(context.Background(), now)
 	var list StockEventList
 	getStocksJSON(t, h, "/api/stocks/events", &list)
-	// Only AAPL (Toss holding) is tracked: EDGAR still projects its earnings without any key.
+	// Only AAPL (manual position) is tracked: EDGAR still projects its earnings without any key.
 	if got := sourceStates(list); got != "edgar=ok alphavantage=unconfigured dart=unconfigured datagokr=unconfigured toss=ok" {
 		t.Fatalf("sources without keys: %s", got)
 	}

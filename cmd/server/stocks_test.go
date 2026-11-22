@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeBroker records what a fake Toss or KIS server received.
@@ -20,11 +21,12 @@ type fakeBroker struct {
 	tokens  int
 	revoke  int // upcoming API calls answered 401 even with a valid token
 	headers map[string]http.Header
+	calls   map[string]int  // admitted-or-refused API requests per path
 	fail    map[string]bool // paths answered 500 with a body that must never reach our clients
 }
 
 func newFakeBroker(t *testing.T, handler func(*fakeBroker, http.ResponseWriter, *http.Request)) *fakeBroker {
-	f := &fakeBroker{headers: map[string]http.Header{}, fail: map[string]bool{}}
+	f := &fakeBroker{headers: map[string]http.Header{}, calls: map[string]int{}, fail: map[string]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler(f, w, r) }))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -40,6 +42,12 @@ func (f *fakeBroker) header(path string) http.Header {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.headers[path]
+}
+
+func (f *fakeBroker) callCount(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[path]
 }
 
 func (f *fakeBroker) tokenCount() int {
@@ -59,6 +67,7 @@ func (f *fakeBroker) issue() int {
 func (f *fakeBroker) admit(w http.ResponseWriter, r *http.Request, validAuth func(tokens int) string) bool {
 	f.mu.Lock()
 	f.headers[r.URL.Path] = r.Header.Clone()
+	f.calls[r.URL.Path]++
 	revoked := f.revoke > 0
 	if revoked {
 		f.revoke--
@@ -133,7 +142,7 @@ func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 			fmt.Fprintf(w, `{"access_token":"toss-%d","token_type":"Bearer","expires_in":3600}`, f.issue())
 			return
 		}
-		// Every Toss call must be a read; an order POST to /api/v1/orders fails here.
+		// Every Toss call must be a market-data read: account, holding and order paths fall to the default.
 		if r.Method != http.MethodGet {
 			t.Errorf("toss %s %s: only reads are allowed", r.Method, path)
 			http.Error(w, "no", http.StatusMethodNotAllowed)
@@ -177,21 +186,6 @@ func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 			result(candlePage(tossCandleJSON("2026-11-18T00:00:00+09:00", 1, 1, 1, 850.25, 1), tossCandleJSON("2026-11-17T00:00:00+09:00", 1, 1, 1, 860.25, 1)))
 		case "/api/v1/exchange-rate":
 			result(`{"baseCurrency":"USD","quoteCurrency":"KRW","rate":"1401","midRate":"1400.5"}`)
-		case "/api/v1/accounts":
-			result(`[{"accountNo":"12345678901","accountSeq":1,"accountType":"BROKERAGE"},{"accountNo":"99999999","accountSeq":2,"accountType":"PENSION"}]`)
-		case "/api/v1/holdings":
-			result(`{"items":[{"symbol":"AAPL","name":"애플","marketCountry":"US","currency":"USD","quantity":"3","lastPrice":"189.50",
-				"averagePurchasePrice":"150","marketValue":{"amount":"568.5"},"profitLoss":{"amount":"118.5","rate":"0.2633"}}]}`)
-		case "/api/v1/orders":
-			if q.Get("status") != "CLOSED" || r.Header.Get("X-Tossinvest-Account") != "1" {
-				t.Errorf("orders query %v account %q", q, r.Header.Get("X-Tossinvest-Account"))
-			}
-			result(`{"orders":[
-				{"orderId":"o1","symbol":"AAPL","side":"BUY","currency":"USD","orderedAt":"2026-11-10T23:30:00.000+09:00",
-				 "execution":{"filledQuantity":"2","averageFilledPrice":"180.5","filledAmount":"361","commission":"0.18","tax":null,"filledAt":"2026-11-11T00:15:00.000+09:00"}},
-				{"orderId":"o2","symbol":"AAPL","side":"SELL","currency":"USD","orderedAt":"2026-11-12T23:30:00.000+09:00",
-				 "execution":{"filledQuantity":"0","averageFilledPrice":null,"filledAmount":null,"commission":null,"tax":null,"filledAt":null}}
-			],"hasNext":false,"nextCursor":null}`)
 		case "/api/v1/stocks/all":
 			switch q.Get("market") {
 			case "KOSPI":
@@ -214,14 +208,43 @@ var fakeKisIndices = map[string]string{
 	".DJI": `{"ovrs_nmix_prpr":"44000.00","ovrs_nmix_prdy_vrss":"0.00","prdy_vrss_sign":"3","prdy_ctrt":"0.00"}`,
 }
 
+// fakeKisFirstDay and fakeKisLastDay bound the fake KIS daily index bars: every weekday, close = the
+// number of weekdays since fakeKisFirstDay (1-based) plus the index's base.
+var (
+	fakeKisFirstDay = time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	fakeKisLastDay  = time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
+	fakeKisBase     = map[string]float64{"SPX": 0, "COMP": 10000, ".DJI": 20000}
+)
+
+// fakeKisChart answers the daily chart the way KIS does: up to kisIndexPageSize weekday bars between
+// FID_INPUT_DATE_1 and FID_INPUT_DATE_2, newest first.
+func fakeKisChart(t *testing.T, q url.Values) string {
+	from, err1 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_1"))
+	to, err2 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_2"))
+	if err1 != nil || err2 != nil || q.Get("FID_PERIOD_DIV_CODE") != "D" || q.Get("FID_COND_MRKT_DIV_CODE") != "N" {
+		t.Errorf("kis chart query %v", q)
+		return "[]"
+	}
+	var rows []string
+	n := 0
+	for d := fakeKisFirstDay; !d.After(fakeKisLastDay); d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		n++
+		if d.Before(from) || d.After(to) {
+			continue
+		}
+		v := fakeKisBase[q.Get("FID_INPUT_ISCD")] + float64(n)
+		rows = append([]string{fmt.Sprintf(`{"stck_bsop_date":"%s","ovrs_nmix_prpr":"%v","ovrs_nmix_oprc":"%v","ovrs_nmix_hgpr":"%v","ovrs_nmix_lwpr":"%v","acml_vol":"0","mod_yn":"N"}`,
+			d.Format(kisDay), v, v, v+1, v-1)}, rows...)
+	}
+	return "[" + strings.Join(rows[:min(len(rows), kisIndexPageSize)], ",") + "]"
+}
+
 func newFakeKIS(t *testing.T) *fakeBroker {
 	return newFakeBroker(t, func(f *fakeBroker, w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if strings.Contains(path, "/trading/order") {
-			t.Errorf("kis order path called: %s", path)
-			http.Error(w, "no", http.StatusForbidden)
-			return
-		}
 		if path == "/oauth2/tokenP" {
 			var in map[string]string
 			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&in) != nil || in["appkey"] != "kkey" || in["appsecret"] != "ksecret" {
@@ -231,40 +254,24 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			fmt.Fprint(w, `{"access_token":"kis-tok","token_type":"Bearer","expires_in":86400}`)
 			return
 		}
-		if r.Method != http.MethodGet {
-			t.Errorf("kis %s %s: only reads are allowed", r.Method, path)
+		// Only the index chart quotation may be called: no account, balance, fill or order path.
+		if r.Method != http.MethodGet || path != kisIndexPath {
+			t.Errorf("kis %s %s: only the index chart is allowed", r.Method, path)
+			http.NotFound(w, r)
+			return
 		}
 		if !f.admit(w, r, func(int) string { return "Bearer kis-tok" }) {
 			return
 		}
 		q := r.URL.Query()
-		if path != kisIndexPath && (q.Get("CANO") != "12345678" || q.Get("ACNT_PRDT_CD") != "01") {
-			t.Errorf("kis account query %v", q)
+		if r.Header.Get("tr_id") != kisIndexTR || q.Has("CANO") || q.Has("ACNT_PRDT_CD") {
+			t.Errorf("kis chart tr_id %q query %v", r.Header.Get("tr_id"), q)
 		}
-		switch path {
-		case kisDomesticBalancePath:
-			fmt.Fprint(w, `{"rt_cd":"0","msg_cd":"KIOK0000","output1":[
-				{"pdno":"000660","prdt_name":"SK하이닉스","hldg_qty":"2","pchs_avg_pric":"150000.0000","prpr":"180000","evlu_amt":"360000","evlu_pfls_amt":"60000","evlu_pfls_rt":"20.00"},
-				{"pdno":"035720","prdt_name":"카카오","hldg_qty":"0","pchs_avg_pric":"0","prpr":"40000","evlu_amt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0"}],"output2":[]}`)
-		case kisOverseasBalancePath:
-			fmt.Fprint(w, `{"rt_cd":"0","output1":[{"ovrs_pdno":"TSLA","ovrs_item_name":"테슬라","ovrs_cblc_qty":"1","pchs_avg_pric":"200",
-				"now_pric2":"250","ovrs_stck_evlu_amt":"250","frcr_evlu_pfls_amt":"50","evlu_pfls_rt":"25.00"}]}`)
-		case kisDomesticFillsPath:
-			fmt.Fprint(w, `{"rt_cd":"0","output1":[{"ord_dt":"20261110","odno":"0000123","sll_buy_dvsn_cd":"02","pdno":"000660",
-				"prdt_name":"SK하이닉스","tot_ccld_qty":"2","avg_prvs":"150000","tot_ccld_amt":"300000"}]}`)
-		case kisOverseasFillsPath:
-			fmt.Fprint(w, `{"rt_cd":"0","output":[{"ord_dt":"20261110","odno":"0000456","sll_buy_dvsn_cd":"02","pdno":"TSLA",
-				"prdt_name":"테슬라","ft_ccld_qty":"1","ft_ccld_unpr3":"200","ft_ccld_amt3":"200","tr_crcy_cd":"USD"}]}`)
-		case kisIndexPath:
-			out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]
-			if !ok {
-				out = `{}`
-			}
-			fmt.Fprintf(w, `{"rt_cd":"0","output1":%s,"output2":[]}`, out)
-		default:
-			t.Errorf("unexpected kis path %s", path)
-			http.NotFound(w, r)
+		out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]
+		if !ok {
+			out = `{}`
 		}
+		fmt.Fprintf(w, `{"rt_cd":"0","msg_cd":"MCA00000","output1":%s,"output2":%s}`, out, fakeKisChart(t, q))
 	})
 }
 
@@ -284,12 +291,14 @@ func stocksTestServer(t *testing.T, withToss, withKIS bool) (*server, http.Handl
 	t.Setenv("TOSS_BASE_URL", toss.srv.URL)
 	t.Setenv("KIS_APP_KEY", key)
 	t.Setenv("KIS_APP_SECRET", ksecret)
-	t.Setenv("KIS_ACCOUNT", "12345678-01")
 	t.Setenv("KIS_BASE_URL", kis.srv.URL)
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
 	enableStocks(t, s)
 	if s.stocks.toss != nil {
 		s.stocks.toss.universeGap = 0
+	}
+	if s.stocks.kis != nil {
+		s.stocks.kis.gap = 0
 	}
 	return s, h, toss, kis
 }
@@ -460,27 +469,16 @@ func addMovingAverageLedger(t *testing.T, h http.Handler) {
 }
 
 func TestStockPortfolio(t *testing.T) {
-	_, h, toss, kis := stocksTestServer(t, true, true)
-	kis.failPath(kisOverseasBalancePath)
+	_, h, _, _ := stocksTestServer(t, true, true)
 	addMovingAverageLedger(t, h)
 
 	var p Portfolio
 	getStocksJSON(t, h, "/api/stocks/portfolio", &p)
-	if !p.Brokers.Toss || !p.Brokers.KIS || !near(p.UsdKrw, 1400.5) || len(p.Accounts) != 3 {
+	// Only the manual ledger: the fake brokers fail the test on any account, holding or balance call.
+	if !near(p.UsdKrw, 1400.5) || len(p.Accounts) != 1 {
 		t.Fatalf("portfolio = %+v", p)
 	}
-	tossAcc, kisAcc, manual := p.Accounts[0], p.Accounts[1], p.Accounts[2]
-	if tossAcc.ID != "toss:1" || tossAcc.Broker != "toss" || tossAcc.Name != "토스증권 ··8901" || tossAcc.Error != nil || len(tossAcc.Holdings) != 1 {
-		t.Fatalf("toss account = %+v", tossAcc)
-	}
-	if h := tossAcc.Holdings[0]; h.Symbol != "AAPL" || h.Currency != "USD" || h.Quantity != 3 || h.AveragePrice != 150 ||
-		!near(h.Price, 189.5) || !near(h.MarketValue, 568.5) || !near(h.ProfitLoss, 118.5) || !near(h.ProfitRate, 26.33) {
-		t.Fatalf("toss holding = %+v", h)
-	}
-	if kisAcc.ID != "kis" || kisAcc.Name != "한국투자증권 ··5678" || kisAcc.Error == nil || *kisAcc.Error != "upstream" ||
-		kisAcc.Holdings == nil || len(kisAcc.Holdings) != 0 {
-		t.Fatalf("kis account = %+v", kisAcc)
-	}
+	manual := p.Accounts[0]
 	if manual.ID != "manual:1" || manual.Broker != "manual" || manual.Name != "미래에셋증권" || len(manual.Holdings) != 1 {
 		t.Fatalf("manual account = %+v", manual)
 	}
@@ -489,69 +487,46 @@ func TestStockPortfolio(t *testing.T) {
 		!near(h.Price, 71200) || !near(h.MarketValue, value) || !near(h.ProfitLoss, value-2257.5) || !near(h.ProfitRate, (value-2257.5)/2257.5*100) {
 		t.Fatalf("manual holding = %+v", h)
 	}
-	if got := toss.header("/api/v1/holdings").Get("X-Tossinvest-Account"); got != "1" {
-		t.Fatalf("X-Tossinvest-Account = %q", got)
-	}
-	if hd := kis.header(kisDomesticBalancePath); hd.Get("tr_id") != "TTTC8434R" || hd.Get("custtype") != "P" || hd.Get("appkey") != "kkey" {
-		t.Fatalf("kis headers = %v", hd)
-	}
-}
-
-func TestStockPortfolioKISHoldings(t *testing.T) {
-	_, h, _, _ := stocksTestServer(t, false, true)
-	var p Portfolio
-	getStocksJSON(t, h, "/api/stocks/portfolio", &p)
-	if p.Brokers.Toss || !p.Brokers.KIS || p.UsdKrw != nil || len(p.Accounts) != 1 {
-		t.Fatalf("portfolio = %+v", p)
-	}
-	hs := p.Accounts[0].Holdings
-	if p.Accounts[0].Error != nil || len(hs) != 2 || hs[0].Symbol != "000660" || hs[0].Currency != "KRW" || !near(hs[0].ProfitRate, 20) ||
-		hs[1].Symbol != "TSLA" || hs[1].Name != "테슬라" || hs[1].Currency != "USD" || !near(hs[1].MarketValue, 250) {
-		t.Fatalf("kis holdings = %+v", hs)
-	}
 }
 
 func TestStockTrades(t *testing.T) {
-	_, h, _, kis := stocksTestServer(t, true, true)
-	kis.failPath(kisOverseasFillsPath)
+	_, h, _, _ := stocksTestServer(t, true, true)
 	addMovingAverageLedger(t, h)
 
 	var list StockTradeList
 	getStocksJSON(t, h, "/api/stocks/trades", &list)
-	if len(list.Failed) != 1 || list.Failed[0] != "kis" {
-		t.Fatalf("failed = %v", list.Failed)
-	}
 	ids := make([]string, len(list.Trades))
 	for i, tr := range list.Trades {
 		ids[i] = tr.ID
 	}
-	if strings.Join(ids, ",") != "toss:o1,manual:3,manual:2,manual:1" {
+	if strings.Join(ids, ",") != "manual:3,manual:2,manual:1" {
 		t.Fatalf("trade ids = %v", ids)
 	}
-	fill := list.Trades[0]
-	if fill.AccountID != "toss:1" || fill.Broker != "toss" || fill.Date != "2026-11-11" || fill.Name != "애플" || fill.Side != "buy" ||
-		fill.Quantity != 2 || !near(fill.Price, 180.5) || !near(fill.Amount, 361) || !near(fill.Fee, 0.18) || fill.Currency != "USD" {
-		t.Fatalf("toss fill = %+v", fill)
-	}
-	first := list.Trades[3]
+	first := list.Trades[2]
 	if first.AccountID != "manual:1" || first.Broker != "manual" || first.Name != "삼성전자" || first.Date != "2026-11-01" ||
 		!near(first.Amount, 1000) || !near(first.Fee, 10) || first.Currency != "KRW" {
 		t.Fatalf("manual trade = %+v", first)
 	}
 }
 
-func TestStockTradesKIS(t *testing.T) {
-	_, h, _, _ := stocksTestServer(t, false, true)
-	var list StockTradeList
-	getStocksJSON(t, h, "/api/stocks/trades", &list)
-	if len(list.Failed) != 0 || len(list.Trades) != 2 {
-		t.Fatalf("trades = %+v", list)
+// Broker account linking is withdrawn: its routes are gone and a link row stored earlier stays untouched.
+func TestBrokerLinksWithdrawn(t *testing.T) {
+	s, h, _, _ := stocksTestServer(t, true, true)
+	if _, err := s.db.Exec(`INSERT INTO stock_broker_links (user_id, broker, credentials, account_hint, updated_at) VALUES (1, 'toss', x'00', '', 1)`); err != nil {
+		t.Fatal(err)
 	}
-	// Same date: the longer overseas ID sorts first.
-	us, kr := list.Trades[0], list.Trades[1]
-	if us.ID != "kis:us:20261110:0000456" || us.Currency != "USD" || us.Fee != nil ||
-		kr.ID != "kis:20261110:0000123" || kr.Date != "2026-11-10" || kr.Name != "SK하이닉스" || kr.Side != "buy" || !near(kr.Amount, 300000) {
-		t.Fatalf("kis trades = %+v", list.Trades)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/stocks/links", ""},
+		{http.MethodPut, "/api/stocks/links/toss", `{"appKey":"k","appSecret":"s","account":""}`},
+		{http.MethodDelete, "/api/stocks/links/toss", ""},
+	} {
+		expect(t, do(h, c.method, c.path, c.body), http.StatusNotFound)
+	}
+	var p Portfolio
+	getStocksJSON(t, h, "/api/stocks/portfolio", &p)
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM stock_broker_links`).Scan(&n); err != nil || n != 1 || len(p.Accounts) != 0 {
+		t.Fatalf("stored links %d (%v), accounts %+v", n, err, p.Accounts)
 	}
 }
 

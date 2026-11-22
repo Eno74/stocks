@@ -28,7 +28,7 @@ function localToday(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-/** Trades tab: broker fills of the last 90 days (read only) and the hand-kept ledger. */
+/** Trades tab: the hand-kept ledger. */
 export function TradesPanel() {
   const trades = useCached(caches.stocksTrades);
   const accounts = useCached(caches.stocksAccounts);
@@ -66,13 +66,10 @@ export function TradesPanel() {
   }
 
   const list = trades.data?.trades ?? [];
-  const failed = trades.data?.failed ?? [];
 
   return (
     <div className="stocks-trades">
-      <p className="card-note">
-        증권사 계좌는 최근 90일 체결 내역을 보여 줍니다(조회만). 직접 입력 계좌는 여기서 매매를 기록하면 보유가 계산됩니다.
-      </p>
+      <p className="card-note">직접 입력 계좌에 매매를 기록하면 보유가 계산됩니다.</p>
       {manualAccounts.length > 0 ? (
         <TradeForm
           accounts={manualAccounts}
@@ -82,9 +79,6 @@ export function TradesPanel() {
         />
       ) : (
         <p className="card-note">직접 입력 계좌를 먼저 '보유' 탭에서 추가하세요.</p>
-      )}
-      {failed.length > 0 && (
-        <p className="cache-error">가져오지 못한 계좌: {failed.map((id) => accountName(id, id.startsWith('kis') ? 'kis' : 'toss')).join(', ')}</p>
       )}
       <CacheStatus cached={trades} label="매매 기록" />
       {trades.data === null ? (

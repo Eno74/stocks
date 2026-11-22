@@ -15,7 +15,7 @@ import (
 )
 
 // Stock events (#16): earnings dates, dividend record dates and lock-up expiries of tracked symbols
-// (watchlist, manual positions, broker holdings). The collector fetches the union of every stocks
+// (watchlist and manual positions). The collector fetches the union of every stocks
 // account's symbols (shared records); GET /api/stocks/events answers only the session account's own
 // symbols. Each upstream lives in its own file
 // (stock_events_<source>.go) and only reads. A collector fetches stale keys once at startup, every day
@@ -472,7 +472,7 @@ func abs(n int) int {
 
 // getStockEvents serves GET /api/stocks/events from the stored fetches and nudges the collector.
 func (s *server) getStockEvents(w http.ResponseWriter, r *http.Request, uid int64) {
-	// Broker holdings are cached per user, so a closed request must not cut their fetch short.
+	// Toss symbol infos are cached for everyone, so a closed request must not cut their fetch short.
 	list, err := s.events.list(context.WithoutCancel(r.Context()), uid, time.Now())
 	if err != nil {
 		log.Printf("stock events: list: %v", err)

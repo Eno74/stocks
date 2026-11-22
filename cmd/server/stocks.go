@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +24,6 @@ const (
 	maxStockUpstreamBody = 8 << 20
 	maxStockQuoteSymbols = 100
 	maxStockSearch       = 20
-	// stockTradeDays is the broker fill window, matching the KIS three-month domestic TR.
-	stockTradeDays = 90
 
 	stockInfoTTL     = 24 * time.Hour
 	stockPriceTTL    = 15 * time.Second
@@ -34,8 +31,6 @@ const (
 	stockCandlesTTL  = 10 * time.Minute
 	stockIndicesTTL  = 30 * time.Second
 	stockUniverseTTL = 24 * time.Hour
-	stockHoldingsTTL = 30 * time.Second
-	stockFillsTTL    = 60 * time.Second
 	stockFxTTL       = 30 * time.Second
 
 	stocksNotConfigured  = "stock quotes not configured"
@@ -58,8 +53,6 @@ var (
 	errStockNotFound      = errors.New("stock not found")
 	errStockNotConfigured = errors.New("stock quotes not configured")
 )
-
-var kisAccountRe = regexp.MustCompile(`^\d{8}-\d{2}$`)
 
 // StockQuote is a last price with the change against the previous daily close.
 type StockQuote struct {
@@ -103,6 +96,8 @@ type MarketIndex struct {
 	// History is the collected daily closes of the last indexHistoryDays days, oldest first, ending with
 	// the current value when its trading date is newer. Empty for indices without collected candles.
 	History []IndexClose `json:"history"`
+	// date is the market-local trading date (YYYY-MM-DD) of Value; "" when unknown.
+	date string
 }
 
 // IndexClose is one point of an index sparkline.
@@ -124,22 +119,16 @@ type StockHolding struct {
 	ProfitRate   *float64 `json:"profitRate"`
 }
 
-// PortfolioAccount is one brokerage or manual account; Error "upstream" means its holdings are unknown and
-// "pending" that the link is saved but this broker is not read yet.
+// PortfolioAccount is one manual account with its positions valued at Toss prices.
 type PortfolioAccount struct {
 	ID       string         `json:"id"`
 	Broker   string         `json:"broker"`
 	Name     string         `json:"name"`
 	Holdings []StockHolding `json:"holdings"`
-	Error    *string        `json:"error"`
 }
 
-// Portfolio lists the session account's accounts; Brokers says which brokers that account has linked.
+// Portfolio lists the session account's manual accounts and the current USD/KRW rate.
 type Portfolio struct {
-	Brokers struct {
-		Toss bool `json:"toss"`
-		KIS  bool `json:"kis"`
-	} `json:"brokers"`
 	UsdKrw   *float64           `json:"usdKrw"`
 	Accounts []PortfolioAccount `json:"accounts"`
 }
@@ -160,10 +149,9 @@ type StockTrade struct {
 	Currency  string   `json:"currency"`
 }
 
-// StockTradeList holds the trades and the account IDs that could not be fetched.
+// StockTradeList holds the session account's manual trades.
 type StockTradeList struct {
 	Trades []StockTrade `json:"trades"`
-	Failed []string     `json:"failed"`
 }
 
 type stockInfoEntry struct {
@@ -203,23 +191,16 @@ type rateEntry struct {
 	rate *float64
 }
 
-type brokerFillsEntry struct {
-	at     time.Time
-	trades []StockTrade
-	failed []string
-}
-
 // stocksService serves /api/stocks to the DASHBOARD_STOCKS_EMAIL owner and the DASHBOARD_STOCKS_MEMBERS
-// accounts. Market data below is shared by all of them and fetched with the server's keys; personal
-// broker accounts only come through links, per user. Cached slices are shared between responses and
-// never modified after they are stored.
+// accounts. It is market data only, shared by all of them and fetched with the server's keys: neither
+// client calls an account, balance, order or fill endpoint. Positions and trades are the manual ledger.
+// Cached slices are shared between responses and never modified after they are stored.
 type stocksService struct {
-	owner     string                    // lowercase owner email: the account the server broker keys read
+	owner     string                    // lowercase owner email
 	members   map[string]bool           // lowercase emails that may use stocks besides the owner
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
-	kis       *kisClient                // nil: KIS_APP_KEY, KIS_APP_SECRET or KIS_ACCOUNT missing, or KIS_ACCOUNT not 8-2 digits
+	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
 	consensus consensusProvider         // nil: no source of broker opinions, targets and EPS estimates
-	links     accountLinks              // per-user brokerage accounts
 	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
@@ -232,7 +213,7 @@ type stocksService struct {
 }
 
 // newStocksService returns nil when DASHBOARD_STOCKS_EMAIL is empty, which disables /api/stocks.
-func newStocksService(db *sql.DB) *stocksService {
+func newStocksService() *stocksService {
 	owner := strings.ToLower(strings.TrimSpace(os.Getenv("DASHBOARD_STOCKS_EMAIL")))
 	if owner == "" {
 		return nil
@@ -256,13 +237,11 @@ func newStocksService(db *sql.DB) *stocksService {
 	} else {
 		log.Print("stocks: toss disabled")
 	}
-	key, secret, account := os.Getenv("KIS_APP_KEY"), os.Getenv("KIS_APP_SECRET"), os.Getenv("KIS_ACCOUNT")
-	if key != "" && secret != "" && kisAccountRe.MatchString(account) {
-		st.kis = newKisClient(key, secret, account, envOr("KIS_BASE_URL", "https://openapi.koreainvestment.com:9443"))
+	if key, secret := os.Getenv("KIS_APP_KEY"), os.Getenv("KIS_APP_SECRET"); key != "" && secret != "" {
+		st.kis = newKisClient(key, secret, envOr("KIS_BASE_URL", "https://openapi.koreainvestment.com:9443"))
 	} else {
 		log.Print("stocks: kis disabled")
 	}
-	st.links = newBrokerLinks(db, owner, st.toss, st.kis)
 	// Broker consensus: Toss has no opinion, target price or estimate endpoint. A KIS provider (domestic
 	// invest-opinion, invest-opbysec and estimate-perform quotations over st.kis) is assigned here.
 	return st
@@ -332,7 +311,7 @@ func previousClose(candles []tossCandle, tradingDate string, loc *time.Location)
 	return candles[1].Close, true
 }
 
-// numParser parses broker number strings and remembers the first failure.
+// numParser parses upstream number strings and remembers the first failure.
 type numParser struct{ err error }
 
 func (p *numParser) num(s string) float64 {
@@ -347,35 +326,11 @@ func (p *numParser) num(s string) float64 {
 	return v
 }
 
-func (p *numParser) ptr(s string) *float64 {
-	v := p.num(s)
-	return &v
-}
-
-// opt parses a nullable number; nil stays nil.
-func (p *numParser) opt(s *string) *float64 {
-	if s == nil {
-		return nil
-	}
-	return p.ptr(*s)
-}
-
 func nameOr(name, symbol string) string {
 	if name = strings.TrimSpace(name); name != "" {
 		return name
 	}
 	return symbol
-}
-
-// lastDigits returns the last four digits of an account number for display.
-func lastDigits(account string) string {
-	digits := make([]rune, 0, len(account))
-	for _, c := range account {
-		if c >= '0' && c <= '9' {
-			digits = append(digits, c)
-		}
-	}
-	return string(digits[max(0, len(digits)-4):])
 }
 
 func uniqueSymbols(symbols []string) []string {
@@ -688,6 +643,16 @@ var marketIndexList = []struct{ code, name, kis string }{
 	{"DJI", "다우존스", ".DJI"},
 }
 
+// kisIndexCode is the KIS code of a marketIndexList code; "" for indices KIS does not serve.
+func kisIndexCode(code string) string {
+	for _, m := range marketIndexList {
+		if m.code == code {
+			return m.kis
+		}
+	}
+	return ""
+}
+
 func (st *stocksService) marketIndices(ctx context.Context) []MarketIndex {
 	st.marketMu.Lock()
 	defer st.marketMu.Unlock()
@@ -744,6 +709,7 @@ func (st *stocksService) domesticIndices(ctx context.Context, items []MarketInde
 		at := time.Now()
 		if p.At != nil {
 			at = *p.At
+			it.date = at.In(seoul).Format(dateLayout)
 		}
 		code := it.Code
 		prev, ok := st.previousCloseOf("index:"+code, at.In(seoul).Format(dateLayout), seoul, func() ([]tossCandle, error) {
@@ -765,18 +731,12 @@ func (st *stocksService) overseasIndices(ctx context.Context, items []MarketInde
 		return
 	}
 	for i := range items {
-		code := items[i].Code
-		for _, m := range marketIndexList {
-			if m.code == code {
-				code = m.kis
-			}
-		}
-		value, change, rate, err := st.kis.overseasIndex(ctx, code)
+		value, change, rate, date, err := st.kis.overseasIndex(ctx, kisIndexCode(items[i].Code))
 		if err != nil {
 			setIndexError(items[i:i+1], stockUpstream)
 			continue
 		}
-		items[i].Value, items[i].Change, items[i].ChangeRate = &value, &change, &rate
+		items[i].Value, items[i].Change, items[i].ChangeRate, items[i].date = &value, &change, &rate, date
 	}
 }
 
@@ -878,11 +838,6 @@ func (st *stocksService) usdKrwRate(ctx context.Context) *float64 {
 	return st.fx.rate
 }
 
-func upstreamError() *string {
-	e := stockUpstream
-	return &e
-}
-
 // ---- handlers ----
 
 func (s *server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int64) {
@@ -963,31 +918,15 @@ func (s *server) searchStocks(w http.ResponseWriter, r *http.Request, uid int64)
 	writeJSON(w, http.StatusOK, out)
 }
 
-// getPortfolio lists the account's linked broker accounts (cached per user) and manual accounts valued at
-// Toss prices. Brokers says which brokers this account has linked.
+// getPortfolio lists the account's manual accounts valued at Toss prices and the shared USD/KRW rate.
 func (s *server) getPortfolio(w http.ResponseWriter, r *http.Request, uid int64) {
-	st := s.stocks
-	manual, err := s.manualPortfolio(r.Context(), uid)
+	accounts, err := s.manualPortfolio(r.Context(), uid)
 	if err != nil {
 		internalError(w, "read stock portfolio", err)
 		return
 	}
-	// Broker results are cached, so a closed request must not cut them short.
-	ctx := context.WithoutCancel(r.Context())
-	broker, err := st.links.holdings(ctx, uid)
-	if err != nil {
-		internalError(w, "read broker accounts", err)
-		return
-	}
-	var out Portfolio
-	for _, acc := range broker {
-		out.Brokers.Toss = out.Brokers.Toss || acc.Broker == "toss"
-		out.Brokers.KIS = out.Brokers.KIS || acc.Broker == "kis"
-	}
-	out.UsdKrw = st.usdKrwRate(ctx)
-	out.Accounts = make([]PortfolioAccount, 0, len(broker)+len(manual))
-	out.Accounts = append(append(out.Accounts, broker...), manual...)
-	writeJSON(w, http.StatusOK, out)
+	// The rate is cached for everyone, so a closed request must not cut it short.
+	writeJSON(w, http.StatusOK, Portfolio{UsdKrw: s.stocks.usdKrwRate(context.WithoutCancel(r.Context())), Accounts: accounts})
 }
 
 func (s *server) manualPortfolio(ctx context.Context, uid int64) ([]PortfolioAccount, error) {
@@ -1040,7 +979,7 @@ func (s *server) manualPortfolio(ctx context.Context, uid int64) ([]PortfolioAcc
 	return out, nil
 }
 
-// getStockTrades lists broker fills of the last 90 days (cached) and every manual trade, newest first.
+// getStockTrades lists every manual trade, newest first.
 func (s *server) getStockTrades(w http.ResponseWriter, r *http.Request, uid int64) {
 	st := s.stocks
 	manual, err := s.manualTradesOf(r.Context(), uid)
@@ -1048,13 +987,7 @@ func (s *server) getStockTrades(w http.ResponseWriter, r *http.Request, uid int6
 		internalError(w, "read stock trades", err)
 		return
 	}
-	fills, err := st.links.fills(context.WithoutCancel(r.Context()), uid)
-	if err != nil {
-		internalError(w, "read broker fills", err)
-		return
-	}
-	trades := make([]StockTrade, 0, len(fills.trades)+len(manual))
-	trades = append(trades, fills.trades...)
+	trades := make([]StockTrade, 0, len(manual))
 	for _, m := range manual {
 		price, fee := m.Price, m.Fee
 		amount := m.Quantity * m.Price
@@ -1095,5 +1028,5 @@ func (s *server) getStockTrades(w http.ResponseWriter, r *http.Request, uid int6
 		}
 		return a.ID > b.ID
 	})
-	writeJSON(w, http.StatusOK, StockTradeList{Trades: trades, Failed: append([]string{}, fills.failed...)})
+	writeJSON(w, http.StatusOK, StockTradeList{Trades: trades})
 }

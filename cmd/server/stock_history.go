@@ -10,16 +10,17 @@ import (
 	"time"
 )
 
-// Daily candle collection: after each market's close the server stores the Toss daily candles of every
-// stocks account's watchlist and held symbols (one shared series per symbol, fetched with the server's
-// Toss key), and of the domestic indices, in stock_daily_candles.
+// Daily candle collection: after each market's close the server stores the daily candles of every
+// stocks account's watchlist and manual positions (one shared series per symbol, Toss), of the domestic
+// indices (Toss) and of the US indices (KIS) in stock_daily_candles, fetched with the server's keys.
 // The stored series are the shared input of grades, volatility and backtests and feed the index sparklines.
 
 const (
 	candleHistoryYears = 10
 	candlePageSize     = 200
-	// candleMaxPages bounds one backfill; ten years of trading days is about 13 pages.
-	candleMaxPages = 20
+	// candleMaxPages bounds one backfill; ten years of trading days is about 13 Toss pages
+	// (candlePageSize) or 26 KIS pages (kisIndexPageSize).
+	candleMaxPages = 30
 	// Collector calls to Toss are spaced below each rate group so the stocks page keeps headroom:
 	// MARKET_DATA_CHART allows 20/s, MARKET_INDICATOR_CHART 5/s.
 	candleStockGap = 100 * time.Millisecond
@@ -32,7 +33,8 @@ const (
 	indexHistoryDays = 92
 )
 
-// candleIndexCodes are the indices Toss has candles for. Toss has no US index (SPX, COMP, DJI) data.
+// candleIndexCodes are the domestic indices Toss has candles for. Toss has no US index data; the US
+// indices of marketIndexList come from KIS.
 var candleIndexCodes = []string{"KOSPI", "KOSDAQ"}
 
 // candleMarkets is the collection order of one startup run and the zone of each market's schedule.
@@ -41,10 +43,11 @@ var candleMarkets = []struct {
 	loc    *time.Location
 }{{"KR", seoul}, {"US", newYork}}
 
-// candleSeries is one stored series and the Toss call that pages through it, newest first.
+// candleSeries is one stored series and the upstream call that pages through it, newest first.
 type candleSeries struct {
 	kind, symbol string // kind "stock" or "index"
 	loc          *time.Location
+	gap          time.Duration // spacing before each call; KIS paces its own calls
 	fetch        func(ctx context.Context, before string) ([]tossCandle, string, error)
 }
 
@@ -103,27 +106,39 @@ func (c *candleCollector) run(ctx context.Context) {
 	}
 }
 
-// collect syncs every series of market ("KR" also covers the domestic indices). Symbols stay out of
-// the log: they reveal the owner's holdings.
+// collect syncs every series of market ("KR" also covers the domestic indices, "US" the US indices).
+// Symbols stay out of the log.
 func (c *candleCollector) collect(ctx context.Context, market string, now time.Time) {
-	symbols, err := c.s.trackedSymbols(ctx, market)
-	if err != nil {
-		log.Printf("candles %s: tracked symbols: %v", market, err)
-		return
-	}
-	toss := c.s.stocks.toss
 	var series []candleSeries
-	for _, sym := range symbols {
-		series = append(series, candleSeries{kind: "stock", symbol: sym, loc: stockLocation(sym),
-			fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
-				return toss.dailyCandles(ctx, sym, candlePageSize, before)
-			}})
-	}
-	if market == "KR" {
-		for _, code := range candleIndexCodes {
-			series = append(series, candleSeries{kind: "index", symbol: code, loc: seoul,
+	if toss := c.s.stocks.toss; toss != nil {
+		symbols, err := c.s.trackedSymbols(ctx, market)
+		if err != nil {
+			log.Printf("candles %s: tracked symbols: %v", market, err)
+			return
+		}
+		for _, sym := range symbols {
+			series = append(series, candleSeries{kind: "stock", symbol: sym, loc: stockLocation(sym), gap: c.stockGap,
 				fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
-					return toss.indicatorDailyCandles(ctx, code, candlePageSize, before)
+					return toss.dailyCandles(ctx, sym, candlePageSize, before)
+				}})
+		}
+		if market == "KR" {
+			for _, code := range candleIndexCodes {
+				series = append(series, candleSeries{kind: "index", symbol: code, loc: seoul, gap: c.indexGap,
+					fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
+						return toss.indicatorDailyCandles(ctx, code, candlePageSize, before)
+					}})
+			}
+		}
+	}
+	if kis := c.s.stocks.kis; kis != nil && market == "US" {
+		for _, m := range marketIndexList {
+			if m.kis == "" {
+				continue
+			}
+			series = append(series, candleSeries{kind: "index", symbol: m.code, loc: newYork,
+				fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
+					return kis.indexDailyCandles(ctx, m.kis, before)
 				}})
 		}
 	}
@@ -180,7 +195,7 @@ func (s *server) stocksUsers(ctx context.Context) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// userTrackedSymbols lists one account's watchlist, manual positions and linked broker holdings of market, sorted.
+// userTrackedSymbols lists one account's watchlist and manual positions of market, sorted.
 func (s *server) userTrackedSymbols(ctx context.Context, uid int64, market string) ([]string, error) {
 	var all []string
 	rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ?`, uid)
@@ -206,15 +221,6 @@ func (s *server) userTrackedSymbols(ctx context.Context, uid int64, market strin
 	for _, p := range positions {
 		all = append(all, p.Symbol)
 	}
-	accounts, err := s.stocks.links.holdings(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	for _, acc := range accounts {
-		for _, h := range acc.Holdings {
-			all = append(all, h.Symbol)
-		}
-	}
 	out := make([]string, 0, len(all))
 	for _, sym := range uniqueSymbols(all) {
 		if stockSymbolRe.MatchString(sym) && stockMarketOf(sym) == market {
@@ -225,13 +231,9 @@ func (s *server) userTrackedSymbols(ctx context.Context, uid int64, market strin
 	return out, nil
 }
 
-// fetch calls Toss for one page, spaced by the gap of the series' rate group.
+// fetch calls the upstream for one page, spaced by the series' gap.
 func (c *candleCollector) fetch(ctx context.Context, se candleSeries, before string) ([]tossCandle, string, error) {
-	gap := c.stockGap
-	if se.kind == "index" {
-		gap = c.indexGap
-	}
-	if err := sleepCtx(ctx, time.Until(c.last.Add(gap))); err != nil {
+	if err := sleepCtx(ctx, time.Until(c.last.Add(se.gap))); err != nil {
 		return nil, "", err
 	}
 	defer func() { c.last = time.Now() }()
@@ -239,8 +241,8 @@ func (c *candleCollector) fetch(ctx context.Context, se candleSeries, before str
 }
 
 // sync appends the settled candles newer than the stored ones. A series with no rows, or whose newest
-// stored close no longer matches Toss (re-adjusted prices, a vanished bar), is fetched again whole:
-// back to candleHistoryYears or the listing start. It returns the number of rows written.
+// stored close no longer matches the upstream (re-adjusted prices, a vanished bar), is fetched again
+// whole: back to candleHistoryYears or the listing start. It returns the number of rows written.
 func (c *candleCollector) sync(ctx context.Context, se candleSeries, now time.Time) (int, error) {
 	settled := settledDate(se.loc, now)
 	var lastDate string
@@ -354,17 +356,14 @@ func (c *candleCollector) store(ctx context.Context, se candleSeries, bars []Sto
 	return tx.Commit()
 }
 
-// withIndexHistory copies the shared index list and adds each collected index's closes since
-// indexHistoryDays ago, plus the current value when its Seoul date is past the newest stored one.
+// withIndexHistory copies the shared index list and adds each index's collected closes since
+// indexHistoryDays ago, plus the current value when its trading date is past the newest stored one.
 func (s *server) withIndexHistory(ctx context.Context, list []MarketIndex, now time.Time) ([]MarketIndex, error) {
 	out := slices.Clone(list)
 	since := now.In(seoul).AddDate(0, 0, -indexHistoryDays).Format(dateLayout)
 	for i := range out {
 		it := &out[i]
 		it.History = []IndexClose{}
-		if !slices.Contains(candleIndexCodes, it.Code) {
-			continue
-		}
 		rows, err := s.db.QueryContext(ctx, `SELECT date, close FROM stock_daily_candles
 			WHERE kind = 'index' AND symbol = ? AND date >= ? ORDER BY date`, it.Code, since)
 		if err != nil {
@@ -382,15 +381,11 @@ func (s *server) withIndexHistory(ctx context.Context, list []MarketIndex, now t
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		if len(it.History) == 0 || it.Value == nil || it.At == nil {
+		if len(it.History) == 0 || it.Value == nil || it.date == "" {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339, *it.At)
-		if err != nil {
-			continue
-		}
-		if d := at.In(seoul).Format(dateLayout); d > it.History[len(it.History)-1].Date {
-			it.History = append(it.History, IndexClose{Date: d, Close: *it.Value})
+		if it.date > it.History[len(it.History)-1].Date {
+			it.History = append(it.History, IndexClose{Date: it.date, Close: *it.Value})
 		}
 	}
 	return out, nil
