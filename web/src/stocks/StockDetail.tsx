@@ -21,6 +21,7 @@ import { formatTime } from '../widgets/CacheStatus.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
+import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
@@ -251,10 +252,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               <div className="stocks-card-head"><h2 id="stocks-flows-h">수급</h2></div>
               <PlannedNote what="외국인·기관·개인 순매수, 공매도, 대차잔고" />
             </section>
-            <section className="stocks-panel stocks-card stocks-o-reports" aria-labelledby="stocks-reports-h">
-              <div className="stocks-card-head"><h2 id="stocks-reports-h">증권사 리포트</h2></div>
-              <PlannedNote what="목표주가, EPS 추정치 변화, AI 3줄 요약" />
-            </section>
+            <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />
           </div>
 
           <section className="stocks-panel stocks-card stocks-o-news" aria-labelledby="stocks-news-h">

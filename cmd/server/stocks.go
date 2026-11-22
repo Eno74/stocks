@@ -213,6 +213,7 @@ type stocksService struct {
 	owner     string
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
 	kis       *kisClient                // nil: KIS_APP_KEY, KIS_APP_SECRET or KIS_ACCOUNT missing, or KIS_ACCOUNT not 8-2 digits
+	consensus consensusProvider         // nil: no source of broker opinions, targets and EPS estimates
 	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
@@ -251,6 +252,8 @@ func newStocksService() *stocksService {
 	} else {
 		log.Print("stocks: kis disabled")
 	}
+	// Broker consensus: Toss has no opinion, target price or estimate endpoint. A KIS provider (domestic
+	// invest-opinion, invest-opbysec and estimate-perform quotations over st.kis) is assigned here.
 	return st
 }
 

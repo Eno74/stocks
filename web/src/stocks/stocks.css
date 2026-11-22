@@ -522,6 +522,11 @@
 .stocks-range-now::after { content: ''; flex: 1; width: 2px; background: #e6ecf5; }
 .stocks-o-range > p { margin: 0; }
 
+/* Broker report card: recent opinion, target and EPS moves */
+.stocks-consensus-changes { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: .85rem; }
+.stocks-consensus-changes li { display: grid; grid-template-columns: 3rem 1rem minmax(0, 1fr); align-items: baseline; gap: 6px; }
+.stocks-consensus-changes .stocks-sub { font-variant-numeric: tabular-nums; }
+
 /* Phones: one column; the stock tab follows board 3's order. */
 @media (max-width: 640px) {
   .stocks { padding: .75rem .75rem 2rem; gap: 10px; }
