@@ -3,7 +3,7 @@ import { getStockConsensus } from '../lib/api.ts';
 import { changeText, epsChange, OPINION_LABELS, targetGap } from '../lib/consensus.ts';
 import type { StockConsensus, StockCurrency } from '../lib/model.ts';
 import { formatPrice, formatRate, toneOf } from '../lib/stocks.ts';
-import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
+import { Card, CardState } from '../widgets/Card.tsx';
 
 type State =
   | { symbol: string; kind: 'done'; data: StockConsensus }
@@ -62,7 +62,6 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
       ) : (
         <ConsensusBody data={own.data} price={price} currency={currency} />
       )}
-      <PlannedNote what="AI 3줄 요약" />
     </Card>
   );
 }
