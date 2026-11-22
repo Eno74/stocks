@@ -441,6 +441,7 @@
 @media (max-width: 640px) {
   .stocks-tabs { order: 5; flex: 1 1 100%; margin-right: 0; flex-wrap: nowrap; overflow-x: auto; }
   .stocks-bar-search { flex: 1 1 100%; order: 6; }
+  .stocks-weather-cards { grid-template-columns: minmax(0, 1fr); }
   .stocks-index-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stocks-quote-price { font-size: 1.9rem; }
   .stocks-chart-toggles { margin-left: 0; }
