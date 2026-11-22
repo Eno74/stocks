@@ -19,6 +19,7 @@ import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
+import { GradeBacktestCard } from './GradeBacktest.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { GradeCell, GradeDirection, GradeRanking, useGrades } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
@@ -63,6 +64,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         indices: <IndexCards closingRate={closingRate} />,
         holdings: <HoldingsSummary selected={selected} onOpen={onOpen} />,
         ranking: <RankingCard selected={selected} onOpen={onOpen} />,
+        backtest: <GradeBacktestCard />,
         economy: (
           <Card title="경제 지표 · 한국은행 ECOS">
             <CacheStatus cached={economy} label="ECOS 경제 지표" />

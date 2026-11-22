@@ -707,26 +707,12 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 // loadGradeSeries reads one symbol's candles, consensus and fundamentals since from. Callers pass only
 // the account's own tracked symbols.
 func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*gradeSeries, error) {
-	var candles []gradeCandle
-	rows, err := q.QueryContext(ctx, `SELECT date, high, close FROM stock_daily_candles
-		WHERE kind = 'stock' AND symbol = ? AND date >= ? ORDER BY date`, symbol, from)
+	candles, err := loadGradeCandles(ctx, q, symbol, from)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var c gradeCandle
-		if err := rows.Scan(&c.date, &c.high, &c.close); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		candles = append(candles, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	var cons []gradeConsensus
-	rows, err = q.QueryContext(ctx, `SELECT date, source, target_price, eps_12m FROM stock_consensus
+	rows, err := q.QueryContext(ctx, `SELECT date, source, target_price, eps_12m FROM stock_consensus
 		WHERE symbol = ? AND date >= ? ORDER BY date`, symbol, from)
 	if err != nil {
 		return nil, err
@@ -758,6 +744,25 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 		fund[k].eps, fund[k].roe = f.EPS, f.ROE
 	}
 	return newGradeSeries(symbol, candles, cons, fund)
+}
+
+// loadGradeCandles reads one symbol's stored daily candles since from, oldest first.
+func loadGradeCandles(ctx context.Context, q queryer, symbol, from string) ([]gradeCandle, error) {
+	var candles []gradeCandle
+	rows, err := q.QueryContext(ctx, `SELECT date, high, close FROM stock_daily_candles
+		WHERE kind = 'stock' AND symbol = ? AND date >= ? ORDER BY date`, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c gradeCandle
+		if err := rows.Scan(&c.date, &c.high, &c.close); err != nil {
+			return nil, err
+		}
+		candles = append(candles, c)
+	}
+	return candles, rows.Err()
 }
 
 // getStockGrades answers the newest stored grade of each symbol the session account tracks.

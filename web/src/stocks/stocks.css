@@ -167,6 +167,9 @@
 .stocks-trades .stocks-table tbody tr { cursor: default; }
 .stocks-home-table { min-width: 720px; }
 .stocks-table.stocks-home-table th, .stocks-table.stocks-home-table td { padding: 12px 8px; }
+.stocks-table.stocks-backtest-table tbody tr { cursor: default; }
+.stocks-table.stocks-backtest-table tbody th { font-weight: 400; }
+.stocks-table.stocks-backtest-table tfoot th, .stocks-table.stocks-backtest-table tfoot td { color: #a7b4cc; font-weight: 500; }
 .stocks-actions { display: inline-flex; gap: .25rem; }
 
 /* Holdings tab */
@@ -251,6 +254,9 @@
 .stocks-grade-reasons.is-plus ul { border-left-color: var(--grade-teal); }
 .stocks-grade-reasons.is-minus ul { border-left-color: var(--grade-orange); }
 .stocks-grade-missing { margin: 0; }
+.stocks-backtest { display: flex; flex-direction: column; gap: 8px; }
+.stocks-backtest p { margin: 0; }
+.stocks-backtest-verdict { font-weight: 600; }
 .stocks-grade-history { margin: 0; }
 .stocks-grade-strip { display: flex; height: 18px; gap: 0; border-radius: 4px; overflow: hidden; }
 .stocks-grade-strip .stocks-grade { min-width: 0; min-height: 0; border-radius: 0; }

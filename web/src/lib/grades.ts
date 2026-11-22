@@ -1,4 +1,4 @@
-import type { GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from './model.ts';
+import type { GradeBacktest, GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from './model.ts';
 
 /** Grades best first. */
 export const GRADE_VALUES: readonly StockGradeValue[] = [3, 2, 1, 0, -1, -2, -3];
@@ -168,4 +168,26 @@ export function monthTicks(points: readonly GradePoint[]): { index: number; labe
     }
   }
   return out;
+}
+
+/** A backtest return: "+1.7%", or "+1.7%p" for a difference of returns; "—" without observations. */
+export function backtestReturnText(fraction: number | null, points = false): string {
+  if (fraction === null) return '—';
+  // Round to the shown 0.1% first so a tiny loss reads "0.0%", not "−0.0%".
+  const text = signedPercent(Math.round(fraction * 1000) / 1000);
+  return points ? `${text}p` : text;
+}
+
+/** The backtest's answer to "do the grades come out in order?". */
+export function backtestVerdict(bt: GradeBacktest): string {
+  switch (bt.recommended) {
+    case 'seven':
+      return '7단계 순서대로 성과가 나왔습니다.';
+    case 'five':
+      return '7단계 순서는 깨지고, 5단계(±3을 ±2에 합침)로 줄이면 순서가 맞습니다.';
+    case 'none':
+      return '7단계도 5단계도 등급 순서대로 성과가 나오지 않았습니다.';
+    case 'insufficient':
+      return '순서를 판정할 만큼 기록이 쌓이지 않았습니다.';
+  }
 }
