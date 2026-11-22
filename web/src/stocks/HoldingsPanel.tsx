@@ -44,7 +44,7 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
   if (p === null) {
     return (
       <div className="stocks-holdings">
-        <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>
+        <p className="card-note">아직 자료를 가져오지 않았습니다.</p>
         <CacheStatus cached={portfolio} label="보유 자료" />
         <BrokerLinks />
         <ManualAccounts />
@@ -67,25 +67,25 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
         </div>
       </dl>
       {hasUsd && p.usdKrw !== null && (
-        <p className="stocks-note">달러 자산은 1달러 = {RATE_KRW.format(p.usdKrw)}원으로 환산했습니다.</p>
+        <p className="card-note">달러 자산은 1달러 = {RATE_KRW.format(p.usdKrw)}원으로 환산했습니다.</p>
       )}
-      {totals.excludedUsd && <p className="stocks-note">환율을 받지 못해 달러 보유분은 합계에서 뺐습니다.</p>}
-      {totals.unpriced > 0 && <p className="stocks-note">시세를 받지 못한 {totals.unpriced}종목은 합계에서 뺐습니다.</p>}
+      {totals.excludedUsd && <p className="card-note">환율을 받지 못해 달러 보유분은 합계에서 뺐습니다.</p>}
+      {totals.unpriced > 0 && <p className="card-note">시세를 받지 못한 {totals.unpriced}종목은 합계에서 뺐습니다.</p>}
       <p className="stocks-sub">
         토스증권: {connected(p.brokers.toss)} · 한국투자증권: {connected(p.brokers.kis)}
       </p>
       <CacheStatus cached={portfolio} label="보유 자료" />
       {p.accounts.map((account) => (
         <section key={account.id} className="stocks-account" aria-label={account.name}>
-          <h2>
+          <h2 className="card-title">
             {account.name} <span className="stocks-sub">{BROKER_LABELS[account.broker]}</span>
           </h2>
           {account.error === 'pending' ? (
-            <p className="stocks-note">연결을 저장했습니다. 이 증권사의 보유 조회는 아직 지원하지 않습니다.</p>
+            <p className="card-note">연결을 저장했습니다. 이 증권사의 보유 조회는 아직 지원하지 않습니다.</p>
           ) : account.error !== null ? (
             <p className="cache-error">이 계좌를 가져오지 못했습니다.</p>
           ) : account.holdings.length === 0 ? (
-            <p className="stocks-note">보유 종목이 없습니다.</p>
+            <p className="card-note">보유 종목이 없습니다.</p>
           ) : (
             <div className="stocks-table-wrap">
               <table className="stocks-table">
@@ -194,7 +194,7 @@ function BrokerLinks() {
 
   return (
     <section className="stocks-manual-accounts" aria-label="증권사 연결">
-      <h2>증권사 연결</h2>
+      <h2 className="card-title">증권사 연결</h2>
       {loadError !== null && <p className="cache-error">연결 목록을 가져오지 못했습니다. {loadError}</p>}
       {list !== null && list.links.length > 0 && (
         <ul className="stocks-rows">
@@ -219,7 +219,7 @@ function BrokerLinks() {
         </ul>
       )}
       {list !== null && !list.storable && (
-        <p className="stocks-note">서버에 계좌 연결용 암호화 키가 없어 새 연결을 저장할 수 없습니다.</p>
+        <p className="card-note">서버에 계좌 연결용 암호화 키가 없어 새 연결을 저장할 수 없습니다.</p>
       )}
       {list?.storable === true && (
         <form className="stocks-inline-form" onSubmit={submit} autoComplete="off">
@@ -249,7 +249,7 @@ function BrokerLinks() {
           </button>
         </form>
       )}
-      <p className="stocks-note">
+      <p className="card-note">
         조회 전용입니다. 서버는 잔고·체결 내역만 읽고 주문은 보내지 않습니다. 키는 서버에 암호화해 저장하며 다시 보여 주지 않습니다.
         한국투자증권은 주문 권한이 있는 키만 발급되므로 계좌 조회 기능이 생길 때까지 연결을 받지 않습니다.
       </p>
@@ -301,7 +301,7 @@ function ManualAccounts() {
 
   return (
     <section className="stocks-manual-accounts" aria-label="직접 입력 계좌">
-      <h2>직접 입력 계좌</h2>
+      <h2 className="card-title">직접 입력 계좌</h2>
       <CacheStatus cached={accounts} label="직접 입력 계좌" />
       {(accounts.data ?? []).length > 0 && (
         <ul className="stocks-rows">

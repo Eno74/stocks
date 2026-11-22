@@ -70,7 +70,7 @@ export function TradesPanel() {
 
   return (
     <div className="stocks-trades">
-      <p className="stocks-note">
+      <p className="card-note">
         증권사 계좌는 최근 90일 체결 내역을 보여 줍니다(조회만). 직접 입력 계좌는 여기서 매매를 기록하면 보유가 계산됩니다.
       </p>
       {manualAccounts.length > 0 ? (
@@ -81,16 +81,16 @@ export function TradesPanel() {
           onSubmit={(input) => save(() => createManualTrade(input))}
         />
       ) : (
-        <p className="stocks-note">직접 입력 계좌를 먼저 '보유' 탭에서 추가하세요.</p>
+        <p className="card-note">직접 입력 계좌를 먼저 '보유' 탭에서 추가하세요.</p>
       )}
       {failed.length > 0 && (
         <p className="cache-error">가져오지 못한 계좌: {failed.map((id) => accountName(id, id.startsWith('kis') ? 'kis' : 'toss')).join(', ')}</p>
       )}
       <CacheStatus cached={trades} label="매매 기록" />
       {trades.data === null ? (
-        <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>
+        <p className="card-note">아직 자료를 가져오지 않았습니다.</p>
       ) : list.length === 0 ? (
-        <p className="stocks-note">매매 기록이 없습니다.</p>
+        <p className="card-note">매매 기록이 없습니다.</p>
       ) : (
         <div className="stocks-table-wrap">
           <table className="stocks-table">

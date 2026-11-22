@@ -14,12 +14,13 @@ import {
   portfolioTotals,
   toneOf,
 } from '../lib/stocks.ts';
+import { PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
+import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
-import { PlannedNote } from './PlannedNote.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
@@ -38,7 +39,7 @@ const INDEX_ERROR = {
 const RATE_KRW = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const formatKrw = (value: number) => formatPrice(value, 'KRW');
 
-/** Home tab (board 1): market weather, indices, holdings, watchlist ranking and the side cards. */
+/** Home tab (board 1): indices, holdings, watchlist ranking and the side cards; placement in layoutConfig.ts. */
 export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
   const economy = useCached(caches.economy);
   const indicators = economy.data ?? [];
@@ -53,17 +54,14 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   }, []);
 
   return (
-    <div className="stocks-home">
-      <MarketWeatherPanel />
-      <IndexCards closingRate={closingRate} />
-      <div className="stocks-home-cols">
-        <div className="stocks-home-main">
-          <HoldingsSummary selected={selected} onOpen={onOpen} />
-          <section className="stocks-panel stocks-card" aria-labelledby="stocks-rank-h">
-            <div className="stocks-card-head">
-              <h2 id="stocks-rank-h">관심 종목 순위</h2>
-              <span className="stocks-sub">관심 종목 안에서 상대 순위 · 매일 장 마감 후 갱신</span>
-            </div>
+    <PageLayout
+      page="stocksHome"
+      cards={{
+        weather: <MarketWeatherPanel />,
+        indices: <IndexCards closingRate={closingRate} />,
+        holdings: <HoldingsSummary selected={selected} onOpen={onOpen} />,
+        ranking: (
+          <Card title="관심 종목 순위" meta={<span className="stocks-sub">관심 종목 안에서 상대 순위 · 매일 장 마감 후 갱신</span>}>
             <div className="stocks-grade-scale is-wide" aria-hidden="true">
               {(['m3', 'm2', 'm1', '0', 'p1', 'p2', 'p3'] as const).map((grade) => (
                 <span key={grade} className={`stocks-grade is-${grade}`} />
@@ -71,13 +69,12 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
             </div>
             <PlannedNote what="등급 분포와 등급 순위" />
             <WatchlistPanel selected={selected} onSelect={onOpen} />
-          </section>
-        </div>
-        <aside className="stocks-home-side" aria-label="경제 지표·일정·규칙·뉴스">
-          <section className="stocks-panel stocks-card" aria-labelledby="stocks-economy-h">
-            <div className="stocks-card-head"><h2 id="stocks-economy-h">경제 지표 · 한국은행 ECOS</h2></div>
+          </Card>
+        ),
+        economy: (
+          <Card title="경제 지표 · 한국은행 ECOS">
             <CacheStatus cached={economy} label="ECOS 경제 지표" />
-            {economy.data === null && economy.error === null && <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>}
+            {economy.data === null && economy.error === null && <CardState kind="empty">아직 자료를 가져오지 않았습니다.</CardState>}
             <ul className="stocks-economy-list">
               {names.map((name) => {
                 const indicator = indicators.find((row) => row.name === name);
@@ -93,22 +90,15 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
                 );
               })}
             </ul>
-          </section>
-          <section className="stocks-panel stocks-card" aria-labelledby="stocks-upcoming-h">
-            <div className="stocks-card-head"><h2 id="stocks-upcoming-h">다가오는 일정</h2></div>
+          </Card>
+        ),
+        upcoming: (
+          <Card title="다가오는 일정" className="stocks-upcoming">
             <MarketSchedule days={30} limit={6} label="다가오는 일정" />
-          </section>
-          <section className="stocks-panel stocks-card" aria-labelledby="stocks-rules-h">
-            <div className="stocks-card-head"><h2 id="stocks-rules-h">내 규칙 감시</h2></div>
-            <PlannedNote what="손절선·비중 한도·매수 금지 규칙" />
-          </section>
-          <section className="stocks-panel stocks-card" aria-labelledby="stocks-home-news-h">
-            <div className="stocks-card-head"><h2 id="stocks-home-news-h">내 종목 뉴스</h2></div>
-            <PlannedNote />
-          </section>
-        </aside>
-      </div>
-    </div>
+          </Card>
+        ),
+      }}
+    />
   );
 }
 
@@ -124,12 +114,12 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
         {INDEX_ORDER.map(({ code, label }) => {
           const index = byCode.get(code);
           return (
-            <li key={code} className="stocks-panel stocks-index-card">
+            <li key={code} className="card card-tile stocks-index-card">
               <span className="stocks-index-name">{label}</span>
               {index === undefined ? (
-                <span className="stocks-note">{indices.data === null ? '아직 자료를 가져오지 않았습니다.' : '자료 없음'}</span>
+                <span className="card-note">{indices.data === null ? '아직 자료를 가져오지 않았습니다.' : '자료 없음'}</span>
               ) : index.error !== null ? (
-                <span className="stocks-note">{INDEX_ERROR[index.error]}</span>
+                <span className="card-note">{INDEX_ERROR[index.error]}</span>
               ) : (
                 <>
                   <strong className="stocks-index-value">{index.value === null ? '—' : formatIndex(index.value)}</strong>
@@ -141,7 +131,7 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
             </li>
           );
         })}
-        <li className="stocks-panel stocks-index-card">
+        <li className="card card-tile stocks-index-card">
           <span className="stocks-index-name">원/달러</span>
           {usdKrw === null ? (
             closingRate?.value != null ? (
@@ -149,7 +139,7 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
                 <strong className="stocks-index-value">{RATE_KRW.format(closingRate.value)}</strong>
                 <span className="stocks-sub">ECOS 종가 · {formatEconomyPeriod(closingRate.period)}</span>
               </>
-            ) : <span className="stocks-note">환율 없음</span>
+            ) : <span className="card-note">환율 없음</span>
           ) : (
             <strong className="stocks-index-value">{RATE_KRW.format(usdKrw)}</strong>
           )}
@@ -212,25 +202,28 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
   const base = totals === null || today === null ? 0 : totals.value - today;
 
   return (
-    <section className="stocks-panel stocks-card" aria-labelledby="stocks-holdings-h">
-      <div className="stocks-card-head">
-        <h2 id="stocks-holdings-h">보유 종목</h2>
-        {totals !== null && (
-          <span className="stocks-sub">총평가 <strong className="stocks-total">{formatKrw(totals.value)}</strong></span>
-        )}
-        {today !== null && (
-          <span className="stocks-today">
-            오늘 <ArrowChange change={today} rate={base > 0 ? today / base * 100 : null} format={formatKrw} />
-          </span>
-        )}
-        {rows.length > 0 && <span className="stocks-sub stocks-card-hint">종목 이름을 누르면 상세로 이동</span>}
-      </div>
+    <Card
+      title="보유 종목"
+      meta={
+        <>
+          {totals !== null && (
+            <span className="stocks-sub">총평가 <strong className="stocks-total">{formatKrw(totals.value)}</strong></span>
+          )}
+          {today !== null && (
+            <span className="stocks-today">
+              오늘 <ArrowChange change={today} rate={base > 0 ? today / base * 100 : null} format={formatKrw} />
+            </span>
+          )}
+        </>
+      }
+      actions={rows.length > 0 ? <span className="stocks-sub">종목 이름을 누르면 상세로 이동</span> : undefined}
+    >
       <CacheStatus cached={portfolio} label="보유 자료" />
       {quoteError !== null && <p className="cache-error" role="status">관심 종목 밖 보유 종목의 시세를 가져오지 못했습니다: {quoteError}</p>}
       {p === null ? (
-        <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>
+        <CardState kind="empty">아직 자료를 가져오지 않았습니다.</CardState>
       ) : rows.length === 0 ? (
-        <p className="stocks-note">보유 종목이 없습니다.</p>
+        <CardState kind="empty">보유 종목이 없습니다.</CardState>
       ) : (
         <div className="stocks-table-wrap">
           <table className="stocks-table stocks-home-table">
@@ -284,6 +277,6 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
           </table>
         </div>
       )}
-    </section>
+    </Card>
   );
 }

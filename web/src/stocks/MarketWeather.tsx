@@ -46,7 +46,7 @@ function SignalCard({ id, signal }: { id: MarketSignalId; signal: MarketWeatherS
         {signal !== undefined && <RiskChip risk={signal.risk} />}
       </span>
       {signal === undefined || signal.value === null || signal.date === null ? (
-        <span className="stocks-note">자료 없음</span>
+        <span className="card-note">자료 없음</span>
       ) : (
         <>
           <strong className="stocks-weather-value">{formatSignalValue(id, signal.value)}</strong>
@@ -66,9 +66,9 @@ export function MarketWeatherPanel() {
   const kind = weather?.weather ?? null;
   const note = weather === null ? null : weatherNote(weather);
   return (
-    <section className="stocks-panel stocks-weather" aria-labelledby="stocks-weather-h">
+    <section className="card stocks-weather" aria-labelledby="stocks-weather-h">
       <div className="stocks-weather-title">
-        <h2 id="stocks-weather-h">시장 날씨</h2>
+        <h2 id="stocks-weather-h" className="card-title">시장 날씨</h2>
         {weather !== null && kind !== null && (
           <p className={`stocks-weather-verdict is-${kind}`}>
             <span className="stocks-weather-icon" aria-hidden="true">{WEATHER_TEXT[kind].icon}</span>
@@ -76,8 +76,8 @@ export function MarketWeatherPanel() {
             <span className="stocks-sub">위험 신호 {weather.risks}/{weather.signals.length}</span>
           </p>
         )}
-        {weather === null && cached.error === null && <p className="stocks-note">{EMPTY}</p>}
-        {note !== null && <p className="stocks-note">{note}</p>}
+        {weather === null && cached.error === null && <p className="card-note">{EMPTY}</p>}
+        {note !== null && <p className="card-note">{note}</p>}
         <span className="stocks-sub">
           위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)
           {weather?.updatedAt != null && ` · FRED ${formatTime(Date.parse(weather.updatedAt))} 수집`}
@@ -98,10 +98,10 @@ export function Us10yCard() {
   const history = signal?.history ?? [];
   const previous = history[history.length - 2];
   return (
-    <li className={`stocks-panel stocks-index-card${signal?.risk ? ' is-risk' : ''}`}>
+    <li className={`card card-tile stocks-index-card${signal?.risk ? ' is-risk' : ''}`}>
       <span className="stocks-index-name">미국 10년물</span>
       {signal === undefined || signal.value === null || signal.date === null ? (
-        <span className="stocks-note">
+        <span className="card-note">
           {weather === null ? EMPTY : weather.status === 'unconfigured' ? '설정 필요 (서버 FRED_API_KEY)' : '자료 없음'}
         </span>
       ) : (
@@ -126,7 +126,7 @@ export function MarketWeatherStrip() {
   const weather = cached.data;
   const kind = weather?.weather ?? null;
   return (
-    <section className="stocks-panel stocks-weather-strip stocks-o-weather" aria-label="시장 날씨">
+    <section className="card stocks-weather-strip" aria-label="시장 날씨">
       <strong>시장 날씨</strong>
       {weather !== null && kind !== null ? (
         <span className={`stocks-weather-badge is-${kind}`}>

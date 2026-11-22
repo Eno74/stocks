@@ -73,7 +73,7 @@ export function MarketSchedule({ days, limit, label }: { days: number; limit?: n
       </fieldset>
       {(filter === 'all' || filter === 'mine') && <CacheStatus cached={stockEvents} label="종목 일정" />}
       {shown.length === 0 ? (
-        <p className="stocks-note">
+        <p className="card-note">
           {filter === 'mine' && stockEvents.data === null
             ? '아직 종목 일정을 가져오지 않았습니다.'
             : today > SCHEDULE_COVERAGE_END && filter !== 'mine' ? '수록된 일정이 끝났습니다.' : '이 기간에 일정이 없습니다.'}

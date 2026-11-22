@@ -59,9 +59,9 @@ export function StockSearch({ onPick, picked, action = '추가', clearOnPick = f
       />
       {state.kind !== 'idle' && (
         <div className="stocks-search-out">
-          {state.kind === 'loading' && <p className="stocks-note" role="status">찾는 중입니다…</p>}
+          {state.kind === 'loading' && <p className="card-note" role="status">찾는 중입니다…</p>}
           {state.kind === 'failed' && <p className="cache-error" role="alert">{state.message}</p>}
-          {state.kind === 'done' && state.results.length === 0 && <p className="stocks-note">찾은 종목이 없습니다.</p>}
+          {state.kind === 'done' && state.results.length === 0 && <p className="card-note">찾은 종목이 없습니다.</p>}
           {state.kind === 'done' && state.results.length > 0 && (
             <ul className="stocks-search-results" aria-label="검색 결과">
               {state.results.map((result) => {

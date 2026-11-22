@@ -3,7 +3,7 @@ import { getStockConsensus } from '../lib/api.ts';
 import { changeText, epsChange, OPINION_LABELS, targetGap } from '../lib/consensus.ts';
 import type { StockConsensus, StockCurrency } from '../lib/model.ts';
 import { formatPrice, formatRate, toneOf } from '../lib/stocks.ts';
-import { PlannedNote } from './PlannedNote.tsx';
+import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
 
 type State =
   | { symbol: string; kind: 'done'; data: StockConsensus }
@@ -41,21 +41,18 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
   const covered = latest === null ? 0 : latest.brokers.filter((b) => b.targetPrice !== null).length;
 
   return (
-    <section className="stocks-panel stocks-card stocks-o-reports" aria-labelledby="stocks-reports-h">
-      <div className="stocks-card-head">
-        <h2 id="stocks-reports-h">증권사 리포트</h2>
-        {latest !== null && (
-          <span className="stocks-sub stocks-card-hint">
-            {shortDate(latest.date)} 기준{covered > 0 ? ` · ${covered}개 증권사` : ''}
-          </span>
-        )}
-      </div>
+    <Card
+      title="증권사 리포트"
+      actions={latest === null ? undefined : (
+        <span className="stocks-sub">{shortDate(latest.date)} 기준{covered > 0 ? ` · ${covered}개 증권사` : ''}</span>
+      )}
+    >
       {own === null ? (
-        <p className="stocks-note" role="status">불러오는 중입니다…</p>
+        <CardState kind="loading">불러오는 중입니다…</CardState>
       ) : own.kind === 'failed' ? (
-        <p className="cache-error" role="alert">{own.message}</p>
+        <CardState kind="error">{own.message}</CardState>
       ) : latest === null ? (
-        <p className="stocks-note">
+        <p className="card-note">
           {own.data.configured
             ? '아직 모은 자료가 없습니다. 관심·보유 종목의 투자의견·목표주가·EPS 추정치를 매일 오전 8시에 모읍니다.'
             : '투자의견·목표주가·EPS 추정치를 주는 증권사 연동이 없습니다. 토스증권 Open API에는 이 자료가 없어 한국투자증권 연동 후 모읍니다.'}
@@ -64,7 +61,7 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
         <ConsensusBody data={own.data} price={price} currency={currency} />
       )}
       <PlannedNote what="AI 3줄 요약" />
-    </section>
+    </Card>
   );
 }
 
@@ -88,7 +85,7 @@ function ConsensusBody({ data, price, currency }: { data: StockConsensus; price:
         <div><dt>3개월 변화</dt><dd className={`stock-${toneOf(quarter)}`}>{formatRate(quarter)}</dd></div>
       </dl>
       {data.changes.length === 0 ? (
-        <p className="stocks-note">최근 3개월 동안 바뀐 투자의견·목표주가·EPS 추정치가 없습니다.</p>
+        <CardState kind="empty">최근 3개월 동안 바뀐 투자의견·목표주가·EPS 추정치가 없습니다.</CardState>
       ) : (
         <ul className="stocks-consensus-changes" aria-label="최근 변화">
           {data.changes.map((change) => (

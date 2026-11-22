@@ -67,9 +67,9 @@ export function WatchlistPanel({ selected, onSelect }: { selected: string | null
     <div className="stocks-watchlist">
       <StockSearch onPick={add} picked={new Set(symbols)} />
       {!known ? (
-        <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>
+        <p className="card-note">아직 자료를 가져오지 않았습니다.</p>
       ) : symbols.length === 0 ? (
-        <p className="stocks-note">관심 종목이 없습니다. 위 검색창에서 종목을 찾아 추가하세요.</p>
+        <p className="card-note">관심 종목이 없습니다. 위 검색창에서 종목을 찾아 추가하세요.</p>
       ) : (
         <ul ref={listRef} className="stocks-rows" aria-label="관심 종목">
           {symbols.map((symbol, index) => {
