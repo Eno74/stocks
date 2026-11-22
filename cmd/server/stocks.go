@@ -561,16 +561,28 @@ func (st *stocksService) quotes(ctx context.Context, symbols []string) (map[stri
 // stockNames returns the Toss names of symbols, asking Toss once for the unknown ones.
 func (st *stocksService) stockNames(ctx context.Context, symbols []string) map[string]string {
 	out := map[string]string{}
+	for sym, info := range st.stockInfosOf(ctx, symbols) {
+		if name := strings.TrimSpace(info.Name); name != "" {
+			out[sym] = name
+		}
+	}
+	return out
+}
+
+// stockInfosOf returns the Toss infos of the symbols Toss lists, asking Toss once for the unknown ones.
+// A failed lookup returns what is cached; callers fall back to broker names or symbols.
+func (st *stocksService) stockInfosOf(ctx context.Context, symbols []string) map[string]tossStockInfo {
+	out := map[string]tossStockInfo{}
 	if st.toss == nil || len(symbols) == 0 {
 		return out
 	}
 	st.marketMu.Lock()
 	defer st.marketMu.Unlock()
 	symbols = uniqueSymbols(symbols)
-	_ = st.loadInfos(ctx, symbols) // on failure the caller falls back to broker names or symbols
+	_ = st.loadInfos(ctx, symbols)
 	for _, sym := range symbols {
-		if e := st.infos[sym]; e.known && strings.TrimSpace(e.info.Name) != "" {
-			out[sym] = strings.TrimSpace(e.info.Name)
+		if e := st.infos[sym]; e.known {
+			out[sym] = e.info
 		}
 	}
 	return out

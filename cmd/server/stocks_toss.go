@@ -37,6 +37,8 @@ type tossStockInfo struct {
 	Market   string `json:"market"`
 	Currency string `json:"currency"`
 	Status   string `json:"status"`
+	IsinCode string `json:"isinCode"`
+	ListDate string `json:"listDate"` // YYYY-MM-DD (KST) or empty
 }
 
 // tossPrice is a last price; At is nil when Toss sends no timestamp.

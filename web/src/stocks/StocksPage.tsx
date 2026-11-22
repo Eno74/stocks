@@ -7,7 +7,6 @@ import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { HoldingsPanel } from './HoldingsPanel.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
-import { PlannedNote } from './PlannedNote.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
@@ -23,7 +22,7 @@ const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'schedule', label: '일정' },
 ];
 
-const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger'];
+const TARGETS: readonly RefreshTarget[] = ['stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents'];
 /** Blocks the dive transition flies in and out. */
 const PANELS = '.stocks-panel';
 
@@ -146,7 +145,6 @@ export function StocksPage() {
             <section className="stocks-panel stocks-card" aria-labelledby="stocks-schedule-h">
               <div className="stocks-card-head"><h2 id="stocks-schedule-h">일정</h2></div>
               <MarketSchedule days={400} label="일정" />
-              <PlannedNote what="실적 발표, 배당 기준일, 보호예수 해제" />
             </section>
           )}
         </div>

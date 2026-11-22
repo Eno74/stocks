@@ -1,12 +1,14 @@
 // Market calendar computed in the browser: official FOMC and CPI dates plus rule-based
 // option expiries and Korean export statistics. No upstream source; extend the tables each year.
+// Per-symbol events (earnings, dividends, lock-ups) come from the server and join as category 'mine'
+// (lib/stockEvents.ts).
 
-export type MarketEventCategory = 'economy' | 'flow';
-export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports';
+export type MarketEventCategory = 'economy' | 'flow' | 'mine';
+export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports' | 'earnings' | 'dividend' | 'lockup';
 
 export interface MarketEvent {
   id: string;
-  /** Korean (KST) calendar date, YYYY-MM-DD. */
+  /** Korean (KST) calendar date, YYYY-MM-DD; per-symbol events keep their market's local date. */
   date: string;
   /** KST time HH:MM, null when the source publishes no fixed time. */
   time: string | null;
@@ -15,6 +17,10 @@ export interface MarketEvent {
   region: 'KR' | 'US';
   title: string;
   detail: string;
+  /** The symbol of a per-symbol event. */
+  symbol?: string;
+  /** Projected rather than announced. */
+  estimated?: boolean;
 }
 
 /** Last date every table below covers. Events after it are not listed. */

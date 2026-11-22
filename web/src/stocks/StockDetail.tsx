@@ -16,10 +16,13 @@ import {
   portfolioTotals,
   toneOf,
 } from '../lib/stocks.ts';
+import { addDays, kstToday } from '../lib/marketSchedule.ts';
+import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from '../lib/stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
-import { formatTime } from '../widgets/CacheStatus.tsx';
+import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
+import { ScheduleList } from './MarketSchedule.tsx';
 import { PlannedNote } from './PlannedNote.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
@@ -165,7 +168,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               </div>
               <div className="stocks-badges">
                 <span className="stocks-badge is-planned">등급 · 예정</span>
-                <span className="stocks-badge is-planned">이벤트 경고 · 예정</span>
+                <EventWarning symbol={symbol} />
               </div>
             </div>
             {quote !== null ? (
@@ -286,7 +289,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
 
           <section className="stocks-panel stocks-card stocks-o-events" aria-labelledby="stocks-events-h">
             <div className="stocks-card-head"><h2 id="stocks-events-h">이 종목 일정</h2></div>
-            <PlannedNote what="실적 발표, 배당 기준일" />
+            <SymbolEvents symbol={symbol} />
           </section>
 
           <section className="stocks-panel stocks-card stocks-o-mine" aria-labelledby="stocks-mine-h">
@@ -299,6 +302,43 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
       {editor.saving && <Toast>관심 종목을 서버에 저장하는 중입니다…</Toast>}
       <SaveMessage state={editor.state} />
     </div>
+  );
+}
+
+/** Badge for the symbol's nearest earnings, dividend or lock-up date within two weeks. */
+function EventWarning({ symbol }: { symbol: string }) {
+  const events = useCached(caches.stocksEvents).data?.events ?? [];
+  const warning = eventWarning(events, symbol, kstToday(new Date()));
+  if (warning === null) return <span className="stocks-badge is-quiet">2주 안 일정 없음</span>;
+  return (
+    <span className="stocks-badge is-warning" title={stockEventTitle(warning.event)}>
+      {warning.label}{warning.event.estimated && ' (예상)'}
+    </span>
+  );
+}
+
+/** This symbol's upcoming earnings, dividend and lock-up dates. */
+function SymbolEvents({ symbol }: { symbol: string }) {
+  const cached = useCached(caches.stocksEvents);
+  const watchlist = useCached(caches.stocksWatchlist).data ?? [];
+  const held = useCached(caches.stocksPortfolio).data?.accounts.some((a) => a.holdings.some((h) => h.symbol === symbol)) ?? false;
+  const today = kstToday(new Date());
+  const rows = stockScheduleEvents((cached.data?.events ?? []).filter((e) => e.symbol === symbol), today, addDays(today, 400));
+  const notes = sourceNotes((cached.data?.sources ?? []).filter((s) =>
+    marketOf(symbol) === 'KR' ? s.id === 'dart' || s.id === 'datagokr' : s.id !== 'dart' && s.id !== 'datagokr'));
+  if (!held && !watchlist.includes(symbol)) {
+    return <p className="stocks-note">관심 종목이나 보유 종목의 일정만 모읍니다. ☆로 관심 종목에 넣으면 다음 갱신 때 보입니다.</p>;
+  }
+  return (
+    <>
+      <CacheStatus cached={cached} label="종목 일정" />
+      {rows.length > 0 ? (
+        <ScheduleList events={rows} today={today} label="이 종목 일정" />
+      ) : (
+        <p className="stocks-note">{cached.data === null ? '아직 일정을 가져오지 않았습니다.' : '예정된 일정이 없습니다.'}</p>
+      )}
+      {notes.map((note) => <p key={note} className="stocks-sub">{note}</p>)}
+    </>
   );
 }
 

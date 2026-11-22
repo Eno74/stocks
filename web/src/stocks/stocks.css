@@ -146,6 +146,8 @@
   border-left: 3px solid #7fb4ff;
 }
 .stocks-schedule-item.is-flow { border-left-color: #f0b46a; }
+.stocks-schedule-item.is-mine { border-left-color: #8fe0b0; }
+.stocks-schedule-notes { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .stocks-schedule-dday { font-weight: 600; font-variant-numeric: tabular-nums; }
 .stocks-schedule-when { color: #a7b4cc; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .stocks-schedule-what { display: flex; flex-direction: column; min-width: 0; }
@@ -407,6 +409,8 @@
   font-size: 13px;
 }
 .stocks-badge.is-planned { border: 1px dashed #e4ecff33; color: #a7b4cc; }
+.stocks-badge.is-warning { border: 1px solid var(--stocks-warning); color: var(--stocks-warning); font-weight: 600; }
+.stocks-badge.is-quiet { border: 1px solid #e4ecff26; color: #a7b4cc; }
 .stocks-quote-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; margin: 0; font-size: 1.05rem; }
 .stocks-quote-price { font-size: 2.2rem; }
 .stocks-stats { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
