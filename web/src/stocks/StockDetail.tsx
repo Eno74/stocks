@@ -25,6 +25,7 @@ import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
+import { GradeCard, GradeChip, useGrades } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
@@ -88,6 +89,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const [interval, setChartInterval] = useState<StockInterval>('day');
   const [show, setShow] = useState<ChartShow>({ ma: true, cloud: false, volume: true });
   const editor = useWatchlistEditor();
+  const grade = useGrades().bySymbol?.get(symbol ?? '');
   // Each market refresh rewrites the indices cache, so its fetch time doubles as the refresh tick
   // for the symbol-specific requests below (a holding outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
@@ -167,7 +169,9 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                   )}
                 </div>
                 <div className="stocks-badges">
-                  <span className="stocks-badge is-planned">등급 · 예정</span>
+                  {grade === undefined
+                    ? <span className="stocks-badge is-quiet">등급 없음</span>
+                    : <GradeChip grade={grade.grade} named />}
                   <EventWarning symbol={symbol} />
                 </div>
               </div>
@@ -257,6 +261,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
             </Card>
           ),
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+          grade: <GradeCard symbol={symbol} />,
           range: (
             <Card title="1개월 예상 범위" actions={<span className="stocks-sub">68% 확률 · 최근 60거래일 변동성</span>}>
               {range !== null ? (

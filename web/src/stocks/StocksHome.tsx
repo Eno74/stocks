@@ -17,9 +17,10 @@ import {
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
-import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
+import { Card, CardState } from '../widgets/Card.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
+import { GradeCell, GradeDirection, GradeRanking, useGrades } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
@@ -60,17 +61,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         weather: <MarketWeatherPanel />,
         indices: <IndexCards closingRate={closingRate} />,
         holdings: <HoldingsSummary selected={selected} onOpen={onOpen} />,
-        ranking: (
-          <Card title="관심 종목 순위" meta={<span className="stocks-sub">관심 종목 안에서 상대 순위 · 매일 장 마감 후 갱신</span>}>
-            <div className="stocks-grade-scale is-wide" aria-hidden="true">
-              {(['m3', 'm2', 'm1', '0', 'p1', 'p2', 'p3'] as const).map((grade) => (
-                <span key={grade} className={`stocks-grade is-${grade}`} />
-              ))}
-            </div>
-            <PlannedNote what="등급 분포와 등급 순위" />
-            <WatchlistPanel selected={selected} onSelect={onOpen} />
-          </Card>
-        ),
+        ranking: <RankingCard selected={selected} onOpen={onOpen} />,
         economy: (
           <Card title="경제 지표 · 한국은행 ECOS">
             <CacheStatus cached={economy} label="ECOS 경제 지표" />
@@ -99,6 +90,26 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         ),
       }}
     />
+  );
+}
+
+/** Watchlist ranking: tracked symbols by grade with the distribution bar, or the editable watchlist. */
+function RankingCard({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
+  const [view, setView] = useState<'rank' | 'edit'>('rank');
+  return (
+    <Card
+      title="관심 종목 순위"
+      meta={<span className="stocks-sub">관심·보유 종목 안에서 상대 순위 · 매일 장 마감 후 갱신</span>}
+      actions={
+        /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
+        <div className="stocks-segment" role="group" aria-label="보기">
+          <button type="button" aria-pressed={view === 'rank'} onClick={() => setView('rank')}>등급순</button>
+          <button type="button" aria-pressed={view === 'edit'} onClick={() => setView('edit')}>편집</button>
+        </div>
+      }
+    >
+      {view === 'rank' ? <GradeRanking selected={selected} onOpen={onOpen} /> : <WatchlistPanel selected={selected} onSelect={onOpen} />}
+    </Card>
   );
 }
 
@@ -196,6 +207,7 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
   const p = portfolio.data;
   const rows = p === null ? [] : holdingRows(p).filter((row) => row.quantity > 0);
   const { quoteOf, error: quoteError } = useHoldingQuotes(rows.map((row) => row.symbol));
+  const { bySymbol: grades } = useGrades();
   const totals = p === null ? null : portfolioTotals(p);
   const complete = totals !== null && totals.unpriced === 0 && !totals.excludedUsd;
   const today = p === null || !complete ? null : todayChange(rows, p.usdKrw, quoteOf);
@@ -235,12 +247,13 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
                 <th scope="col">평가손익</th>
                 <th scope="col">비중</th>
                 <th scope="col" className="is-left">등급</th>
-                <th scope="col" className="is-left">변화·경고</th>
+                <th scope="col" className="is-left">등급 변화</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => {
                 const quote = quoteOf.get(row.symbol);
+                const grade = grades?.get(row.symbol);
                 const price = quote?.price ?? row.price;
                 const weight = row.valueKrw === null || totals === null || totals.value <= 0
                   ? null
@@ -268,8 +281,8 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
                         <span className="stocks-weight-value">{weight === null ? '—' : `${weight.toFixed(1)}%`}</span>
                       </span>
                     </td>
-                    <td className="is-left"><PlannedNote compact /></td>
-                    <td className="is-left"><PlannedNote compact /></td>
+                    <td className="is-left"><GradeCell grade={grade} /></td>
+                    <td className="is-left">{grade === undefined ? '—' : <GradeDirection grade={grade} />}</td>
                   </tr>
                 );
               })}

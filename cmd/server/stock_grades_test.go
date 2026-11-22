@@ -1,0 +1,239 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestGradeBandsAndHysteresis(t *testing.T) {
+	for score, want := range map[float64]int{0: -3, 0.049: -3, 0.05: -2, 0.2: -1, 0.39: -1, 0.4: 0, 0.6: 1, 0.8: 2, 0.95: 3, 1: 3} {
+		if got := bandGrade(score); got != want {
+			t.Errorf("bandGrade(%v) = %d, want %d", score, got, want)
+		}
+	}
+	grade := func(g int) *int { return &g }
+	for _, c := range []struct {
+		score float64
+		prev  *int
+		want  int
+	}{
+		{0.59, grade(0), 0},
+		{0.60, grade(0), 1},  // up at the band bound
+		{0.56, grade(1), 1},  // kept above 0.55
+		{0.549, grade(1), 0}, // down below 0.55
+		{0.97, grade(-1), 3}, // up jumps straight to the band
+		{0.30, grade(3), -1}, // down walks every fall-below bound
+		{0.77, grade(3), 2},  // 0.90 and 0.75 bounds: one step down
+		{0.03, grade(-2), -2},
+		{0.02, grade(-2), -3}, // the margin halves near 0, so -3 stays reachable
+		{0.5, nil, 0},
+	} {
+		if got := applyHysteresis(c.score, c.prev); got != c.want {
+			t.Errorf("applyHysteresis(%v, %v) = %d, want %d", c.score, *orZero(c.prev), got, c.want)
+		}
+	}
+}
+
+func orZero(p *int) *int {
+	if p == nil {
+		return new(int)
+	}
+	return p
+}
+
+// gradeDays is n weekdays ending on end, oldest first.
+func gradeDays(end time.Time, n int) []string {
+	out := make([]string, n)
+	d := end
+	for i := n - 1; i >= 0; {
+		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			out[i] = d.Format(dateLayout)
+			i--
+		}
+		d = d.AddDate(0, 0, -1)
+	}
+	return out
+}
+
+// trendCandles grows at slope per day with a wiggle so own-past percentiles are not all ties.
+func trendCandles(dates []string, slope, phase float64) []gradeCandle {
+	out := make([]gradeCandle, len(dates))
+	for i, d := range dates {
+		c := 100 * math.Exp(slope*float64(i)) * (1 + 0.03*math.Sin(float64(i)/9+phase))
+		out[i] = gradeCandle{date: d, high: c * 1.01, close: c}
+	}
+	return out
+}
+
+func factorOf(t *testing.T, r gradeResult, id string) GradeFactor {
+	t.Helper()
+	for _, f := range r.factors {
+		if f.ID == id {
+			return f
+		}
+	}
+	t.Fatalf("no factor %s in %+v", id, r.factors)
+	return GradeFactor{}
+}
+
+func TestScoreDayPeersAndOwnHistory(t *testing.T) {
+	end := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	dates := gradeDays(end, 700)
+	day, _ := dayNumber(dates[len(dates)-1])
+	eps := func(v float64) *float64 { return &v }
+	build := func(n, withEPS int) []*gradeSeries {
+		var all []*gradeSeries
+		for k := range n {
+			var cons []gradeConsensus
+			if k < withEPS {
+				// Same EPS everywhere: the cheaper (lower) price has the higher earnings yield.
+				cons = []gradeConsensus{{day: day - 3, source: "kis", eps: eps(10)}}
+			}
+			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, se)
+		}
+		return all
+	}
+
+	all := build(12, 12)
+	got := scoreDay(all, day)
+	if len(got) != 12 {
+		t.Fatalf("%d results", len(got))
+	}
+	best, worst := got[all[11]], got[all[0]]
+	if best.basis != "peers" || best.count != 12 || best.rank != 1 || best.score <= worst.score {
+		t.Fatalf("best %+v, worst %+v", best, worst)
+	}
+	if m := factorOf(t, best, "momentum"); m.Status != "ok" || *m.Basis != "peers" || *m.Percentile != 1 || m.Metrics["return12m1m"] <= 0 {
+		t.Fatalf("momentum %+v", m)
+	}
+	// The strongest trend has the highest price, so the lowest earnings yield.
+	if v := factorOf(t, best, "value"); v.Status != "ok" || *v.Percentile != 0 || v.Metrics["eps12m"] != 10 {
+		t.Fatalf("value %+v", v)
+	}
+	for id, status := range map[string]string{"chart": "ok", "revision": "no-data", "quality": "no-source", "flow": "no-source"} {
+		if f := factorOf(t, best, id); f.Status != status || (status != "ok") != (f.Percentile == nil) {
+			t.Errorf("%s %+v, want %s", id, f, status)
+		}
+	}
+
+	// Estimates for two symbols only: too few peers, and too short an own past, so no value factor.
+	all = build(12, 2)
+	if v := factorOf(t, scoreDay(all, day)[all[0]], "value"); v.Status != "no-data" {
+		t.Fatalf("sparse value %+v", v)
+	}
+
+	// Three symbols: each is ranked against its own past year.
+	all = build(3, 0)
+	got = scoreDay(all, day)
+	r := got[all[0]]
+	if len(got) != 3 || r.basis != "history" || r.rank != 0 || r.count < gradeMinOwn || r.score < 0 || r.score > 1 {
+		t.Fatalf("own history %+v", r)
+	}
+	if m := factorOf(t, r, "momentum"); *m.Basis != "history" {
+		t.Fatalf("momentum basis %+v", m)
+	}
+	// A day without a candle of its own grades nothing.
+	if got := scoreDay(all, day+1); len(got) != 0 {
+		t.Fatalf("weekend %v", got)
+	}
+}
+
+func insertCandles(t *testing.T, s *server, symbol string, candles []gradeCandle) {
+	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, c := range candles {
+		if _, err := tx.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+			VALUES ('stock', ?, ?, ?, ?, ?, ?, 1000)`, symbol, c.date, c.close, c.high, c.close, c.close); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateGradesAndAPI(t *testing.T) {
+	t.Setenv("DASHBOARD_STOCKS_MEMBERS", "b@example.com")
+	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
+	enableStocks(t, s)
+	other := withSession(s.routes(), signInForTest(t, s, "sub-b", "b@example.com"))
+	ctx := context.Background()
+	now := time.Now()
+	dates := gradeDays(now.In(seoul).AddDate(0, 0, -1), 900)
+	for k, sym := range []string{"005930", "000660", "AAPL"} {
+		insertCandles(t, s, sym, trendCandles(dates, 0.0003*float64(k-1), float64(k)))
+	}
+	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","000660","AAPL"]`), http.StatusNoContent)
+
+	count := func(uid int64) (n int) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT count(*) FROM stock_grades WHERE user_id = ?`, uid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	s.updateGrades(ctx, now)
+	// Backfill: every trading day of the last six months, for each symbol.
+	windowFrom := now.In(seoul).AddDate(0, 0, -gradeHistoryDays).Format(dateLayout)
+	days := 0
+	for _, d := range dates {
+		if d >= windowFrom {
+			days++
+		}
+	}
+	if n := count(1); n != 3*days {
+		t.Fatalf("%d rows, want %d", n, 3*days)
+	}
+	if n, _ := s.updateUserGrades(ctx, 1, now); n != 0 {
+		t.Fatalf("second run wrote %d rows", n)
+	}
+
+	var list StockGradeList
+	getStocksJSON(t, h, "/api/stocks/grades", &list)
+	if len(list.Grades) != 3 {
+		t.Fatalf("grades %+v", list)
+	}
+	for k, g := range list.Grades {
+		if g.Date != dates[len(dates)-1] || g.Basis != "history" || g.Rank != nil || len(g.Factors) != gradeFactorCount ||
+			g.MonthAgo == nil || g.Direction == nil || (g.NextUp == nil) != (g.Grade == 3) || (g.FallBelow == nil) != (g.Grade == -3) {
+			t.Fatalf("grade %+v", g)
+		}
+		if k > 0 && g.Grade > list.Grades[k-1].Grade {
+			t.Fatalf("not sorted by grade: %+v", list.Grades)
+		}
+	}
+
+	var hist StockGradeHistory
+	getStocksJSON(t, h, "/api/stocks/grades/history?symbol=AAPL", &hist)
+	if len(hist.Points) != days || hist.Points[0].Date < windowFrom || hist.Points[len(hist.Points)-1].Date != dates[len(dates)-1] {
+		t.Fatalf("history %d points, %v..", len(hist.Points), hist.Points[:1])
+	}
+	expect(t, do(h, http.MethodGet, "/api/stocks/grades/history?symbol=bad!", ""), http.StatusBadRequest)
+
+	// Another account tracks nothing: no grades, and no history of the first account's symbols.
+	getStocksJSON(t, other, "/api/stocks/grades", &list)
+	getStocksJSON(t, other, "/api/stocks/grades/history?symbol=AAPL", &hist)
+	if len(list.Grades) != 0 || len(hist.Points) != 0 || count(2) != 0 {
+		t.Fatalf("other account: %+v %+v", list, hist)
+	}
+
+	// A symbol dropped from the watchlist loses its rows on the next run.
+	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","000660"]`), http.StatusNoContent)
+	s.updateGrades(ctx, now)
+	if n := count(1); n != 2*days {
+		t.Fatalf("%d rows after removal, want %d", n, 2*days)
+	}
+}

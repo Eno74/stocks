@@ -152,6 +152,7 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 		rows += n
 	}
 	log.Printf("candles %s: %d series, %d rows written, %d failed", market, len(series), rows, failed)
+	c.s.updateGrades(ctx, now)
 }
 
 // trackedSymbols is the union of userTrackedSymbols over every stocks account, sorted: what the shared
