@@ -153,6 +153,12 @@
 .stocks-schedule-what { display: flex; flex-direction: column; min-width: 0; }
 .stocks-home-side .stocks-schedule-item { grid-template-columns: 3.6rem minmax(0, 1fr); }
 .stocks-home-side .stocks-schedule-what { grid-column: 1 / -1; }
+.stocks-economy-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.stocks-economy-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; padding: 6px 0; border-top: 1px solid #e4ecff14; }
+.stocks-economy-list li:first-child { border-top: 0; padding-top: 0; }
+.stocks-economy-name { min-width: 0; color: #c8d4ee; }
+.stocks-economy-value { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.stocks-economy-value .stocks-sub { font-size: 12px; }
 
 /* Top bar */
 .stocks-bar {

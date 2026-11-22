@@ -70,24 +70,6 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         </ul>
       </section>
       <IndexCards closingRate={closingRate} />
-      <section className="stocks-panel stocks-card" aria-labelledby="stocks-economy-h">
-        <div className="stocks-card-head"><h2 id="stocks-economy-h">경제 지표 · 한국은행 ECOS</h2></div>
-        <CacheStatus cached={economy} label="ECOS 경제 지표" />
-        {economy.data === null && economy.error === null && <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>}
-        <ul className="stocks-weather-cards">
-          {names.map((name) => {
-            const indicator = indicators.find((row) => row.name === name);
-            if (!indicator || indicator.name.includes('원/달러')) return null;
-            return (
-              <li key={name}>
-                <span>{name}</span>
-                <strong>{formatEconomyValue(indicator)}</strong>
-                <span className="stocks-sub">기준 {formatEconomyPeriod(indicator.period)}</span>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
       <div className="stocks-home-cols">
         <div className="stocks-home-main">
           <HoldingsSummary selected={selected} onOpen={onOpen} />
@@ -105,7 +87,27 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
             <WatchlistPanel selected={selected} onSelect={onOpen} />
           </section>
         </div>
-        <aside className="stocks-home-side" aria-label="일정·규칙·뉴스">
+        <aside className="stocks-home-side" aria-label="경제 지표·일정·규칙·뉴스">
+          <section className="stocks-panel stocks-card" aria-labelledby="stocks-economy-h">
+            <div className="stocks-card-head"><h2 id="stocks-economy-h">경제 지표 · 한국은행 ECOS</h2></div>
+            <CacheStatus cached={economy} label="ECOS 경제 지표" />
+            {economy.data === null && economy.error === null && <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>}
+            <ul className="stocks-economy-list">
+              {names.map((name) => {
+                const indicator = indicators.find((row) => row.name === name);
+                if (!indicator || indicator.name.includes('원/달러')) return null;
+                return (
+                  <li key={name}>
+                    <span className="stocks-economy-name">{name}</span>
+                    <span className="stocks-economy-value">
+                      <strong>{formatEconomyValue(indicator)}</strong>
+                      <span className="stocks-sub">기준 {formatEconomyPeriod(indicator.period)}</span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
           <section className="stocks-panel stocks-card" aria-labelledby="stocks-upcoming-h">
             <div className="stocks-card-head"><h2 id="stocks-upcoming-h">다가오는 일정</h2></div>
             <MarketSchedule days={30} limit={6} label="다가오는 일정" />
