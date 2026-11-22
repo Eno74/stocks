@@ -43,7 +43,7 @@ func (e *edgarSource) get(ctx context.Context, target string, out any) error {
 	if err := sleepCtx(ctx, e.gap); err != nil {
 		return err
 	}
-	data, err := fetchStockEventBody(ctx, target, http.Header{"User-Agent": {e.agent}})
+	data, err := fetchStockEventBody(ctx, stockEventsClient, target, http.Header{"User-Agent": {e.agent}})
 	if err != nil {
 		return err
 	}

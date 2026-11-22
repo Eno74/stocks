@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -28,6 +31,29 @@ const (
 	dartGap         = 100 * time.Millisecond
 	dartMaxPages    = 5
 )
+
+// dartClient is stockEventsClient with RSA key exchange allowed. opendart.fss.or.kr offers only
+// TLS 1.2 with RSA key exchange (TLS_RSA_WITH_AES_*_GCM_*, checked 2026-11), which Go stopped enabling
+// by default in 1.22, so the default client fails the handshake. Only this host gets the wider list;
+// certificates are still verified against the system roots.
+var dartClient = &http.Client{
+	Timeout:       stockEventsClient.Timeout,
+	CheckRedirect: stockEventsClient.CheckRedirect,
+	Transport:     dartTransport(nil),
+}
+
+// dartTransport is the default transport with the secure TLS 1.2 suites plus the two RSA-kex GCM
+// suites DART needs. roots nil uses the system roots (tests pass their own).
+func dartTransport(roots *x509.CertPool) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	var suites []uint16
+	for _, s := range tls.CipherSuites() {
+		suites = append(suites, s.ID)
+	}
+	suites = append(suites, tls.TLS_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_RSA_WITH_AES_256_GCM_SHA384)
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, CipherSuites: suites, RootCAs: roots}
+	return t
+}
 
 type dartSource struct {
 	base, key string
@@ -52,7 +78,7 @@ func (d *dartSource) get(ctx context.Context, path string, q url.Values) ([]byte
 		return nil, err
 	}
 	q.Set("crtfc_key", d.key)
-	return fetchStockEventBody(ctx, d.base+path+"?"+q.Encode(), nil)
+	return fetchStockEventBody(ctx, dartClient, d.base+path+"?"+q.Encode(), nil)
 }
 
 // parseDartCorpCodes reads the CORPCODE.xml of the corpCode.xml zip: listed companies only.

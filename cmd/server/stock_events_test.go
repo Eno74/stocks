@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -382,5 +384,27 @@ func TestStockEventsUnconfiguredAndFailed(t *testing.T) {
 	// The limited call stops Alpha Vantage for this run instead of spending the rest of the day.
 	if n := f2.count("/query:DIVIDENDS"); n != 0 {
 		t.Fatalf("dividend calls after the limit: %d", n)
+	}
+}
+
+// OpenDART only offers RSA key exchange; the default Go client fails its handshake.
+func TestDartTransportAcceptsRSAKeyExchange(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}}
+	srv.StartTLS()
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	plain := http.DefaultTransport.(*http.Transport).Clone()
+	plain.TLSClientConfig = &tls.Config{RootCAs: roots}
+	if _, err := fetchStockEventBody(context.Background(), &http.Client{Transport: plain}, srv.URL, nil); err == nil {
+		t.Fatal("default suites unexpectedly negotiated RSA key exchange")
+	}
+	got, err := fetchStockEventBody(context.Background(), &http.Client{Transport: dartTransport(roots)}, srv.URL, nil)
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("dart transport: %q %v", got, err)
 	}
 }

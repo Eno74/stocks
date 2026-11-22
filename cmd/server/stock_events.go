@@ -255,7 +255,7 @@ func (c *eventCollector) fetchedSince(ctx context.Context, source string, t time
 
 // fetchStockEventBody GETs target and returns the body of a 200 response. The URL may carry an API key,
 // so neither it nor the transport error reaches the log; callers log their own reason.
-func fetchStockEventBody(ctx context.Context, target string, header http.Header) ([]byte, error) {
+func fetchStockEventBody(ctx context.Context, client *http.Client, target string, header http.Header) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, errStockEventUpstream
@@ -263,9 +263,10 @@ func fetchStockEventBody(ctx context.Context, target string, header http.Header)
 	for k, v := range header {
 		req.Header[k] = v
 	}
-	res, err := stockEventsClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
-		return nil, errStockEventUpstream
+		// The *url.Error carries the URL with its key: keep only that it was the transport.
+		return nil, fmt.Errorf("%w: transport", errStockEventUpstream)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, stockEventBodyLimit+1))

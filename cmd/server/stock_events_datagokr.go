@@ -122,7 +122,7 @@ func (g *dataGoKrSource) rows(ctx context.Context, path string, q url.Values, ma
 		q.Set("serviceKey", g.key)
 		q.Set("resultType", "json")
 		q.Set("pageNo", strconv.Itoa(page))
-		data, err := fetchStockEventBody(ctx, g.base+"/1160100/"+path+"?"+q.Encode(), nil)
+		data, err := fetchStockEventBody(ctx, stockEventsClient, g.base+"/1160100/"+path+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}

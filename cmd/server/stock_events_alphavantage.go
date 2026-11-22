@@ -54,7 +54,7 @@ func (a *alphaVantageSource) query(ctx context.Context, q url.Values) ([]byte, e
 		return nil, err
 	}
 	q.Set("apikey", a.key)
-	data, err := fetchStockEventBody(ctx, a.base+"/query?"+q.Encode(), nil)
+	data, err := fetchStockEventBody(ctx, stockEventsClient, a.base+"/query?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
