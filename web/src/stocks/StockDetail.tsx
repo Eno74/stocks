@@ -22,13 +22,14 @@ import { addDays, kstToday } from '../lib/marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from '../lib/stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
-import { Card, CardState, PlannedNote } from '../widgets/Card.tsx';
+import { Card, CardState } from '../widgets/Card.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useGrades } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
+import { SymbolRules } from './Rules.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
@@ -315,7 +316,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           mine: (
             <Card title="내 보유 · 규칙">
               <MyHolding symbol={symbol} />
-              <PlannedNote what="손절선·비중 한도 규칙" />
+              <SymbolRules symbol={symbol} />
             </Card>
           ),
         }}

@@ -355,6 +355,32 @@
 }
 .stocks-badge.is-warning { border: 1px solid var(--stocks-warning); color: var(--stocks-warning); font-weight: 600; }
 .stocks-badge.is-quiet { border: 1px solid #e4ecff26; color: #a7b4cc; }
+
+/* Rule watch: warnings stay in the event yellow, never a grade or price color. */
+.stocks-rule-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.stocks-rule-status.is-ok { border: 1px solid #e4ecff26; color: #a7b4cc; }
+.stocks-rule-status.is-unknown { border: 1px dashed #e4ecff40; color: #a7b4cc; }
+.stocks-rule-status.is-near { border: 1px solid var(--stocks-warning-border); background: var(--stocks-warning-bg); color: var(--stocks-warning-fg); }
+.stocks-rule-status.is-active { border: 1px solid var(--stocks-warning); background: var(--stocks-warning); color: #2a1f00; font-weight: 600; }
+.stocks-rule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.stocks-rule-row { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; }
+.stocks-rule-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stocks-rule-hits { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.stocks-rule-hits li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.stocks-rule-symbol { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.stocks-rule-editor { display: flex; flex-direction: column; gap: 10px; }
+.stocks-rule-edit-row { grid-template-columns: minmax(0, 1fr) auto; font-size: 13px; user-select: text; }
+.stocks-rule-alerts { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.stocks-change-alerts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .stocks-quote-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; margin: 0; font-size: 1.05rem; }
 .stocks-quote-price { font-size: 2.2rem; }
 .stocks-stats { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }

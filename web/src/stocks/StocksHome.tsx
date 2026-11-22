@@ -22,6 +22,7 @@ import { ArrowChange } from './ArrowChange.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { GradeCell, GradeDirection, GradeRanking, useGrades } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
+import { RuleAlerts, RulesCard, useRuleChecks } from './Rules.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
@@ -88,6 +89,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
             <MarketSchedule days={30} limit={6} label="다가오는 일정" />
           </Card>
         ),
+        rules: <RulesCard onOpen={onOpen} />,
       }}
     />
   );
@@ -208,6 +210,7 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
   const rows = p === null ? [] : holdingRows(p).filter((row) => row.quantity > 0);
   const { quoteOf, error: quoteError } = useHoldingQuotes(rows.map((row) => row.symbol));
   const { bySymbol: grades } = useGrades();
+  const { checks } = useRuleChecks();
   const totals = p === null ? null : portfolioTotals(p);
   const complete = totals !== null && totals.unpriced === 0 && !totals.excludedUsd;
   const today = p === null || !complete ? null : todayChange(rows, p.usdKrw, quoteOf);
@@ -247,7 +250,7 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
                 <th scope="col">평가손익</th>
                 <th scope="col">비중</th>
                 <th scope="col" className="is-left">등급</th>
-                <th scope="col" className="is-left">등급 변화</th>
+                <th scope="col" className="is-left">변화·경고</th>
               </tr>
             </thead>
             <tbody>
@@ -282,7 +285,12 @@ function HoldingsSummary({ selected, onOpen }: { selected: string | null; onOpen
                       </span>
                     </td>
                     <td className="is-left"><GradeCell grade={grade} /></td>
-                    <td className="is-left">{grade === undefined ? '—' : <GradeDirection grade={grade} />}</td>
+                    <td className="is-left">
+                      <span className="stocks-change-alerts">
+                        {grade === undefined ? <span className="stocks-sub">—</span> : <GradeDirection grade={grade} />}
+                        <RuleAlerts checks={checks} symbol={row.symbol} />
+                      </span>
+                    </td>
                   </tr>
                 );
               })}

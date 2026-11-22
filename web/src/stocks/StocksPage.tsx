@@ -25,7 +25,7 @@ const TABS: readonly { id: StocksTab; label: string }[] = [
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
-  'stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents', 'stocksWeather', 'stocksGrades',
+  'stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksRules',
 ];
 
 /** Keeps the stocks data fresh while a stocks view is on screen. */
