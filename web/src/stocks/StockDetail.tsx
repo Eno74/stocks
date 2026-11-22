@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { getStockQuotes } from '../lib/api.ts';
+import { getStockFundamentals, getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { StockCandle, StockCurrency, StockInterval, StockQuote } from '../lib/model.ts';
+import type { FundamentalField, StockCandle, StockCurrency, StockFundamentals, StockInterval, StockQuote } from '../lib/model.ts';
+import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from '../lib/fundamentals.ts';
 import { loadStockCandles } from '../lib/stockCandles.ts';
 import { atr, cloudPosition, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from '../lib/stockIndicators.ts';
 import {
@@ -45,8 +46,7 @@ const TOGGLES: readonly { id: keyof ChartShow; label: string }[] = [
 
 const CLOUD_TEXT = { above: '구름대 위', inside: '구름대 안', below: '구름대 아래' } as const;
 
-/** Key stats the app has no source for yet. */
-const PLANNED_STATS = ['시가총액', 'PER', 'PBR', '배당수익률'] as const;
+type FundamentalsState = { symbol: string; data: StockFundamentals | null; error: string | null };
 
 type ChartState =
   | { kind: 'loading' }
@@ -80,6 +80,33 @@ function useCandles(accountId: number, symbol: string | null, interval: StockInt
   return state;
 }
 
+/** Stored fundamentals of symbol, read again on every tick so a first collection shows up. */
+function useFundamentals(symbol: string | null, tick: number | null): FundamentalsState | null {
+  const [state, setState] = useState<FundamentalsState | null>(null);
+  useEffect(() => {
+    if (symbol === null) return;
+    void tick;
+    let current = true;
+    getStockFundamentals(symbol).then(
+      (data) => { if (current) setState({ symbol, data, error: null }); },
+      (err: unknown) => {
+        if (current) setState({ symbol, data: null, error: messageOf(err, '재무 지표를 가져오지 못했습니다.') });
+      },
+    );
+    return () => { current = false; };
+  }, [symbol, tick]);
+  return state?.symbol === symbol ? state : null;
+}
+
+function StatValue({ cell }: { cell: FundamentalCell }) {
+  return (
+    <dd>
+      {cell.text}
+      {cell.reason !== null && <small className="stocks-stat-why">{cell.reason}</small>}
+    </dd>
+  );
+}
+
 /** Stock tab: quote header, chart with signals, and the side cards, in the board-2 layout. */
 export function StockDetail({ accountId, symbol }: { accountId: number; symbol: string | null }) {
   const quotes = useCached(caches.stocksQuotes);
@@ -111,6 +138,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   // Day candles always load: the 52-week range, the expected range and the signal chips use them.
   const day = useCandles(accountId, symbol, 'day', tick);
   const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, tick);
+  const fundamentals = useFundamentals(symbol, tick);
 
   if (symbol === null) {
     return (
@@ -132,6 +160,9 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const inWatchlist = editor.symbols.includes(symbol);
   const name = quote?.name ?? symbol;
   const price = (value: number) => formatPrice(value, currency);
+  const statsLatest = fundamentals?.data?.latest ?? null;
+  const cell = (field: FundamentalField): FundamentalCell =>
+    fundamentals?.error ? { text: 'N/A', reason: '불러오기 실패' } : fundamentalCell(fundamentals?.data ?? null, field);
 
   function pickPeriod(next: ChartPeriod) {
     setPeriodId(next.id);
@@ -189,8 +220,8 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                 <CardState kind="loading">시세를 불러오는 중입니다…</CardState>
               )}
               <dl className="stocks-stats">
-                {PLANNED_STATS.map((label) => (
-                  <div key={label}><dt>{label}</dt><dd><PlannedNote compact /></dd></div>
+                {FUNDAMENTAL_STATS.map(({ field, label }) => (
+                  <div key={field}><dt>{label}</dt><StatValue cell={cell(field)} /></div>
                 ))}
                 <div>
                   <dt>52주 범위</dt>
@@ -200,8 +231,9 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                       : day.kind === 'loading' ? '…' : '—'}
                   </dd>
                 </div>
-                <div><dt>외국인 지분율</dt><dd><PlannedNote compact /></dd></div>
+                <div><dt>외국인 지분율</dt><StatValue cell={cell('foreignRate')} /></div>
               </dl>
+              {statsLatest !== null && <p className="stocks-sub stocks-stats-note">{fundamentalsNote(statsLatest)}</p>}
             </Card>
           ),
           chart: (
