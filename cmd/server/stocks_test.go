@@ -118,11 +118,16 @@ func pickJSON(table map[string]string, symbols string) string {
 }
 
 func newFakeToss(t *testing.T) *fakeBroker {
+	return newFakeTossFor(t, "tid", "tsecret")
+}
+
+// newFakeTossFor is a fake Toss that issues tokens to one client ID and secret.
+func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 	return newFakeBroker(t, func(f *fakeBroker, w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if path == "/oauth2/token" {
 			if r.Method != http.MethodPost || r.FormValue("grant_type") != "client_credentials" ||
-				r.FormValue("client_id") != "tid" || r.FormValue("client_secret") != "tsecret" {
+				r.FormValue("client_id") != id || r.FormValue("client_secret") != secret {
 				t.Errorf("toss token request %s %v", r.Method, r.Form)
 			}
 			fmt.Fprintf(w, `{"access_token":"toss-%d","token_type":"Bearer","expires_in":3600}`, f.issue())

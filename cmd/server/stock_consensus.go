@@ -13,9 +13,11 @@ import (
 )
 
 // Broker consensus: once a day the server asks the configured consensus provider for the investment
-// opinion, broker target prices and 12-month forward EPS estimate of every tracked symbol (the stocks
-// owner's watchlist and holdings), stores the snapshot in stock_consensus and records what moved since
-// the previous snapshot in stock_consensus_changes.
+// opinion, broker target prices and 12-month forward EPS estimate of every tracked symbol (the union of
+// every stocks account's watchlist and holdings), stores the snapshot in stock_consensus and records what
+// moved since the previous snapshot in stock_consensus_changes. The snapshots are shared market data, but
+// GET /api/stocks/consensus answers only for symbols the session account tracks itself, so it never tells
+// one account what another one watches or holds.
 //
 // The Toss Securities Open API has no opinion, target price or estimate endpoint, so no provider is
 // configured yet: the collector does not run and GET /api/stocks/consensus answers configured=false.
@@ -135,7 +137,7 @@ func (c *consensusCollector) run(ctx context.Context) {
 }
 
 // collect stores the snapshot of every tracked symbol that has none for the slot of now. Symbols stay
-// out of the log: they reveal the owner's holdings.
+// out of the log: they reveal holdings.
 func (c *consensusCollector) collect(ctx context.Context, now time.Time) {
 	date := consensusDate(now)
 	var symbols []string
@@ -382,11 +384,18 @@ func consensusSince(ctx context.Context, q queryer, symbol, source, since string
 	return points, changes, rows.Err()
 }
 
-// getStockConsensus answers from the stored snapshots only; it never calls a provider.
+// getStockConsensus answers from the stored snapshots only; it never calls a provider. A symbol the
+// account does not track answers latest null, as if nothing were stored.
 func (s *server) getStockConsensus(w http.ResponseWriter, r *http.Request, uid int64) {
 	symbol := r.URL.Query().Get("symbol")
 	if !stockSymbolRe.MatchString(symbol) {
 		http.Error(w, "invalid symbol", http.StatusBadRequest)
+		return
+	}
+	// Broker holdings are cached per user, so a closed request must not cut their fetch short.
+	tracked, err := s.userTrackedSymbols(context.WithoutCancel(r.Context()), uid, stockMarketOf(symbol))
+	if err != nil {
+		internalError(w, "read tracked symbols", err)
 		return
 	}
 	out := StockConsensus{
@@ -395,6 +404,10 @@ func (s *server) getStockConsensus(w http.ResponseWriter, r *http.Request, uid i
 		Configured: s.stocks.consensus != nil,
 		EPSHistory: []ConsensusPoint{},
 		Changes:    []ConsensusChange{},
+	}
+	if !slices.Contains(tracked, symbol) {
+		writeJSON(w, http.StatusOK, out)
+		return
 	}
 	latest, err := latestConsensus(r.Context(), s.db, symbol, "")
 	if err != nil {

@@ -1,7 +1,14 @@
-import { type FormEvent, useState } from 'react';
-import { createStockAccount, deleteStockAccount, renameStockAccount } from '../lib/api.ts';
+import { type FormEvent, useEffect, useState } from 'react';
+import {
+  createStockAccount,
+  deleteStockAccount,
+  deleteStockLink,
+  getStockLinks,
+  putStockLink,
+  renameStockAccount,
+} from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { ManualAccount, StockBroker } from '../lib/model.ts';
+import type { ManualAccount, StockBroker, StockLinkBroker, StockLinkList } from '../lib/model.ts';
 import { requestRefresh } from '../lib/refresh.ts';
 import { formatPrice, formatRate, portfolioTotals, toneOf } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';
@@ -39,6 +46,7 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
       <div className="stocks-holdings">
         <p className="stocks-note">아직 자료를 가져오지 않았습니다.</p>
         <CacheStatus cached={portfolio} label="보유 자료" />
+        <BrokerLinks />
         <ManualAccounts />
       </div>
     );
@@ -46,7 +54,7 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
 
   const totals = portfolioTotals(p);
   const hasUsd = p.accounts.some((a) => a.holdings.some((h) => h.currency === 'USD'));
-  const connected = (on: boolean) => (on ? '연결됨' : '설정 안 됨');
+  const connected = (on: boolean) => (on ? '연결됨' : '연결 안 됨');
 
   return (
     <div className="stocks-holdings">
@@ -64,7 +72,7 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
       {totals.excludedUsd && <p className="stocks-note">환율을 받지 못해 달러 보유분은 합계에서 뺐습니다.</p>}
       {totals.unpriced > 0 && <p className="stocks-note">시세를 받지 못한 {totals.unpriced}종목은 합계에서 뺐습니다.</p>}
       <p className="stocks-sub">
-        토스증권 Open API: {connected(p.brokers.toss)} · 한국투자증권 Open API: {connected(p.brokers.kis)}
+        토스증권: {connected(p.brokers.toss)} · 한국투자증권: {connected(p.brokers.kis)}
       </p>
       <CacheStatus cached={portfolio} label="보유 자료" />
       {p.accounts.map((account) => (
@@ -72,7 +80,9 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
           <h2>
             {account.name} <span className="stocks-sub">{BROKER_LABELS[account.broker]}</span>
           </h2>
-          {account.error !== null ? (
+          {account.error === 'pending' ? (
+            <p className="stocks-note">연결을 저장했습니다. 이 증권사의 보유 조회는 아직 지원하지 않습니다.</p>
+          ) : account.error !== null ? (
             <p className="cache-error">이 계좌를 가져오지 못했습니다.</p>
           ) : account.holdings.length === 0 ? (
             <p className="stocks-note">보유 종목이 없습니다.</p>
@@ -119,8 +129,133 @@ export function HoldingsPanel({ selected, onSelect }: { selected: string | null;
           )}
         </section>
       ))}
+      <BrokerLinks />
       <ManualAccounts />
     </div>
+  );
+}
+
+const EMPTY_LINK_INPUT = { appKey: '', appSecret: '' };
+
+/**
+ * This account's broker links: the server's own keys (stocks owner only) and keys the account saved.
+ * Keys are sent once and stored encrypted by the server; they are never shown again or kept in the browser.
+ */
+function BrokerLinks() {
+  const [list, setList] = useState<StockLinkList | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [state, setState] = useState<SaveState>({ kind: 'idle' });
+  const [input, setInput] = useState(EMPTY_LINK_INPUT);
+  const saving = state.kind === 'saving';
+
+  async function load(): Promise<boolean> {
+    try {
+      setList(await getStockLinks());
+      setLoadError(null);
+      return true;
+    } catch (err) {
+      setLoadError(errorMessage(err));
+      return false;
+    }
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load once when the panel opens
+  useEffect(() => {
+    void load();
+  }, []);
+
+  /** Runs one write, then reloads the links and what the accounts feed. */
+  async function save(write: () => Promise<void>): Promise<boolean> {
+    setState({ kind: 'saving' });
+    try {
+      await write();
+    } catch (err) {
+      setState({ kind: 'failed', message: errorMessage(err) });
+      return false;
+    }
+    const [links, ledger] = await Promise.all([load(), refreshLedger()]);
+    setState({ kind: links && ledger ? 'saved' : 'saved-not-refreshed' });
+    return true;
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const sent = { appKey: input.appKey.trim(), appSecret: input.appSecret.trim(), account: '' };
+    if (await save(() => putStockLink('toss', sent))) setInput(EMPTY_LINK_INPUT);
+  }
+
+  function remove(target: StockLinkBroker) {
+    if (!confirm(`${BROKER_LABELS[target]} 연결과 저장한 키를 삭제할까요?`)) return;
+    void save(() => deleteStockLink(target));
+  }
+
+  const linked = new Set(list?.links.map((link) => link.broker));
+  const canSubmit = !saving && input.appKey.trim() !== '' && input.appSecret.trim() !== '';
+
+  return (
+    <section className="stocks-manual-accounts" aria-label="증권사 연결">
+      <h2>증권사 연결</h2>
+      {loadError !== null && <p className="cache-error">연결 목록을 가져오지 못했습니다. {loadError}</p>}
+      {list !== null && list.links.length > 0 && (
+        <ul className="stocks-rows">
+          {list.links.map((link) => (
+            <li key={link.broker} className="stocks-row">
+              <span className="stocks-name">
+                {BROKER_LABELS[link.broker]}
+                {link.accountHint !== null && ` ··${link.accountHint}`}
+              </span>
+              {link.source === 'server' ? (
+                <span className="stocks-sub">서버 키로 연결됨</span>
+              ) : (
+                <>
+                  <span className="stocks-sub">직접 연결함</span>
+                  <button type="button" className="pill pill-danger" disabled={saving} onClick={() => remove(link.broker)}>
+                    연결 해제
+                  </button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {list !== null && !list.storable && (
+        <p className="stocks-note">서버에 계좌 연결용 암호화 키가 없어 새 연결을 저장할 수 없습니다.</p>
+      )}
+      {list?.storable === true && (
+        <form className="stocks-inline-form" onSubmit={submit} autoComplete="off">
+          <span className="stocks-name">{BROKER_LABELS.toss}</span>
+          <input
+            aria-label="앱 키"
+            placeholder="앱 키"
+            type="password"
+            autoComplete="new-password"
+            maxLength={512}
+            value={input.appKey}
+            disabled={saving}
+            onChange={(event) => setInput({ ...input, appKey: event.target.value })}
+          />
+          <input
+            aria-label="앱 시크릿"
+            placeholder="앱 시크릿"
+            type="password"
+            autoComplete="new-password"
+            maxLength={512}
+            value={input.appSecret}
+            disabled={saving}
+            onChange={(event) => setInput({ ...input, appSecret: event.target.value })}
+          />
+          <button type="submit" className="pill pill-primary" disabled={!canSubmit}>
+            {linked.has('toss') ? '키 바꾸기' : '연결'}
+          </button>
+        </form>
+      )}
+      <p className="stocks-note">
+        조회 전용입니다. 서버는 잔고·체결 내역만 읽고 주문은 보내지 않습니다. 키는 서버에 암호화해 저장하며 다시 보여 주지 않습니다.
+        한국투자증권은 주문 권한이 있는 키만 발급되므로 계좌 조회 기능이 생길 때까지 연결을 받지 않습니다.
+      </p>
+      {saving && <Toast>서버에 저장하는 중입니다…</Toast>}
+      <SaveMessage state={state} />
+    </section>
   );
 }
 

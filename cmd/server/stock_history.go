@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// Daily candle collection: after each market's close the server stores the Toss daily candles of the
-// stocks owner's watchlist and held symbols, and of the domestic indices, in stock_daily_candles.
+// Daily candle collection: after each market's close the server stores the Toss daily candles of every
+// stocks account's watchlist and held symbols (one shared series per symbol, fetched with the server's
+// Toss key), and of the domestic indices, in stock_daily_candles.
 // The stored series are the shared input of grades, volatility and backtests and feed the index sparklines.
 
 const (
@@ -138,41 +139,78 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 	log.Printf("candles %s: %d series, %d rows written, %d failed", market, len(series), rows, failed)
 }
 
-// trackedSymbols lists the owner's watchlist and manual positions plus the broker holdings of market, sorted.
+// trackedSymbols is the union of userTrackedSymbols over every stocks account, sorted: what the shared
+// collectors (candles, consensus, events) fetch.
 func (s *server) trackedSymbols(ctx context.Context, market string) ([]string, error) {
-	var all []string
-	var uid int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, s.stocks.owner).Scan(&uid)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
+	uids, err := s.stocksUsers(ctx)
+	if err != nil {
 		return nil, err
-	default:
-		rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ?`, uid)
+	}
+	var all []string
+	for _, uid := range uids {
+		got, err := s.userTrackedSymbols(ctx, uid, market)
 		if err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var sym string
-			if err := rows.Scan(&sym); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			all = append(all, sym)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		all = append(all, got...)
+	}
+	out := uniqueSymbols(all)
+	slices.Sort(out)
+	return out, nil
+}
+
+// stocksUsers lists the accounts that may use stocks now (owner and members), by id.
+func (s *server) stocksUsers(ctx context.Context) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, email FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var uid int64
+		var email string
+		if err := rows.Scan(&uid, &email); err != nil {
 			return nil, err
 		}
-		positions, err := s.manualPositions(ctx, uid)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range positions {
-			all = append(all, p.Symbol)
+		if s.stocks.allowed(email) {
+			out = append(out, uid)
 		}
 	}
-	for _, acc := range s.stocks.brokerHoldings(ctx).accounts {
+	return out, rows.Err()
+}
+
+// userTrackedSymbols lists one account's watchlist, manual positions and linked broker holdings of market, sorted.
+func (s *server) userTrackedSymbols(ctx context.Context, uid int64, market string) ([]string, error) {
+	var all []string
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ?`, uid)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var sym string
+		if err := rows.Scan(&sym); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, sym)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	positions, err := s.manualPositions(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range positions {
+		all = append(all, p.Symbol)
+	}
+	accounts, err := s.stocks.links.holdings(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for _, acc := range accounts {
 		for _, h := range acc.Holdings {
 			all = append(all, h.Symbol)
 		}

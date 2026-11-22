@@ -14,8 +14,10 @@ import (
 	"time"
 )
 
-// Stock events (#16): earnings dates, dividend record dates and lock-up expiries of the stocks owner's
-// tracked symbols (watchlist, manual positions, broker holdings). Each upstream lives in its own file
+// Stock events (#16): earnings dates, dividend record dates and lock-up expiries of tracked symbols
+// (watchlist, manual positions, broker holdings). The collector fetches the union of every stocks
+// account's symbols (shared records); GET /api/stocks/events answers only the session account's own
+// symbols. Each upstream lives in its own file
 // (stock_events_<source>.go) and only reads. A collector fetches stale keys once at startup, every day
 // at 06:30 Seoul and shortly after a request finds the data old; results are kept per source and key in
 // stock_event_fetches so a restart does not spend upstream quotas again. Market-wide schedules (FOMC,
@@ -351,13 +353,13 @@ func listingLockups(infos map[string]tossStockInfo, us []string, now time.Time) 
 	return out
 }
 
-// list assembles the stored events of the tracked symbols within the horizon, and the source states.
-func (c *eventCollector) list(ctx context.Context, now time.Time) (StockEventList, error) {
-	kr, err := c.s.trackedSymbols(ctx, "KR")
+// list assembles the stored events of uid's tracked symbols within the horizon, and the source states.
+func (c *eventCollector) list(ctx context.Context, uid int64, now time.Time) (StockEventList, error) {
+	kr, err := c.s.userTrackedSymbols(ctx, uid, "KR")
 	if err != nil {
 		return StockEventList{}, err
 	}
-	us, err := c.s.trackedSymbols(ctx, "US")
+	us, err := c.s.userTrackedSymbols(ctx, uid, "US")
 	if err != nil {
 		return StockEventList{}, err
 	}
@@ -468,8 +470,9 @@ func abs(n int) int {
 }
 
 // getStockEvents serves GET /api/stocks/events from the stored fetches and nudges the collector.
-func (s *server) getStockEvents(w http.ResponseWriter, r *http.Request, _ int64) {
-	list, err := s.events.list(r.Context(), time.Now())
+func (s *server) getStockEvents(w http.ResponseWriter, r *http.Request, uid int64) {
+	// Broker holdings are cached per user, so a closed request must not cut their fetch short.
+	list, err := s.events.list(context.WithoutCancel(r.Context()), uid, time.Now())
 	if err != nil {
 		log.Printf("stock events: list: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)

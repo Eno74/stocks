@@ -22,9 +22,9 @@ func TestStockAccountsCRUD(t *testing.T) {
 		t.Fatalf("list = %s", got)
 	}
 
-	// The other account is also a stocks owner here, so only ownership can reject it.
-	t.Setenv("DASHBOARD_STOCKS_EMAIL", "b@example.com")
-	s.stocks = newStocksService()
+	// The other account is also a stocks member here, so only ownership can reject it.
+	t.Setenv("DASHBOARD_STOCKS_MEMBERS", "b@example.com")
+	s.stocks = newStocksService(s.db)
 	other := withSession(s.routes(), signInForTest(t, s, "sub-b", "b@example.com"))
 	expect(t, do(other, http.MethodPatch, "/api/stocks/accounts/1", `{"name":"x"}`), http.StatusNotFound)
 	enableStocks(t, s)
