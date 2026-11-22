@@ -98,6 +98,15 @@ type MarketIndex struct {
 	ChangeRate *float64 `json:"changeRate"`
 	At         *string  `json:"at"`
 	Error      *string  `json:"error"`
+	// History is the collected daily closes of the last indexHistoryDays days, oldest first, ending with
+	// the current value when its trading date is newer. Empty for indices without collected candles.
+	History []IndexClose `json:"history"`
+}
+
+// IndexClose is one point of an index sparkline.
+type IndexClose struct {
+	Date  string  `json:"date"`
+	Close float64 `json:"close"`
 }
 
 // StockHolding is one position; amounts are in Currency.
@@ -706,7 +715,8 @@ func (st *stocksService) domesticIndices(ctx context.Context, items []MarketInde
 		}
 		code := it.Code
 		prev, ok := st.previousCloseOf("index:"+code, at.In(seoul).Format(dateLayout), seoul, func() ([]tossCandle, error) {
-			return st.toss.indicatorDailyCandles(ctx, code, 2)
+			candles, _, err := st.toss.indicatorDailyCandles(ctx, code, 2, "")
+			return candles, err
 		})
 		if ok {
 			change := value - prev
@@ -1011,7 +1021,13 @@ func (s *server) getStockCandles(w http.ResponseWriter, r *http.Request, uid int
 
 func (s *server) getMarketIndices(w http.ResponseWriter, r *http.Request, uid int64) {
 	// Failed items are cached for everyone, so a closed request must not cut the fetch short.
-	writeJSON(w, http.StatusOK, s.stocks.marketIndices(context.WithoutCancel(r.Context())))
+	list := s.stocks.marketIndices(context.WithoutCancel(r.Context()))
+	out, err := s.withIndexHistory(r.Context(), list, time.Now())
+	if err != nil {
+		internalError(w, "read index history", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) searchStocks(w http.ResponseWriter, r *http.Request, uid int64) {

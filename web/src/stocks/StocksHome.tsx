@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import type { EconomyIndicator, MarketIndexCode, StockQuote } from '../lib/model.ts';
+import type { EconomyIndicator, IndexClose, MarketIndexCode, StockQuote } from '../lib/model.ts';
 import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/markets.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
@@ -12,6 +12,7 @@ import {
   holdingRows,
   marketOf,
   portfolioTotals,
+  sparklinePoints,
   toneOf,
 } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';
@@ -124,7 +125,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   );
 }
 
-/** Index cards, the won-dollar rate and the US 10-year yield slot. No sparklines: indices have no candle source. */
+/** Index cards with three-month sparklines (domestic only: Toss has no US index candles), the won-dollar rate and the US 10-year yield slot. */
 function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined }) {
   const indices = useCached(caches.stocksIndices);
   const usdKrw = useCached(caches.stocksPortfolio).data?.usdKrw ?? null;
@@ -146,6 +147,7 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
                 <>
                   <strong className="stocks-index-value">{index.value === null ? '—' : formatIndex(index.value)}</strong>
                   <ArrowChange change={index.change} rate={index.changeRate} format={formatIndex} />
+                  {index.history.length >= 2 && <IndexSparkline history={index.history} />}
                   {index.at !== null && <span className="stocks-sub">{formatTime(Date.parse(index.at))}</span>}
                 </>
               )}
@@ -172,6 +174,20 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
       </ul>
       <CacheStatus cached={indices} label="지수" />
     </section>
+  );
+}
+
+/** Daily closes as a line coloured by the change over the span. */
+function IndexSparkline({ history }: { history: readonly IndexClose[] }) {
+  const first = history[0];
+  const last = history[history.length - 1];
+  if (first === undefined || last === undefined) return null;
+  const tone = toneOf(last.close - first.close);
+  return (
+    <svg className={`stocks-index-spark stock-${tone}`} viewBox="0 0 100 32" preserveAspectRatio="none" role="img"
+      aria-label={`${first.date}부터 ${last.date}까지 종가 추이`}>
+      <polyline points={sparklinePoints(history.map((p) => p.close), 100, 32)} vectorEffect="non-scaling-stroke" />
+    </svg>
   );
 }
 

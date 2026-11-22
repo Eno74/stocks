@@ -232,3 +232,34 @@ export function candleGeometry(candles: readonly StockCandle[], box: ChartBox, o
   });
   return { bars, min, max, step, yOf };
 }
+
+/**
+ * Moves label centers (sorted top to bottom) apart by at least `gap` while keeping their order and,
+ * when there is room, keeping them within `top`..`bottom`.
+ */
+export function spreadLabels(ys: readonly number[], gap: number, top: number, bottom: number): number[] {
+  const out = ys.map((y) => Math.min(Math.max(y, top), bottom));
+  for (let i = 1; i < out.length; i++) out[i] = Math.max(out[i] ?? 0, (out[i - 1] ?? 0) + gap);
+  const last = out.length - 1;
+  if (last >= 0 && (out[last] ?? 0) > bottom) {
+    out[last] = bottom;
+    for (let i = last - 1; i >= 0; i--) out[i] = Math.min(out[i] ?? 0, (out[i + 1] ?? 0) - gap);
+    // Too little room for every label: start from the top and let the last ones run past the bottom.
+    if ((out[0] ?? 0) < top) {
+      out[0] = top;
+      for (let i = 1; i < out.length; i++) out[i] = Math.max(out[i] ?? 0, (out[i - 1] ?? 0) + gap);
+    }
+  }
+  return out;
+}
+
+/** SVG polyline points for values spread over width × height; a flat series is a middle line. */
+export function sparklinePoints(values: readonly number[], width: number, height: number): string {
+  if (values.length < 2) return '';
+  const min = Math.min(...values);
+  const span = Math.max(...values) - min;
+  const step = width / (values.length - 1);
+  return values
+    .map((v, i) => `${(i * step).toFixed(1)},${(span === 0 ? height / 2 : height - (v - min) / span * height).toFixed(1)}`)
+    .join(' ');
+}

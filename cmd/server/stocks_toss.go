@@ -116,9 +116,11 @@ func (c *tossClient) dropToken(used string) {
 	}
 }
 
-// call GETs path and decodes result into out. A 401 drops the token and retries once;
-// a 404 is errStockNotFound and every other failure errStockUpstream.
+// call GETs path and decodes result into out. A 401 drops the token and retries once, a 429 waits
+// Retry-After (at most tossRetryWait) and retries twice; a 404 is errStockNotFound and every other
+// failure errStockUpstream.
 func (c *tossClient) call(ctx context.Context, path string, q url.Values, accountSeq int64, out any) error {
+	throttled := 0
 	for attempt := 0; ; attempt++ {
 		token, err := c.accessToken(ctx)
 		if err != nil {
@@ -137,7 +139,7 @@ func (c *tossClient) call(ctx context.Context, path string, q url.Values, accoun
 		if accountSeq > 0 {
 			req.Header.Set("X-Tossinvest-Account", strconv.FormatInt(accountSeq, 10))
 		}
-		data, status, _, err := readStockResponse(req)
+		data, status, header, err := readStockResponse(req)
 		if err != nil {
 			log.Printf("toss %s: %v", path, err)
 			return errStockUpstream
@@ -145,6 +147,12 @@ func (c *tossClient) call(ctx context.Context, path string, q url.Values, accoun
 		switch {
 		case status == http.StatusUnauthorized && attempt == 0:
 			c.dropToken(token)
+			continue
+		case status == http.StatusTooManyRequests && throttled < 2:
+			throttled++
+			if err := sleepCtx(ctx, retryAfter(header.Get("Retry-After"), tossRetryWait)); err != nil {
+				return err
+			}
 			continue
 		case status == http.StatusNotFound:
 			return errStockNotFound
@@ -163,6 +171,33 @@ func (c *tossClient) call(ctx context.Context, path string, q url.Values, accoun
 			log.Printf("toss %s: malformed response", path)
 			return errStockUpstream
 		}
+		return nil
+	}
+}
+
+// tossRetryWait caps the wait for a 429 answer.
+const tossRetryWait = 3 * time.Second
+
+// retryAfter reads a Retry-After seconds value; missing or unreadable is one second, and at most limit.
+func retryAfter(v string, limit time.Duration) time.Duration {
+	d := time.Second
+	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+		d = time.Duration(n) * time.Second
+	}
+	return min(d, limit)
+}
+
+// sleepCtx waits d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
 		return nil
 	}
 }
@@ -297,10 +332,13 @@ func (c *tossClient) indicatorPrices(ctx context.Context, symbols []string) ([]t
 	return parseTossPrices(path, rows)
 }
 
-func (c *tossClient) indicatorDailyCandles(ctx context.Context, symbol string, count int) ([]tossCandle, error) {
-	candles, _, err := c.candlePage(ctx, "/api/v1/market-indicators/"+url.PathEscape(symbol)+"/candles",
-		url.Values{"interval": {"1d"}, "count": {strconv.Itoa(count)}})
-	return candles, err
+// indicatorDailyCandles returns up to count daily index candles, newest first, and the cursor for older ones.
+func (c *tossClient) indicatorDailyCandles(ctx context.Context, symbol string, count int, before string) ([]tossCandle, string, error) {
+	q := url.Values{"interval": {"1d"}, "count": {strconv.Itoa(count)}}
+	if before != "" {
+		q.Set("before", before)
+	}
+	return c.candlePage(ctx, "/api/v1/market-indicators/"+url.PathEscape(symbol)+"/candles", q)
 }
 
 func (c *tossClient) usdKrw(ctx context.Context) (float64, error) {

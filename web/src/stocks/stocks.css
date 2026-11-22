@@ -362,6 +362,8 @@
 .stocks-index-name { font-size: 13px; color: #a7b4cc; }
 .stocks-index-value { font-size: 20px; font-weight: 700; }
 .stocks-index-card .stock-up, .stocks-index-card .stock-down, .stocks-index-card .stock-flat { font-size: 13px; }
+.stocks-index-spark { display: block; width: 100%; height: 32px; overflow: visible; }
+.stocks-index-spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 
 /* Home: columns */
 .stocks-home { display: flex; flex-direction: column; gap: 12px; }
@@ -471,7 +473,6 @@
 .stocks-chart-future { fill: #ffffff05; }
 .stocks-chart-future-edge { stroke: #e4ecff26; stroke-dasharray: 4 4; }
 .stocks-chart-cone { fill: #c3a6ff1f; stroke: #c3a6ffaa; stroke-dasharray: 5 4; }
-.stocks-chart-cone-labels { fill: var(--stocks-range-fg); font-size: 11px; }
 .stocks-chart-cloud polygon { fill: #8fe3b026; stroke: #8fe3b066; }
 .stocks-chart-cloud polyline { fill: none; stroke: var(--stocks-cloud); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .stocks-ma-5 { --ma: #ffd27a; }
@@ -485,6 +486,8 @@
 .stocks-chart-tag.is-up rect { fill: var(--stocks-up); }
 .stocks-chart-tag.is-down rect { fill: var(--stocks-down); }
 .stocks-chart-tag text { fill: #10131c; font-size: 11px; font-weight: 700; }
+.stocks-chart-tag.is-range rect { fill: #1a1630; stroke: var(--stocks-range); }
+.stocks-chart-tag.is-range text { fill: var(--stocks-range-fg); }
 .stocks-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stocks-signal { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #ffffff0c; color: #c8d4ee; }
 

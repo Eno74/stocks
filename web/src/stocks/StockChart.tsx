@@ -1,7 +1,7 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { StockCandle, StockCurrency, StockInterval } from '../lib/model.ts';
 import { type ExpectedRange, ichimoku, lastValue, movingAverage, volumeRatio } from '../lib/stockIndicators.ts';
-import { candleGeometry, formatPrice, toneOf } from '../lib/stocks.ts';
+import { candleGeometry, formatPrice, spreadLabels, toneOf } from '../lib/stocks.ts';
 
 export interface ChartShow {
   ma: boolean;
@@ -11,7 +11,10 @@ export interface ChartShow {
 
 export const MA_PERIODS = [5, 20, 60, 120] as const;
 
-const AXIS = 64;
+const AXIS_MIN = 56;
+/** Upper bound of one 11px bold digit, so tags and grid labels never run out of the axis column. */
+const LABEL_CHAR = 6.8;
+const TAG_HEIGHT = 20;
 const VOLUME_GAP = 6;
 const VOLUME_HEIGHT = 64;
 const DATES_HEIGHT = 18;
@@ -24,6 +27,11 @@ const UNIT: Readonly<Record<StockInterval, string>> = { day: '일', week: '주',
 
 function axisPrice(value: number, currency: StockCurrency): string {
   return currency === 'KRW' ? AXIS_KRW.format(value) : AXIS_USD.format(value);
+}
+
+/** Axis column wide enough for the longest label plus the tag's 6px inset on both sides. */
+function axisWidth(labels: readonly string[]): number {
+  return Math.max(AXIS_MIN, Math.ceil(Math.max(...labels.map((label) => label.length)) * LABEL_CHAR) + 14);
 }
 
 /** About `count` round price levels between min and max. */
@@ -87,11 +95,14 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
 
   const priceHeight = width < 560 ? 240 : 360;
   const height = priceHeight + (show.volume ? VOLUME_GAP + VOLUME_HEIGHT : 0) + DATES_HEIGHT;
-  const plotRight = width - AXIS;
+  const extremes = [last.close, ...visible.map((c) => c.high), ...visible.map((c) => c.low)];
+  if (range !== null) extremes.push(range.high, range.low);
+  const axis = axisWidth([Math.max(...extremes), Math.min(...extremes), last.close].map((v) => axisPrice(v, currency)));
+  const plotRight = width - axis;
   const future = range === null ? 0 : Math.round(plotRight * FUTURE_SHARE);
   const geometry = candleGeometry(
     visible,
-    { width, height: priceHeight, padLeft: 4, padRight: AXIS + future, padTop: 12, padBottom: 12 },
+    { width, height: priceHeight, padLeft: 4, padRight: axis + future, padTop: 12, padBottom: 12 },
     { include: range === null ? [] : [range.low, range.high], padRatio: 0.04 },
   );
   const { yOf, step } = geometry;
@@ -101,12 +112,18 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
   const ticks = niceTicks(geometry.min, geometry.max, priceHeight < 300 ? 3 : 5);
   const prevClose = visible[visible.length - 2]?.close ?? null;
   const lastTone = toneOf(prevClose === null ? null : last.close - prevClose);
-  // Labels share the axis column with the last-close tag (20px tall) and the cone ends share the
-  // plot's top-right corner with the "앞으로 1개월" caption; drop or nudge the ones that would collide.
-  const tagY = yOf(last.close);
-  const axisTicks = ticks.filter((tick) => Math.abs(yOf(tick) - tagY) >= 16);
-  const coneHighY = range === null ? 0 : Math.max(yOf(range.high) - 6, 32);
-  const coneLowY = range === null ? 0 : Math.max(Math.min(yOf(range.low) + 14, priceHeight - 4), coneHighY + 14);
+  // The last close and the one-month range ends are tags in the axis column, spread so they never
+  // touch; grid labels under any tag are dropped (their lines stay).
+  const lastTag = { key: 'last', value: last.close, className: `is-${lastTone}` };
+  const tags = range === null
+    ? [lastTag]
+    : [
+      { key: 'high', value: range.high, className: 'is-range' },
+      lastTag,
+      { key: 'low', value: range.low, className: 'is-range' },
+    ];
+  const tagYs = spreadLabels(tags.map((tag) => yOf(tag.value)), TAG_HEIGHT + 2, TAG_HEIGHT / 2, priceHeight - TAG_HEIGHT / 2);
+  const axisTicks = ticks.filter((tick) => tagYs.every((y) => Math.abs(yOf(tick) - y) >= 16));
 
   const shownIndex = hover !== null && hover < visible.length ? hover : visible.length - 1;
   const shown = visible[shownIndex] ?? last;
@@ -232,21 +249,17 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
           ))}
           {hover !== null && <line className="stocks-chart-cross" x1={xOf(shownIndex)} x2={xOf(shownIndex)} y1={0} y2={priceHeight} />}
         </g>
-        {range !== null && (
-          <g className="stocks-chart-cone-labels">
-            <text x={plotRight - 8} y={coneHighY} textAnchor="end">{axisPrice(range.high, currency)}</text>
-            <text x={plotRight - 8} y={coneLowY} textAnchor="end">{axisPrice(range.low, currency)}</text>
-          </g>
-        )}
         <g className="stocks-chart-labels">
           {axisTicks.map((tick) => (
             <text key={tick} x={plotRight + 8} y={yOf(tick)} dominantBaseline="middle">{axisPrice(tick, currency)}</text>
           ))}
         </g>
-        <g className={`stocks-chart-tag is-${lastTone}`}>
-          <rect x={plotRight + 2} y={tagY - 10} width={AXIS - 4} height={20} rx={6} />
-          <text x={plotRight + 8} y={tagY} dominantBaseline="middle">{axisPrice(last.close, currency)}</text>
-        </g>
+        {tags.map((tag, i) => (
+          <g key={tag.key} className={`stocks-chart-tag ${tag.className}`}>
+            <rect x={plotRight + 2} y={(tagYs[i] ?? 0) - TAG_HEIGHT / 2} width={axis - 4} height={TAG_HEIGHT} rx={6} />
+            <text x={plotRight + 8} y={tagYs[i]} dominantBaseline="middle">{axisPrice(tag.value, currency)}</text>
+          </g>
+        ))}
         {show.volume && (
           <g>
             <rect className="stocks-chart-pane" x={0} y={volumeTop} width={plotRight} height={VOLUME_HEIGHT} rx={10} />

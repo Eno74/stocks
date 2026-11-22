@@ -1,0 +1,360 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"math"
+	"slices"
+	"time"
+)
+
+// Daily candle collection: after each market's close the server stores the Toss daily candles of the
+// stocks owner's watchlist and held symbols, and of the domestic indices, in stock_daily_candles.
+// The stored series are the shared input of grades, volatility and backtests and feed the index sparklines.
+
+const (
+	candleHistoryYears = 10
+	candlePageSize     = 200
+	// candleMaxPages bounds one backfill; ten years of trading days is about 13 pages.
+	candleMaxPages = 20
+	// Collector calls to Toss are spaced below each rate group so the stocks page keeps headroom:
+	// MARKET_DATA_CHART allows 20/s, MARKET_INDICATOR_CHART 5/s.
+	candleStockGap = 100 * time.Millisecond
+	candleIndexGap = 300 * time.Millisecond
+	// candleSettleHour:candleSettleMinute (market time) is when a day's candle counts as final and is
+	// collected: after the NXT session (until 20:00 Seoul) and US after-hours (until 20:00 New York).
+	candleSettleHour   = 20
+	candleSettleMinute = 30
+	// indexHistoryDays is the sparkline span of GET /api/stocks/indices.
+	indexHistoryDays = 92
+)
+
+// candleIndexCodes are the indices Toss has candles for. Toss has no US index (SPX, COMP, DJI) data.
+var candleIndexCodes = []string{"KOSPI", "KOSDAQ"}
+
+// candleMarkets is the collection order of one startup run and the zone of each market's schedule.
+var candleMarkets = []struct {
+	market string
+	loc    *time.Location
+}{{"KR", seoul}, {"US", newYork}}
+
+// candleSeries is one stored series and the Toss call that pages through it, newest first.
+type candleSeries struct {
+	kind, symbol string // kind "stock" or "index"
+	loc          *time.Location
+	fetch        func(ctx context.Context, before string) ([]tossCandle, string, error)
+}
+
+type candleCollector struct {
+	s                  *server
+	stockGap, indexGap time.Duration
+	last               time.Time // previous Toss call
+}
+
+func newCandleCollector(s *server) *candleCollector {
+	return &candleCollector{s: s, stockGap: candleStockGap, indexGap: candleIndexGap}
+}
+
+// settledDate is the newest market-local date whose daily candle is final at now.
+func settledDate(loc *time.Location, now time.Time) string {
+	local := now.In(loc)
+	y, m, d := local.Date()
+	if local.Before(time.Date(y, m, d, candleSettleHour, candleSettleMinute, 0, 0, loc)) {
+		return time.Date(y, m, d-1, 0, 0, 0, 0, loc).Format(dateLayout)
+	}
+	return local.Format(dateLayout)
+}
+
+// nextCandleRun is the next settle time after now of any market, and that market.
+func nextCandleRun(now time.Time) (time.Time, string) {
+	var at time.Time
+	market := ""
+	for _, m := range candleMarkets {
+		y, mo, d := now.In(m.loc).Date()
+		t := time.Date(y, mo, d, candleSettleHour, candleSettleMinute, 0, 0, m.loc)
+		if !t.After(now) {
+			t = time.Date(y, mo, d+1, candleSettleHour, candleSettleMinute, 0, 0, m.loc)
+		}
+		if market == "" || t.Before(at) {
+			at, market = t, m.market
+		}
+	}
+	return at, market
+}
+
+// run catches up every market once and then collects each market at its settle time.
+func (c *candleCollector) run(ctx context.Context) {
+	for _, m := range candleMarkets {
+		c.collect(ctx, m.market, time.Now())
+	}
+	for {
+		at, market := nextCandleRun(time.Now())
+		timer := time.NewTimer(time.Until(at))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		c.collect(ctx, market, time.Now())
+	}
+}
+
+// collect syncs every series of market ("KR" also covers the domestic indices). Symbols stay out of
+// the log: they reveal the owner's holdings.
+func (c *candleCollector) collect(ctx context.Context, market string, now time.Time) {
+	symbols, err := c.trackedSymbols(ctx, market)
+	if err != nil {
+		log.Printf("candles %s: tracked symbols: %v", market, err)
+		return
+	}
+	toss := c.s.stocks.toss
+	var series []candleSeries
+	for _, sym := range symbols {
+		series = append(series, candleSeries{kind: "stock", symbol: sym, loc: stockLocation(sym),
+			fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
+				return toss.dailyCandles(ctx, sym, candlePageSize, before)
+			}})
+	}
+	if market == "KR" {
+		for _, code := range candleIndexCodes {
+			series = append(series, candleSeries{kind: "index", symbol: code, loc: seoul,
+				fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
+					return toss.indicatorDailyCandles(ctx, code, candlePageSize, before)
+				}})
+		}
+	}
+	rows, failed := 0, 0
+	for _, se := range series {
+		n, err := c.sync(ctx, se, now)
+		if err != nil {
+			failed++
+			continue
+		}
+		rows += n
+	}
+	log.Printf("candles %s: %d series, %d rows written, %d failed", market, len(series), rows, failed)
+}
+
+// trackedSymbols lists the owner's watchlist and manual positions plus the broker holdings of market, sorted.
+func (c *candleCollector) trackedSymbols(ctx context.Context, market string) ([]string, error) {
+	s := c.s
+	var all []string
+	var uid int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, s.stocks.owner).Scan(&uid)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return nil, err
+	default:
+		rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ?`, uid)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var sym string
+			if err := rows.Scan(&sym); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			all = append(all, sym)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		positions, err := s.manualPositions(ctx, uid)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range positions {
+			all = append(all, p.Symbol)
+		}
+	}
+	for _, acc := range s.stocks.brokerHoldings(ctx).accounts {
+		for _, h := range acc.Holdings {
+			all = append(all, h.Symbol)
+		}
+	}
+	out := make([]string, 0, len(all))
+	for _, sym := range uniqueSymbols(all) {
+		if stockSymbolRe.MatchString(sym) && stockMarketOf(sym) == market {
+			out = append(out, sym)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// fetch calls Toss for one page, spaced by the gap of the series' rate group.
+func (c *candleCollector) fetch(ctx context.Context, se candleSeries, before string) ([]tossCandle, string, error) {
+	gap := c.stockGap
+	if se.kind == "index" {
+		gap = c.indexGap
+	}
+	if err := sleepCtx(ctx, time.Until(c.last.Add(gap))); err != nil {
+		return nil, "", err
+	}
+	defer func() { c.last = time.Now() }()
+	return se.fetch(ctx, before)
+}
+
+// sync appends the settled candles newer than the stored ones. A series with no rows, or whose newest
+// stored close no longer matches Toss (re-adjusted prices, a vanished bar), is fetched again whole:
+// back to candleHistoryYears or the listing start. It returns the number of rows written.
+func (c *candleCollector) sync(ctx context.Context, se candleSeries, now time.Time) (int, error) {
+	settled := settledDate(se.loc, now)
+	var lastDate string
+	var lastClose float64
+	err := c.s.db.QueryRowContext(ctx, `SELECT date, close FROM stock_daily_candles
+		WHERE kind = ? AND symbol = ? ORDER BY date DESC LIMIT 1`, se.kind, se.symbol).Scan(&lastDate, &lastClose)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if lastDate != "" {
+		fresh, ok, err := c.forward(ctx, se, settled, lastDate, lastClose)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			return len(fresh), c.store(ctx, se, fresh, false)
+		}
+	}
+	cutoff := now.In(se.loc).AddDate(-candleHistoryYears, 0, 0).Format(dateLayout)
+	bars, err := c.backfill(ctx, se, settled, cutoff)
+	if err != nil || len(bars) == 0 {
+		return 0, err
+	}
+	return len(bars), c.store(ctx, se, bars, true)
+}
+
+// forward pages back from the newest candle until it meets lastDate. ok is false when the candle of
+// lastDate is missing or its close differs, so the stored series must be replaced.
+func (c *candleCollector) forward(ctx context.Context, se candleSeries, settled, lastDate string, lastClose float64) ([]StockCandle, bool, error) {
+	var fresh []StockCandle
+	before := ""
+	for range candleMaxPages {
+		got, next, err := c.fetch(ctx, se, before)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, k := range got {
+			d := k.At.In(se.loc).Format(dateLayout)
+			switch {
+			case d > settled:
+			case d > lastDate:
+				fresh = append(fresh, dailyCandle(d, k))
+			case d == lastDate && math.Abs(k.Close-lastClose) <= 1e-9*math.Max(1, math.Abs(lastClose)):
+				return fresh, true, nil
+			default:
+				return nil, false, nil
+			}
+		}
+		if next == "" || len(got) == 0 {
+			return nil, false, nil
+		}
+		before = next
+	}
+	return nil, false, nil
+}
+
+// backfill fetches the settled candles from the newest back to cutoff or the listing start.
+func (c *candleCollector) backfill(ctx context.Context, se candleSeries, settled, cutoff string) ([]StockCandle, error) {
+	var bars []StockCandle
+	before := ""
+	for range candleMaxPages {
+		got, next, err := c.fetch(ctx, se, before)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range got {
+			d := k.At.In(se.loc).Format(dateLayout)
+			if d < cutoff {
+				return bars, nil
+			}
+			if d <= settled {
+				bars = append(bars, dailyCandle(d, k))
+			}
+		}
+		if next == "" || len(got) == 0 {
+			break
+		}
+		before = next
+	}
+	return bars, nil
+}
+
+func dailyCandle(date string, k tossCandle) StockCandle {
+	return StockCandle{Date: date, Open: k.Open, High: k.High, Low: k.Low, Close: k.Close, Volume: k.Volume}
+}
+
+// store upserts bars; replace first drops every stored row of the series.
+func (c *candleCollector) store(ctx context.Context, se candleSeries, bars []StockCandle, replace bool) error {
+	tx, err := c.s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if replace {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM stock_daily_candles WHERE kind = ? AND symbol = ?`, se.kind, se.symbol); err != nil {
+			return err
+		}
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, symbol, date) DO UPDATE SET
+		open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, b := range bars {
+		if _, err := stmt.ExecContext(ctx, se.kind, se.symbol, b.Date, b.Open, b.High, b.Low, b.Close, b.Volume); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// withIndexHistory copies the shared index list and adds each collected index's closes since
+// indexHistoryDays ago, plus the current value when its Seoul date is past the newest stored one.
+func (s *server) withIndexHistory(ctx context.Context, list []MarketIndex, now time.Time) ([]MarketIndex, error) {
+	out := slices.Clone(list)
+	since := now.In(seoul).AddDate(0, 0, -indexHistoryDays).Format(dateLayout)
+	for i := range out {
+		it := &out[i]
+		it.History = []IndexClose{}
+		if !slices.Contains(candleIndexCodes, it.Code) {
+			continue
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT date, close FROM stock_daily_candles
+			WHERE kind = 'index' AND symbol = ? AND date >= ? ORDER BY date`, it.Code, since)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p IndexClose
+			if err := rows.Scan(&p.Date, &p.Close); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			it.History = append(it.History, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(it.History) == 0 || it.Value == nil || it.At == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, *it.At)
+		if err != nil {
+			continue
+		}
+		if d := at.In(seoul).Format(dateLayout); d > it.History[len(it.History)-1].Date {
+			it.History = append(it.History, IndexClose{Date: d, Close: *it.Value})
+		}
+	}
+	return out, nil
+}

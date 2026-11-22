@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Portfolio, StockCandle, StockHolding } from './model.ts';
-import { candleGeometry, holdingRows, marketOf, periodCandles, portfolioTotals } from './stocks.ts';
+import { candleGeometry, holdingRows, marketOf, periodCandles, portfolioTotals, sparklinePoints, spreadLabels } from './stocks.ts';
 
 function holding(currency: 'KRW' | 'USD', marketValue: number, cost: number): StockHolding {
   return {
@@ -60,5 +60,26 @@ describe('stocks helpers', () => {
       { symbol: '005930', quantity: 2, cost: 1_300_000, marketValue: 1_500_000, profitLoss: 200_000, valueKrw: 1_500_000 },
       { symbol: 'AAPL', marketValue: 100, valueKrw: 140_000 },
     ]);
+  });
+});
+
+describe('chart labels', () => {
+  it('leaves labels that are far enough apart where they are', () => {
+    expect(spreadLabels([20, 100, 180], 22, 10, 230)).toEqual([20, 100, 180]);
+  });
+
+  it('pushes crowded labels apart in order', () => {
+    expect(spreadLabels([100, 105, 110], 22, 10, 230)).toEqual([100, 122, 144]);
+  });
+
+  it('keeps crowded labels inside the pane near its bottom and top', () => {
+    expect(spreadLabels([220, 225, 240], 22, 10, 230)).toEqual([186, 208, 230]);
+    expect(spreadLabels([0, 2, 4], 22, 10, 230)).toEqual([10, 32, 54]);
+  });
+
+  it('draws a sparkline from the lowest close at the bottom to the highest at the top', () => {
+    expect(sparklinePoints([10, 30, 20], 100, 32)).toBe('0.0,32.0 50.0,0.0 100.0,16.0');
+    expect(sparklinePoints([5, 5], 100, 32)).toBe('0.0,16.0 100.0,16.0');
+    expect(sparklinePoints([5], 100, 32)).toBe('');
   });
 });
