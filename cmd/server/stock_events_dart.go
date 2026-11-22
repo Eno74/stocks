@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 )
@@ -183,22 +182,49 @@ func (d *dartSource) reports(ctx context.Context, corp, kind string, from, to ti
 	return out, nil
 }
 
-// dartEarnings projects the next earnings dates from preliminary results, else from periodic reports.
-func dartEarnings(symbol string, exchange, periodic [][2]string, today string) []StockEvent {
-	pick := func(rows [][2]string, match func(string) bool) []string {
-		var dates []string
-		for _, r := range rows {
-			if !strings.Contains(r[0], "정정") && match(r[0]) {
-				dates = append(dates, r[1])
-			}
-		}
-		return dates
+// dartQuarter is the fiscal quarter a results filing reports: the last calendar quarter end before
+// the filing date (preliminary results come days after it, periodic reports within 90 days).
+func dartQuarter(date string) string {
+	t, err := time.Parse(dateLayout, date)
+	if err != nil {
+		return ""
 	}
-	dates := pick(exchange, func(name string) bool { return strings.Contains(name, "(잠정)실적") })
-	if len(dates) == 0 {
-		dates = pick(periodic, func(name string) bool {
-			return strings.HasPrefix(name, "분기보고서") || strings.HasPrefix(name, "반기보고서") || strings.HasPrefix(name, "사업보고서")
-		})
+	q := (int(t.Month()) - 1) / 3 // quarter of the filing; the reported one is the previous
+	end := time.Date(t.Year(), time.Month(q*3+1), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	return end.Format(dateLayout)
+}
+
+// dartEarnings projects one earnings date per fiscal quarter. A quarter's date is its earliest
+// preliminary results filing (first publication; companies like Samsung file one again with the
+// final results), or its periodic report when the company filed no preliminary results for it.
+func dartEarnings(symbol string, exchange, periodic [][2]string, today string) []StockEvent {
+	first := map[string]string{}    // quarter end -> earliest preliminary results date
+	fallback := map[string]string{} // quarter end -> periodic report date
+	keep := func(m map[string]string, date string) {
+		if q := dartQuarter(date); q != "" && (m[q] == "" || date < m[q]) {
+			m[q] = date
+		}
+	}
+	for _, r := range exchange {
+		if !strings.Contains(r[0], "정정") && strings.Contains(r[0], "(잠정)실적") {
+			keep(first, r[1])
+		}
+	}
+	for _, r := range periodic {
+		name := r[0]
+		if !strings.Contains(name, "정정") && (strings.HasPrefix(name, "분기보고서") ||
+			strings.HasPrefix(name, "반기보고서") || strings.HasPrefix(name, "사업보고서")) {
+			keep(fallback, r[1])
+		}
+	}
+	for q, date := range fallback {
+		if _, ok := first[q]; !ok {
+			first[q] = date
+		}
+	}
+	dates := make([]string, 0, len(first))
+	for _, date := range first {
+		dates = append(dates, date)
 	}
 	_, next := projectReports(dates, today)
 	out := make([]StockEvent, len(next))
@@ -229,7 +255,8 @@ func (d *dartSource) refresh(ctx context.Context, c *eventCollector, kr, _ []str
 		if corp, ok := d.corps[sym]; ok {
 			exchange, err := d.reports(ctx, corp, "I", from, to)
 			var periodic [][2]string
-			if err == nil && !slices.ContainsFunc(exchange, func(r [2]string) bool { return strings.Contains(r[0], "(잠정)실적") }) {
+			if err == nil {
+				// Periodic reports fill quarters without preliminary results.
 				periodic, err = d.reports(ctx, corp, "A", from, to)
 			}
 			if err != nil {

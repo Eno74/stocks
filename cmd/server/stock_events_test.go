@@ -158,7 +158,12 @@ func newFakeEventUpstreams(t *testing.T, now time.Time) *fakeEventUpstreams {
 				{"report_nm":"[기재정정]연결재무제표기준영업(잠정)실적(공정공시)","rcept_dt":%q},
 				{"report_nm":"기업설명회(IR)개최(안내공시)","rcept_dt":%q},
 				{"report_nm":"연결재무제표기준영업(잠정)실적(공정공시)","rcept_dt":%q}]}`,
-				krDay(-340), krDay(-300), krDay(-200), krDay(-250))
+				krDay(-340), krDay(-300), krDay(-200), krDay(-230))
+		case "/api/list.json:A":
+			// -130 is a quarter without preliminary results; corrections are ignored.
+			fmt.Fprintf(w, `{"status":"000","total_page":1,"list":[
+				{"report_nm":"분기보고서 (2026.03)","rcept_dt":%q},
+				{"report_nm":"[기재정정]분기보고서 (2025.09)","rcept_dt":%q}]}`, krDay(-130), krDay(-335))
 		case "/1160100/GetStocDiviInfoService_V2/getDiviInfo_V2":
 			if q.Get("isinCd") != "KR7005930003" {
 				t.Errorf("dividend isin %q", q.Get("isinCd"))
@@ -292,8 +297,9 @@ func TestStockEventsCollectAndServe(t *testing.T) {
 		krDay(24) + " 005930 earnings dart est",
 		krDay(40) + " 005930 dividend datagokr amount=370",
 		usDay(74) + " MSFT earnings edgar est post",
-		krDay(114) + " 005930 earnings dart est",
+		krDay(134) + " 005930 earnings dart est",
 		addDate(listed, 180) + " NEWCO lockup toss est",
+		krDay(234) + " 005930 earnings dart est",
 		usDay(359) + " MSFT earnings edgar est pre",
 	}
 	var got []string
@@ -306,9 +312,8 @@ func TestStockEventsCollectAndServe(t *testing.T) {
 	if list.Events[1].Name != "삼성전자" || list.Events[5].Name != "MSFT" {
 		t.Fatalf("names %q %q", list.Events[1].Name, list.Events[5].Name)
 	}
-	// Companies with preliminary results never need the periodic report list.
-	if n := f.count("/api/list.json:A"); n != 0 {
-		t.Fatalf("periodic list asked %d times", n)
+	if n := f.count("/api/list.json:A"); n != 1 {
+		t.Fatalf("periodic list asked %d times, want 1", n)
 	}
 	if n := f.count("/query:EARNINGS_CALENDAR") + f.count("/query:DIVIDENDS"); n != 4 {
 		t.Fatalf("alpha vantage calls %d, want 4 (calendar + 3 symbols)", n)
@@ -406,5 +411,27 @@ func TestDartTransportAcceptsRSAKeyExchange(t *testing.T) {
 	got, err := fetchStockEventBody(context.Background(), &http.Client{Transport: dartTransport(roots)}, srv.URL, nil)
 	if err != nil || string(got) != "ok" {
 		t.Fatalf("dart transport: %q %v", got, err)
+	}
+}
+
+func TestDartEarningsOnePerQuarter(t *testing.T) {
+	prelim := "연결재무제표기준영업(잠정)실적(공정공시)"
+	// Samsung-style: preliminary results early in the month, then again with the final results.
+	exchange := [][2]string{
+		{prelim, "2026-01-08"}, {prelim, "2026-01-29"},
+		{prelim, "2026-04-07"}, {prelim, "2026-04-30"},
+		{prelim, "2026-10-13"}, {prelim, "2026-10-30"},
+	}
+	// Q2 2026 has no preliminary results, so its half-year report stands in; the others are ignored.
+	periodic := [][2]string{
+		{"사업보고서 (2025.12)", "2026-03-10"}, {"분기보고서 (2026.03)", "2026-05-15"},
+		{"반기보고서 (2026.06)", "2026-08-14"}, {"분기보고서 (2026.09)", "2026-11-14"},
+	}
+	var got []string
+	for _, e := range dartEarnings("005930", exchange, periodic, "2026-11-22") {
+		got = append(got, e.Date)
+	}
+	if want := "[2027-01-07 2027-04-06 2027-08-13 2027-10-12]"; fmt.Sprint(got) != want {
+		t.Fatalf("estimates %v, want %s", got, want)
 	}
 }
