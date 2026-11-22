@@ -124,18 +124,26 @@ func (c *kisClient) holdOff(d time.Duration) {
 
 // call GETs one KIS quotation.
 func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values) ([]byte, error) {
+	data, _, err := c.callPage(ctx, path, trID, q, false)
+	return data, err
+}
+
+// callPage GETs one page of a KIS quotation. next asks for the page after the one named by the
+// continuation keys in q (request tr_cont N); more reports that KIS has another page (response tr_cont
+// F or M).
+func (c *kisClient) callPage(ctx context.Context, path, trID string, q url.Values, next bool) ([]byte, bool, error) {
 	refreshed, throttled := false, 0
 	for {
 		token, err := c.accessToken(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := c.pace(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+q.Encode(), nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		req.Header.Set("authorization", "Bearer "+token)
@@ -143,10 +151,13 @@ func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values) (
 		req.Header.Set("appsecret", c.secret)
 		req.Header.Set("tr_id", trID)
 		req.Header.Set("custtype", "P")
-		data, status, _, err := readStockResponse(req)
+		if next {
+			req.Header.Set("tr_cont", "N")
+		}
+		data, status, header, err := readStockResponse(req)
 		if err != nil {
 			log.Printf("kis %s: %v", path, err)
-			return nil, errStockUpstream
+			return nil, false, errStockUpstream
 		}
 		var head struct {
 			RtCd  string `json:"rt_cd"`
@@ -165,9 +176,10 @@ func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values) (
 				continue
 			}
 			log.Printf("kis %s: status %d %s", path, status, head.MsgCd)
-			return nil, errStockUpstream
+			return nil, false, errStockUpstream
 		}
-		return data, nil
+		cont := header.Get("tr_cont")
+		return data, cont == "F" || cont == "M", nil
 	}
 }
 

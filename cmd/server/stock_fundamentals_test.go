@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"sync"
 	"testing"
@@ -14,8 +13,13 @@ import (
 
 // fakeKisFundamentals answers the three fundamentals quotations. 005930 and 000660 are domestic
 // (000660 without foreign holdings), AAPL and QQQ (a fund: EPS and BPS 0) are on NASDAQ, KO (a loss)
-// on NYSE; anything else is quoted nowhere.
-func fakeKisFundamentals(t *testing.T, path string, q url.Values) string {
+// on NYSE; anything else is quoted nowhere. KO's dividends come on two rights pages.
+func fakeKisFundamentals(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, fakeKisFundamentalsBody(t, w.Header(), r))
+}
+
+func fakeKisFundamentalsBody(t *testing.T, out http.Header, r *http.Request) string {
+	path, q := r.URL.Path, r.URL.Query()
 	const ok = `{"rt_cd":"0","msg_cd":"MCA00000","output":`
 	switch path {
 	case kisDomesticPricePath:
@@ -54,18 +58,29 @@ func fakeKisFundamentals(t *testing.T, path string, q url.Values) string {
 	case "AAPL:512":
 		return ok + `[` + row("0.25000", "Y", "USD") + `,` + row("0.25000", "Y", "USD") + `,` + row("0.30000", "N", "USD") + `]}`
 	case "KO:513":
-		return ok + `[` + row("0.51000", "Y", "USD") + `]}`
+		// Page one names the rest with tr_cont M and its continuation keys; page two is the last.
+		if r.Header.Get("tr_cont") != "N" {
+			out.Set("tr_cont", "M")
+			return ok + `[` + row("0.51000", "Y", "USD") + `],"ctx_area_nk50":"KO-next","ctx_area_fk50":"KO-f"}`
+		}
+		if q.Get("CTX_AREA_NK50") != "KO-next" || q.Get("CTX_AREA_FK50") != "KO-f" {
+			t.Errorf("kis rights continuation %v", q)
+		}
+		out.Set("tr_cont", "D")
+		return ok + `[` + row("0.49000", "Y", "USD") + `],"ctx_area_nk50":"","ctx_area_fk50":"KO-f"}`
 	}
 	return ok + `[]}`
 }
 
 // fakeDart serves the OpenDART corp codes and the three business-report APIs of 005930 for the last
 // fiscal year; every other year has no report. status, when set, answers alotMatter with that status.
+// maxInflight is the most requests it ever served at once.
 type fakeDart struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	calls  map[string]int
-	status string
+	srv                   *httptest.Server
+	mu                    sync.Mutex
+	calls                 map[string]int
+	status                string
+	inflight, maxInflight int
 }
 
 func (f *fakeDart) count(path string) int {
@@ -89,7 +104,15 @@ func newFakeDart(t *testing.T) *fakeDart {
 		f.mu.Lock()
 		f.calls[r.URL.Path]++
 		status := f.status
+		f.inflight++
+		f.maxInflight = max(f.maxInflight, f.inflight)
 		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			f.inflight--
+			f.mu.Unlock()
+		}()
+		time.Sleep(time.Millisecond) // long enough for overlapping requests to show
 		if r.Method != http.MethodGet || q.Get("crtfc_key") != "dartkey" {
 			t.Errorf("dart %s %s key %q", r.Method, r.URL.Path, q.Get("crtfc_key"))
 		}
@@ -218,7 +241,8 @@ func TestFundamentalsCollect(t *testing.T) {
 	checkMissing(t, "QQQ", f, map[string]string{"eps": "no-data", "bps": "no-data", "per": "no-data", "pbr": "no-data",
 		"roe": "no-data", "foreignRate": "not-applicable"})
 	f = getFundamentals(t, h, "KO").Latest
-	if !near(f.PBR, 6) || !near(f.ROE, -20) || !near(f.DividendYield, 0.85) {
+	// 0.51 + 0.49 over two rights pages, at 60.
+	if !near(f.PBR, 6) || !near(f.ROE, -20) || !near(f.DividendYield, 1.0/60*100) {
 		t.Fatalf("KO %+v", *f)
 	}
 	checkMissing(t, "KO", f, map[string]string{"per": "deficit", "foreignRate": "not-applicable"})
@@ -256,12 +280,57 @@ func TestFundamentalsCollect(t *testing.T) {
 		t.Fatalf("next day 005930 %+v", f)
 	}
 
-	// Symbols the account does not track answer nothing, even when stored.
+	// Rows older than fundamentalsKeepDays go at the next run.
+	rows := func() (n int) {
+		t.Helper()
+		if err := c.s.db.QueryRow(`SELECT count(*) FROM stock_fundamentals`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	old := &FundamentalsSnapshot{Date: now.In(seoul).AddDate(0, 0, -fundamentalsKeepDays-1).Format(dateLayout),
+		Currency: "KRW", Price: new(1.0), QuoteSource: "kis", Missing: map[string]string{}}
+	if err := storeFundamentals(context.Background(), c.s.db, "005930", old); err != nil {
+		t.Fatal(err)
+	}
+	kept := rows() - 1
+	c.collect(context.Background(), now.Add(24*time.Hour))
+	if n := rows(); n != kept {
+		t.Fatalf("%d rows after pruning, want %d", n, kept)
+	}
+
+	// Symbols the account does not track answer nothing, even when stored; the next run drops them.
 	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `[]`), http.StatusNoContent)
 	if got := getFundamentals(t, h, "005930"); got.Tracked || got.Latest != nil {
 		t.Fatalf("untracked %+v", got)
 	}
+	c.collect(context.Background(), now.Add(24*time.Hour))
+	if n := rows(); n != 0 {
+		t.Fatalf("%d rows of untracked symbols kept", n)
+	}
 	expect(t, do(h, http.MethodGet, "/api/stocks/fundamentals?symbol=aapl", ""), http.StatusBadRequest)
+}
+
+// The event and fundamentals collectors share one DART source: its requests never overlap and the
+// corp-code table is downloaded once.
+func TestDartSourceSerializesRequests(t *testing.T) {
+	c, _, _, dart := fundamentalsTestServer(t, true)
+	d := c.s.stocks.dart
+	now := time.Now()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if _, err := d.annualStatements(context.Background(), "005930", now); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	dart.mu.Lock()
+	defer dart.mu.Unlock()
+	if dart.maxInflight != 1 || dart.calls["/api/corpCode.xml"] != 1 || dart.calls["/api/alotMatter.json"] != 4 {
+		t.Fatalf("max %d in flight, calls %v", dart.maxInflight, dart.calls)
+	}
 }
 
 func TestFundamentalsDartFailureRetries(t *testing.T) {

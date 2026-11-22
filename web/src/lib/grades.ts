@@ -26,8 +26,8 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
 const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string }>> = {
   momentum: { source: '', data: '1년 치 일봉이 부족합니다' },
   revision: { source: '', data: '30일 전 컨센서스가 없습니다' },
-  value: { source: '', data: 'EPS 추정치가 없거나 비교할 종목·기간이 부족합니다' },
-  quality: { source: '재무 지표 연동 전입니다 (#19)', data: '재무 지표가 없습니다' },
+  value: { source: '', data: 'EPS가 없거나 비교할 종목·기간이 부족합니다' },
+  quality: { source: '', data: 'ROE가 없거나(자본잠식·재무 지표 없음) 비교할 종목·기간이 부족합니다' },
   flow: { source: '수급 자료 연동 전입니다 (#18)', data: '수급 자료가 없습니다' },
   chart: { source: '', data: '일봉이 120개보다 적습니다' },
 };
@@ -70,7 +70,12 @@ export function factorDetail(factor: GradeFactor): string {
       ].filter((part) => part !== null).join(', ');
     case 'value':
       if (m.earningsYield === undefined) return '';
-      return m.earningsYield > 0 ? `12개월 선행 PER ${(1 / m.earningsYield).toFixed(1)}배` : '12개월 선행 EPS 적자 추정';
+      if (m.eps12m !== undefined) {
+        return m.earningsYield > 0 ? `12개월 선행 PER ${(1 / m.earningsYield).toFixed(1)}배` : '12개월 선행 EPS 적자 추정';
+      }
+      return m.earningsYield > 0 ? `PER ${(1 / m.earningsYield).toFixed(1)}배 (최근 실적)` : '최근 실적 적자';
+    case 'quality':
+      return m.roe === undefined ? '' : `ROE ${signedPercent(m.roe)}`;
     case 'revision': {
       const parts = [
         m.epsRevision === undefined ? null : `EPS 추정 ${signedPercent(m.epsRevision)}`,

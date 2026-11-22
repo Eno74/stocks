@@ -86,7 +86,9 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	dates := gradeDays(end, 700)
 	day, _ := dayNumber(dates[len(dates)-1])
 	eps := func(v float64) *float64 { return &v }
-	build := func(n, withEPS int) []*gradeSeries {
+	// build makes n series; the first withEPS have a consensus EPS, the first withFund a fundamentals
+	// snapshot fundAge days old with trailing EPS 8 and ROE k%.
+	build := func(n, withEPS, withFund, fundAge int) []*gradeSeries {
 		var all []*gradeSeries
 		for k := range n {
 			var cons []gradeConsensus
@@ -94,7 +96,11 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 				// Same EPS everywhere: the cheaper (lower) price has the higher earnings yield.
 				cons = []gradeConsensus{{day: day - 3, source: "kis", eps: eps(10)}}
 			}
-			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons)
+			var fund []gradeFundamentals
+			if k < withFund {
+				fund = []gradeFundamentals{{day: day - fundAge, eps: eps(8), roe: eps(float64(k))}}
+			}
+			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +109,7 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 		return all
 	}
 
-	all := build(12, 12)
+	all := build(12, 12, 12, 2)
 	got := scoreDay(all, day)
 	if len(got) != 12 {
 		t.Fatalf("%d results", len(got))
@@ -119,20 +125,35 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	if v := factorOf(t, best, "value"); v.Status != "ok" || *v.Percentile != 0 || v.Metrics["eps12m"] != 10 {
 		t.Fatalf("value %+v", v)
 	}
-	for id, status := range map[string]string{"chart": "ok", "revision": "no-data", "quality": "no-source", "flow": "no-source"} {
+	// Quality is the ROE of the fundamentals snapshot as of the day: S11 has the highest.
+	if q := factorOf(t, best, "quality"); q.Status != "ok" || *q.Percentile != 1 || q.Metrics["roe"] != 0.11 {
+		t.Fatalf("quality %+v", q)
+	}
+	for id, status := range map[string]string{"chart": "ok", "revision": "no-data", "flow": "no-source"} {
 		if f := factorOf(t, best, id); f.Status != status || (status != "ok") != (f.Percentile == nil) {
 			t.Errorf("%s %+v, want %s", id, f, status)
 		}
 	}
 
+	// Without consensus the value factor falls back to the trailing EPS of the fundamentals.
+	all = build(12, 0, 12, 2)
+	if v := factorOf(t, scoreDay(all, day)[all[11]], "value"); v.Status != "ok" || v.Metrics["epsTrailing"] != 8 || v.Metrics["eps12m"] != 0 {
+		t.Fatalf("trailing value %+v", v)
+	}
+	// A snapshot older than fundamentalsFreshDays is not used.
+	all = build(12, 0, 12, fundamentalsFreshDays+1)
+	if q := factorOf(t, scoreDay(all, day)[all[11]], "quality"); q.Status != "no-data" {
+		t.Fatalf("stale quality %+v", q)
+	}
+
 	// Estimates for two symbols only: too few peers, and too short an own past, so no value factor.
-	all = build(12, 2)
+	all = build(12, 2, 0, 0)
 	if v := factorOf(t, scoreDay(all, day)[all[0]], "value"); v.Status != "no-data" {
 		t.Fatalf("sparse value %+v", v)
 	}
 
 	// Three symbols: each is ranked against its own past year.
-	all = build(3, 0)
+	all = build(3, 0, 0, 0)
 	got = scoreDay(all, day)
 	r := got[all[0]]
 	if len(got) != 3 || r.basis != "history" || r.rank != 0 || r.count < gradeMinOwn || r.score < 0 || r.score > 1 {
@@ -177,6 +198,16 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 		insertCandles(t, s, sym, trendCandles(dates, 0.0003*float64(k-1), float64(k)))
 	}
 	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","000660","AAPL"]`), http.StatusNoContent)
+	// 005930 has a fundamentals snapshot on each of its last 120 trading days, ROE drifting down.
+	var lastBPS float64
+	for k, d := range dates[len(dates)-120:] {
+		lastBPS = 50000 + 100*float64(k)
+		f := &FundamentalsSnapshot{Date: d, Currency: "KRW", Price: new(70000.0), Shares: new(1000.0), EPS: new(5000.0),
+			BPS: new(lastBPS), DPS: new(0.0), QuoteSource: "kis", Missing: map[string]string{"foreignRate": "no-data"}}
+		if err := storeFundamentals(ctx, s.db, "005930", f); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	count := func(uid int64) (n int) {
 		t.Helper()
@@ -215,6 +246,19 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 			t.Fatalf("not sorted by grade: %+v", list.Grades)
 		}
 	}
+	for _, g := range list.Grades {
+		q := GradeFactor{}
+		for _, f := range g.Factors {
+			if f.ID == "quality" {
+				q = f
+			}
+		}
+		// Only 005930 has fundamentals; its quality is the ROE of the newest snapshot.
+		if want := g.Symbol == "005930"; (q.Status == "ok") != want ||
+			want && math.Abs(q.Metrics["roe"]-5000/lastBPS) > 1e-12 {
+			t.Fatalf("%s quality %+v", g.Symbol, q)
+		}
+	}
 
 	var hist StockGradeHistory
 	getStocksJSON(t, h, "/api/stocks/grades/history?symbol=AAPL", &hist)
@@ -235,5 +279,12 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	s.updateGrades(ctx, now)
 	if n := count(1); n != 2*days {
 		t.Fatalf("%d rows after removal, want %d", n, 2*days)
+	}
+
+	// An account that tracks nothing any more keeps no rows.
+	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `[]`), http.StatusNoContent)
+	s.updateGrades(ctx, now)
+	if n := count(1); n != 0 {
+		t.Fatalf("%d rows with nothing tracked", n)
 	}
 }

@@ -201,6 +201,7 @@ type stocksService struct {
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
 	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
+	dart      *dartSource               // OpenDART for events and fundamentals; unconfigured without DART_API_KEY
 	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
@@ -226,6 +227,7 @@ func newStocksService() *stocksService {
 		prevs:    map[string]prevEntry{},
 		candles:  map[string]candlesEntry{},
 		universe: map[string]universeEntry{},
+		dart:     newDartSource(),
 	}
 	for _, email := range strings.Split(os.Getenv("DASHBOARD_STOCKS_MEMBERS"), ",") {
 		if email = strings.ToLower(strings.TrimSpace(email)); email != "" {

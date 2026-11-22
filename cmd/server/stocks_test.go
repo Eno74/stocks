@@ -277,7 +277,7 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			fmt.Fprint(w, fakeKisEstimate(q.Get("SHT_CD")))
 			return
 		case kisDomesticPricePath, kisOverseasDetailPath, kisRightsPath:
-			fmt.Fprint(w, fakeKisFundamentals(t, path, q))
+			fakeKisFundamentals(t, w, r)
 			return
 		}
 		out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -54,11 +55,19 @@ func dartTransport(roots *x509.CertPool) *http.Transport {
 	return t
 }
 
+// dartSource is the one OpenDART client of the server (stocksService.dart), shared by the event
+// collector (earnings dates) and the fundamentals collector (business reports): one key, one quota.
+// Requests go one at a time, gap apart, and the corp-code table is downloaded once for both.
 type dartSource struct {
 	base, key string
-	gap       time.Duration
-	corps     map[string]string // stock code -> DART corp_code; collector goroutine only
-	corpsAt   time.Time
+	gap       time.Duration // between the end of one request and the start of the next; tests set 0
+
+	slot     chan struct{} // holds the one request in flight
+	lastCall time.Time     // end of the previous request; guarded by slot
+
+	corpsMu sync.Mutex        // guards corps and corpsAt; held while the table downloads
+	corps   map[string]string // stock code -> DART corp_code
+	corpsAt time.Time
 }
 
 func newDartSource() *dartSource {
@@ -66,18 +75,28 @@ func newDartSource() *dartSource {
 		base: envOr("DART_BASE_URL", "https://opendart.fss.or.kr"),
 		key:  strings.TrimSpace(os.Getenv("DART_API_KEY")),
 		gap:  dartGap,
+		slot: make(chan struct{}, 1),
 	}
 }
 
 func (d *dartSource) id() string       { return "dart" }
 func (d *dartSource) configured() bool { return d.key != "" }
 
+// get sends one request once no other is in flight and gap has passed since the previous one.
 func (d *dartSource) get(ctx context.Context, path string, q url.Values) ([]byte, error) {
-	if err := sleepCtx(ctx, d.gap); err != nil {
+	select {
+	case d.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-d.slot }()
+	if err := sleepCtx(ctx, time.Until(d.lastCall.Add(d.gap))); err != nil {
 		return nil, err
 	}
 	q.Set("crtfc_key", d.key)
-	return fetchStockEventBody(ctx, dartClient, d.base+path+"?"+q.Encode(), nil)
+	data, err := fetchStockEventBody(ctx, dartClient, d.base+path+"?"+q.Encode(), nil)
+	d.lastCall = time.Now()
+	return data, err
 }
 
 // parseDartCorpCodes reads the CORPCODE.xml of the corpCode.xml zip: listed companies only.
@@ -123,20 +142,24 @@ func parseDartCorpCodes(data []byte) (map[string]string, error) {
 	return out, nil
 }
 
-func (d *dartSource) loadCorpCodes(ctx context.Context, now time.Time) error {
-	if d.corps != nil && now.Sub(d.corpsAt) < dartCorpCodeTTL {
-		return nil
+// corpCode is the DART corp_code of a listed stock code; ok false: DART lists no company under it
+// (funds, preferred shares). The table is downloaded when missing or dartCorpCodeTTL old.
+func (d *dartSource) corpCode(ctx context.Context, symbol string, now time.Time) (string, bool, error) {
+	d.corpsMu.Lock()
+	defer d.corpsMu.Unlock()
+	if d.corps == nil || now.Sub(d.corpsAt) >= dartCorpCodeTTL {
+		data, err := d.get(ctx, "/api/corpCode.xml", url.Values{})
+		if err != nil {
+			return "", false, err
+		}
+		corps, err := parseDartCorpCodes(data)
+		if err != nil {
+			return "", false, err
+		}
+		d.corps, d.corpsAt = corps, now
 	}
-	data, err := d.get(ctx, "/api/corpCode.xml", url.Values{})
-	if err != nil {
-		return err
-	}
-	corps, err := parseDartCorpCodes(data)
-	if err != nil {
-		return err
-	}
-	d.corps, d.corpsAt = corps, now
-	return nil
+	corp, ok := d.corps[symbol]
+	return corp, ok, nil
 }
 
 type dartList struct {
@@ -247,12 +270,13 @@ func (d *dartSource) refresh(ctx context.Context, c *eventCollector, kr, _ []str
 		if !c.due(ctx, "dart", sym, dartTTL, now) {
 			continue
 		}
-		if err := d.loadCorpCodes(ctx, now); err != nil {
+		corp, ok, err := d.corpCode(ctx, sym, now)
+		if err != nil {
 			return err
 		}
 		var events []StockEvent
 		// ETFs and other funds have no DART corp code.
-		if corp, ok := d.corps[sym]; ok {
+		if ok {
 			exchange, err := d.reports(ctx, corp, "I", from, to)
 			var periodic [][2]string
 			if err == nil {

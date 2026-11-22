@@ -17,9 +17,10 @@ import (
 // manual positions) get a seven-step grade, +3 (very favorable) to -3 (very unfavorable), stored per
 // account and symbol for each of the symbol's trading days in stock_grades.
 //
-// Six factors, equal weights: momentum and chart from stock_daily_candles, earnings revision and value
-// from stock_consensus; quality (financial metrics, #19) and investor flows (#18) have no source yet and
-// are reported as such, never estimated. Each factor becomes a percentile (1 = most favorable) among the
+// Six factors, equal weights: momentum and chart from stock_daily_candles, earnings revision from
+// stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
+// quality (ROE) from stock_fundamentals; investor flows (#18) have no source yet and are reported as
+// such, never estimated. Each factor becomes a percentile (1 = most favorable) among the
 // account's other tracked symbols on that day, or, when fewer than gradeMinPeers of them have it,
 // against the symbol's own past year. The grade is the rank of the factor mean in the same set, cut at
 // the top 5/20/40/60/80/95%, with hysteresis: a grade is reached at its band's lower bound and kept
@@ -59,6 +60,8 @@ const (
 	consensusFreshDays = 45
 	revisionDays       = 30
 	revisionMaxDays    = 60
+	// fundamentalsFreshDays: a fundamentals snapshot older than this on a graded day is not used.
+	fundamentalsFreshDays = 10
 )
 
 const (
@@ -74,7 +77,7 @@ const (
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow", "chart"}
 
 // gradeNoSource marks the factors the server has no feed for yet.
-var gradeNoSource = [gradeFactorCount]bool{factorQuality: true, factorFlow: true}
+var gradeNoSource = [gradeFactorCount]bool{factorFlow: true}
 
 // gradeBounds are the lower score bounds of grades -2 to +3; -3 starts at 0.
 var gradeBounds = [...]float64{0.05, 0.20, 0.40, 0.60, 0.80, 0.95}
@@ -191,8 +194,14 @@ type gradeConsensus struct {
 	target, eps *float64
 }
 
-// gradeSeries is one symbol's candles and consensus, with each factor's raw value per trading day
-// (NaN: not computable that day). Higher raw values are more favorable.
+// gradeFundamentals is one stored fundamentals snapshot as the grades use it.
+type gradeFundamentals struct {
+	day      int
+	eps, roe *float64 // roe in percent
+}
+
+// gradeSeries is one symbol's candles, consensus and fundamentals, with each factor's raw value per
+// trading day (NaN: not computable that day). Higher raw values are more favorable.
 type gradeSeries struct {
 	symbol      string
 	dates       []string
@@ -202,9 +211,13 @@ type gradeSeries struct {
 	// consAt and consThen index cons: the newest fresh snapshot at or before each day, and the
 	// one revisionDays before it; -1 for none.
 	consAt, consThen []int
-	raw              [gradeFactorCount][]float64
-	own              []float64 // own-past composite memo
-	ownDone          []bool
+	fund             []gradeFundamentals
+	// fundAt indexes fund: the newest snapshot at or before each day, at most fundamentalsFreshDays
+	// old; -1 for none.
+	fundAt  []int
+	raw     [gradeFactorCount][]float64
+	own     []float64 // own-past composite memo
+	ownDone []bool
 }
 
 type gradeCandle struct {
@@ -212,11 +225,11 @@ type gradeCandle struct {
 	high, close float64
 }
 
-func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus) (*gradeSeries, error) {
+func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus, fund []gradeFundamentals) (*gradeSeries, error) {
 	n := len(candles)
-	se := &gradeSeries{symbol: symbol, cons: cons, dates: make([]string, n), days: make([]int, n),
+	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, dates: make([]string, n), days: make([]int, n),
 		high: make([]float64, n), close: make([]float64, n), consAt: make([]int, n), consThen: make([]int, n),
-		own: make([]float64, n), ownDone: make([]bool, n)}
+		fundAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
 	for i, c := range candles {
 		d, err := dayNumber(c.date)
 		if err != nil {
@@ -224,7 +237,7 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus)
 		}
 		se.dates[i], se.days[i], se.high[i], se.close[i] = c.date, d, c.high, c.close
 	}
-	at, then := -1, -1
+	at, then, fat := -1, -1, -1
 	for i, d := range se.days {
 		for at+1 < len(cons) && cons[at+1].day <= d {
 			at++
@@ -238,6 +251,13 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus)
 			if then >= 0 && then != at && d-cons[then].day <= revisionMaxDays && cons[then].source == cons[at].source {
 				se.consThen[i] = then
 			}
+		}
+		for fat+1 < len(fund) && fund[fat+1].day <= d {
+			fat++
+		}
+		se.fundAt[i] = -1
+		if fat >= 0 && d-fund[fat].day <= fundamentalsFreshDays {
+			se.fundAt[i] = fat
 		}
 	}
 	for f := range gradeFactorCount {
@@ -305,16 +325,28 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		m.raw = (m.values[0] + m.values[1]) / 2
 		return m, true
 	case factorValue:
-		if se.consAt[i] < 0 || se.close[i] <= 0 {
+		// Earnings yield on the consensus 12-month forward EPS, or else on the trailing EPS of the
+		// fundamentals (US stocks and domestic ones outside KIS research).
+		if se.close[i] <= 0 {
 			return m, false
 		}
-		eps := se.cons[se.consAt[i]].eps
-		if eps == nil {
+		if at := se.consAt[i]; at >= 0 && se.cons[at].eps != nil {
+			eps := *se.cons[at].eps
+			m.names, m.values = [2]string{"earningsYield", "eps12m"}, [2]float64{eps / se.close[i], eps}
+		} else if at := se.fundAt[i]; at >= 0 && se.fund[at].eps != nil {
+			eps := *se.fund[at].eps
+			m.names, m.values = [2]string{"earningsYield", "epsTrailing"}, [2]float64{eps / se.close[i], eps}
+		} else {
 			return m, false
 		}
-		m.names = [2]string{"earningsYield", "eps12m"}
-		m.values = [2]float64{*eps / se.close[i], *eps}
 		m.raw = m.values[0]
+		return m, true
+	case factorQuality:
+		if at := se.fundAt[i]; at < 0 || se.fund[at].roe == nil {
+			return m, false
+		}
+		roe := *se.fund[se.fundAt[i]].roe / 100
+		m.names[0], m.values[0], m.raw = "roe", roe, roe
 		return m, true
 	case factorRevision:
 		if se.consThen[i] < 0 {
@@ -553,7 +585,7 @@ func (s *server) updateGrades(ctx context.Context, now time.Time) {
 
 // accountSymbols is the account's tracked symbols of both markets.
 func (s *server) accountSymbols(ctx context.Context, uid int64) ([]string, error) {
-	var all []string
+	all := []string{} // never nil: json.Marshal(nil) is null, which the prune's json_each matches nothing with
 	for _, market := range []string{"KR", "US"} {
 		got, err := s.userTrackedSymbols(ctx, uid, market)
 		if err != nil {
@@ -672,7 +704,8 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	return written, tx.Commit()
 }
 
-// loadGradeSeries reads one symbol's candles and consensus since from.
+// loadGradeSeries reads one symbol's candles, consensus and fundamentals since from. Callers pass only
+// the account's own tracked symbols.
 func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*gradeSeries, error) {
 	var candles []gradeCandle
 	rows, err := q.QueryContext(ctx, `SELECT date, high, close FROM stock_daily_candles
@@ -713,7 +746,18 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return newGradeSeries(symbol, candles, cons)
+	snaps, err := fundamentalsSince(ctx, q, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	fund := make([]gradeFundamentals, len(snaps))
+	for k, f := range snaps {
+		if fund[k].day, err = dayNumber(f.Date); err != nil {
+			return nil, err
+		}
+		fund[k].eps, fund[k].roe = f.EPS, f.ROE
+	}
+	return newGradeSeries(symbol, candles, cons, fund)
 }
 
 // getStockGrades answers the newest stored grade of each symbol the session account tracks.

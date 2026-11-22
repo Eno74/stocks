@@ -29,7 +29,8 @@ import (
 //
 // Statements (KR EPS, BPS and dividends; US dividends) change a few times a year, so a snapshot
 // reuses the previous one's for statementsTTL. Like consensus, GET /api/stocks/fundamentals answers
-// only for symbols the session account tracks itself.
+// only for symbols the session account tracks itself. The grades (#14) read the value and quality
+// inputs through fundamentalsSince.
 
 const (
 	// fundamentalsRunHour (Seoul) is the daily run: after the US close in both daylight and standard
@@ -40,6 +41,9 @@ const (
 	// fundamentalsKickGap spaces the background runs a request for a symbol without snapshot starts.
 	fundamentalsKickGap = 10 * time.Minute
 	statementsTTL       = 7 * 24 * time.Hour
+	// fundamentalsKeepDays is the span kept: the grades read the snapshots as of every day they
+	// grade, gradeHistoryDays back plus the month the change against last month needs.
+	fundamentalsKeepDays = gradeHistoryDays + gradeMonthDays
 )
 
 // Reasons a FundamentalsSnapshot field is null (FundamentalsSnapshot.Missing).
@@ -127,9 +131,9 @@ func nextFundamentalsRun(now time.Time) time.Time {
 type fundamentalsCollector struct {
 	s    *server
 	kis  *kisClient
-	dart *dartSource
+	dart *dartSource // stocksService.dart, shared with the event collector
 
-	runMu     sync.Mutex        // one run at a time; guards exchanges and dart
+	runMu     sync.Mutex        // one run at a time; guards exchanges
 	exchanges map[string]string // US symbol -> KIS exchange code that quotes it
 
 	mu       sync.Mutex
@@ -137,7 +141,7 @@ type fundamentalsCollector struct {
 }
 
 func newFundamentalsCollector(s *server) *fundamentalsCollector {
-	return &fundamentalsCollector{s: s, kis: s.stocks.kis, dart: newDartSource(), exchanges: map[string]string{}}
+	return &fundamentalsCollector{s: s, kis: s.stocks.kis, dart: s.stocks.dart, exchanges: map[string]string{}}
 }
 
 // run fills the current slot once and then each daily slot; a run with failures is repeated after
@@ -172,7 +176,8 @@ func (c *fundamentalsCollector) kick() {
 }
 
 // collect stores the snapshot of every tracked symbol that has none for the slot of now, or one with a
-// failed part, and returns how many symbols failed. Symbols stay out of the log: they reveal holdings.
+// failed part, then drops the rows older than fundamentalsKeepDays and those of symbols no account
+// tracks any more. It returns how many symbols failed. Symbols stay out of the log: they reveal holdings.
 func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int {
 	if !c.runMu.TryLock() {
 		return 0
@@ -219,8 +224,29 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 			failed++
 		}
 	}
-	log.Printf("fundamentals %s: %d symbols, %d stored, %d failed", date, len(symbols), stored, failed)
+	pruned, err := c.prune(ctx, symbols, now)
+	if err != nil {
+		log.Printf("fundamentals: prune: %v", err)
+		failed++
+	}
+	log.Printf("fundamentals %s: %d symbols, %d stored, %d failed, %d rows pruned", date, len(symbols), stored, failed, pruned)
 	return failed
+}
+
+// prune deletes the rows dated before fundamentalsKeepDays ago and those of symbols not in tracked.
+func (c *fundamentalsCollector) prune(ctx context.Context, tracked []string, now time.Time) (int64, error) {
+	// A nil list would marshal to null, which json_each reads as one NULL row that matches nothing.
+	list, err := json.Marshal(append([]string{}, tracked...))
+	if err != nil {
+		return 0, err
+	}
+	keepFrom := now.In(seoul).AddDate(0, 0, -fundamentalsKeepDays).Format(dateLayout)
+	res, err := c.s.db.ExecContext(ctx, `DELETE FROM stock_fundamentals
+		WHERE date < ? OR symbol NOT IN (SELECT value FROM json_each(?))`, keepFrom, string(list))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // snapshot fetches the quote of sym and, unless prev's are fresh, its statements. A failed quote is an
@@ -434,19 +460,15 @@ func storeFundamentals(ctx context.Context, db *sql.DB, symbol string, snap *Fun
 	return err
 }
 
-// readFundamentals reads the newest stored snapshot of symbol without derived fields, or nil.
-func readFundamentals(ctx context.Context, q queryer, symbol string) (*FundamentalsSnapshot, error) {
+const fundamentalsColumns = `date, currency, price, shares, eps, bps, dps, foreign_rate, period,
+	quote_source, statement_source, statements_at, missing`
+
+// scanFundamentals reads one row of fundamentalsColumns without derived fields.
+func scanFundamentals(row interface{ Scan(...any) error }) (*FundamentalsSnapshot, error) {
 	f := &FundamentalsSnapshot{}
 	var missing string
-	err := q.QueryRowContext(ctx, `SELECT date, currency, price, shares, eps, bps, dps, foreign_rate, period,
-		quote_source, statement_source, statements_at, missing FROM stock_fundamentals
-		WHERE symbol = ? ORDER BY date DESC LIMIT 1`, symbol).
-		Scan(&f.Date, &f.Currency, &f.Price, &f.Shares, &f.EPS, &f.BPS, &f.DPS, &f.ForeignRate, &f.Period,
-			&f.QuoteSource, &f.StatementSource, &f.statementsAt, &missing)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	if err := row.Scan(&f.Date, &f.Currency, &f.Price, &f.Shares, &f.EPS, &f.BPS, &f.DPS, &f.ForeignRate, &f.Period,
+		&f.QuoteSource, &f.StatementSource, &f.statementsAt, &missing); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(missing), &f.Missing); err != nil {
@@ -458,9 +480,19 @@ func readFundamentals(ctx context.Context, q queryer, symbol string) (*Fundament
 	return f, nil
 }
 
+// readFundamentals reads the newest stored snapshot of symbol without derived fields, or nil.
+func readFundamentals(ctx context.Context, q queryer, symbol string) (*FundamentalsSnapshot, error) {
+	f, err := scanFundamentals(q.QueryRowContext(ctx, `SELECT `+fundamentalsColumns+` FROM stock_fundamentals
+		WHERE symbol = ? ORDER BY date DESC LIMIT 1`, symbol))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return f, err
+}
+
 // latestFundamentals returns the newest snapshot of each symbol that has one, with the derived ratios
-// filled: the input of the value and quality factors (#14). It reads shared market data and does not
-// check who tracks the symbols; handlers must answer only for the session account's own.
+// filled. It reads shared market data and does not check who tracks the symbols; handlers must answer
+// only for the session account's own.
 func latestFundamentals(ctx context.Context, q queryer, symbols []string) (map[string]FundamentalsSnapshot, error) {
 	out := make(map[string]FundamentalsSnapshot, len(symbols))
 	for _, sym := range symbols {
@@ -474,6 +506,28 @@ func latestFundamentals(ctx context.Context, q queryer, symbols []string) (map[s
 		}
 	}
 	return out, nil
+}
+
+// fundamentalsSince returns the stored snapshots of symbol dated from on, oldest first, with the
+// derived ratios filled: the grades read the value and quality inputs (#14) as of each graded day.
+// Like latestFundamentals it does not check who tracks the symbol.
+func fundamentalsSince(ctx context.Context, q queryer, symbol, from string) ([]FundamentalsSnapshot, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+fundamentalsColumns+` FROM stock_fundamentals
+		WHERE symbol = ? AND date >= ? ORDER BY date`, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FundamentalsSnapshot
+	for rows.Next() {
+		f, err := scanFundamentals(rows)
+		if err != nil {
+			return nil, err
+		}
+		f.derive()
+		out = append(out, *f)
+	}
+	return out, rows.Err()
 }
 
 // getStockFundamentals answers from the stored snapshots only. A tracked symbol without one starts a

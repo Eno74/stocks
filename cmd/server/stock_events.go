@@ -112,7 +112,7 @@ func newEventCollector(s *server) *eventCollector {
 		sources: []stockEventSource{
 			newEdgarSource(s.stocks.owner),
 			newAlphaVantageSource(),
-			newDartSource(),
+			s.stocks.dart,
 			newDataGoKrSource(s.stocks),
 		},
 		failedAt: map[string]time.Time{},

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { directionText, gradeReasons, gradeText, hysteresisText, standingText } from './grades.ts';
+import { directionText, factorDetail, gradeReasons, gradeText, hysteresisText, standingText } from './grades.ts';
 import type { GradeFactor, StockGrade } from './model.ts';
 
 function factor(id: GradeFactor['id'], percentile: number | null, metrics: GradeFactor['metrics'] = {}): GradeFactor {
   if (percentile === null) {
-    return { id, status: id === 'quality' || id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {} };
+    return { id, status: id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {} };
   }
   return { id, status: 'ok', percentile, basis: 'peers', metrics };
 }
@@ -25,7 +25,7 @@ const grade: StockGrade = {
     factor('momentum', 0.91, { return12m1m: 0.342 }),
     factor('revision', null),
     factor('value', 0.2, { earningsYield: 0.05, eps12m: 3500 }),
-    factor('quality', null),
+    factor('quality', 0.75, { roe: 0.123 }),
     factor('flow', null),
     factor('chart', 0.5, { ma60Gap: 0.081, high52Gap: -0.03 }),
   ],
@@ -36,6 +36,7 @@ describe('grade reasons', () => {
     const reasons = gradeReasons(grade);
     expect(reasons.plus.map((r) => [r.name, r.detail, r.standing])).toEqual([
       ['모멘텀', '12개월 수익률(최근 1개월 제외) +34.2%', '관심·보유 종목 중 상위 9%'],
+      ['퀄리티', 'ROE +12.3%', '관심·보유 종목 중 상위 25%'],
     ]);
     expect(reasons.minus.map((r) => [r.name, r.detail, r.standing])).toEqual([
       ['밸류', '12개월 선행 PER 20.0배', '관심·보유 종목 중 하위 20%'],
@@ -43,9 +44,13 @@ describe('grade reasons', () => {
     expect(reasons.neutral.map((r) => r.detail)).toEqual(['60일선 대비 +8.1%, 52주 고점 대비 −3.0%']);
     expect(reasons.missing).toEqual([
       { factor: 'revision', name: '어닝 리비전', why: '30일 전 컨센서스가 없습니다' },
-      { factor: 'quality', name: '퀄리티', why: '재무 지표 연동 전입니다 (#19)' },
       { factor: 'flow', name: '수급', why: '수급 자료 연동 전입니다 (#18)' },
     ]);
+  });
+
+  it('words a value factor on trailing EPS apart from the forward estimate', () => {
+    expect(factorDetail(factor('value', 0.5, { earningsYield: 0.1, epsTrailing: 8 }))).toBe('PER 10.0배 (최근 실적)');
+    expect(factorDetail(factor('value', 0.5, { earningsYield: -0.02, epsTrailing: -2 }))).toBe('최근 실적 적자');
   });
 
   it('words the grade, its standing, direction and hysteresis bounds', () => {

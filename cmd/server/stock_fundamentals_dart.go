@@ -110,10 +110,10 @@ func dartDividendFigures(rows []dartAlotRow) (eps *float64, dps float64, err err
 
 // annualStatements reads EPS, BPS and the dividend per share of symbol from its newest business report.
 func (d *dartSource) annualStatements(ctx context.Context, symbol string, now time.Time) (fundamentalsStatements, error) {
-	if err := d.loadCorpCodes(ctx, now); err != nil {
+	corp, ok, err := d.corpCode(ctx, symbol, now)
+	if err != nil {
 		return fundamentalsStatements{}, err
 	}
-	corp, ok := d.corps[symbol]
 	if !ok {
 		return fundamentalsStatements{missing: missingAll(statementFields["KR"], missingNotCovered)}, nil
 	}

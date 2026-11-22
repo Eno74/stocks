@@ -15,7 +15,9 @@ import (
 //     equals ownership only for stocks without a limit, so ownership is computed from the holdings.
 //   - 해외주식 현재가상세 (price-detail): US price, shares (shar), EPS (epsx) and BPS (bpsx). Funds
 //     answer EPS and BPS 0. A symbol asked on the wrong exchange answers empty fields.
-//   - 해외주식 기간별권리조회 (period-rights): US cash dividends by local record date.
+//   - 해외주식 기간별권리조회 (period-rights): US cash dividends by local record date, 100 rows a page;
+//     the response header tr_cont F or M announces another page, asked for with tr_cont N and the
+//     body's ctx_area_nk50/ctx_area_fk50.
 
 const (
 	kisDomesticPricePath  = "/uapi/domestic-stock/v1/quotations/inquire-price"
@@ -26,6 +28,8 @@ const (
 	kisRightsTR           = "CTRGT011R"
 	// kisCashDividend is the rights type code of a cash dividend.
 	kisCashDividend = "03"
+	// kisRightsMaxPages caps the pages of one rights query; a year of dividends fits in one.
+	kisRightsMaxPages = 3
 )
 
 // kisExchanges are the US exchanges tried in order, with the product type code the rights quotation
@@ -140,36 +144,47 @@ func (c *kisClient) trailingDividends(ctx context.Context, symbol, exchange stri
 		return 0, errStockUpstream
 	}
 	today := now.In(newYork)
-	data, err := c.call(ctx, kisRightsPath, kisRightsTR, url.Values{
+	q := url.Values{
 		"RGHT_TYPE_CD": {kisCashDividend}, "INQR_DVSN_CD": {"02"}, // by local record date
 		"INQR_STRT_DT": {today.AddDate(0, 0, -364).Format(kisDay)}, "INQR_END_DT": {today.Format(kisDay)},
 		"PDNO": {kisOverseasSymbol(symbol)}, "PRDT_TYPE_CD": {product},
 		"NK50": {""}, "CTX_AREA_NK50": {""}, "CTX_AREA_FK50": {""},
-	})
-	if err != nil {
-		return 0, err
-	}
-	var body struct {
-		Output []struct {
-			Type      string `json:"rght_type_cd"`
-			Amount    string `json:"alct_frcr_unpr"`
-			Currency  string `json:"crcy_cd"`
-			Confirmed string `json:"dfnt_yn"`
-		} `json:"output"`
-	}
-	if json.Unmarshal(data, &body) != nil {
-		return 0, badKis(kisRightsPath)
 	}
 	total := 0.0
-	for _, r := range body.Output {
-		if r.Type != kisCashDividend || r.Currency != "USD" || r.Confirmed != "Y" {
-			continue
+	for page := range kisRightsMaxPages {
+		data, more, err := c.callPage(ctx, kisRightsPath, kisRightsTR, q, page > 0)
+		if err != nil {
+			return 0, err
 		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(r.Amount), 64)
-		if err != nil || v < 0 || !finiteOrNil(&v) {
+		var body struct {
+			Output []struct {
+				Type      string `json:"rght_type_cd"`
+				Amount    string `json:"alct_frcr_unpr"`
+				Currency  string `json:"crcy_cd"`
+				Confirmed string `json:"dfnt_yn"`
+			} `json:"output"`
+			NextKey  string `json:"ctx_area_nk50"`
+			NextFKey string `json:"ctx_area_fk50"`
+		}
+		if json.Unmarshal(data, &body) != nil {
 			return 0, badKis(kisRightsPath)
 		}
-		total += v
+		for _, r := range body.Output {
+			if r.Type != kisCashDividend || r.Currency != "USD" || r.Confirmed != "Y" {
+				continue
+			}
+			v, err := strconv.ParseFloat(strings.TrimSpace(r.Amount), 64)
+			if err != nil || v < 0 || !finiteOrNil(&v) {
+				return 0, badKis(kisRightsPath)
+			}
+			total += v
+		}
+		if !more {
+			return total, nil
+		}
+		q.Set("CTX_AREA_NK50", body.NextKey)
+		q.Set("CTX_AREA_FK50", body.NextFKey)
 	}
-	return total, nil
+	// More pages than a year of dividends can fill: a partial sum would understate the yield.
+	return 0, badKis(kisRightsPath)
 }
