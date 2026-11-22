@@ -51,12 +51,14 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
         <CardState kind="loading">불러오는 중입니다…</CardState>
       ) : own.kind === 'failed' ? (
         <CardState kind="error">{own.message}</CardState>
+      ) : !own.data.configured ? (
+        <p className="card-note">투자의견·목표주가·EPS 추정치를 주는 증권사 연동이 없습니다. 서버에 한국투자증권 Open API 키가 있어야 모읍니다.</p>
+      ) : !own.data.covered ? (
+        <CardState kind="empty">한국투자증권 Open API는 국내 상장 종목의 투자의견·목표주가·추정실적만 주므로 이 종목은 다루지 않습니다.</CardState>
       ) : latest === null ? (
-        <p className="card-note">
-          {own.data.configured
-            ? '아직 모은 자료가 없습니다. 관심·보유 종목의 투자의견·목표주가·EPS 추정치를 매일 오전 8시에 모읍니다.'
-            : '투자의견·목표주가·EPS 추정치를 주는 증권사 연동이 없습니다. 토스증권 Open API에는 이 자료가 없어 한국투자증권 연동 후 모읍니다.'}
-        </p>
+        <p className="card-note">아직 모은 자료가 없습니다. 관심·보유 종목의 투자의견·목표주가·EPS 추정치를 매일 오전 8시에 모읍니다.</p>
+      ) : latest.brokers.length === 0 && latest.eps12m === null ? (
+        <CardState kind="empty">최근 6개월 동안 나온 증권사 리포트와 한국투자증권 추정실적이 없는 종목입니다.</CardState>
       ) : (
         <ConsensusBody data={own.data} price={price} currency={currency} />
       )}
@@ -79,13 +81,17 @@ function ConsensusBody({ data, price, currency }: { data: StockConsensus; price:
         <div title="평균 목표주가 ÷ 현재가 − 1"><dt>괴리율</dt><dd className={`stock-${toneOf(gap)}`}>{formatRate(gap)}</dd></div>
         <div><dt>투자의견</dt><dd>{latest.opinion === null ? '—' : OPINION_LABELS[latest.opinion]}</dd></div>
       </dl>
-      <dl className="stocks-stats is-three">
-        <div><dt>12개월 EPS 추정치</dt><dd>{money(latest.eps12m)}</dd></div>
-        <div><dt>1개월 변화</dt><dd className={`stock-${toneOf(month)}`}>{formatRate(month)}</dd></div>
-        <div><dt>3개월 변화</dt><dd className={`stock-${toneOf(quarter)}`}>{formatRate(quarter)}</dd></div>
-      </dl>
+      {latest.eps12m === null ? (
+        <p className="card-note">12개월 EPS 추정치는 한국투자증권 리서치가 실적을 추정하는 종목(약 160개)에만 있습니다.</p>
+      ) : (
+        <dl className="stocks-stats is-three">
+          <div><dt>12개월 EPS 추정치</dt><dd>{money(latest.eps12m)}</dd></div>
+          <div><dt>1개월 변화</dt><dd className={`stock-${toneOf(month)}`}>{formatRate(month)}</dd></div>
+          <div><dt>3개월 변화</dt><dd className={`stock-${toneOf(quarter)}`}>{formatRate(quarter)}</dd></div>
+        </dl>
+      )}
       {data.changes.length === 0 ? (
-        <CardState kind="empty">최근 3개월 동안 바뀐 투자의견·목표주가·EPS 추정치가 없습니다.</CardState>
+        <CardState kind="empty">모으기 시작한 뒤 최근 3개월 동안 바뀐 투자의견·목표주가·EPS 추정치가 없습니다.</CardState>
       ) : (
         <ul className="stocks-consensus-changes" aria-label="최근 변화">
           {data.changes.map((change) => (

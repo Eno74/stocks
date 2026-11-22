@@ -254,9 +254,10 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			fmt.Fprint(w, `{"access_token":"kis-tok","token_type":"Bearer","expires_in":86400}`)
 			return
 		}
-		// Only the index chart quotation may be called: no account, balance, fill or order path.
-		if r.Method != http.MethodGet || path != kisIndexPath {
-			t.Errorf("kis %s %s: only the index chart is allowed", r.Method, path)
+		// Only market-data quotations may be called: no account, balance, fill or order path.
+		trs := map[string]string{kisIndexPath: kisIndexTR, kisOpinionPath: kisOpinionTR, kisEstimatePath: kisEstimateTR}
+		if r.Method != http.MethodGet || trs[path] == "" {
+			t.Errorf("kis %s %s: only market-data quotations are allowed", r.Method, path)
 			http.NotFound(w, r)
 			return
 		}
@@ -264,8 +265,16 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			return
 		}
 		q := r.URL.Query()
-		if r.Header.Get("tr_id") != kisIndexTR || q.Has("CANO") || q.Has("ACNT_PRDT_CD") {
-			t.Errorf("kis chart tr_id %q query %v", r.Header.Get("tr_id"), q)
+		if r.Header.Get("tr_id") != trs[path] || q.Has("CANO") || q.Has("ACNT_PRDT_CD") {
+			t.Errorf("kis %s tr_id %q query %v", path, r.Header.Get("tr_id"), q)
+		}
+		switch path {
+		case kisOpinionPath:
+			fmt.Fprint(w, fakeKisOpinions(t, q))
+			return
+		case kisEstimatePath:
+			fmt.Fprint(w, fakeKisEstimate(q.Get("SHT_CD")))
+			return
 		}
 		out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]
 		if !ok {

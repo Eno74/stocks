@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,11 +41,13 @@ type fakeConsensus struct {
 
 func (f *fakeConsensus) name() string { return f.source }
 
+func (f *fakeConsensus) covers(symbol string) bool { return stockMarketOf(symbol) == "KR" }
+
 func (f *fakeConsensus) consensus(_ context.Context, symbol string) (*ConsensusSnapshot, error) {
 	f.calls++
 	snap, ok := f.data[symbol]
 	if !ok {
-		return nil, nil
+		return nil, errStockUpstream
 	}
 	cp := *snap
 	cp.Brokers = append([]BrokerConsensus(nil), snap.Brokers...)
@@ -66,7 +70,7 @@ func TestConsensusCollectRecordsChanges(t *testing.T) {
 	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","MSFT"]`), http.StatusNoContent)
 
 	// No provider: an empty, unconfigured answer.
-	if got := getConsensus(t, h, "005930"); got.Configured || got.Latest != nil || got.Currency != "KRW" ||
+	if got := getConsensus(t, h, "005930"); got.Configured || got.Covered || got.Latest != nil || got.Currency != "KRW" ||
 		got.EPSHistory == nil || got.Changes == nil {
 		t.Fatalf("unconfigured consensus %+v", got)
 	}
@@ -82,21 +86,20 @@ func TestConsensusCollectRecordsChanges(t *testing.T) {
 	ctx := context.Background()
 	day1 := time.Date(2026, 11, 20, 9, 0, 0, 0, seoul)
 	c.collect(ctx, day1)
-	if p.calls != 2 {
-		t.Fatalf("provider calls %d, want 2 (005930, MSFT)", p.calls)
+	if p.calls != 1 {
+		t.Fatalf("provider calls %d, want 1 (005930; MSFT is not covered)", p.calls)
 	}
-	// A second run in the same slot asks only for the uncovered symbol again.
-	c.collect(ctx, day1.Add(3*time.Hour))
-	if p.calls != 3 {
-		t.Fatalf("provider calls after rerun %d, want 3", p.calls)
+	// A second run in the same slot asks for nothing again.
+	if failed := c.collect(ctx, day1.Add(3*time.Hour)); p.calls != 1 || failed != 0 {
+		t.Fatalf("provider calls after rerun %d, %d failed, want 1, 0", p.calls, failed)
 	}
 
 	got := getConsensus(t, h, "005930")
-	if !got.Configured || got.Latest == nil || got.Latest.Date != "2026-11-20" || got.Latest.Source != "kis" ||
+	if !got.Configured || !got.Covered || got.Latest == nil || got.Latest.Date != "2026-11-20" || got.Latest.Source != "kis" ||
 		len(got.Latest.Brokers) != 2 || len(got.Changes) != 0 {
 		t.Fatalf("first snapshot %+v", got)
 	}
-	if got := getConsensus(t, h, "MSFT"); got.Latest != nil || got.Currency != "USD" {
+	if got := getConsensus(t, h, "MSFT"); !got.Configured || got.Covered || got.Latest != nil || got.Currency != "USD" {
 		t.Fatalf("uncovered symbol %+v", got)
 	}
 
@@ -141,5 +144,93 @@ func TestConsensusRejectsInvalidSnapshot(t *testing.T) {
 	}
 	if got := getConsensus(t, h, "005930"); got.Latest != nil {
 		t.Fatalf("invalid snapshot left a row: %+v", got.Latest)
+	}
+}
+
+// fakeKisReports are invest-opinion rows per symbol, newest first as KIS sends them.
+var fakeKisReports = map[string][]string{
+	"005930": {
+		`{"stck_bsop_date":"20261116","invt_opnn":"BUY","invt_opnn_cls_code":"2","mbcr_name":"키움","hts_goal_prc":"290000"}`,
+		`{"stck_bsop_date":"20261112","invt_opnn":"Strong BUY","invt_opnn_cls_code":"3","mbcr_name":"하나증권","hts_goal_prc":"400000"}`,
+		`{"stck_bsop_date":"20261104","invt_opnn":"매수","invt_opnn_cls_code":"2","mbcr_name":"키움","hts_goal_prc":"250000"}`,
+		`{"stck_bsop_date":"20261030","invt_opnn":"Not Rated","invt_opnn_cls_code":"0","mbcr_name":"LS증권","hts_goal_prc":"0"}`,
+		`{"stck_bsop_date":"20261020","invt_opnn":"중립","invt_opnn_cls_code":"4","mbcr_name":"삼성","hts_goal_prc":"210000"}`,
+	},
+}
+
+func fakeKisOpinions(t *testing.T, q url.Values) string {
+	from, err1 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_1"))
+	to, err2 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_2"))
+	if err1 != nil || err2 != nil || to.Sub(from) != kisOpinionDays*24*time.Hour ||
+		q.Get("FID_COND_MRKT_DIV_CODE") != "J" || q.Get("FID_COND_SCR_DIV_CODE") != "16633" {
+		t.Errorf("kis opinion query %v", q)
+	}
+	return `{"rt_cd":"0","msg_cd":"MCA00000","output":[` + strings.Join(fakeKisReports[q.Get("FID_INPUT_ISCD")], ",") + `]}`
+}
+
+// fakeKisEstimate answers estimate-perform: 005930 is estimated by KIS research (figures times ten),
+// 035420 answers a malformed indicator table and any other stock empty columns.
+func fakeKisEstimate(symbol string) string {
+	filler := `{"data1":"1.0","data2":"1.0","data3":"1.0","data4":"1.0","data5":"1.0"}`
+	eps := `{"data1":"66610.0","data2":"127020.0","data3":"130090.0","data4":"101120.0","data5":"132378.0"}`
+	cols := `[{"dt":"2023.12"},{"dt":"2024.12"},{"dt":"2025.12"},{"dt":"2026.12E"},{"dt":"2027.12E"}]`
+	indicators := []string{filler, eps, filler, filler, filler, filler, filler, filler} // EPS is the second row
+	switch symbol {
+	case "035420":
+		indicators = indicators[:2]
+		fallthrough
+	case "005930":
+		return `{"rt_cd":"0","msg_cd":"MCA00000","output1":{"sht_cd":"A` + symbol + `","estdate":"20261019"},"output2":[],` +
+			`"output3":[` + strings.Join(indicators, ",") + `],"output4":` + cols + `}`
+	}
+	return `{"rt_cd":"0","msg_cd":"MCA00000","output1":{"sht_cd":"","estdate":""},"output2":[],"output3":[],"output4":[]}`
+}
+
+func TestKisConsensusCollect(t *testing.T) {
+	s, h, _, kis := stocksTestServer(t, false, true)
+	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","000660","035420","AAPL"]`), http.StatusNoContent)
+	c := newConsensusCollector(s)
+	c.gap = 0
+	now := time.Now()
+	if failed := c.collect(context.Background(), now); failed != 1 {
+		t.Fatalf("%d failed, want 1 (035420's malformed estimate)", failed)
+	}
+
+	got := getConsensus(t, h, "005930")
+	brokers, _ := json.Marshal(got.Latest.Brokers)
+	// Newest report per broker by name; "Not Rated" and target 0 are no opinion and no target.
+	want := `[{"broker":"LS증권","opinion":null,"targetPrice":null},{"broker":"삼성","opinion":"hold","targetPrice":210000},` +
+		`{"broker":"키움","opinion":"buy","targetPrice":290000},{"broker":"하나증권","opinion":"strong-buy","targetPrice":400000}]`
+	if !got.Covered || got.Latest.Date != consensusDate(now) || got.Latest.Source != "kis" || string(brokers) != want {
+		t.Fatalf("005930 %+v brokers %s", got, brokers)
+	}
+	// Mean of hold, buy, strong-buy is buy; mean target of the three; forward EPS as of 2026-10-19:
+	// 74 of 365 days of 2026 ahead, 10112 × 74/365 + 13237.8 × 291/365 = 12604.
+	if *got.Latest.Opinion != "buy" || !near(got.Latest.TargetPrice, 300000) || !near(got.Latest.EPS12M, 12604) {
+		t.Fatalf("005930 consensus %v %v %v", *got.Latest.Opinion, *got.Latest.TargetPrice, *got.Latest.EPS12M)
+	}
+
+	// Covered without reports or estimate: a stored snapshot of nulls.
+	got = getConsensus(t, h, "000660")
+	if !got.Covered || got.Latest == nil || got.Latest.Opinion != nil || got.Latest.TargetPrice != nil ||
+		got.Latest.EPS12M != nil || len(got.Latest.Brokers) != 0 {
+		t.Fatalf("000660 %+v", got)
+	}
+	if got := getConsensus(t, h, "035420"); got.Latest != nil {
+		t.Fatalf("malformed estimate stored %+v", got.Latest)
+	}
+	if got := getConsensus(t, h, "AAPL"); !got.Configured || got.Covered || got.Latest != nil {
+		t.Fatalf("AAPL %+v", got)
+	}
+	kisCalls := func() int {
+		kis.mu.Lock()
+		defer kis.mu.Unlock()
+		return kis.calls[kisOpinionPath] + kis.calls[kisEstimatePath]
+	}
+	calls := kisCalls()
+	// Rerun in the slot: only the failed symbol is asked again (opinion and estimate).
+	c.collect(context.Background(), now)
+	if kisCalls()-calls != 2 {
+		t.Fatalf("rerun made %d KIS calls, want 2", kisCalls()-calls)
 	}
 }

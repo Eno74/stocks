@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// Korea Investment & Securities Open API, market data only: US index quotes and daily candles. The
-// server key is not tied to any dashboard user's account, so no account, balance, fill or order
-// endpoint is called and no account number is read.
+// Korea Investment & Securities Open API, market data only: US index quotes and daily candles, and
+// domestic broker opinions and estimates (stock_consensus_kis.go). The server key is not tied to any
+// dashboard user's account, so no account, balance, fill or order endpoint is called and no account
+// number is read.
 
 const (
 	kisIndexPath = "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"

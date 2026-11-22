@@ -19,9 +19,9 @@ import (
 // GET /api/stocks/consensus answers only for symbols the session account tracks itself, so it never tells
 // one account what another one watches or holds.
 //
-// The Toss Securities Open API has no opinion, target price or estimate endpoint, so no provider is
-// configured yet: the collector does not run and GET /api/stocks/consensus answers configured=false.
-// A provider is plugged in by setting stocksService.consensus in newStocksService.
+// The provider is KIS (stock_consensus_kis.go), set in newStocksService when the KIS key is
+// configured; without it the collector does not run and GET /api/stocks/consensus answers
+// configured=false. The Toss Securities Open API has no opinion, target price or estimate endpoint.
 
 const (
 	// consensusRunHour (Seoul) is the daily run, after the domestic morning reports are out. A snapshot
@@ -29,6 +29,8 @@ const (
 	consensusRunHour = 8
 	// consensusGap spaces provider calls so the stocks page keeps the broker's rate headroom.
 	consensusGap = 200 * time.Millisecond
+	// consensusRetry is the wait before a run with failed symbols is repeated.
+	consensusRetry = 30 * time.Minute
 	// consensusHistoryDays is the span of the EPS history and change list of the API.
 	consensusHistoryDays = 92
 	maxConsensusChanges  = 30
@@ -42,9 +44,13 @@ var stockOpinions = []string{"strong-sell", "sell", "hold", "buy", "strong-buy"}
 type consensusProvider interface {
 	// name is stored as the snapshot source, such as "kis".
 	name() string
-	// consensus returns the current consensus of symbol with Date and Source left empty, or nil when
-	// the source does not cover the symbol. Opinions are stockOpinions values; TargetPrice is the mean
-	// broker target; prices and EPS are in the symbol's currency.
+	// covers reports whether the source has consensus for symbol's market at all. The collector asks
+	// consensus only for covered symbols.
+	covers(symbol string) bool
+	// consensus returns the current consensus of a covered symbol with Date and Source left empty; a
+	// stock the source has nothing on is a snapshot of nulls without brokers. Opinions are
+	// stockOpinions values; TargetPrice is the mean broker target; prices and EPS are in the symbol's
+	// currency.
 	consensus(ctx context.Context, symbol string) (*ConsensusSnapshot, error)
 }
 
@@ -82,11 +88,13 @@ type ConsensusChange struct {
 	To        any     `json:"to"`
 }
 
-// StockConsensus is the answer of GET /api/stocks/consensus.
+// StockConsensus is the answer of GET /api/stocks/consensus. Covered: the provider serves the
+// symbol's market (false without a provider).
 type StockConsensus struct {
 	Symbol     string             `json:"symbol"`
 	Currency   string             `json:"currency"`
 	Configured bool               `json:"configured"`
+	Covered    bool               `json:"covered"`
 	Latest     *ConsensusSnapshot `json:"latest"`
 	EPSHistory []ConsensusPoint   `json:"epsHistory"`
 	Changes    []ConsensusChange  `json:"changes"`
@@ -122,11 +130,15 @@ func newConsensusCollector(s *server) *consensusCollector {
 	return &consensusCollector{s: s, p: s.stocks.consensus, gap: consensusGap}
 }
 
-// run fills the current slot once and then each daily slot.
+// run fills the current slot once and then each daily slot. A run with failures (such as KIS
+// refusing calls over its rate) is repeated after consensusRetry for the symbols still missing.
 func (c *consensusCollector) run(ctx context.Context) {
 	for {
-		c.collect(ctx, time.Now())
-		timer := time.NewTimer(time.Until(nextConsensusRun(time.Now())))
+		wait := time.Until(nextConsensusRun(time.Now()))
+		if c.collect(ctx, time.Now()) > 0 {
+			wait = min(wait, consensusRetry)
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -136,52 +148,58 @@ func (c *consensusCollector) run(ctx context.Context) {
 	}
 }
 
-// collect stores the snapshot of every tracked symbol that has none for the slot of now. Symbols stay
-// out of the log: they reveal holdings.
-func (c *consensusCollector) collect(ctx context.Context, now time.Time) {
+// collect stores the snapshot of every tracked symbol the provider covers that has none for the slot
+// of now, and returns how many calls failed. Symbols stay out of the log: they reveal holdings.
+func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 	date := consensusDate(now)
 	var symbols []string
 	for _, market := range []string{"KR", "US"} {
 		got, err := c.s.trackedSymbols(ctx, market)
 		if err != nil {
 			log.Printf("consensus: tracked symbols: %v", err)
-			return
+			return 1
 		}
 		symbols = append(symbols, got...)
 	}
-	stored, uncovered, failed := 0, 0, 0
+	stored, empty, uncovered, failed := 0, 0, 0, 0
 	var last time.Time
 	for _, sym := range symbols {
+		if !c.p.covers(sym) {
+			uncovered++
+			continue
+		}
 		var have bool
 		if err := c.s.db.QueryRowContext(ctx,
 			`SELECT EXISTS (SELECT 1 FROM stock_consensus WHERE symbol = ? AND date = ?)`, sym, date).Scan(&have); err != nil {
 			log.Printf("consensus: read: %v", err)
-			return
+			return failed + 1
 		}
 		if have {
 			continue
 		}
 		if err := sleepCtx(ctx, time.Until(last.Add(c.gap))); err != nil {
-			return
+			return failed
 		}
 		snap, err := c.p.consensus(ctx, sym)
 		last = time.Now()
-		switch {
-		case err != nil:
+		if err != nil {
 			failed++
-		case snap == nil:
-			uncovered++
-		default:
-			snap.Date, snap.Source = date, c.p.name()
-			if err := c.s.storeConsensus(ctx, sym, snap); err != nil {
-				log.Printf("consensus: store: %v", err)
-				failed++
-				continue
-			}
-			stored++
+			continue
+		}
+		snap.Date, snap.Source = date, c.p.name()
+		if err := c.s.storeConsensus(ctx, sym, snap); err != nil {
+			log.Printf("consensus: store: %v", err)
+			failed++
+			continue
+		}
+		stored++
+		if len(snap.Brokers) == 0 && snap.EPS12M == nil {
+			empty++
 		}
 	}
-	log.Printf("consensus %s: %d symbols, %d stored, %d not covered, %d failed", date, len(symbols), stored, uncovered, failed)
+	log.Printf("consensus %s: %d symbols, %d stored (%d without reports or estimate), %d not covered, %d failed",
+		date, len(symbols), stored, empty, uncovered, failed)
+	return failed
 }
 
 func validOpinion(o *string) bool {
@@ -401,6 +419,7 @@ func (s *server) getStockConsensus(w http.ResponseWriter, r *http.Request, uid i
 		Symbol:     symbol,
 		Currency:   stockCurrencyOf(symbol),
 		Configured: s.stocks.consensus != nil,
+		Covered:    s.stocks.consensus != nil && s.stocks.consensus.covers(symbol),
 		EPSHistory: []ConsensusPoint{},
 		Changes:    []ConsensusChange{},
 	}

@@ -200,7 +200,7 @@ type stocksService struct {
 	members   map[string]bool           // lowercase emails that may use stocks besides the owner
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
-	consensus consensusProvider         // nil: no source of broker opinions, targets and EPS estimates
+	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
 	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
@@ -239,11 +239,11 @@ func newStocksService() *stocksService {
 	}
 	if key, secret := os.Getenv("KIS_APP_KEY"), os.Getenv("KIS_APP_SECRET"); key != "" && secret != "" {
 		st.kis = newKisClient(key, secret, envOr("KIS_BASE_URL", "https://openapi.koreainvestment.com:9443"))
+		// Broker consensus: Toss has no opinion, target price or estimate endpoint.
+		st.consensus = kisConsensus{st.kis}
 	} else {
 		log.Print("stocks: kis disabled")
 	}
-	// Broker consensus: Toss has no opinion, target price or estimate endpoint. A KIS provider (domestic
-	// invest-opinion, invest-opbysec and estimate-perform quotations over st.kis) is assigned here.
 	return st
 }
 
