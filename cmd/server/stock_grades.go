@@ -17,7 +17,7 @@ import (
 // manual positions) get a seven-step grade, +3 (very favorable) to -3 (very unfavorable), stored per
 // account and symbol for each of the symbol's trading days in stock_grades.
 //
-// Six factors, equal weights: momentum and chart from stock_daily_candles, earnings revision from
+// Five factors, equal weights: momentum from stock_daily_candles, earnings revision from
 // stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
 // quality (ROE) from stock_fundamentals, investor flows from stock_flows (consensus and flows cover
 // domestic stocks only; US stocks report no source, never an estimate). Each factor becomes a
@@ -35,8 +35,9 @@ import (
 
 // gradeModel versions the grade computation; a change rebuilds every account's rows once. 1 (rows
 // without a build record) predates the ROE quality, the trailing-EPS value and the flows (#47, #50);
-// 2 adds them and the accumulating status.
-const gradeModel = 2
+// 2 adds them and the accumulating status; 3 drops the chart factor, which added nothing to momentum
+// in the factor study (#53), and grades a symbol on a single factor (momentum alone).
+const gradeModel = 3
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -54,15 +55,14 @@ const (
 	gradeMinOwn    = 60
 	// gradeStaleDays: a symbol whose newest candle is older than this (halted, delisted) sits out.
 	gradeStaleDays = 10
-	// gradeMinFactors is how many factors a grade needs.
-	gradeMinFactors = 2
+	// gradeMinFactors is how many factors a grade needs: one, so a symbol with momentum alone (a US
+	// stock before its fundamentals build up) is graded on it (gradeSeries.minFactors; the factor
+	// study raises it to require its pair).
+	gradeMinFactors = 1
 	gradeHysteresis = 0.05
 	// Momentum: 12-month return without the latest month.
 	momentumLookback = 252
 	momentumSkip     = 21
-	// Chart: distance from the 60-day average and from the 52-week high; needs chartMinBars.
-	chartAverage = 60
-	chartMinBars = 120
 	// Consensus older than consensusFreshDays is not used; revision compares against the snapshot
 	// revisionDays before, at most revisionMaxDays old.
 	consensusFreshDays = 45
@@ -80,11 +80,10 @@ const (
 	factorValue
 	factorQuality
 	factorFlow
-	factorChart
 	gradeFactorCount
 )
 
-var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow", "chart"}
+var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow"}
 
 // gradeNoSource reports whether the server has no feed for factor f of symbol: consensus (revision) and
 // flows exist for domestic stocks only.
@@ -247,6 +246,9 @@ type gradeSeries struct {
 	raw     [gradeFactorCount][]float64
 	own     []float64 // own-past composite memo
 	ownDone []bool
+	// minFactors is how many factors a grade of this series needs: gradeMinFactors, or two in the
+	// factor study's pairs.
+	minFactors int
 }
 
 type gradeCandle struct {
@@ -258,7 +260,8 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus,
 	n := len(candles)
 	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, flows: flows, dates: make([]string, n), days: make([]int, n),
 		high: make([]float64, n), close: make([]float64, n), volume: make([]float64, n), consAt: make([]int, n),
-		consThen: make([]int, n), fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
+		consThen: make([]int, n), fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n),
+		minFactors: gradeMinFactors}
 	for i, c := range candles {
 		d, err := dayNumber(c.date)
 		if err != nil {
@@ -340,25 +343,6 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		}
 		ret := se.close[i-momentumSkip]/se.close[i-momentumLookback] - 1
 		m.names[0], m.values[0], m.raw = "return12m1m", ret, ret
-		return m, true
-	case factorChart:
-		if i+1 < chartMinBars || se.close[i] <= 0 {
-			return m, false
-		}
-		sum := 0.0
-		for _, c := range se.close[i+1-chartAverage : i+1] {
-			sum += c
-		}
-		high := 0.0
-		for _, h := range se.high[max(0, i+1-momentumLookback) : i+1] {
-			high = math.Max(high, h)
-		}
-		if sum <= 0 || high <= 0 {
-			return m, false
-		}
-		m.names = [2]string{"ma60Gap", "high52Gap"}
-		m.values = [2]float64{se.close[i]/(sum/chartAverage) - 1, se.close[i]/high - 1}
-		m.raw = (m.values[0] + m.values[1]) / 2
 		return m, true
 	case factorValue:
 		// Earnings yield on the consensus 12-month forward EPS, or else on the trailing EPS of the
@@ -468,19 +452,20 @@ func (se *gradeSeries) ownPercentile(f, i int) float64 {
 	return percentileOf(x, vals)
 }
 
-// ownComposite is the mean of the own-past factor percentiles on day i (NaN under gradeMinFactors).
+// ownComposite is the mean of the own-past factor percentiles on day i (NaN under se.minFactors).
 func (se *gradeSeries) ownComposite(i int) float64 {
 	if !se.ownDone[i] {
 		var pcts [gradeFactorCount]float64
 		for f := range gradeFactorCount {
 			pcts[f] = se.ownPercentile(f, i)
 		}
-		se.own[i], se.ownDone[i] = composite(pcts), true
+		se.own[i], se.ownDone[i] = composite(pcts, se.minFactors), true
 	}
 	return se.own[i]
 }
 
-func composite(pcts [gradeFactorCount]float64) float64 {
+// composite is the mean of the percentiles present, NaN when fewer than minFactors are.
+func composite(pcts [gradeFactorCount]float64, minFactors int) float64 {
 	sum, n := 0.0, 0
 	for _, p := range pcts {
 		if !math.IsNaN(p) {
@@ -488,7 +473,7 @@ func composite(pcts [gradeFactorCount]float64) float64 {
 			n++
 		}
 	}
-	if n < gradeMinFactors {
+	if n < minFactors {
 		return math.NaN()
 	}
 	return sum / float64(n)
@@ -540,8 +525,6 @@ func (se *gradeSeries) pending(f, i int) (int, string, bool) {
 	switch f {
 	case factorMomentum:
 		return momentumLookback - i, "input", i < momentumLookback
-	case factorChart:
-		return chartMinBars - (i + 1), "input", i+1 < chartMinBars
 	case factorFlow:
 		at := se.flowAt[i]
 		return flowLongDays - (at + 1), "input", at >= 0 && at+1 < flowLongDays
@@ -593,7 +576,7 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 		if idx[k] >= 0 && day-se.days[idx[k]] > gradeStaleDays {
 			idx[k] = -1
 		}
-		if idx[k] >= 0 && se.factorCount(idx[k]) >= gradeMinFactors {
+		if idx[k] >= 0 && se.factorCount(idx[k]) >= se.minFactors {
 			universe = append(universe, k)
 		}
 	}
@@ -637,7 +620,7 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 	comps := map[int]float64{}
 	var vals []float64
 	for _, k := range universe {
-		if c := composite(pcts[k]); !math.IsNaN(c) {
+		if c := composite(pcts[k], all[k].minFactors); !math.IsNaN(c) {
 			comps[k] = c
 			vals = append(vals, c)
 		}

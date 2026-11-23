@@ -31,7 +31,6 @@ const grade: StockGrade = {
     factor('value', 0.2, { earningsYield: 0.05, eps12m: 3500 }),
     factor('quality', 0.75, { roe: 0.123 }),
     factor('flow', null),
-    factor('chart', 0.5, { ma60Gap: 0.081, high52Gap: -0.03 }),
   ],
 };
 
@@ -45,12 +44,12 @@ describe('grade reasons', () => {
     expect(reasons.minus.map((r) => [r.name, r.detail, r.standing])).toEqual([
       ['밸류', '12개월 선행 PER 20.0배', '관심·보유 종목 중 하위 20%'],
     ]);
-    expect(reasons.neutral.map((r) => r.detail)).toEqual(['60일선 대비 +8.1%, 52주 고점 대비 −3.0%']);
+    expect(reasons.neutral).toEqual([]);
     expect(reasons.missing).toEqual([
       { factor: 'revision', name: '어닝 리비전', label: '자료 없음', why: '45일 안의 컨센서스가 없습니다' },
       { factor: 'flow', name: '수급', label: '출처 없음', why: '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다' },
     ]);
-    expect([reasons.used, reasons.total]).toEqual([4, 6]);
+    expect([reasons.used, reasons.total]).toEqual([3, 5]);
   });
 
   it('says what accumulating factors wait for, in calendar days for the consensus and trading days otherwise', () => {
@@ -62,7 +61,7 @@ describe('grade reasons', () => {
       ['퀄리티', '쌓이는 중 (59거래일 더)', '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
       ['수급', '출처 없음', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
     ]);
-    expect(reasons.used).toBe(3);
+    expect(reasons.used).toBe(2);
   });
 
   it('says US stocks have no flow or consensus source, and words the flow inputs', () => {

@@ -20,7 +20,6 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
   value: '밸류',
   quality: '퀄리티',
   flow: '수급',
-  chart: '차트',
 };
 
 /**
@@ -38,7 +37,6 @@ const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: strin
   value: { source: '', data: 'EPS가 없습니다(컨센서스·재무 지표 모두 없음)', input: '' },
   quality: { source: '', data: 'ROE가 없습니다(재무 지표 없음 또는 자본잠식)', input: '' },
   flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다', input: '전 20거래일 수급이 필요합니다' },
-  chart: { source: '', data: '종가 자료가 없습니다', input: '일봉 120개가 필요합니다' },
 };
 
 /** Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". */
@@ -98,11 +96,6 @@ export function factorDetail(factor: GradeFactor): string {
   switch (factor.id) {
     case 'momentum':
       return m.return12m1m === undefined ? '' : `12개월 수익률(최근 1개월 제외) ${signedPercent(m.return12m1m)}`;
-    case 'chart':
-      return [
-        m.ma60Gap === undefined ? null : `60일선 대비 ${signedPercent(m.ma60Gap)}`,
-        m.high52Gap === undefined ? null : `52주 고점 대비 ${signedPercent(m.high52Gap)}`,
-      ].filter((part) => part !== null).join(', ');
     case 'value':
       if (m.earningsYield === undefined) return '';
       if (m.eps12m !== undefined) {

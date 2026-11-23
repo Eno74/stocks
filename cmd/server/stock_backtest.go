@@ -21,9 +21,8 @@ import (
 // trading days). A grade's return is compared with holding every symbol graded that date in equal
 // weight ("hold", the buy-and-hold of the list over the same window).
 //
-// Only momentum and chart have a past: consensus and fundamentals snapshots begin with their
-// collection (fundamentals are kept 213 days), and flow has no source, so the backtest grades on
-// momentum and chart alone.
+// Only momentum has a past: consensus, fundamentals and flows begin with their collection
+// (fundamentals are kept 213 days, flows 223), so the backtest grades on momentum alone.
 
 const (
 	backtestStep = 21
@@ -39,7 +38,7 @@ const (
 var backtestHorizons = [3]int{21, 42, 63}
 
 // backtestFactors are the factors the backtest grades on.
-var backtestFactors = []string{gradeFactorIDs[factorMomentum], gradeFactorIDs[factorChart]}
+var backtestFactors = []string{gradeFactorIDs[factorMomentum]}
 
 // BacktestGrade is one grade's forward returns per horizon as fractions; nil without observations.
 type BacktestGrade struct {
@@ -143,7 +142,7 @@ func walkGrades(all []*gradeSeries, alone bool) (grades [][]int8, basis [][]byte
 }
 
 // runGradeBacktest grades all walking forward (walkGrades) and measures the forward returns of
-// each grade. The series must carry no consensus or fundamentals, so only momentum and chart count.
+// each grade. The series carry candles only, so only momentum counts.
 func runGradeBacktest(all []*gradeSeries, alone bool) GradeBacktest {
 	out := GradeBacktest{Factors: backtestFactors, Horizons: backtestHorizons}
 	grades, basis, days, first := walkGrades(all, alone)
@@ -325,7 +324,7 @@ func recommendScale(scales [2]BacktestScale) string {
 	return "none"
 }
 
-// loadBacktestSeries reads every stored candle of each symbol, without consensus.
+// loadBacktestSeries reads every stored candle of each symbol, without other factor inputs.
 func loadBacktestSeries(ctx context.Context, q queryer, symbols []string) ([]*gradeSeries, error) {
 	out := make([]*gradeSeries, 0, len(symbols))
 	for _, sym := range symbols {

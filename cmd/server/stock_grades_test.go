@@ -126,10 +126,8 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	if v := factorOf(t, best, "value"); v.Status != "ok" || *v.Percentile != 0 || v.Metrics["eps12m"] != 10 {
 		t.Fatalf("value %+v", v)
 	}
-	for id, status := range map[string]string{"chart": "ok", "flow": "no-data"} {
-		if f := factorOf(t, best, id); f.Status != status || (status != "ok") != (f.Percentile == nil) {
-			t.Errorf("%s %+v, want %s", id, f, status)
-		}
+	if f := factorOf(t, best, "flow"); f.Status != "no-data" || f.Percentile != nil {
+		t.Errorf("flow %+v, want no-data", f)
 	}
 	// One consensus snapshot 3 days old: revision waits until it is revisionDays old.
 	if f := factorOf(t, best, "revision"); f.Status != "accumulating" || *f.Remaining != revisionDays-3 || *f.WaitFor != "input" {
@@ -141,25 +139,54 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	if v := factorOf(t, scoreDay(all, day)[all[11]], "value"); v.Status != "ok" || v.Metrics["epsTrailing"] != 8 || v.Metrics["eps12m"] != 0 {
 		t.Fatalf("trailing value %+v", v)
 	}
-	// A snapshot older than fundamentalsFreshDays is not used.
-	all = build(12, 0, 12, fundamentalsFreshDays+1)
+	// A snapshot older than fundamentalsFreshDays is not used (the consensus keeps a second factor).
+	all = build(12, 12, 12, fundamentalsFreshDays+1)
 	if q := factorOf(t, scoreDay(all, day)[all[11]], "quality"); q.Status != "no-data" {
 		t.Fatalf("stale quality %+v", q)
 	}
 
 	// Estimates for two symbols only: too few peers, and an own past of 4 trading days (the snapshot is 3
-	// days old on a Friday), so the value factor is accumulating.
+	// days old on a Friday), so the value factor is accumulating. With momentum alone these symbols get
+	// no grade, so the statuses come from factorsOf on their own-past percentiles.
 	all = build(12, 2, 0, 0)
-	if v := factorOf(t, scoreDay(all, day)[all[0]], "value"); v.Status != "accumulating" || *v.Remaining != gradeMinOwn-4 || *v.WaitFor != "history" {
+	valueOf := func(se *gradeSeries) GradeFactor {
+		i := se.indexAt(day)
+		var pcts [gradeFactorCount]float64
+		var basis [gradeFactorCount]string
+		for f := range gradeFactorCount {
+			pcts[f], basis[f] = se.ownPercentile(f, i), "history"
+		}
+		return se.factorsOf(i, pcts, basis)[factorValue]
+	}
+	if v := valueOf(all[0]); v.Status != "accumulating" || *v.Remaining != gradeMinOwn-4 || *v.WaitFor != "history" {
 		t.Fatalf("sparse value %+v", v)
 	}
 	// Without any estimate or fundamentals the value factor has no data, not a wait.
-	if v := factorOf(t, scoreDay(all, day)[all[5]], "value"); v.Status != "no-data" || v.Remaining != nil {
+	if v := valueOf(all[5]); v.Status != "no-data" || v.Remaining != nil {
 		t.Fatalf("missing value %+v", v)
 	}
 
-	// Three symbols: each is ranked against its own past year.
-	all = build(3, 0, 0, 0)
+	// Momentum alone is enough for a grade: three symbols without other inputs are graded against their
+	// own past on it, with one of five factors used.
+	only := build(3, 0, 0, 0)
+	if got := scoreDay(only, day); len(got) != 3 || got[only[0]].basis != "history" ||
+		factorOf(t, got[only[0]], "momentum").Status != "ok" || factorOf(t, got[only[0]], "value").Status != "no-data" {
+		t.Fatalf("momentum only %+v", got)
+	}
+	// Three symbols with a fundamentals snapshot every day: each is ranked against its own past year.
+	all = nil
+	for k := range 3 {
+		var fund []gradeFundamentals
+		for _, d := range dates {
+			n, _ := dayNumber(d)
+			fund = append(fund, gradeFundamentals{day: n, eps: eps(8), roe: eps(float64(k))})
+		}
+		se, err := newGradeSeries(fmt.Sprintf("%06d", 100000+k), trendCandles(dates, 0.0004*float64(k-1), float64(k)), nil, fund, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, se)
+	}
 	got = scoreDay(all, day)
 	r := got[all[0]]
 	if len(got) != 3 || r.basis != "history" || r.rank != 0 || r.count < gradeMinOwn || r.score < 0 || r.score > 1 {
@@ -204,14 +231,20 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 		insertCandles(t, s, sym, trendCandles(dates, 0.0003*float64(k-1), float64(k)))
 	}
 	expect(t, do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","000660","AAPL"]`), http.StatusNoContent)
-	// 005930 has a fundamentals snapshot on each of its last 120 trading days, ROE drifting down.
+	// Every symbol has a fundamentals snapshot each day with a trailing EPS, so value joins momentum;
+	// only 005930 has a BPS, on its last 120 trading days, ROE drifting down.
 	var lastBPS float64
-	for k, d := range dates[len(dates)-120:] {
-		lastBPS = 50000 + 100*float64(k)
-		f := &FundamentalsSnapshot{Date: d, Currency: "KRW", Price: new(70000.0), Shares: new(1000.0), EPS: new(5000.0),
-			BPS: new(lastBPS), DPS: new(0.0), QuoteSource: "kis", Missing: map[string]string{"foreignRate": "no-data"}}
-		if err := storeFundamentals(ctx, s.db, "005930", f); err != nil {
-			t.Fatal(err)
+	for _, sym := range []string{"005930", "000660", "AAPL"} {
+		for k, d := range dates {
+			f := &FundamentalsSnapshot{Date: d, Currency: "KRW", Price: new(70000.0), Shares: new(1000.0), EPS: new(5000.0),
+				DPS: new(0.0), QuoteSource: "kis", Missing: map[string]string{"foreignRate": "no-data", "bps": "no-data"}}
+			if sym == "005930" && k >= len(dates)-120 {
+				lastBPS = 50000 + 100*float64(k-len(dates)+120)
+				f.BPS, f.Missing = new(lastBPS), map[string]string{"foreignRate": "no-data"}
+			}
+			if err := storeFundamentals(ctx, s.db, sym, f); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	// 005930 also has flows on those days: foreigners buy k million KRW of 10 billion traded on day k.
@@ -274,7 +307,7 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 				fl = f
 			}
 		}
-		// Only 005930 has fundamentals; its quality is the ROE of the newest snapshot.
+		// Only 005930 has a BPS; its quality is the ROE of the newest snapshot.
 		if want := g.Symbol == "005930"; (q.Status == "ok") != want ||
 			want && math.Abs(q.Metrics["roe"]-5000/lastBPS) > 1e-12 {
 			t.Fatalf("%s quality %+v", g.Symbol, q)

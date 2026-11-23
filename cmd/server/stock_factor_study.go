@@ -8,13 +8,24 @@ import (
 	"slices"
 )
 
-// Factor study: candidates for the chart slot of the grades, computed from daily bars only and each as
-// of its day (bars up to and including it). On the backtest's rebalance dates (every backtestStep
-// trading days, bought at the next close, held backtestHorizons) every candidate is measured alone, as
-// its percentile among the symbols that date, and paired, graded next to momentum in place of chart
-// through walkGrades (the production scoring and hysteresis), over the whole span and each half.
-// `backtest -study` prints it. The ideas, not code, come from Qlib's Alpha158 (rolling volatility,
-// drawdown, volume trend, price-volume correlation, short-term return) and low-volatility screens.
+// Factor study: daily-bar candidates for a second price factor next to momentum, computed from daily
+// bars only and each as of its day (bars up to and including it). On the backtest's rebalance dates
+// (every backtestStep trading days, bought at the next close, held backtestHorizons) every candidate
+// is measured alone, as its percentile among the symbols that date, and paired, graded next to
+// momentum through walkGrades (the production scoring and hysteresis), over the whole span and each
+// half; the gains compare the pair with momentum alone, the backtest's grade. `backtest -study`
+// prints it. The ideas, not code, come from Qlib's Alpha158 (rolling volatility, drawdown, volume
+// trend, price-volume correlation, short-term return) and low-volatility screens. The chart factor
+// (#53, dropped from the grades in model 3) stays here as a candidate with its two components.
+
+// studySlot holds the paired candidate: the flow slot, which backtest series never fill.
+const studySlot = factorFlow
+
+// chartMinBars, chartAverage: the former chart factor needs 120 bars and uses the 60-day average.
+const (
+	chartMinBars = 120
+	chartAverage = 60
+)
 
 // studyCandidate is one candidate: value is its input on day i of se, sign +1 when higher values are
 // favorable and -1 when lower ones are.
@@ -24,23 +35,23 @@ type studyCandidate struct {
 	value func(se *gradeSeries, i int) (float64, bool)
 }
 
-// studyCandidates: momentum alone (in both slots) and the current chart are the references.
+// studyCandidates: momentum (in both slots, so momentum alone) is the reference the gains compare with.
 var studyCandidates = []studyCandidate{
 	{"momentum", 1, func(se *gradeSeries, i int) (float64, bool) {
 		v := se.raw[factorMomentum][i]
 		return v, !math.IsNaN(v)
 	}},
 	{"chart", 1, func(se *gradeSeries, i int) (float64, bool) {
-		m, ok := se.metrics(factorChart, i)
-		return m.raw, ok
+		ma, high, ok := se.chartGaps(i)
+		return (ma + high) / 2, ok
 	}},
 	{"ma60Gap", 1, func(se *gradeSeries, i int) (float64, bool) {
-		m, ok := se.metrics(factorChart, i)
-		return m.values[0], ok
+		ma, _, ok := se.chartGaps(i)
+		return ma, ok
 	}},
 	{"high52Gap", 1, func(se *gradeSeries, i int) (float64, bool) {
-		m, ok := se.metrics(factorChart, i)
-		return m.values[1], ok
+		_, high, ok := se.chartGaps(i)
+		return high, ok
 	}},
 	{"vol60", -1, func(se *gradeSeries, i int) (float64, bool) { return se.volatility(i, 60) }},
 	{"vol120", -1, func(se *gradeSeries, i int) (float64, bool) { return se.volatility(i, 120) }},
@@ -57,6 +68,26 @@ func (se *gradeSeries) logReturn(j int) (float64, bool) {
 		return 0, false
 	}
 	return math.Log(se.close[j] / se.close[j-1]), true
+}
+
+// chartGaps are the distances of day i's close from the 60-day average and from the high of the last
+// 52 weeks (fewer bars early on), the inputs of the former chart factor; ok needs chartMinBars bars.
+func (se *gradeSeries) chartGaps(i int) (ma, high float64, ok bool) {
+	if i+1 < chartMinBars || se.close[i] <= 0 {
+		return 0, 0, false
+	}
+	sum := 0.0
+	for _, c := range se.close[i+1-chartAverage : i+1] {
+		sum += c
+	}
+	top := 0.0
+	for _, h := range se.high[max(0, i+1-momentumLookback) : i+1] {
+		top = math.Max(top, h)
+	}
+	if sum <= 0 || top <= 0 {
+		return 0, 0, false
+	}
+	return se.close[i]/(sum/chartAverage) - 1, se.close[i]/top - 1, true
 }
 
 // volatility is the standard deviation of the n daily log returns up to day i.
@@ -255,7 +286,7 @@ func newStudyStat(xs []float64, lag int) StudyStat {
 // rank correlation with momentum. Per horizon, IC is the rank correlation with the forward return and
 // Spread the mean forward return of the top fifth minus the bottom fifth: alone by the candidate's
 // percentile that date, paired by the grade of momentum with the candidate (+2 and +3 against -2 and -3).
-// The gains are the per-date differences of the paired IC and spread from those of momentum with chart.
+// The gains are the per-date differences of the paired IC and spread from those of momentum alone.
 type StudyPeriod struct {
 	From           string       `json:"from"`
 	To             string       `json:"to"`
@@ -289,19 +320,20 @@ type studySamples struct {
 	aloneIC, aloneSp, pairIC, pairSp [3][]float64
 }
 
-// withChart copies all with the chart slot holding c, signed so that higher is favorable.
-func withChart(all []*gradeSeries, c studyCandidate) []*gradeSeries {
+// withCandidate copies all with studySlot holding c, signed so that higher is favorable; a grade
+// then needs both momentum and c.
+func withCandidate(all []*gradeSeries, c studyCandidate) []*gradeSeries {
 	out := make([]*gradeSeries, len(all))
 	for k, se := range all {
 		cp := *se
-		cp.raw[factorChart] = make([]float64, len(se.days))
+		cp.raw[studySlot] = make([]float64, len(se.days))
 		for i := range se.days {
-			cp.raw[factorChart][i] = math.NaN()
+			cp.raw[studySlot][i] = math.NaN()
 			if v, ok := c.value(se, i); ok {
-				cp.raw[factorChart][i] = c.sign * v
+				cp.raw[studySlot][i] = c.sign * v
 			}
 		}
-		cp.own, cp.ownDone = make([]float64, len(se.days)), make([]bool, len(se.days))
+		cp.own, cp.ownDone, cp.minFactors = make([]float64, len(se.days)), make([]bool, len(se.days)), 2
 		out[k] = &cp
 	}
 	return out
@@ -318,7 +350,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 	var days []int
 	first := -1
 	for c, cand := range studyCandidates {
-		series := withChart(all, cand)
+		series := withCandidate(all, cand)
 		grades, _, d, f := walkGrades(series, false)
 		walks[c] = walk{series, grades}
 		// Every pairing needs momentum, so every walk starts on the same day; the dates are shared.
@@ -362,7 +394,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 			var xs, mom []float64
 			var xsAll []float64
 			for _, o := range list {
-				if x := w.series[o.k].raw[factorChart][o.i]; !math.IsNaN(x) {
+				if x := w.series[o.k].raw[studySlot][o.i]; !math.IsNaN(x) {
 					xsAll = append(xsAll, x)
 					if m := all[o.k].raw[factorMomentum][o.i]; !math.IsNaN(m) {
 						xs, mom = append(xs, x), append(mom, m)
@@ -377,7 +409,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 					if !o.ok[h] {
 						continue
 					}
-					if x := w.series[o.k].raw[factorChart][o.i]; !math.IsNaN(x) {
+					if x := w.series[o.k].raw[studySlot][o.i]; !math.IsNaN(x) {
 						ax, ar = append(ax, x), append(ar, o.ret[h])
 						switch p := percentileOf(x, xsAll); {
 						case p >= gradeBounds[4]:
@@ -412,7 +444,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 	out.Rebalances = len(dates)
 	half := (len(dates) + 1) / 2
 	spans := [3][2]int{{0, len(dates)}, {0, half}, {half, len(dates)}}
-	base := samples[slices.IndexFunc(studyCandidates, func(c studyCandidate) bool { return c.id == "chart" })]
+	base := samples[slices.IndexFunc(studyCandidates, func(c studyCandidate) bool { return c.id == "momentum" })]
 	gain := func(xs, ref []float64) []float64 {
 		d := make([]float64, len(xs))
 		for t := range xs {
@@ -481,7 +513,7 @@ func printFactorStudy(out io.Writer, market string, st FactorStudy) {
 			{"IC", 1, func(p StudyPeriod) [3]StudyStat { return p.AloneIC }},
 			{"spread", 100, func(p StudyPeriod) [3]StudyStat { return p.AloneSpread }},
 		}},
-		{"next to momentum in place of chart", []column{
+		{"next to momentum", []column{
 			{"IC", 1, func(p StudyPeriod) [3]StudyStat { return p.PairIC }},
 			{"spread", 100, func(p StudyPeriod) [3]StudyStat { return p.PairSpread }},
 			{"IC gain", 1, func(p StudyPeriod) [3]StudyStat { return p.PairICGain }},
@@ -491,7 +523,7 @@ func printFactorStudy(out io.Writer, market string, st FactorStudy) {
 	fmt.Fprintf(out, "factor study: market %s, %d symbols, %d rebalances every %d trading days, held %v trading days\n",
 		market, st.Symbols, st.Rebalances, backtestStep, st.Horizons)
 	fmt.Fprintln(out, "IC: rank correlation with the forward return; spread: top fifth minus bottom fifth (grades +2, +3")
-	fmt.Fprintln(out, "against -2, -3 next to momentum), in percent points; gain: over momentum with chart, date by date;")
+	fmt.Fprintln(out, "against -2, -3 next to momentum), in percent points; gain: over momentum alone, date by date;")
 	fmt.Fprintln(out, "(t) Newey-West over rebalance dates; corr: rank correlation with momentum")
 	if len(st.Candidates) == 0 {
 		return

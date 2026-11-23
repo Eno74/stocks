@@ -76,7 +76,7 @@ func TestGradeBacktestAPI(t *testing.T) {
 	var bt GradeBacktest
 	getStocksJSON(t, h, "/api/stocks/grades/backtest", &bt)
 	if bt.Symbols != 12 || bt.Basis != "peers" || bt.Rebalances < 20 || bt.From >= bt.To || bt.Recommended != "seven" ||
-		!slices.Equal(bt.Factors, []string{"momentum", "chart"}) {
+		!slices.Equal(bt.Factors, []string{"momentum"}) {
 		t.Fatalf("backtest %+v", bt)
 	}
 	seven := bt.Scales[0]
