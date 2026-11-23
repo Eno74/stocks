@@ -170,6 +170,10 @@
 .stocks-table.stocks-backtest-table tbody tr { cursor: default; }
 .stocks-table.stocks-backtest-table tbody th { font-weight: 400; }
 .stocks-table.stocks-backtest-table tfoot th, .stocks-table.stocks-backtest-table tfoot td { color: #a7b4cc; font-weight: 500; }
+.stocks-table.stocks-flow-table { margin-bottom: 10px; }
+.stocks-table.stocks-flow-table caption { text-align: left; padding-bottom: 4px; }
+.stocks-table.stocks-flow-table tbody tr { cursor: default; }
+.stocks-table.stocks-flow-table tbody th { font-weight: 400; }
 .stocks-actions { display: inline-flex; gap: .25rem; }
 
 /* Holdings tab */

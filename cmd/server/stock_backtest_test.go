@@ -23,7 +23,7 @@ func TestWalkGradesNoLookAhead(t *testing.T) {
 				candles[i].close *= math.Exp(-0.002 * float64(k-n/2) * float64(i-600))
 				candles[i].high = candles[i].close * 1.01
 			}
-			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), candles[:end], nil, nil)
+			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), candles[:end], nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

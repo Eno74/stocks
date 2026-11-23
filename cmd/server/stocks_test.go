@@ -256,7 +256,8 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 		}
 		// Only market-data quotations may be called: no account, balance, fill or order path.
 		trs := map[string]string{kisIndexPath: kisIndexTR, kisOpinionPath: kisOpinionTR, kisEstimatePath: kisEstimateTR,
-			kisDomesticPricePath: kisDomesticPriceTR, kisOverseasDetailPath: kisOverseasDetailTR, kisRightsPath: kisRightsTR}
+			kisDomesticPricePath: kisDomesticPriceTR, kisOverseasDetailPath: kisOverseasDetailTR, kisRightsPath: kisRightsTR,
+			kisInvestorFlowPath: kisInvestorFlowTR, kisShortSalePath: kisShortSaleTR, kisLendingPath: kisLendingTR}
 		if r.Method != http.MethodGet || trs[path] == "" {
 			t.Errorf("kis %s %s: only market-data quotations are allowed", r.Method, path)
 			http.NotFound(w, r)
@@ -278,6 +279,9 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			return
 		case kisDomesticPricePath, kisOverseasDetailPath, kisRightsPath:
 			fakeKisFundamentals(t, w, r)
+			return
+		case kisInvestorFlowPath, kisShortSalePath, kisLendingPath:
+			fmt.Fprint(w, fakeKisFlows(t, r))
 			return
 		}
 		out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]

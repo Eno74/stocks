@@ -19,8 +19,8 @@ import (
 //
 // Six factors, equal weights: momentum and chart from stock_daily_candles, earnings revision from
 // stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
-// quality (ROE) from stock_fundamentals; investor flows (#18) have no source yet and are reported as
-// such, never estimated. Each factor becomes a percentile (1 = most favorable) among the
+// quality (ROE) from stock_fundamentals, investor flows from stock_flows (domestic stocks only; US
+// stocks have no source and report it, never estimated). Each factor becomes a percentile (1 = most favorable) among the
 // account's other tracked symbols on that day, or, when fewer than gradeMinPeers of them have it,
 // against the symbol's own past year. The grade is the rank of the factor mean in the same set, cut at
 // the top 5/20/40/60/80/95%, with hysteresis: a grade is reached at its band's lower bound and kept
@@ -62,6 +62,8 @@ const (
 	revisionMaxDays    = 60
 	// fundamentalsFreshDays: a fundamentals snapshot older than this on a graded day is not used.
 	fundamentalsFreshDays = 10
+	// flowFreshDays: flows whose newest day is older than this before a graded day are not used.
+	flowFreshDays = 10
 )
 
 const (
@@ -76,14 +78,18 @@ const (
 
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow", "chart"}
 
-// gradeNoSource marks the factors the server has no feed for yet.
-var gradeNoSource = [gradeFactorCount]bool{factorFlow: true}
+// gradeNoSource reports whether the server has no feed for factor f of symbol: flows exist for
+// domestic stocks only.
+func gradeNoSource(f int, symbol string) bool {
+	return f == factorFlow && stockMarketOf(symbol) != "KR"
+}
 
 // gradeBounds are the lower score bounds of grades -2 to +3; -3 starts at 0.
 var gradeBounds = [...]float64{0.05, 0.20, 0.40, 0.60, 0.80, 0.95}
 
 // GradeFactor is one factor of a grade. Status "ok" has a percentile (1 = most favorable) and its
-// basis; "no-data": this symbol lacks it that day; "no-source": the server has no feed for it yet.
+// basis; "no-data": this symbol lacks it that day; "no-source": the server has no feed for it (US
+// flows; rows stored before #18 say so for every symbol's flows).
 // Metrics are the inputs behind it as fractions (0.12 = 12%).
 type GradeFactor struct {
 	ID         string             `json:"id"`
@@ -200,8 +206,15 @@ type gradeFundamentals struct {
 	eps, roe *float64 // roe in percent
 }
 
-// gradeSeries is one symbol's candles, consensus and fundamentals, with each factor's raw value per
-// trading day (NaN: not computable that day). Higher raw values are more favorable.
+// gradeFlow is one stored trading day of investor flows as the grades use it: the net buy value of
+// foreigners and institutions together, and the traded value, in KRW.
+type gradeFlow struct {
+	day         int
+	net, traded float64
+}
+
+// gradeSeries is one symbol's candles, consensus, fundamentals and flows, with each factor's raw value
+// per trading day (NaN: not computable that day). Higher raw values are more favorable.
 type gradeSeries struct {
 	symbol      string
 	dates       []string
@@ -214,7 +227,11 @@ type gradeSeries struct {
 	fund             []gradeFundamentals
 	// fundAt indexes fund: the newest snapshot at or before each day, at most fundamentalsFreshDays
 	// old; -1 for none.
-	fundAt  []int
+	fundAt []int
+	flows  []gradeFlow
+	// flowAt indexes flows: the newest day before each day (that day's flows are published after
+	// its close, so a grade never sees them), at most flowFreshDays old; -1 for none.
+	flowAt  []int
 	raw     [gradeFactorCount][]float64
 	own     []float64 // own-past composite memo
 	ownDone []bool
@@ -225,11 +242,11 @@ type gradeCandle struct {
 	high, close float64
 }
 
-func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus, fund []gradeFundamentals) (*gradeSeries, error) {
+func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus, fund []gradeFundamentals, flows []gradeFlow) (*gradeSeries, error) {
 	n := len(candles)
-	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, dates: make([]string, n), days: make([]int, n),
+	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, flows: flows, dates: make([]string, n), days: make([]int, n),
 		high: make([]float64, n), close: make([]float64, n), consAt: make([]int, n), consThen: make([]int, n),
-		fundAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
+		fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
 	for i, c := range candles {
 		d, err := dayNumber(c.date)
 		if err != nil {
@@ -237,7 +254,7 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus,
 		}
 		se.dates[i], se.days[i], se.high[i], se.close[i] = c.date, d, c.high, c.close
 	}
-	at, then, fat := -1, -1, -1
+	at, then, fat, wat := -1, -1, -1, -1
 	for i, d := range se.days {
 		for at+1 < len(cons) && cons[at+1].day <= d {
 			at++
@@ -258,6 +275,13 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus,
 		se.fundAt[i] = -1
 		if fat >= 0 && d-fund[fat].day <= fundamentalsFreshDays {
 			se.fundAt[i] = fat
+		}
+		for wat+1 < len(flows) && flows[wat+1].day < d {
+			wat++
+		}
+		se.flowAt[i] = -1
+		if wat >= 0 && d-flows[wat].day <= flowFreshDays {
+			se.flowAt[i] = wat
 		}
 	}
 	for f := range gradeFactorCount {
@@ -347,6 +371,28 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		}
 		roe := *se.fund[se.fundAt[i]].roe / 100
 		m.names[0], m.values[0], m.raw = "roe", roe, roe
+		return m, true
+	case factorFlow:
+		// Foreign and institutional net buying as a share of the traded value over flowLongDays
+		// trading days before the day; the flowShortDays share is shown beside it.
+		at := se.flowAt[i]
+		if at+1 < flowLongDays || se.days[i]-se.flows[at+1-flowLongDays].day > flowWindowSpan {
+			return m, false
+		}
+		share := func(rows []gradeFlow) (float64, bool) {
+			net, traded := 0.0, 0.0
+			for _, r := range rows {
+				net += r.net
+				traded += r.traded
+			}
+			return net / traded, traded > 0
+		}
+		long, ok1 := share(se.flows[at+1-flowLongDays : at+1])
+		short, ok2 := share(se.flows[at+1-flowShortDays : at+1])
+		if !ok1 || !ok2 {
+			return m, false
+		}
+		m.names, m.values, m.raw = [2]string{"netBuy20d", "netBuy5d"}, [2]float64{long, short}, long
 		return m, true
 	case factorRevision:
 		if se.consThen[i] < 0 {
@@ -450,7 +496,7 @@ func (se *gradeSeries) factorsOf(i int, pcts [gradeFactorCount]float64, basis [g
 	for f := range gradeFactorCount {
 		gf := GradeFactor{ID: gradeFactorIDs[f], Status: "no-data", Metrics: map[string]float64{}}
 		switch {
-		case gradeNoSource[f]:
+		case gradeNoSource(f, se.symbol):
 			gf.Status = "no-source"
 		case !math.IsNaN(pcts[f]):
 			p, b := pcts[f], basis[f]
@@ -704,8 +750,8 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	return written, tx.Commit()
 }
 
-// loadGradeSeries reads one symbol's candles, consensus and fundamentals since from. Callers pass only
-// the account's own tracked symbols.
+// loadGradeSeries reads one symbol's candles, consensus, fundamentals and flows since from. Callers
+// pass only the account's own tracked symbols.
 func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*gradeSeries, error) {
 	candles, err := loadGradeCandles(ctx, q, symbol, from)
 	if err != nil {
@@ -743,7 +789,22 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 		}
 		fund[k].eps, fund[k].roe = f.EPS, f.ROE
 	}
-	return newGradeSeries(symbol, candles, cons, fund)
+	stored, err := readFlows(ctx, q, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	var flows []gradeFlow
+	for _, r := range stored {
+		if !r.hasInvestors() {
+			continue
+		}
+		day, err := dayNumber(r.date)
+		if err != nil {
+			return nil, err
+		}
+		flows = append(flows, gradeFlow{day: day, net: *r.foreign + *r.institution, traded: *r.traded})
+	}
+	return newGradeSeries(symbol, candles, cons, fund, flows)
 }
 
 // loadGradeCandles reads one symbol's stored daily candles since from, oldest first.

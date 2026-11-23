@@ -333,7 +333,7 @@ func loadBacktestSeries(ctx context.Context, q queryer, symbols []string) ([]*gr
 		if err != nil {
 			return nil, err
 		}
-		se, err := newGradeSeries(sym, candles, nil, nil)
+		se, err := newGradeSeries(sym, candles, nil, nil, nil)
 		if err != nil {
 			return nil, err
 		}

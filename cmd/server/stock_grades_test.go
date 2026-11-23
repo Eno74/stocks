@@ -100,7 +100,7 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 			if k < withFund {
 				fund = []gradeFundamentals{{day: day - fundAge, eps: eps(8), roe: eps(float64(k))}}
 			}
-			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund)
+			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,6 +208,18 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 005930 also has flows on those days: foreigners buy k million KRW of 10 billion traded on day k.
+	flowDates := dates[len(dates)-120:]
+	for k, d := range flowDates {
+		if _, err := s.db.Exec(`INSERT INTO stock_flows (symbol, date, individual_net, foreign_net, institution_net, traded_value)
+			VALUES ('005930', ?, ?, ?, 0, 1e10)`, d, -1e6*float64(k), 1e6*float64(k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantFlow := 0.0 // the 20 days before the newest graded day
+	for k := len(flowDates) - 1 - flowLongDays; k < len(flowDates)-1; k++ {
+		wantFlow += 1e6 * float64(k) / (flowLongDays * 1e10)
+	}
 
 	count := func(uid int64) (n int) {
 		t.Helper()
@@ -247,16 +259,24 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 		}
 	}
 	for _, g := range list.Grades {
-		q := GradeFactor{}
+		var q, fl GradeFactor
 		for _, f := range g.Factors {
-			if f.ID == "quality" {
+			switch f.ID {
+			case "quality":
 				q = f
+			case "flow":
+				fl = f
 			}
 		}
 		// Only 005930 has fundamentals; its quality is the ROE of the newest snapshot.
 		if want := g.Symbol == "005930"; (q.Status == "ok") != want ||
 			want && math.Abs(q.Metrics["roe"]-5000/lastBPS) > 1e-12 {
 			t.Fatalf("%s quality %+v", g.Symbol, q)
+		}
+		// Flows: 005930 from the days before the graded one, 000660 has none, US stocks have no source.
+		if want := map[string]string{"005930": "ok", "000660": "no-data", "AAPL": "no-source"}[g.Symbol]; fl.Status != want ||
+			want == "ok" && math.Abs(fl.Metrics["netBuy20d"]-wantFlow) > 1e-12 {
+			t.Fatalf("%s flow %+v, want %s %v", g.Symbol, fl, want, wantFlow)
 		}
 	}
 

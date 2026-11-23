@@ -44,8 +44,15 @@ describe('grade reasons', () => {
     expect(reasons.neutral.map((r) => r.detail)).toEqual(['60일선 대비 +8.1%, 52주 고점 대비 −3.0%']);
     expect(reasons.missing).toEqual([
       { factor: 'revision', name: '어닝 리비전', why: '30일 전 컨센서스가 없습니다' },
-      { factor: 'flow', name: '수급', why: '수급 자료 연동 전입니다 (#18)' },
+      { factor: 'flow', name: '수급', why: '수급 수집 전에 매긴 등급입니다' },
     ]);
+  });
+
+  it('says US stocks have no flow source, and words the flow inputs', () => {
+    const us = gradeReasons({ ...grade, symbol: 'AAPL' });
+    expect(us.missing.find((m) => m.factor === 'flow')?.why).toBe('미국 종목은 투자자별 매매 자료가 없습니다');
+    expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
+      .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });
 
   it('words a value factor on trailing EPS apart from the forward estimate', () => {

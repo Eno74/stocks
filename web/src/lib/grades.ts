@@ -1,4 +1,5 @@
 import type { GradeBacktest, GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from './model.ts';
+import { marketOf } from './stocks.ts';
 
 /** Grades best first. */
 export const GRADE_VALUES: readonly StockGradeValue[] = [3, 2, 1, 0, -1, -2, -3];
@@ -22,13 +23,16 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
   chart: '차트',
 };
 
-/** Why a factor has no value: the server has no feed yet, or this symbol lacks the input. */
+/**
+ * Why a factor has no value: the server has no feed (flow: US stocks, and domestic grades stored
+ * before flows were collected), or this symbol lacks the input.
+ */
 const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string }>> = {
   momentum: { source: '', data: '1년 치 일봉이 부족합니다' },
   revision: { source: '', data: '30일 전 컨센서스가 없습니다' },
   value: { source: '', data: 'EPS가 없거나 비교할 종목·기간이 부족합니다' },
   quality: { source: '', data: 'ROE가 없거나(자본잠식·재무 지표 없음) 비교할 종목·기간이 부족합니다' },
-  flow: { source: '수급 자료 연동 전입니다 (#18)', data: '수급 자료가 없습니다' },
+  flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다' },
   chart: { source: '', data: '일봉이 120개보다 적습니다' },
 };
 
@@ -83,6 +87,11 @@ export function factorDetail(factor: GradeFactor): string {
       ].filter((part) => part !== null);
       return parts.length === 0 ? '' : `30일 동안 ${parts.join(', ')}`;
     }
+    case 'flow':
+      return m.netBuy20d === undefined ? '' : [
+        `외국인·기관 20일 순매수 거래대금의 ${signedPercent(m.netBuy20d)}`,
+        m.netBuy5d === undefined ? null : `5일 ${signedPercent(m.netBuy5d)}`,
+      ].filter((part) => part !== null).join(', ');
     default:
       return '';
   }
@@ -114,7 +123,9 @@ export function gradeReasons(grade: StockGrade): GradeReasons {
     const name = FACTOR_NAMES[factor.id];
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
       const text = MISSING_TEXT[factor.id];
-      out.missing.push({ factor: factor.id, name, why: factor.status === 'no-source' ? text.source : text.data });
+      const why = factor.status !== 'no-source' ? text.data
+        : factor.id === 'flow' && marketOf(grade.symbol) === 'KR' ? '수급 수집 전에 매긴 등급입니다' : text.source;
+      out.missing.push({ factor: factor.id, name, why });
       continue;
     }
     scored.push({

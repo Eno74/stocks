@@ -28,6 +28,7 @@ import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useGrades } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
+import { FlowCard } from './FlowCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { SymbolRules } from './Rules.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
@@ -293,6 +294,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               {daily !== null && <SignalChips daily={daily} currency={currency} />}
             </Card>
           ),
+          flow: <FlowCard symbol={symbol} />,
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
           grade: <GradeCard symbol={symbol} />,
           range: (

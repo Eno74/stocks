@@ -121,8 +121,8 @@ function BacktestBody({ backtest, scale }: { backtest: GradeBacktest; scale: Bac
       <p className="stocks-sub">
         등급이 나온 다음 거래일 종가에 사서 {backtest.horizons.join('·')}거래일 보유. 초과는 같은 날 등급이 있는 종목을 모두 같은
         비중으로 그냥 보유한 수익률과의 차이, 옆 숫자는 횟수. 관측 20번 미만인 등급은 순서 판정에서 뺍니다. 요인은{' '}
-        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 어닝 리비전·밸류·퀄리티는 컨센서스·재무 지표 기록이 수집
-        이후뿐이고 수급은 출처가 없습니다.
+        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 어닝 리비전·밸류·퀄리티·수급은 컨센서스·재무 지표·수급 기록이
+        수집 이후뿐입니다.
       </p>
     </div>
   );

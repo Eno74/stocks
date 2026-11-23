@@ -1,0 +1,39 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getStockFlows } from './api.ts';
+import { changeRate, formatFlowAmount, formatShares } from './flows.ts';
+import type { StockFlows } from './model.ts';
+
+const flows: StockFlows = {
+  symbol: '005930', configured: true, covered: true, tracked: true,
+  investors: [{ days: 5, from: '2026-11-14', to: '2026-11-20', individual: 1e11, foreign: -4.264e11, institution: 3e11, tradedValue: 1e13 }],
+  shortSales: [{ days: 5, from: '2026-11-14', to: '2026-11-20', volume: 1e7, shortVolume: 3e5, share: 3 }],
+  lending: { date: '2026-11-20', balance: 84_339_101, value: 1.5e13, change5d: 180_180, change20d: null },
+};
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('flows', () => {
+  it('formats signed amounts in 조·억 and shares in 만', () => {
+    expect(formatFlowAmount(1.234e12)).toBe('+1.23조원');
+    expect(formatFlowAmount(-4.264e11)).toBe('−4,264억원');
+    expect(formatFlowAmount(3.5e8)).toBe('+3.5억원');
+    expect(formatFlowAmount(-1e6)).toBe('0원');
+    expect(formatShares(84_339_101)).toBe('8,434만 주');
+    expect(formatShares(180_180, true)).toBe('+18만 주');
+    expect(formatShares(-300, true)).toBe('−300주');
+    expect(formatShares(0, true)).toBe('0주');
+  });
+
+  it('turns a balance change into a rate against the earlier balance', () => {
+    expect(changeRate(110, 10)).toBeCloseTo(10);
+    expect(changeRate(110, null)).toBeNull();
+    expect(changeRate(10, 10)).toBeNull();
+  });
+
+  it('reads the API answer and rejects a malformed window', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...flows, extra: 1 })));
+    expect(await getStockFlows('005930')).toEqual(flows);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...flows, shortSales: [{ ...flows.shortSales[0], share: '3' }] })));
+    await expect(getStockFlows('005930')).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+  });
+});
