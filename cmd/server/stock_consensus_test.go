@@ -161,7 +161,8 @@ var fakeKisReports = map[string][]string{
 func fakeKisOpinions(t *testing.T, q url.Values) string {
 	from, err1 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_1"))
 	to, err2 := time.Parse(kisDay, q.Get("FID_INPUT_DATE_2"))
-	if err1 != nil || err2 != nil || to.Sub(from) != kisOpinionDays*24*time.Hour ||
+	// 90 days: a longer window let half-year-old targets inflate the 005930 mean by about 50,000 won.
+	if err1 != nil || err2 != nil || to.Sub(from) != 90*24*time.Hour ||
 		q.Get("FID_COND_MRKT_DIV_CODE") != "J" || q.Get("FID_COND_SCR_DIV_CODE") != "16633" {
 		t.Errorf("kis opinion query %v", q)
 	}
@@ -199,8 +200,10 @@ func TestKisConsensusCollect(t *testing.T) {
 	got := getConsensus(t, h, "005930")
 	brokers, _ := json.Marshal(got.Latest.Brokers)
 	// Newest report per broker by name; "Not Rated" and target 0 are no opinion and no target.
-	want := `[{"broker":"LS증권","opinion":null,"targetPrice":null},{"broker":"삼성","opinion":"hold","targetPrice":210000},` +
-		`{"broker":"키움","opinion":"buy","targetPrice":290000},{"broker":"하나증권","opinion":"strong-buy","targetPrice":400000}]`
+	want := `[{"broker":"LS증권","opinion":null,"targetPrice":null,"reportDate":"2026-10-30"},` +
+		`{"broker":"삼성","opinion":"hold","targetPrice":210000,"reportDate":"2026-10-20"},` +
+		`{"broker":"키움","opinion":"buy","targetPrice":290000,"reportDate":"2026-11-16"},` +
+		`{"broker":"하나증권","opinion":"strong-buy","targetPrice":400000,"reportDate":"2026-11-12"}]`
 	if !got.Covered || got.Latest.Date != consensusDate(now) || got.Latest.Source != "kis" || string(brokers) != want {
 		t.Fatalf("005930 %+v brokers %s", got, brokers)
 	}

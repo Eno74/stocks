@@ -54,11 +54,13 @@ type consensusProvider interface {
 	consensus(ctx context.Context, symbol string) (*ConsensusSnapshot, error)
 }
 
-// BrokerConsensus is one broker's latest opinion and target price.
+// BrokerConsensus is one broker's latest opinion and target price. ReportDate (YYYY-MM-DD) is the date
+// of the report they come from; nil when the source gives none or the row predates the column.
 type BrokerConsensus struct {
 	Broker      string   `json:"broker"`
 	Opinion     *string  `json:"opinion"`
 	TargetPrice *float64 `json:"targetPrice"`
+	ReportDate  *string  `json:"reportDate"`
 }
 
 // ConsensusSnapshot is the consensus of one symbol on one Seoul date.
@@ -248,8 +250,8 @@ func (s *server) storeConsensus(ctx context.Context, symbol string, snap *Consen
 		return err
 	}
 	for _, b := range snap.Brokers {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO stock_consensus_brokers (symbol, date, broker, opinion, target_price)
-			VALUES (?, ?, ?, ?, ?)`, symbol, snap.Date, b.Broker, b.Opinion, b.TargetPrice); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO stock_consensus_brokers (symbol, date, broker, opinion, target_price, report_date)
+			VALUES (?, ?, ?, ?, ?, ?)`, symbol, snap.Date, b.Broker, b.Opinion, b.TargetPrice, b.ReportDate); err != nil {
 			return err
 		}
 	}
@@ -330,7 +332,7 @@ func latestConsensus(ctx context.Context, q queryer, symbol, before string) (*Co
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT broker, opinion, target_price FROM stock_consensus_brokers
+	rows, err := q.QueryContext(ctx, `SELECT broker, opinion, target_price, report_date FROM stock_consensus_brokers
 		WHERE symbol = ? AND date = ? ORDER BY broker`, symbol, snap.Date)
 	if err != nil {
 		return nil, err
@@ -338,7 +340,7 @@ func latestConsensus(ctx context.Context, q queryer, symbol, before string) (*Co
 	defer rows.Close()
 	for rows.Next() {
 		var b BrokerConsensus
-		if err := rows.Scan(&b.Broker, &b.Opinion, &b.TargetPrice); err != nil {
+		if err := rows.Scan(&b.Broker, &b.Opinion, &b.TargetPrice, &b.ReportDate); err != nil {
 			return nil, err
 		}
 		snap.Brokers = append(snap.Brokers, b)

@@ -73,13 +73,19 @@ function ConsensusBody({ data, price, currency }: { data: StockConsensus; price:
   const month = epsChange(data.epsHistory, 30);
   const quarter = epsChange(data.epsHistory, 90);
   const money = (value: number | null) => (value === null ? '—' : formatPrice(value, currency));
+  const dates = latest.brokers.flatMap((b) => (b.targetPrice !== null && b.reportDate !== null ? [b.reportDate] : [])).sort();
   return (
     <>
       <dl className="stocks-stats is-three">
-        <div><dt>평균 목표주가</dt><dd>{money(latest.targetPrice)}</dd></div>
+        <div title="증권사마다 최신 리포트의 목표주가 평균">
+          <dt>평균 목표주가</dt><dd>{money(latest.targetPrice)}</dd>
+        </div>
         <div title="평균 목표주가 ÷ 현재가 − 1"><dt>괴리율</dt><dd className={`stock-${toneOf(gap)}`}>{formatRate(gap)}</dd></div>
         <div><dt>투자의견</dt><dd>{latest.opinion === null ? '—' : OPINION_LABELS[latest.opinion]}</dd></div>
       </dl>
+      {dates.length > 0 && (
+        <p className="card-note">{shortDate(dates[0] ?? '')} ~ {shortDate(dates.at(-1) ?? '')} 리포트 {dates.length}개 평균 (최근 90일, 증권사마다 최신 리포트)</p>
+      )}
       {latest.eps12m === null ? (
         <p className="card-note">12개월 EPS 추정치는 한국투자증권 리서치가 실적을 추정하는 종목(약 160개)에만 있습니다.</p>
       ) : (

@@ -25,8 +25,10 @@ const (
 	kisOpinionTR    = "FHKST663300C0"
 	kisEstimatePath = "/uapi/domestic-stock/v1/quotations/estimate-perform"
 	kisEstimateTR   = "HHKST668300C0"
-	// kisOpinionDays: a broker whose newest report on the stock is older is out of the consensus.
-	kisOpinionDays = 180
+	// kisOpinionDays: a broker whose newest report on the stock is older is out of the consensus. 90
+	// days, the usual consensus window: older targets were set against a price that may have moved a
+	// lot since (005930 fell from about 340,000 to 180,900 won between June and November 2026).
+	kisOpinionDays = 90
 	// kisEstimateRows are the indicator rows of estimate-perform output3: EBITDA, EPS, EPS growth,
 	// PER, EV/EBITDA, ROE, debt ratio, interest coverage. kisEstimateEPS is the EPS row.
 	kisEstimateRows = 8
@@ -132,7 +134,8 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 	var out []BrokerConsensus
 	for _, r := range res.Output {
 		name := strings.TrimSpace(r.Broker)
-		if _, err := time.Parse(kisDay, r.Date); err != nil || name == "" {
+		day, err := time.Parse(kisDay, r.Date)
+		if err != nil || name == "" {
 			return nil, badKis(kisOpinionPath)
 		}
 		var p numParser
@@ -140,7 +143,7 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		if p.err != nil || target < 0 {
 			return nil, badKis(kisOpinionPath)
 		}
-		b := BrokerConsensus{Broker: name, Opinion: kisOpinion(r.Opinion)}
+		b := BrokerConsensus{Broker: name, Opinion: kisOpinion(r.Opinion), ReportDate: new(day.Format(dateLayout))}
 		if target > 0 {
 			b.TargetPrice = &target
 		}
