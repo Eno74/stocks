@@ -19,16 +19,24 @@ import (
 //
 // Six factors, equal weights: momentum and chart from stock_daily_candles, earnings revision from
 // stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
-// quality (ROE) from stock_fundamentals, investor flows from stock_flows (domestic stocks only; US
-// stocks have no source and report it, never estimated). Each factor becomes a percentile (1 = most favorable) among the
-// account's other tracked symbols on that day, or, when fewer than gradeMinPeers of them have it,
-// against the symbol's own past year. The grade is the rank of the factor mean in the same set, cut at
-// the top 5/20/40/60/80/95%, with hysteresis: a grade is reached at its band's lower bound and kept
-// until the score falls gradeHysteresis below it (0.60 up, 0.55 down for +1).
+// quality (ROE) from stock_fundamentals, investor flows from stock_flows (consensus and flows cover
+// domestic stocks only; US stocks report no source, never an estimate). Each factor becomes a
+// percentile (1 = most favorable) among the account's other tracked symbols on that day, or, when
+// fewer than gradeMinPeers of them have it, against the symbol's own past year. The grade is the rank
+// of the factor mean in the same set, cut at the top 5/20/40/60/80/95%, with hysteresis: a grade is
+// reached at its band's lower bound and kept until the score falls gradeHysteresis below it (0.60 up,
+// 0.55 down for +1).
 //
 // Grades are per account because the peers are the account's own list: another account's symbols never
-// move this account's grades. Stored rows are not rewritten; a newly tracked symbol is backfilled over
-// gradeHistoryDays against the current list.
+// move this account's grades. Stored rows are not rewritten as days pass; a newly tracked symbol is
+// backfilled over gradeHistoryDays against the current list. An account's rows are rebuilt over that span,
+// from the inputs as of each day, when its stock_grade_builds row says they came from another gradeModel
+// or a graded symbol has since gained a factor source (consensus, fundamentals, flows) it lacked.
+
+// gradeModel versions the grade computation; a change rebuilds every account's rows once. 1 (rows
+// without a build record) predates the ROE quality, the trailing-EPS value and the flows (#47, #50);
+// 2 adds them and the accumulating status.
+const gradeModel = 2
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -78,25 +86,29 @@ const (
 
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow", "chart"}
 
-// gradeNoSource reports whether the server has no feed for factor f of symbol: flows exist for
-// domestic stocks only.
+// gradeNoSource reports whether the server has no feed for factor f of symbol: consensus (revision) and
+// flows exist for domestic stocks only.
 func gradeNoSource(f int, symbol string) bool {
-	return f == factorFlow && stockMarketOf(symbol) != "KR"
+	return (f == factorFlow || f == factorRevision) && stockMarketOf(symbol) != "KR"
 }
 
 // gradeBounds are the lower score bounds of grades -2 to +3; -3 starts at 0.
 var gradeBounds = [...]float64{0.05, 0.20, 0.40, 0.60, 0.80, 0.95}
 
 // GradeFactor is one factor of a grade. Status "ok" has a percentile (1 = most favorable) and its
-// basis; "no-data": this symbol lacks it that day; "no-source": the server has no feed for it (US
-// flows; rows stored before #18 say so for every symbol's flows).
-// Metrics are the inputs behind it as fractions (0.12 = 12%).
+// basis; "accumulating": still building up, Remaining more days to the next requirement, which WaitFor
+// names: "history", own past values to rank against (trading days), or "input", the input history the
+// value needs (calendar days of consensus for revision, trading days otherwise); "no-data": this symbol
+// lacks it that day; "no-source": the server has no feed for it (US revision and flows; model 1 rows
+// also say so for quality and domestic flows). Metrics are the inputs behind it as fractions.
 type GradeFactor struct {
 	ID         string             `json:"id"`
 	Status     string             `json:"status"`
 	Percentile *float64           `json:"percentile"`
 	Basis      *string            `json:"basis"`
 	Metrics    map[string]float64 `json:"metrics"`
+	Remaining  *int               `json:"remaining"`
+	WaitFor    *string            `json:"waitFor"`
 }
 
 // GradePoint is the grade of one trading day.
@@ -503,10 +515,50 @@ func (se *gradeSeries) factorsOf(i int, pcts [gradeFactorCount]float64, basis [g
 			gf.Status, gf.Percentile, gf.Basis = "ok", &p, &b
 			m, _ := se.metrics(f, i)
 			gf.Metrics = m.asMap()
+		default:
+			if n, wait, ok := se.pending(f, i); ok {
+				gf.Status, gf.Remaining, gf.WaitFor = "accumulating", &n, &wait
+			}
 		}
 		out[f] = gf
 	}
 	return out
+}
+
+// pending is how many more days factor f of day i, which has no percentile, is waiting for, and what
+// for (see GradeFactor.WaitFor). ok is false when the input is missing rather than building up.
+func (se *gradeSeries) pending(f, i int) (int, string, bool) {
+	if !math.IsNaN(se.raw[f][i]) {
+		have := 0
+		for _, v := range se.raw[f][max(0, i+1-gradeOwnWindow) : i+1] {
+			if !math.IsNaN(v) {
+				have++
+			}
+		}
+		return gradeMinOwn - have, "history", have < gradeMinOwn
+	}
+	switch f {
+	case factorMomentum:
+		return momentumLookback - i, "input", i < momentumLookback
+	case factorChart:
+		return chartMinBars - (i + 1), "input", i+1 < chartMinBars
+	case factorFlow:
+		at := se.flowAt[i]
+		return flowLongDays - (at + 1), "input", at >= 0 && at+1 < flowLongDays
+	case factorRevision:
+		// The current source's snapshots have not reached revisionDays back yet.
+		at := se.consAt[i]
+		if at < 0 {
+			return 0, "", false
+		}
+		first := at
+		for first > 0 && se.cons[first-1].source == se.cons[at].source {
+			first--
+		}
+		age := se.days[i] - se.cons[first].day
+		return revisionDays - age, "input", age < revisionDays
+	}
+	return 0, "", false
 }
 
 // ownResult scores day i of se against its own past only.
@@ -616,17 +668,59 @@ func (s *server) updateGrades(ctx context.Context, now time.Time) {
 		log.Printf("grades: stocks accounts: %v", err)
 		return
 	}
-	rows, failed := 0, 0
+	rows, rebuilt, failed := 0, 0, 0
 	for _, uid := range uids {
-		n, err := s.updateUserGrades(ctx, uid, now)
+		n, again, err := s.updateUserGrades(ctx, uid, now)
 		if err != nil {
 			log.Printf("grades: %v", err)
 			failed++
 			continue
 		}
 		rows += n
+		if again {
+			rebuilt++
+		}
 	}
-	log.Printf("grades: %d accounts, %d rows written, %d failed", len(uids), rows, failed)
+	log.Printf("grades: %d accounts, %d rebuilt, %d rows written, %d failed", len(uids), rebuilt, rows, failed)
+}
+
+// gradeSources are the factor sources with stored data for each tracked symbol, the build record of
+// stock_grade_builds.
+type gradeSources map[string][]string
+
+// sources lists the factor sources with stored data for se, in a fixed order.
+func (se *gradeSeries) sources() []string {
+	out := []string{}
+	if len(se.cons) > 0 {
+		out = append(out, "consensus")
+	}
+	if len(se.fund) > 0 {
+		out = append(out, "fundamentals")
+	}
+	if len(se.flows) > 0 {
+		out = append(out, "flows")
+	}
+	return out
+}
+
+// needsRebuild reports whether the stored rows of graded symbols must be recomputed: they came from
+// another model (found false: rows without a build record, model 1), or a graded symbol now has a source
+// it lacked when last graded. Sources of symbols without rows, and sources that went away, do not count.
+func needsRebuild(found bool, model int, built, now gradeSources, graded map[string]bool) bool {
+	if len(graded) == 0 {
+		return false
+	}
+	if !found || model != gradeModel {
+		return true
+	}
+	for sym := range graded {
+		for _, src := range now[sym] {
+			if !slices.Contains(built[sym], src) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // accountSymbols is the account's tracked symbols of both markets.
@@ -642,13 +736,14 @@ func (s *server) accountSymbols(ctx context.Context, uid int64) ([]string, error
 	return all, nil
 }
 
-// updateUserGrades drops the rows of untracked symbols and of days past the kept span, then grades
-// each tracked symbol's trading days after its newest stored row (from gradeHistoryDays ago at most).
-// It returns the number of rows written.
-func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time) (int, error) {
+// updateUserGrades drops the rows of untracked symbols and of days past the kept span, rebuilds the rest
+// when needsRebuild says so, then grades each tracked symbol's trading days after its newest stored row
+// (from gradeHistoryDays ago at most) and records the build. It returns the number of rows written and
+// whether the account was rebuilt.
+func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time) (int, bool, error) {
 	symbols, err := s.accountSymbols(ctx, uid)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	today := now.In(seoul)
 	keepFrom := today.AddDate(0, 0, -gradeHistoryDays-gradeMonthDays).Format(dateLayout)
@@ -656,17 +751,17 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	loadFrom := today.AddDate(0, 0, -gradeCandleDays).Format(dateLayout)
 	list, err := json.Marshal(symbols)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stock_grades WHERE user_id = ? AND
 		(date < ? OR symbol NOT IN (SELECT value FROM json_each(?)))`, uid, keepFrom, string(list)); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	type last struct {
 		date  string
@@ -676,33 +771,63 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	rows, err := tx.QueryContext(ctx, `SELECT symbol, date, grade FROM stock_grades g WHERE user_id = ? AND
 		date = (SELECT max(date) FROM stock_grades WHERE user_id = g.user_id AND symbol = g.symbol)`, uid)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for rows.Next() {
 		var sym string
 		var l last
 		if err := rows.Scan(&sym, &l.date, &l.grade); err != nil {
 			rows.Close()
-			return 0, err
+			return 0, false, err
 		}
 		stored[sym] = l
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	var series []*gradeSeries
-	days := map[int]bool{}
+	sources := gradeSources{}
 	for _, sym := range symbols {
 		se, err := loadGradeSeries(ctx, tx, sym, loadFrom)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		series = append(series, se)
-		from := max(windowFrom, stored[sym].date)
+		sources[sym] = se.sources()
+	}
+
+	var model int
+	var builtJSON string
+	err = tx.QueryRowContext(ctx, `SELECT model, sources FROM stock_grade_builds WHERE user_id = ?`, uid).Scan(&model, &builtJSON)
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+	built := gradeSources{}
+	if found {
+		if err := json.Unmarshal([]byte(builtJSON), &built); err != nil {
+			return 0, false, err
+		}
+	}
+	graded := map[string]bool{}
+	for sym := range stored {
+		graded[sym] = true
+	}
+	rebuild := needsRebuild(found, model, built, sources, graded)
+	if rebuild {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM stock_grades WHERE user_id = ?`, uid); err != nil {
+			return 0, false, err
+		}
+		stored = map[string]last{}
+	}
+
+	days := map[int]bool{}
+	for _, se := range series {
+		from := max(windowFrom, stored[se.symbol].date)
 		for i, d := range se.dates {
-			if d >= from && d != stored[sym].date {
+			if d >= from && d != stored[se.symbol].date {
 				days[se.days[i]] = true
 			}
 		}
@@ -721,7 +846,7 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO stock_grades (user_id, symbol, date, grade, score, basis, rank, count, factors)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer stmt.Close()
 	written := 0
@@ -735,19 +860,27 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 			prev[se.symbol] = &g
 			factors, err := json.Marshal(r.factors)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			var rank any
 			if r.rank > 0 {
 				rank = r.rank
 			}
 			if _, err := stmt.ExecContext(ctx, uid, se.symbol, date, g, r.score, r.basis, rank, r.count, string(factors)); err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			written++
 		}
 	}
-	return written, tx.Commit()
+	record, err := json.Marshal(sources)
+	if err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stock_grade_builds (user_id, model, sources) VALUES (?, ?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET model = excluded.model, sources = excluded.sources`, uid, gradeModel, string(record)); err != nil {
+		return 0, false, err
+	}
+	return written, rebuild, tx.Commit()
 }
 
 // loadGradeSeries reads one symbol's candles, consensus, fundamentals and flows since from. Callers

@@ -24,17 +24,48 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
 };
 
 /**
- * Why a factor has no value: the server has no feed (flow: US stocks, and domestic grades stored
- * before flows were collected), or this symbol lacks the input.
+ * Why a factor has no value. `source`: the server has no feed for US stocks (empty: every stock has
+ * one, so a `no-source` factor comes from a grade of the previous model); `data`: this symbol lacks the
+ * input that day; `input`: what an `accumulating` factor's own input history needs.
  */
-const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string }>> = {
-  momentum: { source: '', data: '1년 치 일봉이 부족합니다' },
-  revision: { source: '', data: '30일 전 컨센서스가 없습니다' },
-  value: { source: '', data: 'EPS가 없거나 비교할 종목·기간이 부족합니다' },
-  quality: { source: '', data: 'ROE가 없거나(자본잠식·재무 지표 없음) 비교할 종목·기간이 부족합니다' },
-  flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다' },
-  chart: { source: '', data: '일봉이 120개보다 적습니다' },
+const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string; input: string }>> = {
+  momentum: { source: '', data: '종가 자료가 없습니다', input: '12개월 수익률에 일봉 253개가 필요합니다' },
+  revision: {
+    source: '미국 종목은 증권사 컨센서스 자료가 없습니다',
+    data: '45일 안의 컨센서스가 없습니다',
+    input: '컨센서스를 30일 전 것과 비교합니다',
+  },
+  value: { source: '', data: 'EPS가 없습니다(컨센서스·재무 지표 모두 없음)', input: '' },
+  quality: { source: '', data: 'ROE가 없습니다(재무 지표 없음 또는 자본잠식)', input: '' },
+  flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다', input: '전 20거래일 수급이 필요합니다' },
+  chart: { source: '', data: '종가 자료가 없습니다', input: '일봉 120개가 필요합니다' },
 };
+
+/** Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". */
+export function missingLabel(factor: GradeFactor): string {
+  switch (factor.status) {
+    case 'no-source':
+      return '출처 없음';
+    case 'accumulating': {
+      const unit = factor.id === 'revision' && factor.waitFor === 'input' ? '일' : '거래일';
+      return `쌓이는 중 (${factor.remaining ?? 0}${unit} 더)`;
+    }
+    default:
+      return '자료 없음';
+  }
+}
+
+function missingWhy(factor: GradeFactor, symbol: string): string {
+  const text = MISSING_TEXT[factor.id];
+  switch (factor.status) {
+    case 'no-source':
+      return marketOf(symbol) === 'US' && text.source !== '' ? text.source : '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다';
+    case 'accumulating':
+      return factor.waitFor === 'history' ? '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다' : text.input;
+    default:
+      return text.data;
+  }
+}
 
 /** `+3`, `0`, `−2` (a real minus sign). */
 export function gradeText(grade: number): string {
@@ -111,23 +142,24 @@ export interface GradeReasons {
   minus: GradeReason[];
   /** Factors in the middle. */
   neutral: GradeReason[];
-  /** Factors without a value and why. */
-  missing: { factor: GradeFactorId; name: string; why: string }[];
+  /** Factors without a value: their status in words (`label`) and why. */
+  missing: { factor: GradeFactorId; name: string; label: string; why: string }[];
+  /** How many of the factors the grade used. */
+  used: number;
+  total: number;
 }
 
 /** Sorts a grade's factors into the reasons for and against it. */
 export function gradeReasons(grade: StockGrade): GradeReasons {
-  const out: GradeReasons = { plus: [], minus: [], neutral: [], missing: [] };
+  const out: GradeReasons = { plus: [], minus: [], neutral: [], missing: [], used: 0, total: grade.factors.length };
   const scored: { reason: GradeReason; percentile: number }[] = [];
   for (const factor of grade.factors) {
     const name = FACTOR_NAMES[factor.id];
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
-      const text = MISSING_TEXT[factor.id];
-      const why = factor.status !== 'no-source' ? text.data
-        : factor.id === 'flow' && marketOf(grade.symbol) === 'KR' ? '수급 수집 전에 매긴 등급입니다' : text.source;
-      out.missing.push({ factor: factor.id, name, why });
+      out.missing.push({ factor: factor.id, name, label: missingLabel(factor), why: missingWhy(factor, grade.symbol) });
       continue;
     }
+    out.used++;
     scored.push({
       percentile: factor.percentile,
       reason: { factor: factor.id, name, detail: factorDetail(factor), standing: standingText(factor.percentile, factor.basis) },

@@ -4,9 +4,13 @@ import type { GradeFactor, StockGrade } from './model.ts';
 
 function factor(id: GradeFactor['id'], percentile: number | null, metrics: GradeFactor['metrics'] = {}): GradeFactor {
   if (percentile === null) {
-    return { id, status: id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {} };
+    return { id, status: id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {}, remaining: null, waitFor: null };
   }
-  return { id, status: 'ok', percentile, basis: 'peers', metrics };
+  return { id, status: 'ok', percentile, basis: 'peers', metrics, remaining: null, waitFor: null };
+}
+
+function waiting(id: GradeFactor['id'], remaining: number, waitFor: 'history' | 'input'): GradeFactor {
+  return { id, status: 'accumulating', percentile: null, basis: null, metrics: {}, remaining, waitFor };
 }
 
 const grade: StockGrade = {
@@ -43,14 +47,31 @@ describe('grade reasons', () => {
     ]);
     expect(reasons.neutral.map((r) => r.detail)).toEqual(['60일선 대비 +8.1%, 52주 고점 대비 −3.0%']);
     expect(reasons.missing).toEqual([
-      { factor: 'revision', name: '어닝 리비전', why: '30일 전 컨센서스가 없습니다' },
-      { factor: 'flow', name: '수급', why: '수급 수집 전에 매긴 등급입니다' },
+      { factor: 'revision', name: '어닝 리비전', label: '자료 없음', why: '45일 안의 컨센서스가 없습니다' },
+      { factor: 'flow', name: '수급', label: '출처 없음', why: '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다' },
     ]);
+    expect([reasons.used, reasons.total]).toEqual([4, 6]);
   });
 
-  it('says US stocks have no flow source, and words the flow inputs', () => {
-    const us = gradeReasons({ ...grade, symbol: 'AAPL' });
-    expect(us.missing.find((m) => m.factor === 'flow')?.why).toBe('미국 종목은 투자자별 매매 자료가 없습니다');
+  it('says what accumulating factors wait for, in calendar days for the consensus and trading days otherwise', () => {
+    const factors = grade.factors.map((f) =>
+      f.id === 'revision' ? waiting('revision', 30, 'input') : f.id === 'quality' ? waiting('quality', 59, 'history') : f);
+    const reasons = gradeReasons({ ...grade, factors });
+    expect(reasons.missing.map((m) => [m.name, m.label, m.why])).toEqual([
+      ['어닝 리비전', '쌓이는 중 (30일 더)', '컨센서스를 30일 전 것과 비교합니다'],
+      ['퀄리티', '쌓이는 중 (59거래일 더)', '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
+      ['수급', '출처 없음', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
+    ]);
+    expect(reasons.used).toBe(3);
+  });
+
+  it('says US stocks have no flow or consensus source, and words the flow inputs', () => {
+    const factors = grade.factors.map((f) => (f.id === 'revision' ? { ...f, status: 'no-source' as const } : f));
+    const us = gradeReasons({ ...grade, symbol: 'AAPL', factors });
+    expect(us.missing.map((m) => [m.label, m.why])).toEqual([
+      ['출처 없음', '미국 종목은 증권사 컨센서스 자료가 없습니다'],
+      ['출처 없음', '미국 종목은 투자자별 매매 자료가 없습니다'],
+    ]);
     expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });

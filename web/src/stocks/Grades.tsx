@@ -204,7 +204,7 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
       <div className="stocks-grade-head">
         <GradeChip grade={grade.grade} named />
         <div className="stocks-grade-facts">
-          <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)}</span>
+          <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {reasons.total}개 중 {reasons.used}개 사용</span>
           <GradeDirection grade={grade} />
           <span className="stocks-sub">{hysteresisText(grade)}</span>
         </div>
@@ -213,9 +213,16 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
       <ReasonList title="걸리는 이유" reasons={reasons.minus} tone="minus" />
       <ReasonList title="중간" reasons={reasons.neutral} tone="neutral" />
       {reasons.missing.length > 0 && (
-        <p className="stocks-sub stocks-grade-missing">
-          빠진 요인: {reasons.missing.map((m) => `${m.name}(${m.why})`).join(', ')}. 있는 요인만 같은 비중으로 씁니다.
-        </p>
+        <section className="stocks-grade-reasons is-missing">
+          <h3>빠진 요인 · 있는 요인만 같은 비중으로 씁니다</h3>
+          <ul>
+            {reasons.missing.map((m) => (
+              <li key={m.factor}>
+                <strong>{m.name}</strong> <span className="stocks-grade-status">{m.label}</span> <span className="stocks-sub">{m.why}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <h3 className="stocks-grade-subhead">최근 6개월</h3>
       {history === null ? (

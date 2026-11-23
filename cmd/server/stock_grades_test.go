@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -100,7 +101,7 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 			if k < withFund {
 				fund = []gradeFundamentals{{day: day - fundAge, eps: eps(8), roe: eps(float64(k))}}
 			}
-			se, err := newGradeSeries(fmt.Sprintf("S%02d", k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund, nil)
+			se, err := newGradeSeries(fmt.Sprintf("%06d", 100000+k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,14 +126,14 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	if v := factorOf(t, best, "value"); v.Status != "ok" || *v.Percentile != 0 || v.Metrics["eps12m"] != 10 {
 		t.Fatalf("value %+v", v)
 	}
-	// Quality is the ROE of the fundamentals snapshot as of the day: S11 has the highest.
-	if q := factorOf(t, best, "quality"); q.Status != "ok" || *q.Percentile != 1 || q.Metrics["roe"] != 0.11 {
-		t.Fatalf("quality %+v", q)
-	}
-	for id, status := range map[string]string{"chart": "ok", "revision": "no-data", "flow": "no-source"} {
+	for id, status := range map[string]string{"chart": "ok", "flow": "no-data"} {
 		if f := factorOf(t, best, id); f.Status != status || (status != "ok") != (f.Percentile == nil) {
 			t.Errorf("%s %+v, want %s", id, f, status)
 		}
+	}
+	// One consensus snapshot 3 days old: revision waits until it is revisionDays old.
+	if f := factorOf(t, best, "revision"); f.Status != "accumulating" || *f.Remaining != revisionDays-3 || *f.WaitFor != "input" {
+		t.Errorf("revision %+v", f)
 	}
 
 	// Without consensus the value factor falls back to the trailing EPS of the fundamentals.
@@ -146,10 +147,15 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 		t.Fatalf("stale quality %+v", q)
 	}
 
-	// Estimates for two symbols only: too few peers, and too short an own past, so no value factor.
+	// Estimates for two symbols only: too few peers, and an own past of 4 trading days (the snapshot is 3
+	// days old on a Friday), so the value factor is accumulating.
 	all = build(12, 2, 0, 0)
-	if v := factorOf(t, scoreDay(all, day)[all[0]], "value"); v.Status != "no-data" {
+	if v := factorOf(t, scoreDay(all, day)[all[0]], "value"); v.Status != "accumulating" || *v.Remaining != gradeMinOwn-4 || *v.WaitFor != "history" {
 		t.Fatalf("sparse value %+v", v)
+	}
+	// Without any estimate or fundamentals the value factor has no data, not a wait.
+	if v := factorOf(t, scoreDay(all, day)[all[5]], "value"); v.Status != "no-data" || v.Remaining != nil {
+		t.Fatalf("missing value %+v", v)
 	}
 
 	// Three symbols: each is ranked against its own past year.
@@ -240,7 +246,7 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	if n := count(1); n != 3*days {
 		t.Fatalf("%d rows, want %d", n, 3*days)
 	}
-	if n, _ := s.updateUserGrades(ctx, 1, now); n != 0 {
+	if n, _, _ := s.updateUserGrades(ctx, 1, now); n != 0 {
 		t.Fatalf("second run wrote %d rows", n)
 	}
 
@@ -278,6 +284,10 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 			want == "ok" && math.Abs(fl.Metrics["netBuy20d"]-wantFlow) > 1e-12 {
 			t.Fatalf("%s flow %+v, want %s %v", g.Symbol, fl, want, wantFlow)
 		}
+		// No stored consensus: domestic revision has no data, US revision has no source.
+		if want := map[bool]string{true: "no-data", false: "no-source"}[g.Symbol != "AAPL"]; g.Factors[factorRevision].Status != want {
+			t.Fatalf("%s revision %+v, want %s", g.Symbol, g.Factors[factorRevision], want)
+		}
 	}
 
 	var hist StockGradeHistory
@@ -292,6 +302,48 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	getStocksJSON(t, other, "/api/stocks/grades/history?symbol=AAPL", &hist)
 	if len(list.Grades) != 0 || len(hist.Points) != 0 || count(2) != 0 {
 		t.Fatalf("other account: %+v %+v", list, hist)
+	}
+
+	// 000660 gains flows over the whole window: the account's rows are rebuilt once, from the flows as of
+	// each day, and the next run leaves them alone.
+	for _, d := range flowDates {
+		if _, err := s.db.Exec(`INSERT INTO stock_flows (symbol, date, individual_net, foreign_net, institution_net, traded_value)
+			VALUES ('000660', ?, 0, 5e7, 0, 1e10)`, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flowOf := func(symbol, date string) GradeFactor {
+		t.Helper()
+		var raw string
+		if err := s.db.QueryRow(`SELECT factors FROM stock_grades WHERE user_id = 1 AND symbol = ? AND date = ?`, symbol, date).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var fs []GradeFactor
+		if err := json.Unmarshal([]byte(raw), &fs); err != nil {
+			t.Fatal(err)
+		}
+		return fs[factorFlow]
+	}
+	if n, rebuilt, err := s.updateUserGrades(ctx, 1, now); err != nil || !rebuilt || n != 3*days {
+		t.Fatalf("rebuild wrote %d rows, rebuilt %v, %v", n, rebuilt, err)
+	}
+	// The first flow day is before any graded day's 20-day window, so the newest day ranks it against its
+	// own past; the first days after the flows start still wait for them.
+	if f := flowOf("000660", dates[len(dates)-1]); f.Status != "ok" || math.Abs(f.Metrics["netBuy20d"]-0.005) > 1e-12 {
+		t.Fatalf("rebuilt flow %+v", f)
+	}
+	if f := flowOf("000660", flowDates[5]); f.Status != "accumulating" || *f.Remaining != flowLongDays-5 {
+		t.Fatalf("early flow %+v", f)
+	}
+	if n, rebuilt, _ := s.updateUserGrades(ctx, 1, now); n != 0 || rebuilt {
+		t.Fatalf("run after rebuild wrote %d rows, rebuilt %v", n, rebuilt)
+	}
+	// Rows without a build record are from model 1 and are rebuilt.
+	if _, err := s.db.Exec(`DELETE FROM stock_grade_builds`); err != nil {
+		t.Fatal(err)
+	}
+	if _, rebuilt, _ := s.updateUserGrades(ctx, 1, now); !rebuilt || count(1) != 3*days {
+		t.Fatalf("legacy rows not rebuilt: %v, %d rows", rebuilt, count(1))
 	}
 
 	// A symbol dropped from the watchlist loses its rows on the next run.
