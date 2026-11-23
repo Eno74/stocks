@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 // shows the attribution. The key needs 활용신청 for both datasets. Symbols are looked up by the ISIN
 // Toss reports; the lock-up dataset is searched by the company's registration number (crno), which
 // getItemBasiInfo_V3 gives for the ISIN. The key travels in the query string and is never logged.
+// market_sentiment.go reads two more datasets of the same key through rows.
 
 const (
 	dataGoKrTTL      = 24 * time.Hour
@@ -26,6 +28,12 @@ const (
 	dataGoKrPageSize = 1000
 	dataGoKrMaxPages = 5
 )
+
+// dataGoKrUnregisteredCode is the gateway's answer to a key whose 활용신청 for the dataset is not
+// approved (yet); errDataGoKrUnregistered reports it.
+const dataGoKrUnregisteredCode = "SERVICE_KEY_IS_NOT_REGISTERED_ERROR"
+
+var errDataGoKrUnregistered = fmt.Errorf("%w: 활용신청 not approved", errStockEventUpstream)
 
 type dataGoKrSource struct {
 	base, key string
@@ -122,12 +130,19 @@ func (g *dataGoKrSource) rows(ctx context.Context, path string, q url.Values, ma
 		q.Set("serviceKey", g.key)
 		q.Set("resultType", "json")
 		q.Set("pageNo", strconv.Itoa(page))
-		data, err := fetchStockEventBody(ctx, stockEventsClient, g.base+"/1160100/"+path+"?"+q.Encode(), nil)
+		data, status, err := fetchStockEventResponse(ctx, stockEventsClient, g.base+"/1160100/"+path+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
+		// The gateway answers a key without 활용신청 for the dataset with this code, in XML or JSON.
+		if bytes.Contains(data, []byte(dataGoKrUnregisteredCode)) {
+			return nil, errDataGoKrUnregistered
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("%w: status %d", errStockEventUpstream, status)
+		}
 		var body dataGoKrPage
-		// Gateway errors (unregistered key, missing 활용신청) come as XML even with resultType=json.
+		// Other gateway errors (unregistered key) come as XML even with resultType=json.
 		if json.Unmarshal(data, &body) != nil {
 			return nil, fmt.Errorf("%w: not JSON (key or 활용신청)", errStockEventUpstream)
 		}

@@ -509,6 +509,17 @@
 .stocks-consensus-changes li { display: grid; grid-template-columns: 3rem 1rem minmax(0, 1fr); align-items: baseline; gap: 6px; }
 .stocks-consensus-changes .stocks-sub { font-variant-numeric: tabular-nums; }
 
+/* News headlines (KIS titles, no links) and the auxiliary sentiment card */
+.stocks-news-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.stocks-news-list li { display: flex; flex-direction: column; gap: 2px; padding: 7px 0; border-top: 1px solid #e4ecff14; }
+.stocks-news-list li:first-child { border-top: 0; padding-top: 0; }
+.stocks-news-title { color: #e6ecf5; line-height: 1.4; overflow-wrap: anywhere; }
+.stocks-news-name { margin-right: 6px; color: #c8d4ee; }
+.stocks-sentiment-group { margin: 12px 0 6px; font-size: 12px; font-weight: 500; color: #a7b4cc; }
+.stocks-sentiment-group:first-child { margin-top: 0; }
+.stocks-sentiment .card-note { margin-top: 6px; font-size: 12px; }
+.stocks-source-note { margin: 10px 0 0; color: #a7b4cc; font-size: 11px; line-height: 1.4; }
+
 /* Phones: card order comes from layoutConfig.ts. */
 @media (max-width: 640px) {
   .stocks-tabs { order: 5; flex: 1 1 100%; margin-right: 0; flex-wrap: nowrap; overflow-x: auto; }

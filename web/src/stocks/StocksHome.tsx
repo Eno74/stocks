@@ -23,7 +23,9 @@ import { GradeBacktestCard } from './GradeBacktest.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { GradeCell, GradeDirection, GradeRanking, useGrades } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
+import { NewsCard } from './NewsCard.tsx';
 import { RuleAlerts, RulesCard, useRuleChecks } from './Rules.tsx';
+import { SentimentCard } from './SentimentCard.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
@@ -92,6 +94,8 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
           </Card>
         ),
         rules: <RulesCard onOpen={onOpen} />,
+        news: <NewsCard title="내 종목 뉴스" />,
+        sentiment: <SentimentCard />,
       }}
     />
   );

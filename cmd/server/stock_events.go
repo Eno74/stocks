@@ -256,9 +256,22 @@ func (c *eventCollector) fetchedSince(ctx context.Context, source string, t time
 // fetchStockEventBody GETs target and returns the body of a 200 response. The URL may carry an API key,
 // so neither it nor the transport error reaches the log; callers log their own reason.
 func fetchStockEventBody(ctx context.Context, client *http.Client, target string, header http.Header) ([]byte, error) {
+	data, status, err := fetchStockEventResponse(ctx, client, target, header)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: status %d", errStockEventUpstream, status)
+	}
+	return data, nil
+}
+
+// fetchStockEventResponse GETs target and returns the body and status of any response, for sources
+// that explain errors in the body; the logging rules of fetchStockEventBody apply.
+func fetchStockEventResponse(ctx context.Context, client *http.Client, target string, header http.Header) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, errStockEventUpstream
+		return nil, 0, errStockEventUpstream
 	}
 	for k, v := range header {
 		req.Header[k] = v
@@ -266,17 +279,14 @@ func fetchStockEventBody(ctx context.Context, client *http.Client, target string
 	res, err := client.Do(req)
 	if err != nil {
 		// The *url.Error carries the URL with its key: keep only that it was the transport.
-		return nil, fmt.Errorf("%w: transport", errStockEventUpstream)
+		return nil, 0, fmt.Errorf("%w: transport", errStockEventUpstream)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, stockEventBodyLimit+1))
 	if err != nil || len(data) > stockEventBodyLimit {
-		return nil, errStockEventUpstream
+		return nil, 0, errStockEventUpstream
 	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: status %d", errStockEventUpstream, res.StatusCode)
-	}
-	return data, nil
+	return data, res.StatusCode, nil
 }
 
 // marketToday is today's date in the symbol's market.

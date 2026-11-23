@@ -165,7 +165,7 @@ func (c *weatherCollector) collect(ctx context.Context, now time.Time) bool {
 		if err == nil && now.Sub(time.Unix(fetched, 0)) < weatherFresh {
 			continue
 		}
-		points, err := c.fetch(ctx, sig.series, now)
+		points, err := fetchFred(ctx, c.base, c.apiKey, sig.series, now)
 		if err == nil {
 			err = c.save(ctx, sig.series, points, now)
 		}
@@ -187,20 +187,21 @@ type fredObservations struct {
 	} `json:"observations"`
 }
 
-// fetch reads the last weatherFetchDays days of one series, oldest first. FRED marks a day without a
-// value (holiday) with ".", which is skipped; any other unparsable or implausible value (non-finite, or
-// beyond weatherValueLimit, which would also break JSON encoding of the change) means the format changed.
-// Points before the requested start are dropped so a misbehaving upstream cannot grow the stored row.
-func (c *weatherCollector) fetch(ctx context.Context, series string, now time.Time) ([]MarketPoint, error) {
+// fetchFred reads the last weatherFetchDays days of one series, oldest first. FRED marks a day without
+// a value (holiday) with ".", which is skipped; any other unparsable or implausible value (non-finite,
+// or beyond weatherValueLimit, which would also break JSON encoding of the change) means the format
+// changed. Points before the requested start are dropped so a misbehaving upstream cannot grow the
+// stored row. The market weather and the sentiment collector (market_sentiment.go) share it.
+func fetchFred(ctx context.Context, base, apiKey, series string, now time.Time) ([]MarketPoint, error) {
 	start := now.AddDate(0, 0, -weatherFetchDays).Format(time.DateOnly)
 	q := url.Values{
 		"series_id":         {series},
-		"api_key":           {c.apiKey},
+		"api_key":           {apiKey},
 		"file_type":         {"json"},
 		"observation_start": {start},
 		"sort_order":        {"asc"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/fred/series/observations?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/fred/series/observations?"+q.Encode(), nil)
 	if err != nil {
 		return nil, errFredUpstream
 	}

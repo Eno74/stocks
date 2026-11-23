@@ -161,13 +161,9 @@ func TestMarketWeatherRejectsBadValue(t *testing.T) {
 		fmt.Fprintf(w, `{"observations":[{"date":"2026-11-19","value":"1"},{"date":"2026-11-20","value":%q}]}`, value)
 	}))
 	defer fred.Close()
-	t.Setenv("FRED_API_KEY", "k")
-	t.Setenv("FRED_BASE_URL", fred.URL)
-	s, _ := newTestServer(t, t.TempDir()+"/d.db")
-	c := newWeatherCollector(s.db)
 	now := time.Date(2026, 11, 22, 8, 0, 0, 0, seoul)
 	for _, value = range []string{"n/a", "NaN", "+Inf", "1e308"} {
-		if _, err := c.fetch(context.Background(), "VIXCLS", now); err == nil {
+		if _, err := fetchFred(context.Background(), fred.URL, "k", "VIXCLS", now); err == nil {
 			t.Errorf("value %q accepted", value)
 		}
 	}

@@ -29,6 +29,7 @@ import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useGrades } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
+import { NewsCard } from './NewsCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { SymbolRules } from './Rules.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
@@ -296,6 +297,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           ),
           flow: <FlowCard symbol={symbol} />,
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+          news: <NewsCard symbol={symbol} title="뉴스" />,
           grade: <GradeCard symbol={symbol} />,
           range: (
             <Card title="1개월 예상 범위" actions={<span className="stocks-sub">68% 확률 · 최근 60거래일 변동성</span>}>
