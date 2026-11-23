@@ -228,11 +228,11 @@ type gradeFlow struct {
 // gradeSeries is one symbol's candles, consensus, fundamentals and flows, with each factor's raw value
 // per trading day (NaN: not computable that day). Higher raw values are more favorable.
 type gradeSeries struct {
-	symbol      string
-	dates       []string
-	days        []int
-	high, close []float64
-	cons        []gradeConsensus
+	symbol              string
+	dates               []string
+	days                []int
+	high, close, volume []float64
+	cons                []gradeConsensus
 	// consAt and consThen index cons: the newest fresh snapshot at or before each day, and the
 	// one revisionDays before it; -1 for none.
 	consAt, consThen []int
@@ -250,21 +250,21 @@ type gradeSeries struct {
 }
 
 type gradeCandle struct {
-	date        string
-	high, close float64
+	date                string
+	high, close, volume float64
 }
 
 func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus, fund []gradeFundamentals, flows []gradeFlow) (*gradeSeries, error) {
 	n := len(candles)
 	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, flows: flows, dates: make([]string, n), days: make([]int, n),
-		high: make([]float64, n), close: make([]float64, n), consAt: make([]int, n), consThen: make([]int, n),
-		fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
+		high: make([]float64, n), close: make([]float64, n), volume: make([]float64, n), consAt: make([]int, n),
+		consThen: make([]int, n), fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n)}
 	for i, c := range candles {
 		d, err := dayNumber(c.date)
 		if err != nil {
 			return nil, err
 		}
-		se.dates[i], se.days[i], se.high[i], se.close[i] = c.date, d, c.high, c.close
+		se.dates[i], se.days[i], se.high[i], se.close[i], se.volume[i] = c.date, d, c.high, c.close, c.volume
 	}
 	at, then, fat, wat := -1, -1, -1, -1
 	for i, d := range se.days {
@@ -943,7 +943,7 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 // loadGradeCandles reads one symbol's stored daily candles since from, oldest first.
 func loadGradeCandles(ctx context.Context, q queryer, symbol, from string) ([]gradeCandle, error) {
 	var candles []gradeCandle
-	rows, err := q.QueryContext(ctx, `SELECT date, high, close FROM stock_daily_candles
+	rows, err := q.QueryContext(ctx, `SELECT date, high, close, volume FROM stock_daily_candles
 		WHERE kind = 'stock' AND symbol = ? AND date >= ? ORDER BY date`, symbol, from)
 	if err != nil {
 		return nil, err
@@ -951,7 +951,7 @@ func loadGradeCandles(ctx context.Context, q queryer, symbol, from string) ([]gr
 	defer rows.Close()
 	for rows.Next() {
 		var c gradeCandle
-		if err := rows.Scan(&c.date, &c.high, &c.close); err != nil {
+		if err := rows.Scan(&c.date, &c.high, &c.close, &c.volume); err != nil {
 			return nil, err
 		}
 		candles = append(candles, c)

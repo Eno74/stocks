@@ -360,7 +360,7 @@ func (s *server) getStockGradeBacktest(w http.ResponseWriter, r *http.Request, u
 }
 
 // runBacktestCommand is `backtest`: the grade backtest over every stock series of a database file,
-// opened read-only, printed as a table or as JSON.
+// opened read-only, printed as a table or as JSON; -study runs the factor study instead.
 func runBacktestCommand(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("backtest", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -368,11 +368,15 @@ func runBacktestCommand(args []string, out io.Writer) error {
 	market := fs.String("market", "all", "KR, US or all")
 	alone := fs.Bool("history", false, "grade each symbol against its own past only, as a list under 10 symbols is")
 	asJSON := fs.Bool("json", false, "print JSON")
+	study := fs.Bool("study", false, "measure the chart-slot candidates alone and next to momentum (peers only)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *market != "KR" && *market != "US" && *market != "all" {
 		return fmt.Errorf("market %q: want KR, US or all", *market)
+	}
+	if *study && *alone {
+		return fmt.Errorf("-study ranks peers only, not with -history")
 	}
 	db, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -403,11 +407,22 @@ func runBacktestCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	bt := runGradeBacktest(series, *alone)
-	if *asJSON {
+	indent := func(v any) error {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(bt)
+		return enc.Encode(v)
+	}
+	if *study {
+		st := runFactorStudy(series)
+		if *asJSON {
+			return indent(st)
+		}
+		printFactorStudy(out, *market, st)
+		return nil
+	}
+	bt := runGradeBacktest(series, *alone)
+	if *asJSON {
+		return indent(bt)
 	}
 	printBacktest(out, *market, bt)
 	return nil
