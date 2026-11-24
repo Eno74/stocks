@@ -529,35 +529,43 @@
 .stocks-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stocks-signal { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #ffffff0c; color: #c8d4ee; }
 
-/* One-month expected range */
-.stocks-range-values { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.stocks-range-values strong { font-size: 18px; color: var(--stocks-range-fg); }
-.stocks-range-bar { position: relative; height: 44px; margin: 0 4px; }
-.stocks-range-bar::before {
-  content: '';
+/* One-month expected range: 50/80/95% fan */
+.stocks-fan { display: flex; flex-direction: column; gap: 8px; }
+.stocks-fan-hint { cursor: help; }
+.stocks-fan-bar { position: relative; height: 52px; margin: 0 18px; }
+.stocks-fan-band { position: absolute; top: 18px; height: 16px; border-radius: 4px; }
+.stocks-fan-band.is-95, .stocks-fan-key.is-95 { background: #c3a6ff26; }
+.stocks-fan-band.is-80, .stocks-fan-key.is-80 { background: #c3a6ff55; }
+.stocks-fan-band.is-50, .stocks-fan-key.is-50 { background: #c3a6ffa8; }
+.stocks-fan-mark {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 22px;
-  height: 12px;
-  box-sizing: border-box;
-  border-radius: 6px;
-  background: #c3a6ff33;
-  border: 1px dashed #c3a6ffaa;
+  top: 12px;
+  height: 28px;
+  width: 2px;
+  transform: translateX(-1px);
+  background: #e6ecf5;
 }
-.stocks-range-now {
+.stocks-fan-mark > span {
   position: absolute;
-  top: 0;
-  height: 44px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
+  left: 50%;
   transform: translateX(-50%);
   font-size: 11px;
+  white-space: nowrap;
   color: #e6ecf5;
 }
-.stocks-range-now::after { content: ''; flex: 1; width: 2px; background: #e6ecf5; }
+.stocks-fan-mark.is-now > span { bottom: 100%; }
+.stocks-fan-mark.is-average { background: var(--stocks-warning); }
+.stocks-fan-mark.is-average > span { top: 100%; color: var(--stocks-warning); }
+.stocks-fan-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.stocks-fan-level { width: 4.2em; text-align: left; font-weight: 600; color: #c8d4ee; white-space: nowrap; }
+.stocks-fan-price { padding: 2px 0; text-align: right; white-space: nowrap; }
+.stocks-fan-rate { color: #a7b4cc; font-size: 11px; }
+.stocks-fan-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
+.stocks-fan-summary { margin: 0; font-size: 13px; color: #c8d4ee; }
+.stocks-fan-value { color: var(--stocks-range-fg); }
+.stocks-fan-chances { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.stocks-fan-chances li { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #ffffff0c; color: #c8d4ee; }
+.stocks-fan-earnings { margin: 0; font-size: 12px; color: var(--stocks-warning-fg); }
 
 /* Broker report card: recent opinion, target and EPS moves */
 .stocks-consensus-changes { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: .85rem; }

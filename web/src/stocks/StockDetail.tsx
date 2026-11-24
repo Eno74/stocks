@@ -11,7 +11,9 @@ import type {
 } from './model.ts';
 import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
 import { loadStockCandles } from './stockCandles.ts';
-import { atr, cloudPosition, type ExpectedRange, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
+import { atr, cloudPosition, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
+import { expectedRange, RANGE_HORIZON } from './expectedRange.ts';
+import { RANGE_TOOLTIP, RangeCard } from './RangeCard.tsx';
 import {
   CHART_PERIODS,
   type ChartPeriod,
@@ -25,7 +27,7 @@ import {
   toneOf,
 } from './stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
-import { addDays, kstToday } from './marketSchedule.ts';
+import { addDays, addSessions, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
@@ -131,6 +133,8 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   // Each market refresh rewrites the indices cache, so its fetch time doubles as the refresh tick
   // for the symbol-specific requests below (a holding outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
+  const events = useCached(caches.stocksEvents).data;
+  const portfolio = useCached(caches.stocksPortfolio).data;
 
   const needsQuote = symbol !== null && cachedQuote === undefined;
   useEffect(() => {
@@ -166,9 +170,19 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const period = CHART_PERIODS.find((p) => p.id === periodId) ?? CHART_PERIODS[0];
   const bars = period?.bars[interval] ?? 0;
   const daily = day.kind === 'done' ? day.candles : null;
-  const range = daily === null ? null : expectedRange(daily);
-  const yearRange = daily === null ? null : fiftyTwoWeekRange(daily);
   const inWatchlist = editor.symbols.includes(symbol);
+  const holding = portfolio === null ? undefined : holdingRows(portfolio).find((r) => r.symbol === symbol && r.quantity > 0);
+  // Earnings in the range window: from the symbol's schedule, which exists only for tracked symbols;
+  // a symbol without any earnings date there is unknown rather than quiet.
+  const market = marketOf(symbol);
+  const lastDate = daily?.[daily.length - 1]?.date ?? null;
+  const windowEnd = lastDate === null ? null : addSessions(lastDate, RANGE_HORIZON, market);
+  const earningsDates = (holding !== undefined || inWatchlist ? events?.events ?? [] : [])
+    .filter((e) => e.symbol === symbol && e.kind === 'earnings')
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const nextEarnings = earningsDates.find((e) => lastDate !== null && windowEnd !== null && e.date > lastDate && e.date <= windowEnd) ?? null;
+  const range = daily === null ? null : expectedRange(daily, market, earningsDates.length === 0 ? null : nextEarnings !== null);
+  const yearRange = daily === null ? null : fiftyTwoWeekRange(daily);
   const name = quote?.name ?? symbol;
   const price = (value: number) => formatPrice(value, currency);
   const statsLatest = fundamentals?.data?.latest ?? null;
@@ -310,10 +324,20 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           range: (
             <Card
               title="1개월 예상 범위"
-              actions={<span className="stocks-sub">68% 범위 · {range?.basis === 'short' ? '60거래일' : '60거래일·1년'} 변동성</span>}
+              actions={
+                <span className="stocks-sub stocks-fan-hint" title={RANGE_TOOLTIP}>
+                  {RANGE_HORIZON}거래일 뒤 종가 · 추정 <span aria-hidden="true">ⓘ</span>
+                </span>
+              }
             >
               {range !== null ? (
-                <RangeCard range={range} current={quote?.price ?? range.close} currency={currency} />
+                <RangeCard
+                  range={range}
+                  current={quote?.price ?? range.close}
+                  currency={currency}
+                  average={holding === undefined ? null : holding.cost / holding.quantity}
+                  earnings={nextEarnings}
+                />
               ) : day.kind === 'loading' ? (
                 <CardState kind="loading">불러오는 중입니다…</CardState>
               ) : day.kind === 'failed' ? (
@@ -404,31 +428,6 @@ function SignalChips({ daily, currency }: { daily: StockCandle[]; currency: Stoc
       )}
       <span className="stocks-sub">차트 신호는 단기 참고용이에요. 일봉 기준입니다.</span>
     </div>
-  );
-}
-
-function RangeCard({ range, current, currency }: { range: ExpectedRange; current: number; currency: StockCurrency }) {
-  const span = range.high - range.low;
-  const position = span > 0 ? Math.min(1, Math.max(0, (current - range.low) / span)) : 0.5;
-  const down = (1 - range.low / range.close) * 100;
-  const up = (range.high / range.close - 1) * 100;
-  return (
-    <>
-      <div className="stocks-range-values">
-        <strong>{formatPrice(range.low, currency)}</strong>
-        <span className="stocks-sub">−{down.toFixed(1)}% / +{up.toFixed(1)}%</span>
-        <strong>{formatPrice(range.high, currency)}</strong>
-      </div>
-      <div className="stocks-range-bar" aria-hidden="true">
-        <span className="stocks-range-now" style={{ left: `${position * 100}%` }}>현재</span>
-      </div>
-      <p className="stocks-sub">
-        {range.basis === 'blend'
-          ? `마지막 종가 ${formatPrice(range.close, currency)}에서 지난 60거래일과 1년 변동성을 반씩 섞어 계산했어요. 2023~2026년 국내 122종목·미국 100종목에서 21거래일 뒤 종가가 이 범위에 든 비율은 국내 68%, 미국 65%였어요.`
-          : `마지막 종가 ${formatPrice(range.close, currency)}에서 지난 60거래일 변동성으로 계산했어요. 일봉이 1년 치가 안 돼 1년 변동성은 섞지 않았어요.`}
-        {' '}변동이 큰 시기엔 더 자주, 잔잔한 시기엔 덜 들고, 실적 발표 같은 일정이 끼면 더 넓을 수 있어요.
-      </p>
-    </>
   );
 }
 

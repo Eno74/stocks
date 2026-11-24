@@ -97,6 +97,14 @@ function nextOpen(date: string, holidays: readonly string[]): string {
   return d;
 }
 
+/** The date `sessions` open days after `date` on the market's calendar (weekends and listed holidays closed). */
+export function addSessions(date: string, sessions: number, market: 'KR' | 'US'): string {
+  const holidays = market === 'KR' ? KRX_HOLIDAYS : NYSE_HOLIDAYS;
+  let d = date;
+  for (let n = 0; n < sessions; n++) d = nextOpen(addDays(d, 1), holidays);
+  return d;
+}
+
 /** US daylight saving: second Sunday of March through the first Sunday of November. */
 function usDst(date: string): boolean {
   const year = Number(date.slice(0, 4));

@@ -372,6 +372,8 @@ func RunBacktestCommand(args []string, out io.Writer) error {
 	asJSON := fs.Bool("json", false, "print JSON")
 	study := fs.Bool("study", false, "measure the chart-slot candidates alone and next to momentum (peers only)")
 	ranges := fs.Bool("range", false, "check the one-month expected range candidates (coverage, width, interval score) per market")
+	fan := fs.Bool("fan", false, "with -range: check the stock tab's band shapes, move probabilities and the earnings split")
+	earningsPath := fs.String("earnings", "", "with -fan: CSV of past earnings dates, symbol,YYYY-MM-DD per line")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -413,6 +415,9 @@ func RunBacktestCommand(args []string, out io.Writer) error {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)
+	}
+	if *ranges && *fan {
+		return runRangeFanCommand(ctx, db, symbols, *earningsPath, *asJSON, out, indent)
 	}
 	if *ranges {
 		return runRangeCommand(ctx, db, symbols, *asJSON, out, indent)

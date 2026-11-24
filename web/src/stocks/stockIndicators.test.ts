@@ -3,7 +3,6 @@ import type { StockCandle } from './model.ts';
 import {
   atr,
   cloudPosition,
-  expectedRange,
   fiftyTwoWeekRange,
   ichimoku,
   isMaAligned,
@@ -58,47 +57,6 @@ describe('atr', () => {
     // Each bar spans 2, but closes move by 10, so every true range is 11.
     const candles = series(Array.from({ length: 20 }, (_, i) => 100 + i * 10));
     expect(atr(candles, 14)).toBeCloseTo(11);
-  });
-});
-
-describe('expectedRange', () => {
-  const r = Math.log(1.1);
-  /** Closes from 100 whose log returns alternate +step, -step: each window's sample variance is known. */
-  function alternating(returns: number, step: (i: number) => number): StockCandle[] {
-    const closes = [100];
-    for (let i = 0; i < returns; i++) closes.push((closes[i] ?? 0) * Math.exp((i % 2 === 0 ? 1 : -1) * step(i)));
-    return series(closes);
-  }
-
-  it('is null without 61 closes', () => {
-    expect(expectedRange(rising(60))).toBeNull();
-  });
-
-  it('collapses to the close when returns do not vary', () => {
-    const flat = series(Array.from({ length: 300 }, () => 50));
-    expect(expectedRange(flat)).toEqual({ close: 50, low: 50, high: 50, basis: 'blend' });
-  });
-
-  it('uses the 60-session sigma alone under a year of closes', () => {
-    const range = expectedRange(alternating(100, () => r));
-    // 60 alternating ±r returns: mean 0, sample variance 60 r^2 / 59.
-    const half = Math.sqrt((60 * r * r / 59) * 21);
-    expect(range?.basis).toBe('short');
-    expect(range?.low).toBeCloseTo((range?.close ?? 0) * Math.exp(-half));
-    expect(range?.high).toBeCloseTo((range?.close ?? 0) * Math.exp(half));
-  });
-
-  it('averages the 60 and 250-session variances and scales by 0.91 with a year of closes', () => {
-    // 300 returns: the last 60 are ±2r, the 190 before them ±r (older ones fall outside the year).
-    const candles = alternating(300, (i) => (i >= 240 ? 2 * r : r));
-    const range = expectedRange(candles);
-    const short = 60 * 4 * r * r / 59;
-    const long = (60 * 4 * r * r + 190 * r * r) / 249;
-    const half = 0.91 * Math.sqrt(((short + long) / 2) * 21);
-    expect(range?.basis).toBe('blend');
-    expect(range?.close).toBeCloseTo(candles[candles.length - 1]?.close ?? 0);
-    expect(range?.low).toBeCloseTo((range?.close ?? 0) * Math.exp(-half));
-    expect(range?.high).toBeCloseTo((range?.close ?? 0) * Math.exp(half));
   });
 });
 

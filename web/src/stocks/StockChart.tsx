@@ -1,6 +1,7 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
-import { type ExpectedRange, ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
+import type { ExpectedRange } from './expectedRange.ts';
+import { ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
 import { candleGeometry, formatPrice, spreadLabels, toneOf } from './stocks.ts';
 
 export interface ChartShow {
@@ -186,7 +187,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
           <li><span className="stocks-legend-box stocks-legend-cloud" aria-hidden="true" />구름대 · 기준선</li>
         )}
         {range !== null && (
-          <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (68%)</li>
+          <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (80%)</li>
         )}
       </ul>
       <figcaption className="stocks-chart-info">

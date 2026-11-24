@@ -41,54 +41,6 @@ export function atr(candles: readonly StockCandle[], period = 14): number | null
   return value;
 }
 
-export interface ExpectedRange {
-  /** Close the range starts from. */
-  close: number;
-  low: number;
-  high: number;
-  /** 'blend': the 60-session and one-year variances averaged; 'short': under a year of closes, 60 sessions only. */
-  basis: 'blend' | 'short';
-}
-
-const RANGE_SHORT = 60;
-const RANGE_LONG = 250;
-const RANGE_HORIZON = 21;
-/**
- * Band half-width in blended sigmas for 68%: the 2019-2022 fit of `backtest -range` (KR 0.908,
- * US 0.906). The blended 21-day return is fat-tailed, so one sigma covers more than 68%.
- */
-const RANGE_BLEND_K = 0.91;
-
-function sampleVariance(xs: readonly number[]): number {
-  const mean = xs.reduce((sum, x) => sum + x, 0) / xs.length;
-  return xs.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (xs.length - 1);
-}
-
-/**
- * About 68% range of the close 21 sessions ahead, as close * exp(±k sigma). sigma is sqrt(21) times
- * the daily log-return standard deviation, its variance the mean of the last 60 and last 250
- * sessions' sample variances (volatility drifts back toward its one-year level), and k is
- * RANGE_BLEND_K. Under 250 returns it is the plain 60-session sigma with k = 1.
- */
-export function expectedRange(daily: readonly StockCandle[]): ExpectedRange | null {
-  if (daily.length < RANGE_SHORT + 1) return null;
-  const recent = daily.slice(-(RANGE_LONG + 1));
-  const returns: number[] = [];
-  for (let i = 1; i < recent.length; i++) {
-    const prev = recent[i - 1]?.close ?? 0;
-    const cur = recent[i]?.close ?? 0;
-    if (prev <= 0 || cur <= 0) return null;
-    returns.push(Math.log(cur / prev));
-  }
-  const short = sampleVariance(returns.slice(-RANGE_SHORT));
-  const basis = returns.length >= RANGE_LONG ? 'blend' : 'short';
-  const half = basis === 'blend'
-    ? RANGE_BLEND_K * Math.sqrt(((short + sampleVariance(returns)) / 2) * RANGE_HORIZON)
-    : Math.sqrt(short * RANGE_HORIZON);
-  const close = recent[recent.length - 1]?.close ?? 0;
-  return { close, low: close * Math.exp(-half), high: close * Math.exp(half), basis };
-}
-
 export interface IchimokuLines {
   tenkan: (number | null)[];
   kijun: (number | null)[];
