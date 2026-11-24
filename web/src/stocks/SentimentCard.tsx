@@ -12,7 +12,7 @@ import {
   SENTIMENT_NUMBER,
   sourceNote,
   statusOf,
-} from '../lib/sentiment.ts';
+} from './sentiment.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../widgets/Card.tsx';
 

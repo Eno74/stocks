@@ -12,7 +12,7 @@ import {
   gradeText,
   hysteresisText,
   monthTicks,
-} from '../lib/grades.ts';
+} from './grades.ts';
 import type { GradePoint, StockGrade, StockGradeValue } from '../lib/model.ts';
 import { marketOf } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';

@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { getStockFundamentals, getStockQuotes } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
 import type { FundamentalField, StockCandle, StockCurrency, StockFundamentals, StockInterval, StockQuote } from '../lib/model.ts';
-import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from '../lib/fundamentals.ts';
-import { loadStockCandles } from '../lib/stockCandles.ts';
-import { atr, cloudPosition, type ExpectedRange, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from '../lib/stockIndicators.ts';
+import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
+import { loadStockCandles } from './stockCandles.ts';
+import { atr, cloudPosition, type ExpectedRange, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
 import {
   CHART_PERIODS,
   type ChartPeriod,
@@ -18,8 +18,8 @@ import {
   toneOf,
 } from '../lib/stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
-import { addDays, kstToday } from '../lib/marketSchedule.ts';
-import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from '../lib/stockEvents.ts';
+import { addDays, kstToday } from './marketSchedule.ts';
+import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';

@@ -9,7 +9,7 @@ import {
   signalRule,
   WEATHER_TEXT,
   weatherNote,
-} from '../lib/marketWeather.ts';
+} from './marketWeather.ts';
 import type { MarketPoint, MarketSignalId, MarketWeatherSignal } from '../lib/model.ts';
 import { sparklinePoints, toneOf } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';

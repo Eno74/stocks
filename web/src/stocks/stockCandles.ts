@@ -1,7 +1,7 @@
 // Chart candles are kept in memory only: one entry per symbol and interval
 // would soon exceed the localStorage quota.
-import { getStockCandles } from './api.ts';
-import type { StockCandle, StockInterval } from './model.ts';
+import { getStockCandles } from '../lib/api.ts';
+import type { StockCandle, StockInterval } from '../lib/model.ts';
 
 const MAX_ENTRIES = 20;
 const REUSE_MS = 10 * 60_000;

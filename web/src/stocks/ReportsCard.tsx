@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getStockConsensus } from '../lib/api.ts';
-import { changeText, epsChange, OPINION_LABELS, targetGap } from '../lib/consensus.ts';
+import { changeText, epsChange, OPINION_LABELS, targetGap } from './consensus.ts';
 import type { StockConsensus, StockCurrency } from '../lib/model.ts';
 import { formatPrice, formatRate, toneOf } from '../lib/stocks.ts';
 import { Card, CardState } from '../widgets/Card.tsx';

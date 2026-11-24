@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { changeText, epsChange, targetGap } from './consensus.ts';
-import type { ConsensusPoint } from './model.ts';
+import type { ConsensusPoint } from '../lib/model.ts';
 
 const history: ConsensusPoint[] = [
   { date: '2026-08-20', value: 4000 },

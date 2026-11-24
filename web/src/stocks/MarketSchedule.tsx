@@ -8,8 +8,8 @@ import {
   type MarketEventCategory,
   marketEvents,
   SCHEDULE_COVERAGE_END,
-} from '../lib/marketSchedule.ts';
-import { attributionOf, sourceNotes, stockScheduleEvents } from '../lib/stockEvents.ts';
+} from './marketSchedule.ts';
+import { attributionOf, sourceNotes, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { basisText, directionText, factorDetail, factorSummary, gradeText, hysteresisText, standingText } from './grades.ts';
-import type { GradeFactor, StockGrade } from './model.ts';
+import type { GradeFactor, StockGrade } from '../lib/model.ts';
 
 function factor(id: GradeFactor['id'], percentile: number | null, metrics: GradeFactor['metrics'] = {}): GradeFactor {
   if (percentile === null) {

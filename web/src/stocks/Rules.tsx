@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { createStockRule, deleteStockRule, updateStockRule } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
-import { kstToday } from '../lib/marketSchedule.ts';
+import { kstToday } from './marketSchedule.ts';
 import type { StockRule, StockRuleInput, StockRuleKind } from '../lib/model.ts';
 import { requestRefresh } from '../lib/refresh.ts';
 import {
@@ -13,7 +13,7 @@ import {
   type RuleStatus,
   ruleLine,
   worstStatus,
-} from '../lib/rules.ts';
+} from './rules.ts';
 import { holdingRows } from '../lib/stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';

@@ -23,7 +23,7 @@ import (
 // (stock_events_<source>.go) and only reads. A collector fetches stale keys once at startup, every day
 // at 06:30 Seoul and shortly after a request finds the data old; results are kept per source and key in
 // stock_event_fetches so a restart does not spend upstream quotas again. Market-wide schedules (FOMC,
-// CPI, option expiries, export statistics) stay in the browser (web/src/lib/marketSchedule.ts).
+// CPI, option expiries, export statistics) stay in the browser (web/src/stocks/marketSchedule.ts).
 
 const (
 	// stockEventHorizonDays bounds the events served, from each market's today.

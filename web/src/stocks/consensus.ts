@@ -1,5 +1,5 @@
-import type { ConsensusChange, ConsensusPoint, StockCurrency, StockOpinion } from './model.ts';
-import { formatPrice } from './stocks.ts';
+import type { ConsensusChange, ConsensusPoint, StockCurrency, StockOpinion } from '../lib/model.ts';
+import { formatPrice } from '../lib/stocks.ts';
 
 export const OPINION_LABELS: Readonly<Record<StockOpinion, string>> = {
   'strong-sell': '적극 매도',

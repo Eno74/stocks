@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getStockFundamentals } from './api.ts';
+import { getStockFundamentals } from '../lib/api.ts';
 import { formatMarketCap, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
-import type { FundamentalsSnapshot, StockFundamentals } from './model.ts';
+import type { FundamentalsSnapshot, StockFundamentals } from '../lib/model.ts';
 
 const snapshot: FundamentalsSnapshot = {
   date: '2026-11-23', currency: 'KRW', price: 70000, shares: 1000, marketCap: 70_000_000, eps: -500, bps: 20000, dps: 1400,

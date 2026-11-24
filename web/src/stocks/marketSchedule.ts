@@ -1,7 +1,7 @@
 // Market calendar computed in the browser: official FOMC and CPI dates plus rule-based
 // option expiries and Korean export statistics. No upstream source; extend the tables each year.
 // Per-symbol events (earnings, dividends, lock-ups) come from the server and join as category 'mine'
-// (lib/stockEvents.ts).
+// (stockEvents.ts).
 
 export type MarketEventCategory = 'economy' | 'flow' | 'mine';
 export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports' | 'earnings' | 'dividend' | 'lockup';
