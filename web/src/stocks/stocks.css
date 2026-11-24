@@ -282,11 +282,37 @@
 .stocks-grade-head .stocks-grade-chip { min-height: 44px; font-size: 18px; padding: 0 14px; }
 .stocks-grade-head .stocks-grade-name { font-size: 13px; }
 .stocks-grade-facts { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
-.stocks-grade-reasons h3, .stocks-grade-subhead { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: #a7b4cc; }
-.stocks-grade-reasons ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 10px; list-style: none; font-size: 13px; border-left: 2px solid #ffffff1a; }
-.stocks-grade-reasons.is-plus ul { border-left-color: var(--grade-teal); }
-.stocks-grade-reasons.is-minus ul { border-left-color: var(--grade-orange); }
-.stocks-grade-status { padding: 0 6px; border-radius: 4px; background: #ffffff12; color: #d5dcea; font-size: 12px; white-space: nowrap; }
+.stocks-grade-subhead { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: #a7b4cc; }
+/* Factor rows: name, standing bar, rank, key input, verdict; a row opens to its inputs in words. */
+.stocks-grade-factors { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.stocks-grade-factor summary {
+  display: grid;
+  grid-template-columns: 5.2em minmax(2rem, 1fr) 6.4em 2.4em;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.stocks-grade-factor summary::-webkit-details-marker { display: none; }
+.stocks-grade-factor summary:hover, .stocks-grade-factor[open] summary { background: #ffffff0d; }
+.stocks-grade-factor summary:focus-visible { outline: 2px solid var(--widget-accent); outline-offset: -2px; }
+.stocks-grade-factor-name { font-weight: 600; white-space: nowrap; }
+.stocks-grade-factor-standing { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stocks-grade-factor-bar { height: 6px; border-radius: 3px; background: #ffffff14; overflow: hidden; }
+.stocks-grade-factor-rank { color: #a7b4cc; font-size: 11px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stocks-grade-factor-fill { display: block; height: 100%; border-radius: 3px; background: #a7b4cc; }
+.stocks-grade-factor.is-plus .stocks-grade-factor-fill { background: var(--grade-teal); }
+.stocks-grade-factor.is-minus .stocks-grade-factor-fill { background: var(--grade-orange); }
+.stocks-grade-factor-value { color: #d5dcea; font-size: 12px; text-align: right; white-space: nowrap; }
+.stocks-grade-factor-label { font-size: 12px; font-weight: 700; text-align: right; white-space: nowrap; color: #d3dcef; }
+.stocks-grade-factor.is-plus .stocks-grade-factor-label { color: var(--grade-teal); }
+.stocks-grade-factor.is-minus .stocks-grade-factor-label { color: var(--grade-orange); }
+.stocks-grade-factor-missing { grid-column: 2; color: #a7b4cc; font-size: 12px; line-height: 1.3; }
+.stocks-grade-factor-detail { margin: 2px 6px 6px calc(5.2em + 14px); color: #a7b4cc; font-size: 12px; }
+.stocks-grade-note { margin: 0; }
 .stocks-backtest { display: flex; flex-direction: column; gap: 8px; }
 .stocks-backtest p { margin: 0; }
 .stocks-backtest-verdict { font-weight: 600; }

@@ -39,12 +39,16 @@ const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: strin
   flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다', input: '전 20거래일 수급이 필요합니다' },
 };
 
-/** Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". */
-export function missingLabel(factor: GradeFactor): string {
+/**
+ * Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". A preview
+ * has no stored past to build up, so its accumulating factors say "비교 기록 없음" instead.
+ */
+export function missingLabel(factor: GradeFactor, preview = false): string {
   switch (factor.status) {
     case 'no-source':
       return '출처 없음';
     case 'accumulating': {
+      if (preview && (factor.waitFor === 'history' || factor.id === 'revision')) return '비교 기록 없음';
       const unit = factor.id === 'revision' && factor.waitFor === 'input' ? '일' : '거래일';
       return `쌓이는 중 (${factor.remaining ?? 0}${unit} 더)`;
     }
@@ -53,12 +57,16 @@ export function missingLabel(factor: GradeFactor): string {
   }
 }
 
-function missingWhy(factor: GradeFactor, symbol: string): string {
+function missingWhy(factor: GradeFactor, grade: StockGrade): string {
   const text = MISSING_TEXT[factor.id];
   switch (factor.status) {
     case 'no-source':
-      return marketOf(symbol) === 'US' && text.source !== '' ? text.source : '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다';
+      return marketOf(grade.symbol) === 'US' && text.source !== '' ? text.source : '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다';
     case 'accumulating':
+      if (grade.preview && factor.waitFor === 'history') {
+        return '이 요인 값이 있는 관심·보유 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다';
+      }
+      if (grade.preview && factor.id === 'revision') return '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다';
       return factor.waitFor === 'history' ? '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다' : text.input;
     default:
       return text.data;
@@ -82,12 +90,16 @@ function signedPercent(fraction: number): string {
   return fraction > 0 ? `+${text}%` : fraction < 0 ? `−${text}%` : `${text}%`;
 }
 
+/** "상위 12%" or "하위 30%". */
+function rankText(percentile: number): string {
+  return percentile >= 0.5
+    ? `상위 ${Math.max(1, Math.round((1 - percentile) * 100))}%`
+    : `하위 ${Math.max(1, Math.round(percentile * 100))}%`;
+}
+
 /** Where a percentile stands: "관심·보유 종목 중 상위 12%" or "지난 1년 중 하위 30%". */
 export function standingText(percentile: number, basis: 'peers' | 'history'): string {
-  const scope = basis === 'peers' ? '관심·보유 종목 중' : '지난 1년 중';
-  return percentile >= 0.5
-    ? `${scope} 상위 ${Math.max(1, Math.round((1 - percentile) * 100))}%`
-    : `${scope} 하위 ${Math.max(1, Math.round(percentile * 100))}%`;
+  return `${basis === 'peers' ? '관심·보유 종목 중' : '지난 1년 중'} ${rankText(percentile)}`;
 }
 
 /** The inputs of an available factor in words. */
@@ -121,57 +133,84 @@ export function factorDetail(factor: GradeFactor): string {
   }
 }
 
-export interface GradeReason {
-  factor: GradeFactorId;
-  name: string;
-  detail: string;
-  standing: string;
+/** The key input of an available factor in a few characters: "+34.2%", "PER 20.0배", "ROE +12.3%". */
+export function factorValue(factor: GradeFactor): string {
+  const m = factor.metrics;
+  switch (factor.id) {
+    case 'momentum':
+      return m.return12m1m === undefined ? '' : signedPercent(m.return12m1m);
+    case 'revision':
+      return m.epsRevision !== undefined
+        ? `EPS ${signedPercent(m.epsRevision)}`
+        : m.targetRevision !== undefined ? `목표가 ${signedPercent(m.targetRevision)}` : '';
+    case 'value':
+      return m.earningsYield === undefined ? '' : m.earningsYield > 0 ? `PER ${(1 / m.earningsYield).toFixed(1)}배` : '적자';
+    case 'quality':
+      return m.roe === undefined ? '' : `ROE ${signedPercent(m.roe)}`;
+    case 'flow':
+      return m.netBuy20d === undefined ? '' : `순매수 ${signedPercent(m.netBuy20d)}`;
+    default:
+      return '';
+  }
 }
 
-export interface GradeReasons {
-  /** Factors in the favorable 40% (percentile 0.6 and up), strongest first. */
-  plus: GradeReason[];
-  /** Factors in the unfavorable 40% (0.4 and below), weakest first. */
-  minus: GradeReason[];
-  /** Factors in the middle. */
-  neutral: GradeReason[];
-  /** Factors without a value: their status in words (`label`) and why. */
-  missing: { factor: GradeFactorId; name: string; label: string; why: string }[];
+/** `plus`: favorable 40% (percentile 0.6 and up); `minus`: unfavorable 40% (0.4 and below). */
+export type FactorTone = 'plus' | 'neutral' | 'minus' | 'missing';
+
+const TONE_LABELS = { plus: '좋음', neutral: '보통', minus: '나쁨' } as const;
+
+export interface FactorRow {
+  factor: GradeFactorId;
+  name: string;
+  tone: FactorTone;
+  /** 0..1 (1 best), null when the factor has no value. */
+  percentile: number | null;
+  /** "좋음"/"보통"/"나쁨", or the missing status ("자료 없음", "출처 없음", "쌓이는 중 (…)"). */
+  label: string;
+  /** "상위 9%" ("상위 9% · 1년" against the symbol's own past); empty when missing. */
+  rank: string;
+  /** factorValue; also on a missing factor whose value waits for its own history, else empty. */
+  value: string;
+  /** The expanded text: the inputs in words and the full standing, or why the factor is missing. */
+  detail: string;
+}
+
+export interface FactorSummary {
+  /** Every factor, in the server's display order. */
+  rows: FactorRow[];
   /** How many of the factors the grade used. */
   used: number;
   total: number;
 }
 
-/** Sorts a grade's factors into the reasons for and against it. */
-export function gradeReasons(grade: StockGrade): GradeReasons {
-  const out: GradeReasons = { plus: [], minus: [], neutral: [], missing: [], used: 0, total: grade.factors.length };
-  const scored: { reason: GradeReason; percentile: number }[] = [];
-  for (const factor of grade.factors) {
+/** Each factor's own result for the grade card. */
+export function factorSummary(grade: StockGrade): FactorSummary {
+  const rows = grade.factors.map((factor): FactorRow => {
     const name = FACTOR_NAMES[factor.id];
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
-      out.missing.push({ factor: factor.id, name, label: missingLabel(factor), why: missingWhy(factor, grade.symbol) });
-      continue;
+      return {
+        factor: factor.id, name, tone: 'missing', percentile: null, label: missingLabel(factor, grade.preview), rank: '',
+        value: factorValue(factor),
+        detail: [factorDetail(factor), missingWhy(factor, grade)].filter((part) => part !== '').join(' · '),
+      };
     }
-    out.used++;
-    scored.push({
-      percentile: factor.percentile,
-      reason: { factor: factor.id, name, detail: factorDetail(factor), standing: standingText(factor.percentile, factor.basis) },
-    });
-  }
-  scored.sort((a, b) => b.percentile - a.percentile);
-  for (const { reason, percentile } of scored) {
-    if (percentile >= 0.6) out.plus.push(reason);
-    else if (percentile <= 0.4) out.minus.unshift(reason);
-    else out.neutral.push(reason);
-  }
-  return out;
+    const p = factor.percentile;
+    const tone = p >= 0.6 ? 'plus' : p <= 0.4 ? 'minus' : 'neutral';
+    const detail = [factorDetail(factor), standingText(p, factor.basis)].filter((part) => part !== '').join(' · ');
+    return {
+      factor: factor.id, name, tone, percentile: p, label: TONE_LABELS[tone],
+      rank: factor.basis === 'peers' ? rankText(p) : `${rankText(p)} · 1년`, value: factorValue(factor), detail,
+    };
+  });
+  return { rows, used: rows.filter((r) => r.tone !== 'missing').length, total: rows.length };
 }
 
-/** "관심·보유 12개 중 3위" or "자기 지난 1년(240일) 대비". */
+/** "관심·보유 12개 중 3위", "관심·보유 12개와 견줘 13개 중 3위" (a preview, counted with them) or "자기 지난 1년(240일) 대비". */
 export function basisText(grade: StockGrade): string {
-  return grade.basis === 'peers' && grade.rank !== null
-    ? `관심·보유 ${grade.count}개 중 ${grade.rank}위`
-    : `자기 지난 1년(${grade.count}일) 대비`;
+  if (grade.basis !== 'peers' || grade.rank === null) return `자기 지난 1년(${grade.count}일) 대비`;
+  return grade.preview
+    ? `관심·보유 ${grade.count - 1}개와 견줘 ${grade.count}개 중 ${grade.rank}위`
+    : `관심·보유 ${grade.count}개 중 ${grade.rank}위`;
 }
 
 /** The change against the grade 30 days earlier. */

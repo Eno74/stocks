@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { getStockGradeHistory } from '../lib/api.ts';
+import { getStockGrade, getStockGradeHistory } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
 import {
   basisText,
   directionText,
+  type FactorRow,
+  factorSummary,
   GRADE_NAMES,
-  type GradeReason,
   gradeClass,
   gradeDistribution,
-  gradeReasons,
   gradeText,
   hysteresisText,
   monthTicks,
@@ -159,37 +159,50 @@ function GradeHistoryStrip({ points }: { points: readonly GradePoint[] }) {
   );
 }
 
-function ReasonList({ title, reasons, tone }: { title: string; reasons: readonly GradeReason[]; tone: 'plus' | 'minus' | 'neutral' }) {
-  if (reasons.length === 0) return null;
-  return (
-    <section className={`stocks-grade-reasons is-${tone}`}>
-      <h3>{title}</h3>
-      <ul>
-        {reasons.map((r) => (
-          <li key={r.factor}>
-            <strong>{r.name}</strong> <span>{r.detail}</span> <span className="stocks-sub">{r.standing}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+/** One symbol's grade: from the tracked list, or asked of the server (a preview for untracked symbols). */
+export type SymbolGrade = { kind: 'loading'; asked: boolean } | { kind: 'done'; grade: StockGrade | null } | { kind: 'error'; message: string };
+
+/** The grade of any symbol: a tracked one's from the cached list, any other's computed on request. */
+export function useSymbolGrade(symbol: string | null): SymbolGrade {
+  const cached = useCached(caches.stocksGrades);
+  const listed = symbol === null ? undefined : cached.data?.grades.find((g) => g.symbol === symbol);
+  // A symbol missing from the list (untracked, or the list failed) is asked of the server itself.
+  const ask = symbol !== null && listed === undefined && (cached.data !== null || cached.error !== null);
+  const [state, setState] = useState<{ symbol: string; result: SymbolGrade } | null>(null);
+  useEffect(() => {
+    if (!ask || symbol === null) return;
+    let current = true;
+    getStockGrade(symbol).then(
+      (one) => { if (current) setState({ symbol, result: { kind: 'done', grade: one.grade } }); },
+      (err: unknown) => {
+        if (current) setState({ symbol, result: { kind: 'error', message: err instanceof Error ? err.message : '등급을 계산하지 못했습니다.' } });
+      },
+    );
+    return () => { current = false; };
+  }, [ask, symbol]);
+  if (symbol === null) return { kind: 'done', grade: null };
+  if (listed !== undefined) return { kind: 'done', grade: listed };
+  if (!ask) return { kind: 'loading', asked: false };
+  return state?.symbol === symbol ? state.result : { kind: 'loading', asked: true };
 }
 
-/** 종합 등급 card of the stock tab: grade, standing, change, hysteresis bounds, reasons and history. */
-export function GradeCard({ symbol }: { symbol: string }) {
+/** 종합 등급 card of the stock tab: grade, standing, change, each factor's result and the history. */
+export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrade }) {
   const cached = useCached(caches.stocksGrades);
-  const grade = cached.data?.grades.find((g) => g.symbol === symbol) ?? null;
-  const history = useGradeHistory(symbol, grade?.date ?? null);
+  const grade = state.kind === 'done' ? state.grade : null;
+  const history = useGradeHistory(symbol, grade === null || grade.preview ? null : grade.date);
 
   return (
     <Card title="종합 등급" actions={grade === null ? undefined : <span className="stocks-sub">{shortDate(grade.date)} 종가 기준</span>}>
       <CacheStatus cached={cached} label="등급" />
-      {cached.data === null ? (
-        <CardState kind={cached.error === null ? 'loading' : 'empty'}>
-          {cached.error === null ? '등급을 불러오는 중입니다…' : '저장된 등급이 없습니다.'}
+      {state.kind === 'loading' ? (
+        <CardState kind="loading">
+          {state.asked ? '관심·보유 종목이 아니라 지금 등급을 계산하는 중입니다…' : '등급을 불러오는 중입니다…'}
         </CardState>
+      ) : state.kind === 'error' ? (
+        <CardState kind="error">{state.message}</CardState>
       ) : grade === null ? (
-        <CardState kind="empty">이 종목은 아직 등급이 없습니다. 관심·보유 종목은 매일 장 마감 뒤 일봉을 모은 다음 등급을 매깁니다.</CardState>
+        <CardState kind="empty">이 종목은 아직 등급이 없습니다. 모멘텀에 일봉 253개가 필요해 상장 1년이 안 된 종목은 매기지 못합니다.</CardState>
       ) : (
         <GradeBody grade={grade} history={history} />
       )}
@@ -197,42 +210,73 @@ export function GradeCard({ symbol }: { symbol: string }) {
   );
 }
 
+/** One factor as a row: name, standing bar with its rank, key input and verdict; opens to the inputs in words. */
+function FactorItem({ row }: { row: FactorRow }) {
+  return (
+    <li>
+      <details className={`stocks-grade-factor is-${row.tone}`}>
+        <summary title={row.detail}>
+          <span className="stocks-grade-factor-name">{row.name}</span>
+          {row.percentile === null ? (
+            <>
+              <span className="stocks-grade-factor-missing">{row.label}</span>
+              <span className="stocks-grade-factor-value">{row.value}</span>
+            </>
+          ) : (
+            <>
+              <span className="stocks-grade-factor-standing">
+                <span className="stocks-grade-factor-bar" aria-hidden="true">
+                  <span className="stocks-grade-factor-fill" style={{ width: `${Math.max(4, row.percentile * 100)}%` }} />
+                </span>
+                <span className="stocks-grade-factor-rank">{row.rank}</span>
+              </span>
+              <span className="stocks-grade-factor-value">{row.value}</span>
+              <span className="stocks-grade-factor-label">{row.label}</span>
+            </>
+          )}
+        </summary>
+        <p className="stocks-grade-factor-detail">{row.detail}</p>
+      </details>
+    </li>
+  );
+}
+
 function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryState | null }) {
-  const reasons = gradeReasons(grade);
+  const factors = factorSummary(grade);
   return (
     <div className="stocks-grade-body">
       <div className="stocks-grade-head">
         <GradeChip grade={grade.grade} named />
         <div className="stocks-grade-facts">
-          <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {reasons.total}개 중 {reasons.used}개 사용</span>
-          <GradeDirection grade={grade} />
+          <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {factors.total}개 중 {factors.used}개 사용</span>
+          {grade.preview ? <span className="stocks-sub">관심·보유 종목이 아니라 지난달 기록 없음</span> : <GradeDirection grade={grade} />}
           <span className="stocks-sub">{hysteresisText(grade)}</span>
         </div>
       </div>
-      <ReasonList title="좋게 보는 이유" reasons={reasons.plus} tone="plus" />
-      <ReasonList title="걸리는 이유" reasons={reasons.minus} tone="minus" />
-      <ReasonList title="중간" reasons={reasons.neutral} tone="neutral" />
-      {reasons.missing.length > 0 && (
-        <section className="stocks-grade-reasons is-missing">
-          <h3>빠진 요인 · 있는 요인만 같은 비중으로 씁니다</h3>
-          <ul>
-            {reasons.missing.map((m) => (
-              <li key={m.factor}>
-                <strong>{m.name}</strong> <span className="stocks-grade-status">{m.label}</span> <span className="stocks-sub">{m.why}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <h3 className="stocks-grade-subhead">최근 6개월</h3>
-      {history === null ? (
-        <CardState kind="loading">등급 기록을 불러오는 중입니다…</CardState>
-      ) : 'error' in history ? (
-        <CardState kind="error">{history.error}</CardState>
-      ) : history.points.length === 0 ? (
-        <CardState kind="empty">저장된 등급 기록이 없습니다.</CardState>
+      <ul className="stocks-grade-factors" aria-label="요인별 결과">
+        {factors.rows.map((row) => <FactorItem key={row.factor} row={row} />)}
+      </ul>
+      <p className="stocks-sub stocks-grade-note">
+        {factors.used < factors.total && '빠진 요인은 빼고 있는 요인만 같은 비중으로 씁니다. '}줄을 누르면 근거를 봅니다.
+      </p>
+      {grade.preview ? (
+        <p className="stocks-sub stocks-grade-note">
+          관심·보유 종목이 아니라 오늘 자료로 바로 계산한 등급입니다. 기록이 없어 히스테리시스 없이 점수 구간만으로 매겼고,
+          관심 종목에 넣으면 매일 기록합니다.
+        </p>
       ) : (
-        <GradeHistoryStrip points={history.points} />
+        <>
+          <h3 className="stocks-grade-subhead">최근 6개월</h3>
+          {history === null ? (
+            <CardState kind="loading">등급 기록을 불러오는 중입니다…</CardState>
+          ) : 'error' in history ? (
+            <CardState kind="error">{history.error}</CardState>
+          ) : history.points.length === 0 ? (
+            <CardState kind="empty">저장된 등급 기록이 없습니다.</CardState>
+          ) : (
+            <GradeHistoryStrip points={history.points} />
+          )}
+        </>
       )}
     </div>
   );

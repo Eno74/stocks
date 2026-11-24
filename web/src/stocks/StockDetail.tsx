@@ -26,7 +26,7 @@ import { Card, CardState } from '../widgets/Card.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
-import { GradeCard, GradeChip, useGrades } from './Grades.tsx';
+import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
@@ -119,7 +119,8 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const [interval, setChartInterval] = useState<StockInterval>('day');
   const [show, setShow] = useState<ChartShow>({ ma: true, cloud: false, volume: true });
   const editor = useWatchlistEditor();
-  const grade = useGrades().bySymbol?.get(symbol ?? '');
+  const gradeState = useSymbolGrade(symbol);
+  const grade = gradeState.kind === 'done' ? gradeState.grade ?? undefined : undefined;
   // Each market refresh rewrites the indices cache, so its fetch time doubles as the refresh tick
   // for the symbol-specific requests below (a holding outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
@@ -298,7 +299,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           flow: <FlowCard symbol={symbol} />,
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
           news: <NewsCard symbol={symbol} title="뉴스" />,
-          grade: <GradeCard symbol={symbol} />,
+          grade: <GradeCard symbol={symbol} state={gradeState} />,
           range: (
             <Card title="1개월 예상 범위" actions={<span className="stocks-sub">68% 확률 · 최근 60거래일 변동성</span>}>
               {range !== null ? (

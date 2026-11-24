@@ -116,7 +116,9 @@ type GradePoint struct {
 	Grade int    `json:"grade"`
 }
 
-// StockGrade is the newest stored grade of one tracked symbol.
+// StockGrade is the newest stored grade of one tracked symbol, or with Preview the grade computed on
+// request for a symbol the account does not track (stock_grade_preview.go): newest day only, no
+// hysteresis, no month-ago grade.
 type StockGrade struct {
 	Symbol    string        `json:"symbol"`
 	Date      string        `json:"date"`
@@ -130,6 +132,7 @@ type StockGrade struct {
 	MonthAgo  *GradePoint   `json:"monthAgo"`
 	Direction *string       `json:"direction"`
 	Factors   []GradeFactor `json:"factors"`
+	Preview   bool          `json:"preview"`
 }
 
 // StockGradeList is the answer of GET /api/stocks/grades.
@@ -492,14 +495,16 @@ func (se *gradeSeries) factorsOf(i int, pcts [gradeFactorCount]float64, basis [g
 	out := make([]GradeFactor, gradeFactorCount)
 	for f := range gradeFactorCount {
 		gf := GradeFactor{ID: gradeFactorIDs[f], Status: "no-data", Metrics: map[string]float64{}}
+		if m, ok := se.metrics(f, i); ok {
+			// Also kept while the value waits for its own history, so the card can show it.
+			gf.Metrics = m.asMap()
+		}
 		switch {
 		case gradeNoSource(f, se.symbol):
 			gf.Status = "no-source"
 		case !math.IsNaN(pcts[f]):
 			p, b := pcts[f], basis[f]
 			gf.Status, gf.Percentile, gf.Basis = "ok", &p, &b
-			m, _ := se.metrics(f, i)
-			gf.Metrics = m.asMap()
 		default:
 			if n, wait, ok := se.pending(f, i); ok {
 				gf.Status, gf.Remaining, gf.WaitFor = "accumulating", &n, &wait
@@ -867,12 +872,37 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 }
 
 // loadGradeSeries reads one symbol's candles, consensus, fundamentals and flows since from. Callers
-// pass only the account's own tracked symbols.
+// pass only the account's own tracked symbols (or, for a preview, the one asked about).
 func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*gradeSeries, error) {
 	candles, err := loadGradeCandles(ctx, q, symbol, from)
 	if err != nil {
 		return nil, err
 	}
+	cons, err := loadGradeConsensus(ctx, q, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	snaps, err := fundamentalsSince(ctx, q, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	fund, err := gradeFundamentalsOf(snaps)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := readFlows(ctx, q, symbol, from)
+	if err != nil {
+		return nil, err
+	}
+	flows, err := gradeFlowsOf(stored)
+	if err != nil {
+		return nil, err
+	}
+	return newGradeSeries(symbol, candles, cons, fund, flows)
+}
+
+// loadGradeConsensus reads one symbol's stored consensus snapshots since from, oldest first.
+func loadGradeConsensus(ctx context.Context, q queryer, symbol, from string) ([]gradeConsensus, error) {
 	var cons []gradeConsensus
 	rows, err := q.QueryContext(ctx, `SELECT date, source, target_price, eps_12m FROM stock_consensus
 		WHERE symbol = ? AND date >= ? ORDER BY date`, symbol, from)
@@ -891,26 +921,26 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 		}
 		cons = append(cons, c)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	snaps, err := fundamentalsSince(ctx, q, symbol, from)
-	if err != nil {
-		return nil, err
-	}
+	return cons, rows.Err()
+}
+
+// gradeFundamentalsOf takes the value and quality inputs of derived snapshots, oldest first.
+func gradeFundamentalsOf(snaps []FundamentalsSnapshot) ([]gradeFundamentals, error) {
 	fund := make([]gradeFundamentals, len(snaps))
 	for k, f := range snaps {
-		if fund[k].day, err = dayNumber(f.Date); err != nil {
+		day, err := dayNumber(f.Date)
+		if err != nil {
 			return nil, err
 		}
-		fund[k].eps, fund[k].roe = f.EPS, f.ROE
+		fund[k] = gradeFundamentals{day: day, eps: f.EPS, roe: f.ROE}
 	}
-	stored, err := readFlows(ctx, q, symbol, from)
-	if err != nil {
-		return nil, err
-	}
+	return fund, nil
+}
+
+// gradeFlowsOf takes the flow inputs of the rows, oldest first, that have the investor figures.
+func gradeFlowsOf(rows []flowRow) ([]gradeFlow, error) {
 	var flows []gradeFlow
-	for _, r := range stored {
+	for _, r := range rows {
 		if !r.hasInvestors() {
 			continue
 		}
@@ -920,7 +950,7 @@ func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*grad
 		}
 		flows = append(flows, gradeFlow{day: day, net: *r.foreign + *r.institution, traded: *r.traded})
 	}
-	return newGradeSeries(symbol, candles, cons, fund, flows)
+	return flows, nil
 }
 
 // loadGradeCandles reads one symbol's stored daily candles since from, oldest first.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { directionText, factorDetail, gradeReasons, gradeText, hysteresisText, standingText } from './grades.ts';
+import { basisText, directionText, factorDetail, factorSummary, gradeText, hysteresisText, standingText } from './grades.ts';
 import type { GradeFactor, StockGrade } from './model.ts';
 
 function factor(id: GradeFactor['id'], percentile: number | null, metrics: GradeFactor['metrics'] = {}): GradeFactor {
@@ -32,47 +32,82 @@ const grade: StockGrade = {
     factor('quality', 0.75, { roe: 0.123 }),
     factor('flow', null),
   ],
+  preview: false,
 };
 
-describe('grade reasons', () => {
-  it('splits available factors into favorable, unfavorable and middle, and says why the rest are missing', () => {
-    const reasons = gradeReasons(grade);
-    expect(reasons.plus.map((r) => [r.name, r.detail, r.standing])).toEqual([
-      ['모멘텀', '12개월 수익률(최근 1개월 제외) +34.2%', '관심·보유 종목 중 상위 9%'],
-      ['퀄리티', 'ROE +12.3%', '관심·보유 종목 중 상위 25%'],
+describe('grade factors', () => {
+  it('shows every factor in order with its verdict, rank and key input, and why the missing ones are missing', () => {
+    const summary = factorSummary(grade);
+    expect(summary.rows.map((r) => [r.name, r.tone, r.label, r.rank, r.value, r.detail])).toEqual([
+      ['모멘텀', 'plus', '좋음', '상위 9%', '+34.2%', '12개월 수익률(최근 1개월 제외) +34.2% · 관심·보유 종목 중 상위 9%'],
+      ['어닝 리비전', 'missing', '자료 없음', '', '', '45일 안의 컨센서스가 없습니다'],
+      ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 선행 PER 20.0배 · 관심·보유 종목 중 하위 20%'],
+      ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% · 관심·보유 종목 중 상위 25%'],
+      ['수급', 'missing', '출처 없음', '', '', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
     ]);
-    expect(reasons.minus.map((r) => [r.name, r.detail, r.standing])).toEqual([
-      ['밸류', '12개월 선행 PER 20.0배', '관심·보유 종목 중 하위 20%'],
+    expect([summary.used, summary.total]).toEqual([3, 5]);
+  });
+
+  it('marks the middle as 보통, a rank against the own past, and the revision and flow inputs', () => {
+    const factors: GradeFactor[] = [
+      { ...factor('momentum', 0.5, { return12m1m: -0.05 }), basis: 'history' },
+      factor('revision', 0.7, { epsRevision: 0.031, targetRevision: 0.02 }),
+      factor('value', 0.45, { earningsYield: -0.01, eps12m: -200 }),
+      factor('quality', 0.1, {}),
+      factor('flow', 0.65, { netBuy20d: 0.012 }),
+    ];
+    const rows = factorSummary({ ...grade, factors }).rows;
+    expect(rows.map((r) => [r.label, r.rank, r.value])).toEqual([
+      ['보통', '상위 50% · 1년', '−5.0%'],
+      ['좋음', '상위 30%', 'EPS +3.1%'],
+      ['보통', '하위 45%', '적자'],
+      ['나쁨', '하위 10%', ''],
+      ['좋음', '상위 35%', '순매수 +1.2%'],
     ]);
-    expect(reasons.neutral).toEqual([]);
-    expect(reasons.missing).toEqual([
-      { factor: 'revision', name: '어닝 리비전', label: '자료 없음', why: '45일 안의 컨센서스가 없습니다' },
-      { factor: 'flow', name: '수급', label: '출처 없음', why: '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다' },
-    ]);
-    expect([reasons.used, reasons.total]).toEqual([3, 5]);
+    expect(rows[3]?.detail).toBe('관심·보유 종목 중 하위 10%');
   });
 
   it('says what accumulating factors wait for, in calendar days for the consensus and trading days otherwise', () => {
     const factors = grade.factors.map((f) =>
-      f.id === 'revision' ? waiting('revision', 30, 'input') : f.id === 'quality' ? waiting('quality', 59, 'history') : f);
-    const reasons = gradeReasons({ ...grade, factors });
-    expect(reasons.missing.map((m) => [m.name, m.label, m.why])).toEqual([
-      ['어닝 리비전', '쌓이는 중 (30일 더)', '컨센서스를 30일 전 것과 비교합니다'],
-      ['퀄리티', '쌓이는 중 (59거래일 더)', '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
-      ['수급', '출처 없음', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
+      f.id === 'revision'
+        ? waiting('revision', 30, 'input')
+        : f.id === 'quality' ? { ...waiting('quality', 59, 'history'), metrics: { roe: 0.1 } } : f);
+    const summary = factorSummary({ ...grade, factors });
+    expect(summary.rows.filter((r) => r.tone === 'missing').map((r) => [r.name, r.label, r.value, r.detail])).toEqual([
+      ['어닝 리비전', '쌓이는 중 (30일 더)', '', '컨센서스를 30일 전 것과 비교합니다'],
+      ['퀄리티', '쌓이는 중 (59거래일 더)', 'ROE +10.0%', 'ROE +10.0% · 자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
+      ['수급', '출처 없음', '', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
     ]);
-    expect(reasons.used).toBe(2);
+    expect(summary.used).toBe(2);
+  });
+
+  it('says a preview has no past to rank against instead of counting days that will not come', () => {
+    const factors = grade.factors.map((f) =>
+      f.id === 'revision'
+        ? waiting('revision', 30, 'input')
+        : f.id === 'quality' ? { ...waiting('quality', 59, 'history'), metrics: { roe: 0.1 } } : f);
+    const rows = factorSummary({ ...grade, preview: true, factors }).rows;
+    expect([rows[1], rows[3]].map((r) => [r?.label, r?.value, r?.detail])).toEqual([
+      ['비교 기록 없음', '', '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다'],
+      ['비교 기록 없음', 'ROE +10.0%',
+        'ROE +10.0% · 이 요인 값이 있는 관심·보유 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
+    ]);
   });
 
   it('says US stocks have no flow or consensus source, and words the flow inputs', () => {
     const factors = grade.factors.map((f) => (f.id === 'revision' ? { ...f, status: 'no-source' as const } : f));
-    const us = gradeReasons({ ...grade, symbol: 'AAPL', factors });
-    expect(us.missing.map((m) => [m.label, m.why])).toEqual([
+    const us = factorSummary({ ...grade, symbol: 'AAPL', factors });
+    expect(us.rows.filter((r) => r.tone === 'missing').map((r) => [r.label, r.detail])).toEqual([
       ['출처 없음', '미국 종목은 증권사 컨센서스 자료가 없습니다'],
       ['출처 없음', '미국 종목은 투자자별 매매 자료가 없습니다'],
     ]);
     expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
+  });
+
+  it('counts a preview apart from the tracked symbols it is ranked among', () => {
+    expect(basisText(grade)).toBe('관심·보유 12개 중 4위');
+    expect(basisText({ ...grade, preview: true, count: 13 })).toBe('관심·보유 12개와 견줘 13개 중 4위');
   });
 
   it('words a value factor on trailing EPS apart from the forward estimate', () => {

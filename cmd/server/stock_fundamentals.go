@@ -133,11 +133,11 @@ type fundamentalsCollector struct {
 	kis  *kisClient
 	dart *dartSource // stocksService.dart, shared with the event collector
 
-	runMu     sync.Mutex        // one run at a time; guards exchanges
-	exchanges map[string]string // US symbol -> KIS exchange code that quotes it
+	runMu sync.Mutex // one run at a time
 
-	mu       sync.Mutex
-	kickedAt time.Time
+	mu        sync.Mutex
+	kickedAt  time.Time
+	exchanges map[string]string // US symbol -> KIS exchange code that quotes it; also used by grade previews
 }
 
 func newFundamentalsCollector(s *server) *fundamentalsCollector {
@@ -309,14 +309,19 @@ func (c *fundamentalsCollector) quote(ctx context.Context, sym string) (fundamen
 	if stockMarketOf(sym) == "KR" {
 		return c.kis.domesticFundamentals(ctx, sym)
 	}
-	if ex, ok := c.exchanges[sym]; ok {
+	c.mu.Lock()
+	ex, ok := c.exchanges[sym]
+	c.mu.Unlock()
+	if ok {
 		return c.kis.overseasFundamentals(ctx, sym, ex)
 	}
 	for _, ex := range kisExchanges {
 		q, ok, err := c.kis.overseasFundamentals(ctx, sym, ex.code)
 		if err != nil || ok {
 			if ok {
+				c.mu.Lock()
 				c.exchanges[sym] = ex.code
+				c.mu.Unlock()
 			}
 			return q, ok, err
 		}
@@ -328,7 +333,10 @@ func (c *fundamentalsCollector) quote(ctx context.Context, sym string) (fundamen
 // answers missingNotConfigured and no error.
 func (c *fundamentalsCollector) statements(ctx context.Context, sym string, q fundamentalsQuote, now time.Time) (fundamentalsStatements, *string, error) {
 	if stockMarketOf(sym) == "US" {
-		dps, err := c.kis.trailingDividends(ctx, sym, c.exchanges[sym], now)
+		c.mu.Lock()
+		ex := c.exchanges[sym]
+		c.mu.Unlock()
+		dps, err := c.kis.trailingDividends(ctx, sym, ex, now)
 		return fundamentalsStatements{dps: &dps}, new("kis"), err
 	}
 	if !c.dart.configured() {
