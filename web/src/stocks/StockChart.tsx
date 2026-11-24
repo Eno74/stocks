@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
-import type { ExpectedRange } from './expectedRange.ts';
+import { type ExpectedRange, quantilePrice } from './expectedRange.ts';
 import { ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
 import { candleGeometry, formatPrice, spreadLabels, toneOf } from './stocks.ts';
 
@@ -21,6 +21,13 @@ const VOLUME_HEIGHT = 64;
 const DATES_HEIGHT = 18;
 /** Share of the plot width kept on the right for the one-month range. */
 const FUTURE_SHARE = 0.2;
+/**
+ * Central levels of the stacked cone bands, outermost first. Each band adds the same faint fill, so the
+ * shade deepens toward the median and fades out past 95%; 50, 80 and 95% are the card's bands.
+ */
+const CONE_LEVELS = [0.98, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05] as const;
+/** Points along each cone edge, enough for the square-root widening to look smooth. */
+const CONE_STEPS = 16;
 const VOLUME = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const AXIS_KRW = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const AXIS_USD = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -70,7 +77,7 @@ function useWidth<T extends HTMLElement>(fallback: number) {
 }
 
 /**
- * Candles with optional moving averages, Ichimoku cloud and volume, plus a dashed one-month
+ * Candles with optional moving averages, Ichimoku cloud and volume, plus a shaded one-month
  * range cone from the last close. `candles` is the whole series so averages exist from the first
  * visible bar; `bars` is how many of the latest are shown.
  */
@@ -152,6 +159,16 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
     return [...upper, ...lower].join(' ');
   }
 
+  // The cone spreads with the square root of time from the last close to the horizon at the right edge.
+  function coneEdge(r: ExpectedRange, p: number): string[] {
+    const points: string[] = [];
+    for (let k = 0; k <= CONE_STEPS; k++) {
+      const x = lastX + ((plotRight - 6 - lastX) * k) / CONE_STEPS;
+      points.push(`${x.toFixed(1)},${yOf(quantilePrice(r, p, k / CONE_STEPS)).toFixed(1)}`);
+    }
+    return points;
+  }
+
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width === 0) return;
@@ -187,7 +204,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
           <li><span className="stocks-legend-box stocks-legend-cloud" aria-hidden="true" />구름대 · 기준선</li>
         )}
         {range !== null && (
-          <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (80%)</li>
+          <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (짙을수록 가능성 높음 · 끝값 80%)</li>
         )}
       </ul>
       <figcaption className="stocks-chart-info">
@@ -227,10 +244,12 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
             </g>
           )}
           {range !== null && (
-            <polygon
-              className="stocks-chart-cone"
-              points={`${lastX},${yOf(range.close)} ${plotRight - 6},${yOf(range.high)} ${plotRight - 6},${yOf(range.low)}`}
-            />
+            <g className="stocks-chart-cone">
+              {CONE_LEVELS.map((level) => (
+                <polygon key={level} points={[...coneEdge(range, (1 + level) / 2), ...coneEdge(range, (1 - level) / 2).reverse()].join(' ')} />
+              ))}
+              <polyline className="stocks-chart-cone-median" points={coneEdge(range, 0.5).join(' ')} />
+            </g>
           )}
           {geometry.bars.map((bar, index) => (
             <g key={visible[index]?.date ?? index} className={bar.up ? 'stock-up' : 'stock-down'}>

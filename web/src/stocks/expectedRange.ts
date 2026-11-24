@@ -124,11 +124,24 @@ export function expectedRange(daily: readonly StockCandle[], market: 'KR' | 'US'
   const close = recent[recent.length - 1]?.close ?? 0;
   const bands = RANGE_LEVELS.map((level) => ({
     level,
-    low: close * Math.exp(sigma * quantileOf(shape, (1 - level) / 2)),
-    high: close * Math.exp(sigma * quantileOf(shape, (1 + level) / 2)),
+    low: priceOf(close, sigma, shape, (1 - level) / 2, 1),
+    high: priceOf(close, sigma, shape, (1 + level) / 2, 1),
   }));
   const cone = bands[1] ?? { low: close, high: close };
   return { close, basis, earnings: basis === 'short' ? null : earnings, sigma, shape, bands, low: cone.low, high: cone.high };
+}
+
+/**
+ * Price at probability p of the shape after `fraction` of the 21-session horizon: the spread grows with
+ * the square root of time, so at fraction 1 it is exactly the card's band end.
+ */
+function priceOf(close: number, sigma: number, shape: RangeShape, p: number, fraction: number): number {
+  return close * Math.exp(sigma * Math.sqrt(fraction) * quantileOf(shape, p));
+}
+
+/** The price below which the close ends with probability p after `fraction` (0 to 1) of the horizon. */
+export function quantilePrice(range: ExpectedRange, p: number, fraction: number): number {
+  return priceOf(range.close, range.sigma, range.shape, p, fraction);
 }
 
 /** Probability that the close 21 sessions ahead is at or above price (0.01 to 0.99). */

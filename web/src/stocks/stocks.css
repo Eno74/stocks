@@ -502,7 +502,7 @@
 .stocks-legend-line { width: 14px; height: 2px; background: var(--ma); }
 .stocks-legend-box { width: 14px; height: 10px; border-radius: 2px; box-sizing: border-box; }
 .stocks-legend-cloud { background: #8fe3b040; border: 1px solid #8fe3b088; }
-.stocks-legend-cone { background: #c3a6ff26; border: 1px dashed #c3a6ffaa; }
+.stocks-legend-cone { background: linear-gradient(90deg, #c3a6ff12, #c3a6ff66 50%, #c3a6ff12); }
 .stocks-chart-info { color: #a7b4cc; font-size: .8rem; min-height: 1.2em; }
 .stocks-chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
 .stocks-chart-pane { fill: #0a0f1c; }
@@ -510,7 +510,8 @@
 .stocks-chart-labels { fill: #a7b4cc; font-size: 11px; }
 .stocks-chart-future { fill: #ffffff05; }
 .stocks-chart-future-edge { stroke: #e4ecff26; stroke-dasharray: 4 4; }
-.stocks-chart-cone { fill: #c3a6ff1f; stroke: #c3a6ffaa; stroke-dasharray: 5 4; }
+.stocks-chart-cone { fill: #c3a6ff; fill-opacity: .034; }
+.stocks-chart-cone-median { fill: none; stroke: #dccbff; stroke-opacity: .55; stroke-width: 1; stroke-dasharray: 3 3; }
 .stocks-chart-cloud polygon { fill: #8fe3b026; stroke: #8fe3b066; }
 .stocks-chart-cloud polyline { fill: none; stroke: var(--stocks-cloud); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .stocks-ma-5 { --ma: #ffd27a; }

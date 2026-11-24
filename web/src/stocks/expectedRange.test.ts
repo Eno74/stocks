@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chanceAbove, expectedRange, typicalMove } from './expectedRange.ts';
+import { chanceAbove, expectedRange, quantilePrice, typicalMove } from './expectedRange.ts';
 import { addSessions } from './marketSchedule.ts';
 import type { StockCandle } from './model.ts';
 
@@ -61,6 +61,24 @@ describe('expectedRange', () => {
     expect(earnings?.high).toBeGreaterThan(quiet?.high ?? 0);
     expect(width(unknown)).toBeGreaterThan(width(quiet));
     expect(width(unknown)).toBeLessThan(width(earnings));
+  });
+});
+
+describe('quantilePrice', () => {
+  const range = expectedRange(YEAR, 'KR', true);
+  if (range === null) throw new Error('no range');
+
+  it('ends the chart cone on the card bands and starts it at the close', () => {
+    for (const band of range.bands) {
+      expect(quantilePrice(range, (1 - band.level) / 2, 1)).toBe(band.low);
+      expect(quantilePrice(range, (1 + band.level) / 2, 1)).toBe(band.high);
+    }
+    expect(quantilePrice(range, 0.99, 0)).toBe(range.close);
+  });
+
+  it('widens with the square root of time', () => {
+    const log = (fraction: number) => Math.log(quantilePrice(range, 0.9, fraction) / range.close);
+    expect(log(0.25)).toBeCloseTo(log(1) / 2);
   });
 });
 
