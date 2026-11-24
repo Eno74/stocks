@@ -90,7 +90,7 @@ describe('grade factors', () => {
     expect([rows[1], rows[3]].map((r) => [r?.label, r?.value, r?.detail])).toEqual([
       ['비교 기록 없음', '', '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다'],
       ['비교 기록 없음', 'ROE +10.0%',
-        'ROE +10.0% · 이 요인 값이 있는 관심·보유 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
+        'ROE +10.0% · 이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
     ]);
   });
 
@@ -105,9 +105,17 @@ describe('grade factors', () => {
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });
 
-  it('counts a preview apart from the tracked symbols it is ranked among', () => {
+  it('counts a preview apart from the tracked symbols it is ranked among, and names a universe rank', () => {
     expect(basisText(grade)).toBe('관심·보유 12개 중 4위');
     expect(basisText({ ...grade, preview: true, count: 13 })).toBe('관심·보유 12개와 견줘 13개 중 4위');
+    expect(basisText({ ...grade, basis: 'universe', count: 125 })).toBe('국내 대형주·관심 종목 125개 중 4위');
+    expect(basisText({ ...grade, symbol: 'MSFT', basis: 'universe', count: 104, preview: true }))
+      .toBe('미국 대형주·관심 종목 104개 중 4위');
+    const factors = grade.factors.map((f) => (f.basis === 'peers' ? { ...f, basis: 'universe' as const } : f));
+    expect(factorSummary({ ...grade, basis: 'universe', factors }).rows.slice(2, 4).map((r) => [r.rank, r.detail])).toEqual([
+      ['하위 20%', '12개월 선행 PER 20.0배 · 국내 대형주·관심 종목 중 하위 20%'],
+      ['상위 25%', 'ROE +12.3% · 국내 대형주·관심 종목 중 상위 25%'],
+    ]);
   });
 
   it('words a value factor on trailing EPS apart from the forward estimate', () => {
@@ -117,8 +125,8 @@ describe('grade factors', () => {
 
   it('words the grade, its standing, direction and hysteresis bounds', () => {
     expect([gradeText(3), gradeText(0), gradeText(-2)]).toEqual(['+3', '0', '−2']);
-    expect(standingText(0.999, 'history')).toBe('지난 1년 중 상위 1%');
-    expect(standingText(0.3, 'history')).toBe('지난 1년 중 하위 30%');
+    expect(standingText(0.999, 'history', '005930')).toBe('지난 1년 중 상위 1%');
+    expect(standingText(0.3, 'history', '005930')).toBe('지난 1년 중 하위 30%');
     expect(directionText(grade)).toBe('지난달 −1에서 상승');
     expect(directionText({ ...grade, direction: null, monthAgo: null })).toBe('지난달 기록 없음');
     expect(hysteresisText(grade)).toBe('+2 경계 0.80 · 0.55 미만이면 0');

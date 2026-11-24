@@ -1,4 +1,4 @@
-import type { GradeBacktest, GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from './model.ts';
+import type { GradeBacktest, GradeBasis, GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from './model.ts';
 import { marketOf } from './stocks.ts';
 
 /** Grades best first. */
@@ -64,7 +64,7 @@ function missingWhy(factor: GradeFactor, grade: StockGrade): string {
       return marketOf(grade.symbol) === 'US' && text.source !== '' ? text.source : '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다';
     case 'accumulating':
       if (grade.preview && factor.waitFor === 'history') {
-        return '이 요인 값이 있는 관심·보유 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다';
+        return '이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다';
       }
       if (grade.preview && factor.id === 'revision') return '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다';
       return factor.waitFor === 'history' ? '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다' : text.input;
@@ -97,9 +97,15 @@ function rankText(percentile: number): string {
     : `하위 ${Math.max(1, Math.round(percentile * 100))}%`;
 }
 
-/** Where a percentile stands: "관심·보유 종목 중 상위 12%" or "지난 1년 중 하위 30%". */
-export function standingText(percentile: number, basis: 'peers' | 'history'): string {
-  return `${basis === 'peers' ? '관심·보유 종목 중' : '지난 1년 중'} ${rankText(percentile)}`;
+/** The comparison set of a universe rank: "국내 대형주·관심 종목" or "미국 대형주·관심 종목". */
+function universeName(symbol: string): string {
+  return `${marketOf(symbol) === 'US' ? '미국' : '국내'} 대형주·관심 종목`;
+}
+
+/** Where a percentile stands: "관심·보유 종목 중 상위 12%", "국내 대형주·관심 종목 중 상위 5%" or "지난 1년 중 하위 30%". */
+export function standingText(percentile: number, basis: GradeBasis, symbol: string): string {
+  const scope = basis === 'peers' ? '관심·보유 종목 중' : basis === 'universe' ? `${universeName(symbol)} 중` : '지난 1년 중';
+  return `${scope} ${rankText(percentile)}`;
 }
 
 /** The inputs of an available factor in words. */
@@ -196,18 +202,22 @@ export function factorSummary(grade: StockGrade): FactorSummary {
     }
     const p = factor.percentile;
     const tone = p >= 0.6 ? 'plus' : p <= 0.4 ? 'minus' : 'neutral';
-    const detail = [factorDetail(factor), standingText(p, factor.basis)].filter((part) => part !== '').join(' · ');
+    const detail = [factorDetail(factor), standingText(p, factor.basis, grade.symbol)].filter((part) => part !== '').join(' · ');
     return {
       factor: factor.id, name, tone, percentile: p, label: TONE_LABELS[tone],
-      rank: factor.basis === 'peers' ? rankText(p) : `${rankText(p)} · 1년`, value: factorValue(factor), detail,
+      rank: factor.basis === 'history' ? `${rankText(p)} · 1년` : rankText(p), value: factorValue(factor), detail,
     };
   });
   return { rows, used: rows.filter((r) => r.tone !== 'missing').length, total: rows.length };
 }
 
-/** "관심·보유 12개 중 3위", "관심·보유 12개와 견줘 13개 중 3위" (a preview, counted with them) or "자기 지난 1년(240일) 대비". */
+/**
+ * "관심·보유 12개 중 3위", "관심·보유 12개와 견줘 13개 중 3위" (a preview, counted with them), "국내 대형주·관심
+ * 종목 125개 중 3위" or "자기 지난 1년(240일) 대비".
+ */
 export function basisText(grade: StockGrade): string {
-  if (grade.basis !== 'peers' || grade.rank === null) return `자기 지난 1년(${grade.count}일) 대비`;
+  if (grade.rank === null || grade.basis === 'history') return `자기 지난 1년(${grade.count}일) 대비`;
+  if (grade.basis === 'universe') return `${universeName(grade.symbol)} ${grade.count}개 중 ${grade.rank}위`;
   return grade.preview
     ? `관심·보유 ${grade.count - 1}개와 견줘 ${grade.count}개 중 ${grade.rank}위`
     : `관심·보유 ${grade.count}개 중 ${grade.rank}위`;

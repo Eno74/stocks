@@ -25,19 +25,22 @@ import (
 // fewer than gradeMinPeers of them have it, against the symbol's own past year. The grade is the rank
 // of the factor mean in the same set, cut at the top 5/20/40/60/80/95%, with hysteresis: a grade is
 // reached at its band's lower bound and kept until the score falls gradeHysteresis below it (0.60 up,
-// 0.55 down for +1).
+// 0.55 down for +1). An account tracking fewer than gradeMinPeers symbols is graded in the same way
+// among the grade universe of each symbol's market (stock_universe.go) plus its own symbols there.
 //
 // Grades are per account because the peers are the account's own list: another account's symbols never
 // move this account's grades. Stored rows are not rewritten as days pass; a newly tracked symbol is
 // backfilled over gradeHistoryDays against the current list. An account's rows are rebuilt over that span,
 // from the inputs as of each day, when its stock_grade_builds row says they came from another gradeModel
-// or a graded symbol has since gained a factor source (consensus, fundamentals, flows) it lacked.
+// or a graded symbol (or universe stock) has since gained a factor source (consensus, fundamentals,
+// flows) it lacked.
 
 // gradeModel versions the grade computation; a change rebuilds every account's rows once. 1 (rows
 // without a build record) predates the ROE quality, the trailing-EPS value and the flows (#47, #50);
 // 2 adds them and the accumulating status; 3 drops the chart factor, which added nothing to momentum
-// in the factor study (#53), and grades a symbol on a single factor (momentum alone).
-const gradeModel = 3
+// in the factor study (#53), and grades a symbol on a single factor (momentum alone); 4 grades an
+// account under gradeMinPeers symbols among the grade universe instead of each symbol's own past.
+const gradeModel = 4
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -95,7 +98,9 @@ func gradeNoSource(f int, symbol string) bool {
 var gradeBounds = [...]float64{0.05, 0.20, 0.40, 0.60, 0.80, 0.95}
 
 // GradeFactor is one factor of a grade. Status "ok" has a percentile (1 = most favorable) and its
-// basis; "accumulating": still building up, Remaining more days to the next requirement, which WaitFor
+// basis ("peers": among the account's list, "universe": among the grade universe of the market with the
+// account's symbols there, "history": against the symbol's own past year); "accumulating": still
+// building up, Remaining more days to the next requirement, which WaitFor
 // names: "history", own past values to rank against (trading days), or "input", the input history the
 // value needs (calendar days of consensus for revision, trading days otherwise); "no-data": this symbol
 // lacks it that day; "no-source": the server has no feed for it (US revision and flows; model 1 rows
@@ -649,8 +654,11 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 	return out
 }
 
-// updateGrades grades every stocks account after a candle collection. Symbols stay out of the log.
+// updateGrades grades every stocks account after a candle collection (and after a consensus or
+// fundamentals run that stored anything). Symbols stay out of the log.
 func (s *server) updateGrades(ctx context.Context, now time.Time) {
+	s.gradesMu.Lock()
+	defer s.gradesMu.Unlock()
 	uids, err := s.stocksUsers(ctx)
 	if err != nil {
 		log.Printf("grades: stocks accounts: %v", err)
@@ -726,8 +734,10 @@ func (s *server) accountSymbols(ctx context.Context, uid int64) ([]string, error
 
 // updateUserGrades drops the rows of untracked symbols and of days past the kept span, rebuilds the rest
 // when needsRebuild says so, then grades each tracked symbol's trading days after its newest stored row
-// (from gradeHistoryDays ago at most) and records the build. It returns the number of rows written and
-// whether the account was rebuilt.
+// (from gradeHistoryDays ago at most) and records the build. An account with fewer than gradeMinPeers
+// symbols is graded among the grade universe of each symbol's market (gradeGroups), whose sources
+// then count for the rebuild too. It returns the number of rows written and whether the account was
+// rebuilt.
 func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time) (int, bool, error) {
 	symbols, err := s.accountSymbols(ctx, uid)
 	if err != nil {
@@ -740,6 +750,13 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	list, err := json.Marshal(symbols)
 	if err != nil {
 		return 0, false, err
+	}
+	// The universe is shared market data, read before the account's transaction takes the connection.
+	var universe []*gradeSeries
+	if len(symbols) > 0 && len(symbols) < gradeMinPeers {
+		if universe, err = s.loadUniverse(ctx, symbols, loadFrom); err != nil {
+			return 0, false, err
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -785,6 +802,7 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 		series = append(series, se)
 		sources[sym] = se.sources()
 	}
+	groups, inUniverse := gradeGroups(series, universe)
 
 	var model int
 	var builtJSON string
@@ -802,6 +820,21 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	graded := map[string]bool{}
 	for sym := range stored {
 		graded[sym] = true
+	}
+	if inUniverse {
+		// Universe stocks move the ranks too: one gaining its first candles (collected after the grades
+		// ran, as on the first run with a universe) or a first consensus or fundamentals snapshot
+		// rebuilds the account's rows, like a tracked symbol gaining a source.
+		for _, se := range universe {
+			src := se.sources()
+			if len(se.days) > 0 {
+				src = append([]string{"candles"}, src...)
+			}
+			sources[se.symbol] = src
+			if len(stored) > 0 {
+				graded[se.symbol] = true
+			}
+		}
 	}
 	rebuild := needsRebuild(found, model, built, sources, graded)
 	if rebuild {
@@ -839,7 +872,7 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	defer stmt.Close()
 	written := 0
 	for _, day := range order {
-		for se, r := range scoreDay(series, day) {
+		for se, r := range scoreGroups(groups, inUniverse, series, day) {
 			date := se.dates[se.indexAt(day)]
 			if date < windowFrom || date <= stored[se.symbol].date {
 				continue
@@ -872,33 +905,47 @@ func (s *server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 }
 
 // loadGradeSeries reads one symbol's candles, consensus, fundamentals and flows since from. Callers
-// pass only the account's own tracked symbols (or, for a preview, the one asked about).
+// pass only the account's own tracked symbols, grade universe stocks or, for a preview, the one asked
+// about.
 func loadGradeSeries(ctx context.Context, q queryer, symbol, from string) (*gradeSeries, error) {
-	candles, err := loadGradeCandles(ctx, q, symbol, from)
+	in, err := loadGradeInputs(ctx, q, symbol, from)
 	if err != nil {
 		return nil, err
 	}
-	cons, err := loadGradeConsensus(ctx, q, symbol, from)
-	if err != nil {
-		return nil, err
+	return newGradeSeries(symbol, in.candles, in.cons, in.fund, in.flows)
+}
+
+// gradeInputs are one symbol's candles, consensus, fundamentals and flows as the grades use them.
+type gradeInputs struct {
+	candles []gradeCandle
+	cons    []gradeConsensus
+	fund    []gradeFundamentals
+	flows   []gradeFlow
+}
+
+// loadGradeInputs reads one symbol's stored grade inputs since from.
+func loadGradeInputs(ctx context.Context, q queryer, symbol, from string) (gradeInputs, error) {
+	var in gradeInputs
+	var err error
+	if in.candles, err = loadGradeCandles(ctx, q, symbol, from); err != nil {
+		return in, err
+	}
+	if in.cons, err = loadGradeConsensus(ctx, q, symbol, from); err != nil {
+		return in, err
 	}
 	snaps, err := fundamentalsSince(ctx, q, symbol, from)
 	if err != nil {
-		return nil, err
+		return in, err
 	}
-	fund, err := gradeFundamentalsOf(snaps)
-	if err != nil {
-		return nil, err
+	if in.fund, err = gradeFundamentalsOf(snaps); err != nil {
+		return in, err
 	}
 	stored, err := readFlows(ctx, q, symbol, from)
 	if err != nil {
-		return nil, err
+		return in, err
 	}
-	flows, err := gradeFlowsOf(stored)
-	if err != nil {
-		return nil, err
-	}
-	return newGradeSeries(symbol, candles, cons, fund, flows)
+	in.flows, err = gradeFlowsOf(stored)
+	return in, err
 }
 
 // loadGradeConsensus reads one symbol's stored consensus snapshots since from, oldest first.

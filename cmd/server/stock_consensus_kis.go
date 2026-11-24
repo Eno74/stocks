@@ -79,6 +79,19 @@ func (p kisConsensus) consensus(ctx context.Context, symbol string) (*ConsensusS
 	return snap, nil
 }
 
+// consensusAsOf is consensus as it stood at the end of day: the newest report of every broker within
+// kisOpinionDays before it and their mean opinion and target. estimate-perform answers only the
+// current estimate, so EPS12M is nil.
+func (p kisConsensus) consensusAsOf(ctx context.Context, symbol string, day time.Time) (*ConsensusSnapshot, error) {
+	brokers, err := p.kis.brokerOpinions(ctx, symbol, day.In(seoul))
+	if err != nil {
+		return nil, err
+	}
+	snap := &ConsensusSnapshot{Brokers: brokers}
+	snap.Opinion, snap.TargetPrice = meanConsensus(brokers)
+	return snap, nil
+}
+
 // meanConsensus is the mean broker opinion on the stockOpinions scale, rounded to the nearest step,
 // and the mean broker target rounded to the won; nil where no broker gives one.
 func meanConsensus(brokers []BrokerConsensus) (*string, *float64) {
@@ -131,12 +144,16 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		return nil, badKis(kisOpinionPath)
 	}
 	newest := map[string]string{} // broker → date of the kept report
+	until := now.Format(kisDay)
 	var out []BrokerConsensus
 	for _, r := range res.Output {
 		name := strings.TrimSpace(r.Broker)
 		day, err := time.Parse(kisDay, r.Date)
 		if err != nil || name == "" {
 			return nil, badKis(kisOpinionPath)
+		}
+		if r.Date > until {
+			continue // a report after the day asked for (consensusAsOf) must not count
 		}
 		var p numParser
 		target := p.num(r.Target)
@@ -197,6 +214,11 @@ func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time
 		return nil, badKis(kisEstimatePath)
 	}
 	if strings.TrimSpace(res.Output1.Code) == "" || len(res.Output3) == 0 {
+		return nil, nil
+	}
+	if len(res.Output3) < kisEstimateRows {
+		// Some estimated stocks answer a shorter indicator table (2026-11: three rows for 11 of the grade
+		// universe's large caps) whose EPS row cannot be told apart: no estimate, not a failed snapshot.
 		return nil, nil
 	}
 	if len(res.Output3) != kisEstimateRows || len(res.Output4) == 0 || len(res.Output4) > len(kisEstimateRow{}.values()) {

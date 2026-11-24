@@ -14,7 +14,8 @@ import (
 
 // Broker consensus: once a day the server asks the configured consensus provider for the investment
 // opinion, broker target prices and 12-month forward EPS estimate of every tracked symbol (the union of
-// every stocks account's watchlist and manual positions), stores the snapshot in stock_consensus and records what
+// every stocks account's watchlist and manual positions) and grade universe stock (collectedSymbols),
+// stores the snapshot in stock_consensus and records what
 // moved since the previous snapshot in stock_consensus_changes. The snapshots are shared market data, but
 // GET /api/stocks/consensus answers only for symbols the session account tracks itself, so it never tells
 // one account what another one watches or holds.
@@ -52,6 +53,10 @@ type consensusProvider interface {
 	// stockOpinions values; TargetPrice is the mean broker target; prices and EPS are in the symbol's
 	// currency.
 	consensus(ctx context.Context, symbol string) (*ConsensusSnapshot, error)
+	// consensusAsOf rebuilds the consensus of a covered symbol as it stood at the end of day (Seoul)
+	// from the source's dated reports, the same way consensus does now; EPS12M is nil because no
+	// source keeps past estimates.
+	consensusAsOf(ctx context.Context, symbol string, day time.Time) (*ConsensusSnapshot, error)
 }
 
 // BrokerConsensus is one broker's latest opinion and target price. ReportDate (YYYY-MM-DD) is the date
@@ -150,29 +155,68 @@ func (c *consensusCollector) run(ctx context.Context) {
 	}
 }
 
-// collect stores the snapshot of every tracked symbol the provider covers that has none for the slot
-// of now, and returns how many calls failed. Symbols stay out of the log: they reveal holdings.
+// collect stores the snapshot of every collected symbol the provider covers that has none for the slot
+// of now and, for one without a snapshot of the source revisionDays to revisionMaxDays old, the
+// consensus rebuilt as of revisionDays ago (consensusAsOf), so the revision factor has its month-old
+// comparison from the first day. It grades again when it stored anything and returns how many calls
+// failed. Symbols stay out of the log: they reveal holdings.
 func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 	date := consensusDate(now)
 	var symbols []string
 	for _, market := range []string{"KR", "US"} {
-		got, err := c.s.trackedSymbols(ctx, market)
+		got, err := c.s.collectedSymbols(ctx, market)
 		if err != nil {
 			log.Printf("consensus: tracked symbols: %v", err)
 			return 1
 		}
 		symbols = append(symbols, got...)
 	}
-	stored, empty, uncovered, failed := 0, 0, 0, 0
+	monthAgo, err := time.ParseInLocation(dateLayout, shiftDate(date, -revisionDays), seoul)
+	if err != nil {
+		log.Printf("consensus: %v", err)
+		return 1
+	}
+	stored, empty, backfilled, uncovered, failed := 0, 0, 0, 0, 0
 	var last time.Time
+	exists := func(sym, from, to string) (bool, error) {
+		var have bool
+		err := c.s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stock_consensus
+			WHERE symbol = ? AND source = ? AND date BETWEEN ? AND ?)`, sym, c.p.name(), from, to).Scan(&have)
+		return have, err
+	}
 	for _, sym := range symbols {
 		if !c.p.covers(sym) {
 			uncovered++
 			continue
 		}
-		var have bool
-		if err := c.s.db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM stock_consensus WHERE symbol = ? AND date = ?)`, sym, date).Scan(&have); err != nil {
+		have, err := exists(sym, date, date)
+		if err != nil {
+			log.Printf("consensus: read: %v", err)
+			return failed + 1
+		}
+		if !have {
+			if err := sleepCtx(ctx, time.Until(last.Add(c.gap))); err != nil {
+				return failed
+			}
+			snap, err := c.p.consensus(ctx, sym)
+			last = time.Now()
+			if err != nil {
+				failed++
+				continue
+			}
+			snap.Date, snap.Source = date, c.p.name()
+			if err := c.s.storeConsensus(ctx, sym, snap); err != nil {
+				log.Printf("consensus: store: %v", err)
+				failed++
+				continue
+			}
+			stored++
+			if len(snap.Brokers) == 0 && snap.EPS12M == nil {
+				empty++
+			}
+		}
+		then := monthAgo.Format(dateLayout)
+		if have, err = exists(sym, shiftDate(date, -revisionMaxDays), then); err != nil {
 			log.Printf("consensus: read: %v", err)
 			return failed + 1
 		}
@@ -182,25 +226,25 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 		if err := sleepCtx(ctx, time.Until(last.Add(c.gap))); err != nil {
 			return failed
 		}
-		snap, err := c.p.consensus(ctx, sym)
+		snap, err := c.p.consensusAsOf(ctx, sym, monthAgo)
 		last = time.Now()
 		if err != nil {
 			failed++
 			continue
 		}
-		snap.Date, snap.Source = date, c.p.name()
+		snap.Date, snap.Source = then, c.p.name()
 		if err := c.s.storeConsensus(ctx, sym, snap); err != nil {
 			log.Printf("consensus: store: %v", err)
 			failed++
 			continue
 		}
-		stored++
-		if len(snap.Brokers) == 0 && snap.EPS12M == nil {
-			empty++
-		}
+		backfilled++
 	}
-	log.Printf("consensus %s: %d symbols, %d stored (%d without reports or estimate), %d not covered, %d failed",
-		date, len(symbols), stored, empty, uncovered, failed)
+	log.Printf("consensus %s: %d symbols, %d stored (%d without reports or estimate), %d rebuilt a month back, %d not covered, %d failed",
+		date, len(symbols), stored, empty, backfilled, uncovered, failed)
+	if stored+backfilled > 0 {
+		c.s.updateGrades(ctx, now)
+	}
 	return failed
 }
 

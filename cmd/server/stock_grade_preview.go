@@ -132,22 +132,37 @@ func (s *server) computePreview(ctx context.Context, uid int64, symbol string, n
 	if err != nil {
 		return nil, err
 	}
-	all := make([]*gradeSeries, 0, len(symbols)+1)
+	own := make([]*gradeSeries, 0, len(symbols)+1)
 	for _, sym := range symbols {
 		peer, err := loadGradeSeries(ctx, s.db, sym, loadFrom)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, peer)
+		own = append(own, peer)
 	}
-	return previewOf(append(all, se), se), nil
+	// The same comparison set as the account's own grades: its list, or under gradeMinPeers symbols
+	// the universe of the symbol's market with the account's symbols there.
+	var universe []*gradeSeries
+	if len(symbols) < gradeMinPeers {
+		exclude := []string{symbol}
+		for _, sym := range symbols {
+			if stockMarketOf(sym) == stockMarketOf(symbol) {
+				exclude = append(exclude, sym)
+			}
+		}
+		if universe, err = s.loadUniverse(ctx, exclude, loadFrom); err != nil {
+			return nil, err
+		}
+	}
+	return previewOf(append(own, se), universe, se), nil
 }
 
-// previewOf scores se, the last of all, on its newest day against the others, without hysteresis;
-// nil when that day has no score.
-func previewOf(all []*gradeSeries, se *gradeSeries) *StockGrade {
+// previewOf scores se, the last of own, on its newest day in the groups of own and universe
+// (gradeGroups), without hysteresis; nil when that day has no score.
+func previewOf(own, universe []*gradeSeries, se *gradeSeries) *StockGrade {
 	i := len(se.days) - 1
-	r, ok := scoreDay(all, se.days[i])[se]
+	groups, inUniverse := gradeGroups(own, universe)
+	r, ok := scoreGroups(groups, inUniverse, []*gradeSeries{se}, se.days[i])[se]
 	if !ok {
 		return nil
 	}
@@ -169,15 +184,27 @@ func previewOf(all []*gradeSeries, se *gradeSeries) *StockGrade {
 	return out
 }
 
-// previewSeries is symbol's grade series: the stored one when the collectors track it for another
-// account, else one from inputs fetched now.
+// previewSeries is symbol's grade series: the stored one when an account tracks it, the stored
+// candles, consensus and fundamentals with flows fetched now for a universe stock (its flows are not
+// collected), else one from inputs fetched now.
 func (s *server) previewSeries(ctx context.Context, symbol, from string, now time.Time) (*gradeSeries, error) {
-	shared, err := s.trackedSymbols(ctx, stockMarketOf(symbol))
+	market := stockMarketOf(symbol)
+	tracked, err := s.trackedSymbols(ctx, market)
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(shared, symbol) {
+	if slices.Contains(tracked, symbol) {
 		return loadGradeSeries(ctx, s.db, symbol, from)
+	}
+	if slices.Contains(s.universe[market], symbol) {
+		in, err := loadGradeInputs(ctx, s.db, symbol, from)
+		if err != nil {
+			return nil, err
+		}
+		if in.flows, err = s.previewFlows(ctx, symbol, now); err != nil {
+			return nil, err
+		}
+		return newGradeSeries(symbol, in.candles, in.cons, in.fund, in.flows)
 	}
 	candles, err := s.previewCandles(ctx, symbol, now)
 	if err != nil {
@@ -248,9 +275,10 @@ func (s *server) previewCandles(ctx context.Context, symbol string, now time.Tim
 	return out, nil
 }
 
-// previewConsensus is symbol's stored consensus since from plus, when the provider covers it and
-// nothing is stored for asOf or later, a snapshot fetched now and dated asOf. A failed fetch leaves
-// revision and the forward value without it.
+// previewConsensus is symbol's stored consensus since from plus, when the provider covers it, a
+// snapshot fetched now and dated asOf (unless one is stored for asOf or later) and, like the collector's
+// backfill, the consensus rebuilt as of revisionDays before asOf (unless the source has one
+// revisionDays to revisionMaxDays old). A failed fetch leaves revision and the forward value without it.
 func (s *server) previewConsensus(ctx context.Context, symbol, from, asOf string) ([]gradeConsensus, error) {
 	cons, err := loadGradeConsensus(ctx, s.db, symbol, from)
 	if err != nil {
@@ -264,18 +292,37 @@ func (s *server) previewConsensus(ctx context.Context, symbol, from, asOf string
 	if err != nil {
 		return nil, err
 	}
-	if len(cons) > 0 && cons[len(cons)-1].day >= day {
+	if len(cons) == 0 || cons[len(cons)-1].day < day {
+		snap, err := p.consensus(ctx, symbol)
+		if err == nil {
+			err = checkConsensus(snap)
+		}
+		if err != nil {
+			log.Printf("grade preview: consensus: %v", err)
+		} else {
+			cons = append(cons, gradeConsensus{day: day, source: p.name(), target: snap.TargetPrice, eps: snap.EPS12M})
+		}
+	}
+	if slices.ContainsFunc(cons, func(c gradeConsensus) bool {
+		return c.source == p.name() && c.day >= day-revisionMaxDays && c.day <= day-revisionDays
+	}) {
 		return cons, nil
 	}
-	snap, err := p.consensus(ctx, symbol)
+	then, err := time.ParseInLocation(dateLayout, shiftDate(asOf, -revisionDays), seoul)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := p.consensusAsOf(ctx, symbol, then)
 	if err == nil {
 		err = checkConsensus(snap)
 	}
 	if err != nil {
-		log.Printf("grade preview: consensus: %v", err)
+		log.Printf("grade preview: consensus a month back: %v", err)
 		return cons, nil
 	}
-	return append(cons, gradeConsensus{day: day, source: p.name(), target: snap.TargetPrice, eps: snap.EPS12M}), nil
+	cons = append(cons, gradeConsensus{day: day - revisionDays, source: p.name(), target: snap.TargetPrice})
+	slices.SortStableFunc(cons, func(a, b gradeConsensus) int { return a.day - b.day })
+	return cons, nil
 }
 
 // previewFundamentals is a fundamentals snapshot of symbol fetched now and dated asOf; none without

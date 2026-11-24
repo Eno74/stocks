@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// Fundamentals (#19): once a day the server stores the valuation inputs of every tracked symbol (price,
+// Fundamentals (#19): once a day the server stores the valuation inputs of every tracked symbol and grade
+// universe stock (collectedSymbols; price,
 // listed shares, EPS, BPS, cash dividend per share, foreign ownership) in stock_fundamentals. Market
 // cap, PER, PBR, dividend yield and ROE are derived from them when a snapshot is read, so the API and
 // latestFundamentals (the input of the value and quality factors) always agree.
@@ -175,9 +176,9 @@ func (c *fundamentalsCollector) kick() {
 	}
 }
 
-// collect stores the snapshot of every tracked symbol that has none for the slot of now, or one with a
-// failed part, then drops the rows older than fundamentalsKeepDays and those of symbols no account
-// tracks any more. It returns how many symbols failed. Symbols stay out of the log: they reveal holdings.
+// collect stores the snapshot of every collected symbol that has none for the slot of now, or one with a
+// failed part, then drops the rows older than fundamentalsKeepDays and those of symbols no longer
+// collected. It returns how many symbols failed. Symbols stay out of the log: they reveal holdings.
 func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int {
 	if !c.runMu.TryLock() {
 		return 0
@@ -189,7 +190,7 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 	date := fundamentalsDate(now)
 	var symbols []string
 	for _, market := range []string{"KR", "US"} {
-		got, err := c.s.trackedSymbols(ctx, market)
+		got, err := c.s.collectedSymbols(ctx, market)
 		if err != nil {
 			log.Printf("fundamentals: tracked symbols: %v", err)
 			return 1
@@ -230,6 +231,10 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 		failed++
 	}
 	log.Printf("fundamentals %s: %d symbols, %d stored, %d failed, %d rows pruned", date, len(symbols), stored, failed, pruned)
+	if stored > 0 {
+		// A symbol's first snapshot (a newly collected universe stock) rebuilds the grades it is compared in.
+		c.s.updateGrades(ctx, now)
+	}
 	return failed
 }
 

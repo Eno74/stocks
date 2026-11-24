@@ -37,6 +37,8 @@ type fakeConsensus struct {
 	source string
 	data   map[string]*ConsensusSnapshot
 	calls  int
+	past   map[string]*ConsensusSnapshot // consensusAsOf answers; a symbol without one has no reports
+	asOf   []string                      // symbol@date of each consensusAsOf call
 }
 
 func (f *fakeConsensus) name() string { return f.source }
@@ -48,6 +50,17 @@ func (f *fakeConsensus) consensus(_ context.Context, symbol string) (*ConsensusS
 	snap, ok := f.data[symbol]
 	if !ok {
 		return nil, errStockUpstream
+	}
+	cp := *snap
+	cp.Brokers = append([]BrokerConsensus(nil), snap.Brokers...)
+	return &cp, nil
+}
+
+func (f *fakeConsensus) consensusAsOf(_ context.Context, symbol string, day time.Time) (*ConsensusSnapshot, error) {
+	f.asOf = append(f.asOf, symbol+"@"+day.Format(dateLayout))
+	snap, ok := f.past[symbol]
+	if !ok {
+		return &ConsensusSnapshot{Brokers: []BrokerConsensus{}}, nil
 	}
 	cp := *snap
 	cp.Brokers = append([]BrokerConsensus(nil), snap.Brokers...)
@@ -170,17 +183,21 @@ func fakeKisOpinions(t *testing.T, q url.Values) string {
 }
 
 // fakeKisEstimate answers estimate-perform: 005930 is estimated by KIS research (figures times ten),
-// 035420 answers a malformed indicator table and any other stock empty columns.
+// 000660 answers a short indicator table (no telling the EPS row: no estimate), 035420 a malformed
+// one (more rows than the table has) and any other stock empty columns.
 func fakeKisEstimate(symbol string) string {
 	filler := `{"data1":"1.0","data2":"1.0","data3":"1.0","data4":"1.0","data5":"1.0"}`
 	eps := `{"data1":"66610.0","data2":"127020.0","data3":"130090.0","data4":"101120.0","data5":"132378.0"}`
 	cols := `[{"dt":"2023.12"},{"dt":"2024.12"},{"dt":"2025.12"},{"dt":"2026.12E"},{"dt":"2027.12E"}]`
 	indicators := []string{filler, eps, filler, filler, filler, filler, filler, filler} // EPS is the second row
 	switch symbol {
+	case "000660":
+		indicators = indicators[:3]
 	case "035420":
-		indicators = indicators[:2]
-		fallthrough
-	case "005930":
+		indicators = append(indicators, filler)
+	}
+	switch symbol {
+	case "005930", "000660", "035420":
 		return `{"rt_cd":"0","msg_cd":"MCA00000","output1":{"sht_cd":"A` + symbol + `","estdate":"20261019"},"output2":[],` +
 			`"output3":[` + strings.Join(indicators, ",") + `],"output4":` + cols + `}`
 	}
@@ -224,6 +241,17 @@ func TestKisConsensusCollect(t *testing.T) {
 	}
 	if got := getConsensus(t, h, "AAPL"); !got.Configured || got.Covered || got.Latest != nil {
 		t.Fatalf("AAPL %+v", got)
+	}
+	// The snapshot rebuilt 30 days back counts only reports dated on or before that day.
+	then := shiftDate(consensusDate(now), -revisionDays)
+	back, err := latestConsensus(context.Background(), s.db, "005930", shiftDate(then, 1))
+	if err != nil || back == nil || back.Date != then || back.EPS12M != nil {
+		t.Fatalf("rebuilt snapshot %+v, %v", back, err)
+	}
+	for _, b := range back.Brokers {
+		if *b.ReportDate > then {
+			t.Fatalf("report %+v after %s", b, then)
+		}
 	}
 	kisCalls := func() int {
 		kis.mu.Lock()
