@@ -23,25 +23,38 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
 ];
 
 const CATEGORY_LABEL: Record<MarketEventCategory, string> = { economy: '경제', flow: '수급', mine: '내 종목' };
-const DATE = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', timeZone: 'UTC' });
+const WEEKDAY = new Intl.DateTimeFormat('ko-KR', { weekday: 'short', timeZone: 'UTC' });
 
-/** Rows of a schedule list; shared by the schedule card and the stock tab's own-events card. */
+/** "11/28 (토)" from YYYY-MM-DD: short enough for the narrow date column. */
+function shortDate(date: string): string {
+  const [, month, day] = date.split('-');
+  return `${Number(month)}/${Number(day)} (${WEEKDAY.format(new Date(`${date}T00:00:00Z`))})`;
+}
+
+/**
+ * Rows of a schedule list; shared by the schedule card and the stock tab's own-events card.
+ * A narrow stacked column holds D-day, date and time so the title keeps the row's width;
+ * title and detail wrap to two lines and the row's tooltip carries the full text.
+ */
 export function ScheduleList({ events, today, label }: { events: readonly MarketEvent[]; today: string; label: string }) {
   return (
     <ul className="stocks-schedule-list" aria-label={label}>
-      {events.map((e) => (
-        <li key={e.id} className={`stocks-schedule-item is-${e.category}`}>
-          <span className="stocks-schedule-dday">{ddayLabel(today, e.date)}</span>
-          <span className="stocks-schedule-when">
-            {DATE.format(new Date(`${e.date}T00:00:00Z`))}
-            {e.time !== null && ` ${e.time}`}
-          </span>
-          <span className="stocks-schedule-what">
-            <span className="stocks-name">{e.title}</span>
-            <span className="stocks-sub">{CATEGORY_LABEL[e.category]} · {e.detail}</span>
-          </span>
-        </li>
-      ))}
+      {events.map((e) => {
+        const detail = `${CATEGORY_LABEL[e.category]} · ${e.detail}`;
+        return (
+          <li key={e.id} className={`stocks-schedule-item is-${e.category}`} title={`${e.title}\n${detail}`}>
+            <span className="stocks-schedule-when">
+              <span className="stocks-schedule-dday">{ddayLabel(today, e.date)}</span>
+              <span>{shortDate(e.date)}</span>
+              {e.time !== null && <span>{e.time}</span>}
+            </span>
+            <span className="stocks-schedule-what">
+              <span className="stocks-schedule-title">{e.title}</span>
+              <span className="stocks-sub stocks-schedule-detail">{detail}</span>
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

@@ -89,7 +89,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
           </Card>
         ),
         upcoming: (
-          <Card title="다가오는 일정" className="stocks-upcoming">
+          <Card title="다가오는 일정">
             <MarketSchedule days={30} limit={6} label="다가오는 일정" />
           </Card>
         ),
