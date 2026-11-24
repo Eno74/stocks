@@ -368,6 +368,7 @@ func runBacktestCommand(args []string, out io.Writer) error {
 	alone := fs.Bool("history", false, "grade each symbol against its own past only, as a list under 10 symbols is")
 	asJSON := fs.Bool("json", false, "print JSON")
 	study := fs.Bool("study", false, "measure the chart-slot candidates alone and next to momentum (peers only)")
+	ranges := fs.Bool("range", false, "check the one-month expected range candidates (coverage, width, interval score) per market")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -376,6 +377,9 @@ func runBacktestCommand(args []string, out io.Writer) error {
 	}
 	if *study && *alone {
 		return fmt.Errorf("-study ranks peers only, not with -history")
+	}
+	if *ranges && (*study || *alone) {
+		return fmt.Errorf("-range runs alone, not with -study or -history")
 	}
 	db, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -402,14 +406,17 @@ func runBacktestCommand(args []string, out io.Writer) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	series, err := loadBacktestSeries(ctx, db, symbols)
-	if err != nil {
-		return err
-	}
 	indent := func(v any) error {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)
+	}
+	if *ranges {
+		return runRangeCommand(ctx, db, symbols, *asJSON, out, indent)
+	}
+	series, err := loadBacktestSeries(ctx, db, symbols)
+	if err != nil {
+		return err
 	}
 	if *study {
 		st := runFactorStudy(series)

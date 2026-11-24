@@ -4,7 +4,7 @@ import { caches } from '../lib/cache.ts';
 import type { FundamentalField, StockCandle, StockCurrency, StockFundamentals, StockInterval, StockQuote } from '../lib/model.ts';
 import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from '../lib/fundamentals.ts';
 import { loadStockCandles } from '../lib/stockCandles.ts';
-import { atr, cloudPosition, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from '../lib/stockIndicators.ts';
+import { atr, cloudPosition, type ExpectedRange, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from '../lib/stockIndicators.ts';
 import {
   CHART_PERIODS,
   type ChartPeriod,
@@ -301,7 +301,10 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           news: <NewsCard symbol={symbol} title="뉴스" />,
           grade: <GradeCard symbol={symbol} state={gradeState} />,
           range: (
-            <Card title="1개월 예상 범위" actions={<span className="stocks-sub">68% 확률 · 최근 60거래일 변동성</span>}>
+            <Card
+              title="1개월 예상 범위"
+              actions={<span className="stocks-sub">68% 범위 · {range?.basis === 'short' ? '60거래일' : '60거래일·1년'} 변동성</span>}
+            >
               {range !== null ? (
                 <RangeCard range={range} current={quote?.price ?? range.close} currency={currency} />
               ) : day.kind === 'loading' ? (
@@ -397,7 +400,7 @@ function SignalChips({ daily, currency }: { daily: StockCandle[]; currency: Stoc
   );
 }
 
-function RangeCard({ range, current, currency }: { range: { low: number; high: number; close: number }; current: number; currency: StockCurrency }) {
+function RangeCard({ range, current, currency }: { range: ExpectedRange; current: number; currency: StockCurrency }) {
   const span = range.high - range.low;
   const position = span > 0 ? Math.min(1, Math.max(0, (current - range.low) / span)) : 0.5;
   const down = (1 - range.low / range.close) * 100;
@@ -413,7 +416,10 @@ function RangeCard({ range, current, currency }: { range: { low: number; high: n
         <span className="stocks-range-now" style={{ left: `${position * 100}%` }}>현재</span>
       </div>
       <p className="stocks-sub">
-        마지막 종가 {formatPrice(range.close, currency)}에서 지난 60거래일 변동성으로 계산했어요. 실적 발표 같은 일정이 끼면 더 넓을 수 있어요.
+        {range.basis === 'blend'
+          ? `마지막 종가 ${formatPrice(range.close, currency)}에서 지난 60거래일과 1년 변동성을 반씩 섞어 계산했어요. 2023~2026년 국내 122종목·미국 100종목에서 21거래일 뒤 종가가 이 범위에 든 비율은 국내 68%, 미국 65%였어요.`
+          : `마지막 종가 ${formatPrice(range.close, currency)}에서 지난 60거래일 변동성으로 계산했어요. 일봉이 1년 치가 안 돼 1년 변동성은 섞지 않았어요.`}
+        {' '}변동이 큰 시기엔 더 자주, 잔잔한 시기엔 덜 들고, 실적 발표 같은 일정이 끼면 더 넓을 수 있어요.
       </p>
     </>
   );
