@@ -1,0 +1,220 @@
+package stocks
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"dashboard/internal/shared"
+)
+
+// US analyst EPS estimates from Alpha Vantage EARNINGS_ESTIMATES (the same free key as the events): one
+// call per symbol gives each fiscal year's average EPS estimate now and 7, 30, 60 and 90 days ago. They
+// become consensus snapshots (source "alphavantage", no opinion, target or brokers): the 12-month forward
+// EPS blended from the averages as they stood 90, 60, 30 and 7 days before the call and now, each dated
+// that many days before the Seoul date of the call, so the revision factor (now against 30 to 60 days
+// before) compares at once and has a past. A snapshot of Seoul date d is taken before New York's close of
+// d, so the US grade of d may use it. Alpha Vantage allows 25 calls a day: the events and these estimates
+// share alphaVantageDailyCalls in any 24 hours, the estimates at most alphaVantageEstimateCalls of them,
+// tracked symbols first and then the grade universe, each again after alphaVantageEstimateTTL, so the 100
+// universe stocks are all covered after a week and stay fresh. Class shares are asked as "BRK-B".
+
+const (
+	// alphaVantageEstimatesSource keys the calls in stock_event_fetches, the Alpha Vantage call ledger.
+	alphaVantageEstimatesSource = "alphavantage-estimates"
+	// consensusSourceAlphaVantage is the stock_consensus source of the estimates.
+	consensusSourceAlphaVantage = "alphavantage"
+	alphaVantageEstimateCalls   = 15
+	alphaVantageEstimateTTL     = 7 * 24 * time.Hour
+)
+
+// alphaVantageEstimate is one horizon of EARNINGS_ESTIMATES; figures are decimal strings or null.
+type alphaVantageEstimate struct {
+	Date    string  `json:"date"`
+	Horizon string  `json:"horizon"`
+	Avg     *string `json:"eps_estimate_average"`
+	Avg7    *string `json:"eps_estimate_average_7_days_ago"`
+	Avg30   *string `json:"eps_estimate_average_30_days_ago"`
+	Avg60   *string `json:"eps_estimate_average_60_days_ago"`
+	Avg90   *string `json:"eps_estimate_average_90_days_ago"`
+}
+
+// alphaVantageAgo are the past averages an answer carries, oldest first, in days before the call.
+var alphaVantageAgo = []int{90, 60, 30, 7, 0}
+
+// figure is the average daysAgo days before the call (0: now).
+func (r alphaVantageEstimate) figure(daysAgo int) *string {
+	switch daysAgo {
+	case 7:
+		return r.Avg7
+	case 30:
+		return r.Avg30
+	case 60:
+		return r.Avg60
+	case 90:
+		return r.Avg90
+	}
+	return r.Avg
+}
+
+// alphaVantageForward blends the fiscal-year estimates into a 12-month forward EPS as of at: the year
+// running at at and the next one, by the share of the running year still ahead (as forwardEPS does for
+// KIS), from the averages daysAgo days before the call. Nil when either year or figure is missing.
+func alphaVantageForward(rows []alphaVantageEstimate, at time.Time, daysAgo int) *float64 {
+	type year struct {
+		end time.Time
+		eps float64
+	}
+	var years []year
+	for _, r := range rows {
+		if r.Horizon != "fiscal year" {
+			continue
+		}
+		end, err := time.ParseInLocation(shared.DateLayout, r.Date, newYork)
+		figure := r.figure(daysAgo)
+		if err != nil || figure == nil {
+			continue
+		}
+		eps, err := strconv.ParseFloat(strings.TrimSpace(*figure), 64)
+		if err != nil || math.IsNaN(eps) || math.IsInf(eps, 0) {
+			continue
+		}
+		years = append(years, year{end.AddDate(0, 0, 1), eps}) // the first day after the year
+	}
+	slices.SortFunc(years, func(a, b year) int { return a.end.Compare(b.end) })
+	cur := slices.IndexFunc(years, func(y year) bool { return y.end.After(at) })
+	if cur < 0 || cur+1 >= len(years) {
+		return nil
+	}
+	length := years[cur].end.Sub(years[cur].end.AddDate(-1, 0, 0)).Hours()
+	ahead := min(1, years[cur].end.Sub(at).Hours()/length)
+	return new(ahead*years[cur].eps + (1-ahead)*years[cur+1].eps)
+}
+
+// alphaVantageEstimates parses an EARNINGS_ESTIMATES answer.
+func alphaVantageEstimates(data []byte) ([]alphaVantageEstimate, error) {
+	var body struct {
+		Estimates []alphaVantageEstimate `json:"estimates"`
+	}
+	if json.Unmarshal(data, &body) != nil {
+		return nil, fmt.Errorf("%w: malformed estimates", errStockEventUpstream)
+	}
+	return body.Estimates, nil
+}
+
+// storeEstimates stores the snapshots of one answer for symbol called at now: the 12-month forward EPS
+// as it stood 90, 60, 30 and 7 days before and now, each dated that many days before the Seoul date of
+// the call and only where the symbol has no snapshot that date. A snapshot dated d holds what the
+// analysts estimated by d, before New York's close of d. It returns how many it stored.
+func (s *Server) storeEstimates(ctx context.Context, symbol string, rows []alphaVantageEstimate, now time.Time) (int, error) {
+	today := now.In(shared.Seoul)
+	stored := 0
+	for _, ago := range alphaVantageAgo {
+		at := today.AddDate(0, 0, -ago)
+		eps := alphaVantageForward(rows, at, ago)
+		if eps == nil {
+			continue
+		}
+		date := at.Format(shared.DateLayout)
+		var have bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stock_consensus WHERE symbol = ? AND date = ?)`,
+			symbol, date).Scan(&have); err != nil {
+			return stored, err
+		}
+		if have {
+			continue
+		}
+		snap := &ConsensusSnapshot{Date: date, Source: consensusSourceAlphaVantage, EPS12M: eps, Brokers: []BrokerConsensus{}}
+		if err := s.storeConsensus(ctx, symbol, snap); err != nil {
+			return stored, err
+		}
+		stored++
+	}
+	return stored, nil
+}
+
+// alphaVantageUsed counts the Alpha Vantage calls of the last 24 hours (events and estimates) and
+// those of the estimates alone.
+func (c *eventCollector) alphaVantageUsed(ctx context.Context, now time.Time) (all, estimates int, err error) {
+	events, err := c.fetchedSince(ctx, "alphavantage", now.Add(-24*time.Hour))
+	if err != nil {
+		return 0, 0, err
+	}
+	estimates, err = c.fetchedSince(ctx, alphaVantageEstimatesSource, now.Add(-24*time.Hour))
+	return events + estimates, estimates, err
+}
+
+// refreshEstimates asks the estimates of the collected US symbols that are due, tracked first, within
+// the shared budget, and grades again when it stored anything. Symbols stay out of the log.
+func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventCollector, tracked []string, now time.Time) error {
+	collected, err := c.s.collectedSymbols(ctx, "US")
+	if err != nil {
+		return err
+	}
+	order := append([]string{}, tracked...)
+	for _, sym := range collected {
+		if !slices.Contains(order, sym) {
+			order = append(order, sym)
+		}
+	}
+	all, own, err := c.alphaVantageUsed(ctx, now)
+	if err != nil {
+		return err
+	}
+	budget := min(alphaVantageEstimateCalls-own, alphaVantageDailyCalls-all)
+	calls, failed, stored := 0, 0, 0
+	defer func() {
+		if calls > 0 {
+			log.Printf("estimates alphavantage: %d calls, %d failed, %d snapshots stored", calls, failed, stored)
+		}
+		if stored > 0 {
+			c.s.updateGrades(ctx, now)
+		}
+	}()
+	for _, sym := range order {
+		if budget <= 0 {
+			break
+		}
+		if !c.due(ctx, alphaVantageEstimatesSource, sym, alphaVantageEstimateTTL, now) {
+			continue
+		}
+		calls++
+		budget--
+		data, err := a.query(ctx, url.Values{"function": {"EARNINGS_ESTIMATES"}, "symbol": {strings.ReplaceAll(sym, ".", "-")}})
+		switch {
+		case errors.Is(err, errAlphaVantageSymbol):
+			// Not covered: recorded so the symbol waits a week like the others.
+			if err := c.save(ctx, alphaVantageEstimatesSource, sym, nil, now); err != nil {
+				return err
+			}
+			continue
+		case err != nil:
+			failed++
+			c.fail(alphaVantageEstimatesSource, sym, now)
+			return err // the key is rejected or the daily limit spent: stop
+		}
+		rows, err := alphaVantageEstimates(data)
+		if err != nil {
+			failed++
+			c.fail(alphaVantageEstimatesSource, sym, now)
+			continue
+		}
+		n, err := c.s.storeEstimates(ctx, sym, rows, now)
+		stored += n
+		if err != nil {
+			return err
+		}
+		if err := c.save(ctx, alphaVantageEstimatesSource, sym, nil, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}

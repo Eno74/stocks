@@ -35,14 +35,16 @@ import (
 // backfilled over gradeHistoryDays against the current list. An account's rows are rebuilt over that span,
 // from the inputs as of each day, when its stock_grade_builds row says they came from another gradeModel
 // or a graded symbol (or universe stock) has since gained a factor source (consensus, fundamentals,
-// flows) it lacked.
+// fundamentals history from EDGAR, flows) it lacked.
 
 // gradeModel versions the grade computation; a change rebuilds every account's rows once. 1 (rows
 // without a build record) predates the ROE quality, the trailing-EPS value and the flows (#47, #50);
 // 2 adds them and the accumulating status; 3 drops the chart factor, which added nothing to momentum
 // in the factor study (#53), and grades a symbol on a single factor (momentum alone); 4 grades an
-// account under gradeMinPeers symbols among the grade universe instead of each symbol's own past.
-const gradeModel = 4
+// account under gradeMinPeers symbols among the grade universe instead of each symbol's own past; 5
+// gives US stocks a flow factor (FINRA short volume share, ranked within the US only) and a revision
+// from Alpha Vantage estimates.
+const gradeModel = 5
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -90,10 +92,10 @@ const (
 
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow"}
 
-// gradeNoSource reports whether the server has no feed for factor f of symbol: consensus (revision) and
-// flows exist for domestic stocks only.
-func gradeNoSource(f int, symbol string) bool {
-	return (f == factorFlow || f == factorRevision) && stockMarketOf(symbol) != "KR"
+// noSource reports whether the server has no feed for factor f of se: US revision until Alpha Vantage
+// estimates of the symbol are stored (stock_estimates_alphavantage.go). US flows come from FINRA.
+func (se *gradeSeries) noSource(f int) bool {
+	return f == factorRevision && stockMarketOf(se.symbol) != "KR" && len(se.cons) == 0
 }
 
 // gradeBounds are the lower score bounds of grades -2 to +3; -3 starts at 0.
@@ -225,6 +227,7 @@ type gradeConsensus struct {
 type gradeFundamentals struct {
 	day      int
 	eps, roe *float64 // roe in percent
+	edgar    bool     // a snapshot rebuilt from SEC filings (stock_fundamentals_edgar.go)
 }
 
 // gradeFlow is one stored trading day of investor flows as the grades use it: the net buy value of
@@ -380,7 +383,8 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		return m, true
 	case factorFlow:
 		// Foreign and institutional net buying as a share of the traded value over flowLongDays
-		// trading days before the day; the flowShortDays share is shown beside it.
+		// trading days before the day (KR), or minus the FINRA short volume share (US); the
+		// flowShortDays share is shown beside it.
 		at := se.flowAt[i]
 		if at+1 < flowLongDays || se.days[i]-se.flows[at+1-flowLongDays].day > flowWindowSpan {
 			return m, false
@@ -397,6 +401,12 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		short, ok2 := share(se.flows[at+1-flowShortDays : at+1])
 		if !ok1 || !ok2 {
 			return m, false
+		}
+		if stockMarketOf(se.symbol) == "US" {
+			// FINRA short volume rows: net is minus the short volume, so the shares are minus the
+			// short share; the card shows the short share itself.
+			m.names, m.values, m.raw = [2]string{"shortShare20d", "shortShare5d"}, [2]float64{-long, -short}, long
+			return m, true
 		}
 		m.names, m.values, m.raw = [2]string{"netBuy20d", "netBuy5d"}, [2]float64{long, short}, long
 		return m, true
@@ -507,7 +517,7 @@ func (se *gradeSeries) factorsOf(i int, pcts [gradeFactorCount]float64, basis [g
 			gf.Metrics = m.asMap()
 		}
 		switch {
-		case gradeNoSource(f, se.symbol):
+		case se.noSource(f):
 			gf.Status = "no-source"
 		case !math.IsNaN(pcts[f]):
 			p, b := pcts[f], basis[f]
@@ -611,10 +621,18 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 	pcts := make([][gradeFactorCount]float64, len(all))
 	basis := make([][gradeFactorCount]string, len(all))
 	for f := range gradeFactorCount {
-		var vals []float64
+		// Flows are two different measures (KR investor net buying, US short volume share), so they
+		// are ranked within each market; the other factors across the set.
+		bucket := func(k int) string {
+			if f == factorFlow {
+				return stockMarketOf(all[k].symbol)
+			}
+			return ""
+		}
+		vals := map[string][]float64{}
 		for _, k := range universe {
 			if v := all[k].raw[f][idx[k]]; !math.IsNaN(v) {
-				vals = append(vals, v)
+				vals[bucket(k)] = append(vals[bucket(k)], v)
 			}
 		}
 		for _, k := range universe {
@@ -622,8 +640,8 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 			switch {
 			case math.IsNaN(all[k].raw[f][i]):
 				pcts[k][f] = math.NaN()
-			case len(vals) >= gradeMinPeers:
-				pcts[k][f], basis[k][f] = percentileOf(all[k].raw[f][i], vals), "peers"
+			case len(vals[bucket(k)]) >= gradeMinPeers:
+				pcts[k][f], basis[k][f] = percentileOf(all[k].raw[f][i], vals[bucket(k)]), "peers"
 			default:
 				pcts[k][f], basis[k][f] = all[k].ownPercentile(f, i), "history"
 			}
@@ -694,6 +712,9 @@ func (se *gradeSeries) sources() []string {
 	}
 	if len(se.fund) > 0 {
 		out = append(out, "fundamentals")
+	}
+	if slices.ContainsFunc(se.fund, func(f gradeFundamentals) bool { return f.edgar }) {
+		out = append(out, "fundamentals-edgar")
 	}
 	if len(se.flows) > 0 {
 		out = append(out, "flows")
@@ -942,6 +963,10 @@ func loadGradeInputs(ctx context.Context, q queryer, symbol, from string) (grade
 	if in.fund, err = gradeFundamentalsOf(snaps); err != nil {
 		return in, err
 	}
+	if stockMarketOf(symbol) == "US" {
+		in.flows, err = readShortVolume(ctx, q, symbol, from)
+		return in, err
+	}
 	stored, err := readFlows(ctx, q, symbol, from)
 	if err != nil {
 		return in, err
@@ -981,7 +1006,7 @@ func gradeFundamentalsOf(snaps []FundamentalsSnapshot) ([]gradeFundamentals, err
 		if err != nil {
 			return nil, err
 		}
-		fund[k] = gradeFundamentals{day: day, eps: f.EPS, roe: f.ROE}
+		fund[k] = gradeFundamentals{day: day, eps: f.EPS, roe: f.ROE, edgar: f.QuoteSource == edgarQuoteSource}
 	}
 	return fund, nil
 }

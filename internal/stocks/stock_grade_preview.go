@@ -186,16 +186,17 @@ func previewOf(own, universe []*gradeSeries, se *gradeSeries) *StockGrade {
 	return out
 }
 
-// previewSeries is symbol's grade series: the stored one when an account tracks it, the stored
-// candles, consensus and fundamentals with flows fetched now for a universe stock (its flows are not
-// collected), else one from inputs fetched now.
+// previewSeries is symbol's grade series: the stored one when an account tracks it or it is a US
+// universe stock (FINRA short volume is stored for those), the stored candles, consensus and
+// fundamentals with flows fetched now for a domestic universe stock (its flows are not collected), else
+// one from inputs fetched now.
 func (s *Server) previewSeries(ctx context.Context, symbol, from string, now time.Time) (*gradeSeries, error) {
 	market := stockMarketOf(symbol)
 	tracked, err := s.trackedSymbols(ctx, market)
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(tracked, symbol) {
+	if slices.Contains(tracked, symbol) || market == "US" && slices.Contains(s.universe[market], symbol) {
 		return loadGradeSeries(ctx, s.db, symbol, from)
 	}
 	if slices.Contains(s.universe[market], symbol) {

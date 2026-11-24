@@ -316,11 +316,12 @@ export type GradeBasis = 'peers' | 'history' | 'universe';
  * Inputs behind a factor, as fractions (0.12 = 12%); `eps12m` (consensus 12-month forward) and
  * `epsTrailing` (fundamentals) are in the stock's currency, `roe` is a fraction. `netBuy20d` and
  * `netBuy5d` are the foreign and institutional net buying over the 20 and 5 trading days before the
- * graded day, as fractions of the traded value.
+ * graded day, as fractions of the traded value (domestic stocks). `shortShare20d` and `shortShare5d`
+ * are the US stand-in: the FINRA short volume share of the off-exchange volume over the same days.
  */
 export type GradeMetric =
   | 'return12m1m' | 'earningsYield' | 'eps12m' | 'epsTrailing' | 'roe'
-  | 'epsRevision' | 'targetRevision' | 'netBuy20d' | 'netBuy5d';
+  | 'epsRevision' | 'targetRevision' | 'netBuy20d' | 'netBuy5d' | 'shortShare20d' | 'shortShare5d';
 
 /**
  * One factor of a grade. `ok` has a percentile (1 = most favorable) and its basis; `accumulating`:

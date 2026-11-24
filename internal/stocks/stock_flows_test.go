@@ -309,7 +309,8 @@ func TestGradeFlowFactor(t *testing.T) {
 	for f := range nan {
 		nan[f] = math.NaN()
 	}
-	for sym, want := range map[string]string{"005930": "no-data", "AAPL": "no-source"} {
+	// US flows come from FINRA short volume: without rows they have no data, not no source.
+	for sym, want := range map[string]string{"005930": "no-data", "AAPL": "no-data"} {
 		se, _ := newGradeSeries(sym, candles, nil, nil, nil)
 		fs := se.factorsOf(last, nan, [gradeFactorCount]string{})
 		if i := slices.IndexFunc(fs, func(f GradeFactor) bool { return f.ID == "flow" }); fs[i].Status != want {

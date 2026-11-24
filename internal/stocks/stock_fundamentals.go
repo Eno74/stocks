@@ -135,6 +135,11 @@ type fundamentalsCollector struct {
 	s    *Server
 	kis  *kisClient
 	dart *dartSource // stocksService.dart, shared with the event collector
+	// edgar rebuilds the US snapshots before a stock's first one (stock_fundamentals_edgar.go; set by
+	// New, nil in tests unless set); edgarTried, guarded by runMu, are the stocks done or not
+	// rebuildable since start.
+	edgar      *edgarSource
+	edgarTried map[string]bool
 
 	runMu sync.Mutex // one run at a time
 
@@ -144,7 +149,8 @@ type fundamentalsCollector struct {
 }
 
 func newFundamentalsCollector(s *Server) *fundamentalsCollector {
-	return &fundamentalsCollector{s: s, kis: s.stocks.kis, dart: s.stocks.dart, exchanges: map[string]string{}}
+	return &fundamentalsCollector{s: s, kis: s.stocks.kis, dart: s.stocks.dart, exchanges: map[string]string{},
+		edgarTried: map[string]bool{}}
 }
 
 // run fills the current slot once and then each daily slot; a run with failures is repeated after
@@ -224,6 +230,14 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 		}
 		stored++
 		if snap.hasUpstream() {
+			failed++
+		}
+	}
+	if c.edgar != nil {
+		n, err := c.backfillEdgar(ctx, symbols, now)
+		stored += n
+		if err != nil {
+			log.Printf("fundamentals edgar: %v", err)
 			failed++
 		}
 	}

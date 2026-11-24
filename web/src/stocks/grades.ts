@@ -38,14 +38,18 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
 const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string; input: string }>> = {
   momentum: { source: '', data: '종가 자료가 없습니다', input: '12개월 수익률에 일봉 253개가 필요합니다' },
   revision: {
-    source: '미국 종목은 증권사 컨센서스 자료가 없습니다',
+    source: '미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심·보유 종목 먼저)',
     data: '45일 안의 컨센서스가 없습니다',
     input: '컨센서스를 30일 전 것과 비교합니다',
   },
   value: { source: '', data: 'EPS가 없습니다(컨센서스·재무 지표 모두 없음)', input: '' },
   quality: { source: '', data: 'ROE가 없습니다(재무 지표 없음 또는 자본잠식)', input: '' },
-  flow: { source: '미국 종목은 투자자별 매매 자료가 없습니다', data: '전 20거래일 수급 자료가 없습니다', input: '전 20거래일 수급이 필요합니다' },
+  flow: { source: '', data: '전 20거래일 수급 자료가 없습니다', input: '전 20거래일 수급이 필요합니다' },
 };
+
+/** US stocks have no investor-type flows: their flow factor is the FINRA short volume share. */
+const US_FLOW_NAME = '공매도 비중';
+const US_FLOW_MISSING = '전 20거래일 FINRA 공매도 자료가 없습니다(관심·보유 종목과 비교군만 모읍니다)';
 
 /**
  * Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". A preview
@@ -77,7 +81,7 @@ function missingWhy(factor: GradeFactor, grade: StockGrade): string {
       if (grade.preview && factor.id === 'revision') return '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다';
       return factor.waitFor === 'history' ? '자기 지난 값 60거래일 치가 모여야 순위를 매깁니다' : text.input;
     default:
-      return text.data;
+      return factor.id === 'flow' && marketOf(grade.symbol) === 'US' ? US_FLOW_MISSING : text.data;
   }
 }
 
@@ -96,6 +100,10 @@ const PERCENT = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1, minim
 function signedPercent(fraction: number): string {
   const text = PERCENT.format(Math.abs(fraction * 100));
   return fraction > 0 ? `+${text}%` : fraction < 0 ? `−${text}%` : `${text}%`;
+}
+
+function percent(fraction: number): string {
+  return `${PERCENT.format(fraction * 100)}%`;
 }
 
 /** "상위 12%" or "하위 30%". */
@@ -138,6 +146,13 @@ export function factorDetail(factor: GradeFactor): string {
       return parts.length === 0 ? '' : `30일 동안 ${parts.join(', ')}`;
     }
     case 'flow':
+      if (m.shortShare20d !== undefined) {
+        return [
+          `FINRA 장외 거래 중 공매도 20일 ${percent(m.shortShare20d)}`,
+          m.shortShare5d === undefined ? null : `5일 ${percent(m.shortShare5d)}`,
+          '낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신)',
+        ].filter((part) => part !== null).join(', ');
+      }
       return m.netBuy20d === undefined ? '' : [
         `외국인·기관 20일 순매수 거래대금의 ${signedPercent(m.netBuy20d)}`,
         m.netBuy5d === undefined ? null : `5일 ${signedPercent(m.netBuy5d)}`,
@@ -162,6 +177,7 @@ export function factorValue(factor: GradeFactor): string {
     case 'quality':
       return m.roe === undefined ? '' : `ROE ${signedPercent(m.roe)}`;
     case 'flow':
+      if (m.shortShare20d !== undefined) return `공매도 ${percent(m.shortShare20d)}`;
       return m.netBuy20d === undefined ? '' : `순매수 ${signedPercent(m.netBuy20d)}`;
     default:
       return '';
@@ -200,7 +216,7 @@ export interface FactorSummary {
 /** Each factor's own result for the grade card. */
 export function factorSummary(grade: StockGrade): FactorSummary {
   const rows = grade.factors.map((factor): FactorRow => {
-    const name = FACTOR_NAMES[factor.id];
+    const name = factor.id === 'flow' && marketOf(grade.symbol) === 'US' ? US_FLOW_NAME : FACTOR_NAMES[factor.id];
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
       return {
         factor: factor.id, name, tone: 'missing', percentile: null, label: missingLabel(factor, grade.preview), rank: '',

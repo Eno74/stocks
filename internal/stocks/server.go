@@ -21,6 +21,8 @@ type Server struct {
 	flows        *flowCollector
 	// news is set with stocks when KIS is configured; nil: GET /api/stocks/news answers configured false.
 	news *newsCollector
+	// shortVolume is set with stocks: FINRA short volume, synced by the US candle collection.
+	shortVolume *shortVolumeCollector
 	// sentiment is set with stocks; nil (tests): the handler reads the stored rows with a fresh collector.
 	sentiment *sentimentCollector
 
@@ -41,9 +43,12 @@ func New(db *sql.DB) *Server {
 	s.universe = gradeUniverses
 	if s.stocks != nil {
 		s.events = newEventCollector(s)
+		s.events.estimates = newAlphaVantageSource()
+		s.shortVolume = newShortVolumeCollector(s)
 	}
 	if s.stocks != nil && s.stocks.kis != nil {
 		s.fundamentals = newFundamentalsCollector(s)
+		s.fundamentals.edgar = newEdgarSource(s.stocks.owner)
 		s.flows = newFlowCollector(s)
 		s.news = newNewsCollector(s)
 	}

@@ -155,6 +155,10 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 		rows += n
 	}
 	log.Printf("candles %s: %d series, %d rows written, %d failed", market, len(series), rows, failed)
+	if market == "US" && c.s.shortVolume != nil {
+		// FINRA's file of a day is out by 18:00 New York, before this run: the US grades below read it.
+		c.s.shortVolume.syncAndLog(ctx, now)
+	}
 	c.s.updateGrades(ctx, now)
 }
 

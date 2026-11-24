@@ -154,7 +154,8 @@ func (a *alphaVantageSource) refresh(ctx context.Context, c *eventCollector, _, 
 	if len(us) == 0 {
 		return nil
 	}
-	used, err := c.fetchedSince(ctx, "alphavantage", now.Add(-24*time.Hour))
+	// The estimates (stock_estimates_alphavantage.go) spend the same daily calls.
+	used, _, err := c.alphaVantageUsed(ctx, now)
 	if err != nil {
 		return err
 	}

@@ -97,6 +97,9 @@ type stockEventSource interface {
 type eventCollector struct {
 	s       *Server
 	sources []stockEventSource
+	// estimates asks Alpha Vantage EPS estimates after the sources (stock_estimates_alphavantage.go);
+	// set by New, nil in tests unless set.
+	estimates *alphaVantageSource
 	// autoKick lets a request start a background run; tests run the collector themselves.
 	autoKick bool
 
@@ -193,6 +196,11 @@ func (c *eventCollector) collect(ctx context.Context, now time.Time) {
 			c.failed[src.id()] = true
 			c.mu.Unlock()
 			log.Printf("stock events %s: %v", src.id(), err)
+		}
+	}
+	if c.estimates != nil && c.estimates.configured() {
+		if err := c.estimates.refreshEstimates(ctx, c, us, now); err != nil {
+			log.Printf("estimates alphavantage: %v", err)
 		}
 	}
 	if _, err := c.s.db.ExecContext(ctx, `DELETE FROM stock_event_fetches WHERE fetched_at < ?`,

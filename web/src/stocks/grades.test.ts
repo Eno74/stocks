@@ -94,13 +94,18 @@ describe('grade factors', () => {
     ]);
   });
 
-  it('says US stocks have no flow or consensus source, and words the flow inputs', () => {
-    const factors = grade.factors.map((f) => (f.id === 'revision' ? { ...f, status: 'no-source' as const } : f));
+  it('names the US stand-ins: Alpha Vantage estimates for revision, FINRA short share for flows', () => {
+    const factors = grade.factors.map((f) =>
+      f.id === 'revision'
+        ? { ...f, status: 'no-source' as const }
+        : f.id === 'flow' ? factor('flow', 0.7, { shortShare20d: 0.283, shortShare5d: 0.25 }) : f);
     const us = factorSummary({ ...grade, symbol: 'AAPL', factors });
-    expect(us.rows.filter((r) => r.tone === 'missing').map((r) => [r.label, r.detail])).toEqual([
-      ['출처 없음', '미국 종목은 증권사 컨센서스 자료가 없습니다'],
-      ['출처 없음', '미국 종목은 투자자별 매매 자료가 없습니다'],
-    ]);
+    expect(us.rows[1]?.detail).toBe('미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심·보유 종목 먼저)');
+    expect([us.rows[4]?.name, us.rows[4]?.value, us.rows[4]?.label]).toEqual(['공매도 비중', '공매도 28.3%', '좋음']);
+    expect(us.rows[4]?.detail).toBe(
+      'FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심·보유 종목 중 상위 30%');
+    const none = factorSummary({ ...grade, symbol: 'AAPL', factors: factors.map((f) => (f.id === 'flow' ? { ...f, status: 'no-data' as const, percentile: null, basis: null, metrics: {} } : f)) });
+    expect([none.rows[4]?.label, none.rows[4]?.detail]).toEqual(['자료 없음', '전 20거래일 FINRA 공매도 자료가 없습니다(관심·보유 종목과 비교군만 모읍니다)']);
     expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });

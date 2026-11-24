@@ -315,8 +315,8 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 			want && math.Abs(q.Metrics["roe"]-5000/lastBPS) > 1e-12 {
 			t.Fatalf("%s quality %+v", g.Symbol, q)
 		}
-		// Flows: 005930 from the days before the graded one, 000660 has none, US stocks have no source.
-		if want := map[string]string{"005930": "ok", "000660": "no-data", "AAPL": "no-source"}[g.Symbol]; fl.Status != want ||
+		// Flows: 005930 from the days before the graded one, 000660 has none, AAPL no FINRA rows.
+		if want := map[string]string{"005930": "ok", "000660": "no-data", "AAPL": "no-data"}[g.Symbol]; fl.Status != want ||
 			want == "ok" && math.Abs(fl.Metrics["netBuy20d"]-wantFlow) > 1e-12 {
 			t.Fatalf("%s flow %+v, want %s %v", g.Symbol, fl, want, wantFlow)
 		}
