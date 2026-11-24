@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { getMarketSentiment } from '../lib/api.ts';
+import { getMarketSentiment } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { MarketSentiment, SentimentIndicator, SentimentIndicatorId } from '../lib/model.ts';
+import type { MarketSentiment, SentimentIndicator, SentimentIndicatorId } from './model.ts';
 import {
   dailyChange,
   formatDelta,

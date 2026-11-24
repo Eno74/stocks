@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { getStockNews } from '../lib/api.ts';
+import { getStockNews } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { StockNewsList } from '../lib/model.ts';
+import type { StockNewsList } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
 import { formatTime } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';

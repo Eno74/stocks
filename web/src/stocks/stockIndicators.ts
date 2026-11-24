@@ -1,5 +1,5 @@
 // Pure chart indicators over oldest-first candles. Too little history gives null, never a guess.
-import type { StockCandle } from '../lib/model.ts';
+import type { StockCandle } from './model.ts';
 
 /** Simple moving average of closes; entries before the window fills are null. */
 export function movingAverage(candles: readonly StockCandle[], period: number): (number | null)[] {

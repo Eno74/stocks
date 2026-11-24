@@ -1,8 +1,8 @@
 // Status of the account's own rules (GET /api/stocks/rules) over its manual holdings, priced holdings
 // and stock events. Computed here and shown only on the stocks page; nothing is sent and no order is placed.
 import { daysUntil } from './marketSchedule.ts';
-import type { Portfolio, StockEvent, StockRule, StockRuleKind } from '../lib/model.ts';
-import { formatPrice, formatRate, holdingRows } from '../lib/stocks.ts';
+import type { Portfolio, StockEvent, StockRule, StockRuleKind } from './model.ts';
+import { formatPrice, formatRate, holdingRows } from './stocks.ts';
 
 /** 'unknown': a price, the exchange rate or the events needed for the check are missing. */
 export type RuleStatus = 'ok' | 'near' | 'active' | 'unknown';

@@ -1,7 +1,7 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { StockCandle, StockCurrency, StockInterval } from '../lib/model.ts';
+import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
 import { type ExpectedRange, ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
-import { candleGeometry, formatPrice, spreadLabels, toneOf } from '../lib/stocks.ts';
+import { candleGeometry, formatPrice, spreadLabels, toneOf } from './stocks.ts';
 
 export interface ChartShow {
   ma: boolean;

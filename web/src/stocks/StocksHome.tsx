@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { getStockQuotes } from '../lib/api.ts';
+import { getStockQuotes } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { EconomyIndicator, MarketIndexCode, StockQuote } from '../lib/model.ts';
+import type { EconomyIndicator } from '../lib/model.ts';
+import type { MarketIndexCode, StockQuote } from './model.ts';
 import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/markets.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
@@ -13,7 +14,7 @@ import {
   marketOf,
   portfolioTotals,
   toneOf,
-} from '../lib/stocks.ts';
+} from './stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';

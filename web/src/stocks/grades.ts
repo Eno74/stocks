@@ -1,5 +1,13 @@
-import type { GradeBacktest, GradeBasis, GradeFactor, GradeFactorId, GradePoint, StockGrade, StockGradeValue } from '../lib/model.ts';
-import { marketOf } from '../lib/stocks.ts';
+import type {
+  GradeBacktest,
+  GradeBasis,
+  GradeFactor,
+  GradeFactorId,
+  GradePoint,
+  StockGrade,
+  StockGradeValue,
+} from './model.ts';
+import { marketOf } from './stocks.ts';
 
 /** Grades best first. */
 export const GRADE_VALUES: readonly StockGradeValue[] = [3, 2, 1, 0, -1, -2, -3];

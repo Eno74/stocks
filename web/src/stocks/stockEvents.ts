@@ -2,8 +2,8 @@
 // warning badge, and notes for sources that are not configured or failing.
 import type { MarketEvent } from './marketSchedule.ts';
 import { daysUntil } from './marketSchedule.ts';
-import type { StockEvent, StockEventKind, StockEventSource, StockEventSourceId } from '../lib/model.ts';
-import { currencyOf, formatPrice, marketOf } from '../lib/stocks.ts';
+import type { StockEvent, StockEventKind, StockEventSource, StockEventSourceId } from './model.ts';
+import { currencyOf, formatPrice, marketOf } from './stocks.ts';
 
 const KIND_LABEL: Record<StockEventKind, string> = { earnings: '실적 발표', dividend: '배당 기준일', lockup: '보호예수 해제' };
 /** Short form for the warning badge. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StockEvent } from '../lib/model.ts';
+import type { StockEvent } from './model.ts';
 import { eventWarning, sourceNotes, stockScheduleEvents } from './stockEvents.ts';
 
 function event(over: Partial<StockEvent>): StockEvent {

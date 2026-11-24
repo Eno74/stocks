@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StockCandle } from '../lib/model.ts';
+import type { StockCandle } from './model.ts';
 import {
   atr,
   cloudPosition,

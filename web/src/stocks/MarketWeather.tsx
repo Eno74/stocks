@@ -10,8 +10,8 @@ import {
   WEATHER_TEXT,
   weatherNote,
 } from './marketWeather.ts';
-import type { MarketPoint, MarketSignalId, MarketWeatherSignal } from '../lib/model.ts';
-import { sparklinePoints, toneOf } from '../lib/stocks.ts';
+import type { MarketPoint, MarketSignalId, MarketWeatherSignal } from './model.ts';
+import { sparklinePoints, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';

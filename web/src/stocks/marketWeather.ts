@@ -1,4 +1,4 @@
-import type { MarketSignalId, MarketWeather, MarketWeatherKind, MarketWeatherSignal } from '../lib/model.ts';
+import type { MarketSignalId, MarketWeather, MarketWeatherKind, MarketWeatherSignal } from './model.ts';
 
 /** Display names; the threshold values come from the server. */
 export const SIGNAL_LABEL: Readonly<Record<MarketSignalId, string>> = {

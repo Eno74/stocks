@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getStockFlows } from '../lib/api.ts';
+import { getStockFlows } from './api.ts';
 import { changeRate, formatFlowAmount, formatShares } from './flows.ts';
-import type { StockFlows } from '../lib/model.ts';
+import type { StockFlows } from './model.ts';
 
 const flows: StockFlows = {
   symbol: '005930', configured: true, covered: true, tracked: true,

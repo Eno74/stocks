@@ -1,8 +1,8 @@
 import { type PointerEvent, useRef, useState } from 'react';
 import { caches } from '../lib/cache.ts';
 import { moveItem } from '../lib/links.ts';
-import type { StockSearchResult } from '../lib/model.ts';
-import { currencyOf, formatPrice, marketOf } from '../lib/stocks.ts';
+import type { StockSearchResult } from './model.ts';
+import { currencyOf, formatPrice, marketOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { usePointerDrag } from '../lib/usePointerDrag.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';

@@ -1,8 +1,8 @@
 import { type FormEvent, useState } from 'react';
-import { createManualTrade, deleteManualTrade, updateManualTrade } from '../lib/api.ts';
+import { createManualTrade, deleteManualTrade, updateManualTrade } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { ManualAccount, ManualTradeInput, StockTrade } from '../lib/model.ts';
-import { formatPrice, isStockSymbol, normalizeSymbol } from '../lib/stocks.ts';
+import type { ManualAccount, ManualTradeInput, StockTrade } from './model.ts';
+import { formatPrice, isStockSymbol, normalizeSymbol } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 import { errorMessage, SaveMessage, type SaveState, Toast } from '../widgets/SaveStatus.tsx';

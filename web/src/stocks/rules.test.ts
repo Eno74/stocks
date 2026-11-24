@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Portfolio, StockEvent, StockHolding, StockRule } from '../lib/model.ts';
+import type { Portfolio, StockEvent, StockHolding, StockRule } from './model.ts';
 import { checkRules, checksOf, type RuleInputs, worstStatus } from './rules.ts';
 
 function holding(symbol: string, cost: number, value: number | null): StockHolding {

@@ -1,4 +1,4 @@
-import { formatRate, toneOf } from '../lib/stocks.ts';
+import { formatRate, toneOf } from './stocks.ts';
 
 const ARROW = { up: '▲ ', down: '▼ ', flat: '' } as const;
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { putStockWatchlist } from '../lib/api.ts';
+import { putStockWatchlist } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import { requestRefresh } from '../lib/refresh.ts';
 import { useCached } from '../lib/useCached.ts';

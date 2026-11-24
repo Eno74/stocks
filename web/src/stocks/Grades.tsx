@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getStockGrade, getStockGradeHistory } from '../lib/api.ts';
+import { getStockGrade, getStockGradeHistory } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import {
   basisText,
@@ -13,8 +13,8 @@ import {
   hysteresisText,
   monthTicks,
 } from './grades.ts';
-import type { GradePoint, StockGrade, StockGradeValue } from '../lib/model.ts';
-import { marketOf } from '../lib/stocks.ts';
+import type { GradePoint, StockGrade, StockGradeValue } from './model.ts';
+import { marketOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';

@@ -1,6 +1,12 @@
 // Display helpers of the auxiliary sentiment card (#24). The values are context only: the grades never
 // read them.
-import type { MarketPoint, MarketSentiment, SentimentIndicatorId, SentimentSourceId, SentimentStatus } from '../lib/model.ts';
+import type {
+  MarketPoint,
+  MarketSentiment,
+  SentimentIndicatorId,
+  SentimentSourceId,
+  SentimentStatus,
+} from './model.ts';
 
 export const SENTIMENT_LABEL: Readonly<Record<SentimentIndicatorId, string>> = {
   putCallVolume: '풋/콜 거래량',

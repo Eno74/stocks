@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { getStockFlows } from '../lib/api.ts';
+import { getStockFlows } from './api.ts';
 import { changeRate, formatFlowAmount, formatShares } from './flows.ts';
 import { formatMarketCap } from './fundamentals.ts';
-import type { InvestorFlowWindow, StockFlows } from '../lib/model.ts';
-import { formatRate, toneOf } from '../lib/stocks.ts';
+import type { InvestorFlowWindow, StockFlows } from './model.ts';
+import { formatRate, toneOf } from './stocks.ts';
 import { Card, CardState } from '../widgets/Card.tsx';
 
 type State =

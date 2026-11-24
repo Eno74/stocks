@@ -1,13 +1,9 @@
 import { type FormEvent, useState } from 'react';
-import {
-  createStockAccount,
-  deleteStockAccount,
-  renameStockAccount,
-} from '../lib/api.ts';
+import { createStockAccount, deleteStockAccount, renameStockAccount } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { ManualAccount, StockBroker } from '../lib/model.ts';
+import type { ManualAccount, StockBroker } from './model.ts';
 import { requestRefresh } from '../lib/refresh.ts';
-import { formatPrice, formatRate, portfolioTotals, toneOf } from '../lib/stocks.ts';
+import { formatPrice, formatRate, portfolioTotals, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 import { errorMessage, SaveMessage, type SaveState, Toast } from '../widgets/SaveStatus.tsx';

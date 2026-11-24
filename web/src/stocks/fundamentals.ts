@@ -1,4 +1,10 @@
-import type { FundamentalField, FundamentalReason, FundamentalsSnapshot, StockCurrency, StockFundamentals } from '../lib/model.ts';
+import type {
+  FundamentalField,
+  FundamentalReason,
+  FundamentalsSnapshot,
+  StockCurrency,
+  StockFundamentals,
+} from './model.ts';
 
 /** Stats-row figures of the stock detail, in order; 52-week range sits between these and foreign ownership. */
 export const FUNDAMENTAL_STATS: readonly { field: FundamentalField; label: string }[] = [

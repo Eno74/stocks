@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { searchStocks } from '../lib/api.ts';
-import type { StockSearchResult } from '../lib/model.ts';
+import { searchStocks } from './api.ts';
+import type { StockSearchResult } from './model.ts';
 
 const DEBOUNCE_MS = 300;
 

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { getGradeBacktest } from '../lib/api.ts';
+import { getGradeBacktest } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import { backtestReturnText, backtestVerdict, FACTOR_NAMES, gradeText } from './grades.ts';
-import type { BacktestScale, GradeBacktest } from '../lib/model.ts';
+import type { BacktestScale, GradeBacktest } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../widgets/Card.tsx';
 import { GradeChip } from './Grades.tsx';

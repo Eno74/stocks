@@ -1,8 +1,8 @@
 import { type FormEvent, useState } from 'react';
-import { createStockRule, deleteStockRule, updateStockRule } from '../lib/api.ts';
+import { createStockRule, deleteStockRule, updateStockRule } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import { kstToday } from './marketSchedule.ts';
-import type { StockRule, StockRuleInput, StockRuleKind } from '../lib/model.ts';
+import type { StockRule, StockRuleInput, StockRuleKind } from './model.ts';
 import { requestRefresh } from '../lib/refresh.ts';
 import {
   checkRules,
@@ -14,7 +14,7 @@ import {
   ruleLine,
   worstStatus,
 } from './rules.ts';
-import { holdingRows } from '../lib/stocks.ts';
+import { holdingRows } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';

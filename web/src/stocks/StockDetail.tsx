@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { getStockFundamentals, getStockQuotes } from '../lib/api.ts';
+import { getStockFundamentals, getStockQuotes } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import type { FundamentalField, StockCandle, StockCurrency, StockFundamentals, StockInterval, StockQuote } from '../lib/model.ts';
+import type {
+  FundamentalField,
+  StockCandle,
+  StockCurrency,
+  StockFundamentals,
+  StockInterval,
+  StockQuote,
+} from './model.ts';
 import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
 import { loadStockCandles } from './stockCandles.ts';
 import { atr, cloudPosition, type ExpectedRange, expectedRange, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
@@ -16,7 +23,7 @@ import {
   marketOf,
   portfolioTotals,
   toneOf,
-} from '../lib/stocks.ts';
+} from './stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { addDays, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
