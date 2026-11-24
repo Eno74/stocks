@@ -4,6 +4,7 @@ import { DivePage } from '../layout/DivePage.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
+import { type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
 import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../widgets/Card.tsx';
@@ -13,8 +14,6 @@ import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
 import { TradesPanel } from './TradesPanel.tsx';
-
-type StocksTab = 'home' | 'stock' | 'holdings' | 'trades' | 'schedule';
 
 const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
@@ -74,21 +73,31 @@ export function StocksScheduleLayout() {
   );
 }
 
-/** Stocks page (#/stocks): home, one symbol's detail, holdings, trades and schedule tabs. */
+/**
+ * Stocks page (#/stocks): home, one symbol's detail, holdings, trades and schedule tabs.
+ * Each tab is its own hash (lib/route.ts stocksHash), so the browser's back button
+ * walks back through the tabs before it leaves for the dashboard.
+ */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
-  const [tab, setTab] = useState<StocksTab>('home');
-  const [selected, setSelected] = useState<string | null>(null);
+  const { tab, symbol: shownSymbol } = stocksViewOf(useShownHash());
+  // The last symbol opened stays picked on the other tabs and is where the stock tab returns.
+  const [selected, setSelected] = useState<string | null>(shownSymbol);
+  if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
   const quotes = useCached(caches.stocksQuotes);
   const fallback = useDefaultSymbol();
   useStocksRefresh();
 
-  const symbol = selected ?? fallback;
+  const symbol = shownSymbol ?? selected ?? fallback;
   const latestQuote = Math.max(...(quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at))).filter(Number.isFinite));
 
+  /** Pushes a history entry, except for the page already shown. */
+  function go(hash: string) {
+    if (location.hash !== hash) location.hash = hash;
+  }
+
   function openSymbol(next: string) {
-    setSelected(next);
-    setTab('stock');
+    go(stocksHash('stock', next));
   }
 
   return (
@@ -106,7 +115,7 @@ export function StocksPage() {
                 aria-selected={tab === item.id}
                 aria-controls="stocks-tabpanel"
                 className="stocks-tab"
-                onClick={() => setTab(item.id)}
+                onClick={() => go(stocksHash(item.id, selected))}
               >
                 {item.label}
               </button>
