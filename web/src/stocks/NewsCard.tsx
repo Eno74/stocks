@@ -64,10 +64,10 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
         <ul className="stocks-news-list">
           {own.data.items.map((item) => (
             <li key={`${item.symbol}|${item.id}`}>
-              {/* KIS gives no article URL, so the title searches Naver news for it. */}
+              {/* KIS gives no article URL, so the title searches Google News for it. */}
               <a
                 className="stocks-news-title"
-                href={`https://search.naver.com/search.naver?where=news&query=${encodeURIComponent(item.title)}`}
+                href={`https://www.google.com/search?tbm=nws&q=${encodeURIComponent(item.title)}`}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -81,7 +81,7 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
           ))}
         </ul>
       )}
-      <p className="stocks-source-note">한국투자증권 Open API 뉴스 제목 · 제목을 누르면 네이버 뉴스에서 검색합니다</p>
+      <p className="stocks-source-note">한국투자증권 Open API 뉴스 제목 · 제목을 누르면 Google 뉴스에서 검색합니다</p>
     </Card>
   );
 }
