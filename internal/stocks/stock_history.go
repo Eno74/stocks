@@ -13,7 +13,7 @@ import (
 )
 
 // Daily candle collection: after each market's close the server stores the daily candles of every
-// stocks account's watchlist and manual positions and of the grade universe (collectedSymbols; one
+// stocks account's watchlist and of the grade universe (collectedSymbols; one
 // shared series per symbol, Toss), of the domestic
 // indices (Toss) and of the US indices (KIS) in stock_daily_candles, fetched with the server's keys.
 // The stored series are the shared input of grades, volatility and backtests and feed the index sparklines.
@@ -203,7 +203,7 @@ func (s *Server) stocksUsers(ctx context.Context) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// userTrackedSymbols lists one account's watchlist and manual positions of market, sorted.
+// userTrackedSymbols lists one account's watchlist symbols of market, sorted.
 func (s *Server) userTrackedSymbols(ctx context.Context, uid int64, market string) ([]string, error) {
 	var all []string
 	rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ?`, uid)
@@ -221,13 +221,6 @@ func (s *Server) userTrackedSymbols(ctx context.Context, uid int64, market strin
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	positions, err := s.manualPositions(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range positions {
-		all = append(all, p.Symbol)
 	}
 	out := make([]string, 0, len(all))
 	for _, sym := range uniqueSymbols(all) {

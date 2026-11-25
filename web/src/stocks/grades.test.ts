@@ -39,10 +39,10 @@ describe('grade factors', () => {
   it('shows every factor in order with its verdict, rank and key input, and why the missing ones are missing', () => {
     const summary = factorSummary(grade);
     expect(summary.rows.map((r) => [r.name, r.tone, r.label, r.rank, r.value, r.detail])).toEqual([
-      ['모멘텀', 'plus', '좋음', '상위 9%', '+34.2%', '12개월 수익률(최근 1개월 제외) +34.2% · 관심·보유 종목 중 상위 9%'],
+      ['모멘텀', 'plus', '좋음', '상위 9%', '+34.2%', '12개월 수익률(최근 1개월 제외) +34.2% · 관심 종목 중 상위 9%'],
       ['어닝 리비전', 'missing', '자료 없음', '', '', '45일 안의 컨센서스가 없습니다'],
-      ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 선행 PER 20.0배 · 관심·보유 종목 중 하위 20%'],
-      ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% · 관심·보유 종목 중 상위 25%'],
+      ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 선행 PER 20.0배 · 관심 종목 중 하위 20%'],
+      ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% · 관심 종목 중 상위 25%'],
       ['수급', 'missing', '출처 없음', '', '', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
     ]);
     expect([summary.used, summary.total]).toEqual([3, 5]);
@@ -64,7 +64,7 @@ describe('grade factors', () => {
       ['나쁨', '하위 10%', ''],
       ['좋음', '상위 35%', '순매수 +1.2%'],
     ]);
-    expect(rows[3]?.detail).toBe('관심·보유 종목 중 하위 10%');
+    expect(rows[3]?.detail).toBe('관심 종목 중 하위 10%');
   });
 
   it('says what accumulating factors wait for, in calendar days for the consensus and trading days otherwise', () => {
@@ -100,19 +100,19 @@ describe('grade factors', () => {
         ? { ...f, status: 'no-source' as const }
         : f.id === 'flow' ? factor('flow', 0.7, { shortShare20d: 0.283, shortShare5d: 0.25 }) : f);
     const us = factorSummary({ ...grade, symbol: 'AAPL', factors });
-    expect(us.rows[1]?.detail).toBe('미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심·보유 종목 먼저)');
+    expect(us.rows[1]?.detail).toBe('미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심 종목 먼저)');
     expect([us.rows[4]?.name, us.rows[4]?.value, us.rows[4]?.label]).toEqual(['공매도 비중', '공매도 28.3%', '좋음']);
     expect(us.rows[4]?.detail).toBe(
-      'FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심·보유 종목 중 상위 30%');
+      'FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심 종목 중 상위 30%');
     const none = factorSummary({ ...grade, symbol: 'AAPL', factors: factors.map((f) => (f.id === 'flow' ? { ...f, status: 'no-data' as const, percentile: null, basis: null, metrics: {} } : f)) });
-    expect([none.rows[4]?.label, none.rows[4]?.detail]).toEqual(['자료 없음', '전 20거래일 FINRA 공매도 자료가 없습니다(관심·보유 종목과 비교군만 모읍니다)']);
+    expect([none.rows[4]?.label, none.rows[4]?.detail]).toEqual(['자료 없음', '전 20거래일 FINRA 공매도 자료가 없습니다(관심 종목과 비교군만 모읍니다)']);
     expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });
 
   it('counts a preview apart from the tracked symbols it is ranked among, and names a universe rank', () => {
-    expect(basisText(grade)).toBe('관심·보유 12개 중 4위');
-    expect(basisText({ ...grade, preview: true, count: 13 })).toBe('관심·보유 12개와 견줘 13개 중 4위');
+    expect(basisText(grade)).toBe('관심 종목 12개 중 4위');
+    expect(basisText({ ...grade, preview: true, count: 13 })).toBe('관심 종목 12개와 견줘 13개 중 4위');
     expect(basisText({ ...grade, basis: 'universe', count: 125 })).toBe('국내 대형주·관심 종목 125개 중 4위');
     expect(basisText({ ...grade, symbol: 'MSFT', basis: 'universe', count: 104, preview: true }))
       .toBe('미국 대형주·관심 종목 104개 중 4위');

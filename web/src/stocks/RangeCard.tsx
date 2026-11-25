@@ -23,20 +23,18 @@ function shortDate(date: string): string {
 }
 
 /**
- * The one-month range as a fan: 50/80/95% bands on one bar with the current and average buy prices,
+ * The one-month range as a fan: 50/80/95% bands on one bar with the current price,
  * the band prices against the current price, and chances of finishing past a few levels.
  */
-export function RangeCard({ range, current, currency, average, earnings }: {
+export function RangeCard({ range, current, currency, earnings }: {
   range: ExpectedRange;
   current: number;
   currency: StockCurrency;
-  /** Average buy price when held. */
-  average: number | null;
   /** Expected earnings within the window, if any. */
   earnings: StockEvent | null;
 }) {
   const outer = range.bands[range.bands.length - 1] ?? { low: range.close, high: range.close };
-  const marks = [outer.low, outer.high, current, ...(average === null ? [] : [average])];
+  const marks = [outer.low, outer.high, current];
   const lo = Math.min(...marks);
   const hi = Math.max(...marks);
   const at = (price: number) => (hi > lo ? ((price - lo) / (hi - lo)) * 100 : 50);
@@ -52,7 +50,6 @@ export function RangeCard({ range, current, currency, average, earnings }: {
           />
         ))}
         <span className="stocks-fan-mark is-now" style={{ left: `${at(current)}%` }}><span>현재</span></span>
-        {average !== null && <span className="stocks-fan-mark is-average" style={{ left: `${at(average)}%` }}><span>평단</span></span>}
       </div>
       <table className="stocks-fan-table">
         <tbody>
@@ -75,9 +72,6 @@ export function RangeCard({ range, current, currency, average, earnings }: {
             <strong className="stocks-fan-value">{chance(m > 0 ? chanceAbove(range, current * (1 + m)) : 1 - chanceAbove(range, current * (1 + m)))}</strong>
           </li>
         ))}
-        {average !== null && (
-          <li>평단 {formatPrice(average, currency)} 이상 <strong className="stocks-fan-value">{chance(chanceAbove(range, average))}</strong></li>
-        )}
       </ul>
       {range.earnings === true && earnings !== null && (
         <p className="stocks-fan-earnings">

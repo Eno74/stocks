@@ -1,5 +1,5 @@
-// Pure helpers for stock symbols, number formatting, portfolio totals and candle charts.
-import type { Portfolio, StockCandle, StockCurrency, StockInterval } from './model.ts';
+// Pure helpers for stock symbols, number formatting and candle charts.
+import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
 
 const SYMBOL_RE = /^[0-9A-Z][0-9A-Z.-]{0,11}$/;
 const KR_SYMBOL_RE = /^[0-9][0-9A-Z]{5}$/;
@@ -56,82 +56,6 @@ export function formatIndex(value: number): string {
 export function toneOf(value: number | null): 'up' | 'down' | 'flat' {
   if (value === null || value === 0) return 'flat';
   return value > 0 ? 'up' : 'down';
-}
-
-export interface PortfolioTotals {
-  value: number;
-  cost: number;
-  profit: number;
-  rate: number | null;
-  excludedUsd: boolean;
-  unpriced: number;
-}
-
-/** Sums every account in won; USD holdings use usdKrw and are left out when it is unknown. */
-export function portfolioTotals(p: Portfolio): PortfolioTotals {
-  let value = 0;
-  let cost = 0;
-  let excludedUsd = false;
-  let unpriced = 0;
-  for (const account of p.accounts) {
-    for (const h of account.holdings) {
-      let rate = 1;
-      if (h.currency === 'USD') {
-        if (p.usdKrw === null) {
-          excludedUsd = true;
-          continue;
-        }
-        rate = p.usdKrw;
-      }
-      if (h.marketValue === null) {
-        unpriced += 1;
-        continue;
-      }
-      value += h.marketValue * rate;
-      cost += h.quantity * h.averagePrice * rate;
-    }
-  }
-  const profit = value - cost;
-  return { value, cost, profit, rate: cost === 0 ? null : profit / cost * 100, excludedUsd, unpriced };
-}
-
-export interface HoldingRow {
-  symbol: string;
-  name: string;
-  currency: StockCurrency;
-  quantity: number;
-  /** Purchase cost in the holding's currency. */
-  cost: number;
-  price: number | null;
-  /** Null when any account holding this symbol has no price. */
-  marketValue: number | null;
-  profitLoss: number | null;
-  /** Market value in won; null without a price or, for dollars, without usdKrw. */
-  valueKrw: number | null;
-}
-
-/** One row per symbol across every account, in first-seen order. */
-export function holdingRows(p: Portfolio): HoldingRow[] {
-  const rows = new Map<string, HoldingRow>();
-  for (const account of p.accounts) {
-    for (const h of account.holdings) {
-      const row = rows.get(h.symbol) ?? {
-        symbol: h.symbol, name: h.name, currency: h.currency, quantity: 0, cost: 0,
-        price: h.price, marketValue: 0, profitLoss: 0, valueKrw: null,
-      };
-      row.quantity += h.quantity;
-      row.cost += h.quantity * h.averagePrice;
-      row.price ??= h.price;
-      row.marketValue = row.marketValue === null || h.marketValue === null ? null : row.marketValue + h.marketValue;
-      row.profitLoss = row.profitLoss === null || h.profitLoss === null ? null : row.profitLoss + h.profitLoss;
-      rows.set(h.symbol, row);
-    }
-  }
-  for (const row of rows.values()) {
-    const rate = row.currency === 'KRW' ? 1 : p.usdKrw;
-    row.valueKrw = row.marketValue === null || rate === null ? null : row.marketValue * rate;
-  }
-  return [...rows.values()];
 }
 
 export type ChartPeriodId = '1M' | '3M' | '6M' | '1Y' | '3Y';

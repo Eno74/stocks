@@ -1,7 +1,7 @@
-// Package stocks serves /api/stocks/*: watchlists, ledgers and rules per account, and the shared
-// market data (quotes, candles, events, consensus, fundamentals, flows, news, grades, market weather
-// and sentiment) its background collectors store. The backtest command and the factor and range
-// studies behind `backtest -study` and `backtest -range` also live here; no route reaches the studies.
+// Package stocks serves /api/stocks/*: watchlists per account, and the shared market data (quotes,
+// candles, events, consensus, fundamentals, flows, news, grades, market weather and sentiment) its
+// background collectors store. The backtest command and the factor and range studies behind
+// `backtest -study` and `backtest -range` also live here; no route reaches the studies.
 package stocks
 
 import (
@@ -10,6 +10,12 @@ import (
 	"net/http"
 	"sync"
 )
+
+// queryer is a *sql.DB or *sql.Tx for the readers that run in and out of a transaction.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
 
 // Server holds the stocks market data clients, collectors and the shared database.
 type Server struct {
@@ -92,23 +98,10 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	}
 	mux.HandleFunc("GET /api/stocks/watchlist", stocksAuthed(s.getStockWatchlist))
 	mux.HandleFunc("PUT /api/stocks/watchlist", stocksAuthed(s.putStockWatchlist))
-	mux.HandleFunc("GET /api/stocks/accounts", stocksAuthed(s.listStockAccounts))
-	mux.HandleFunc("POST /api/stocks/accounts", stocksAuthed(s.createStockAccount))
-	mux.HandleFunc("PATCH /api/stocks/accounts/{id}", stocksAuthed(s.renameStockAccount))
-	mux.HandleFunc("DELETE /api/stocks/accounts/{id}", stocksAuthed(s.deleteStockAccount))
-	mux.HandleFunc("POST /api/stocks/manual-trades", stocksAuthed(s.createManualTrade))
-	mux.HandleFunc("PATCH /api/stocks/manual-trades/{id}", stocksAuthed(s.updateManualTrade))
-	mux.HandleFunc("DELETE /api/stocks/manual-trades/{id}", stocksAuthed(s.deleteManualTrade))
-	mux.HandleFunc("GET /api/stocks/rules", stocksAuthed(s.listStockRules))
-	mux.HandleFunc("POST /api/stocks/rules", stocksAuthed(s.createStockRule))
-	mux.HandleFunc("PATCH /api/stocks/rules/{id}", stocksAuthed(s.updateStockRule))
-	mux.HandleFunc("DELETE /api/stocks/rules/{id}", stocksAuthed(s.deleteStockRule))
 	mux.HandleFunc("GET /api/stocks/search", stocksAuthed(s.searchStocks))
 	mux.HandleFunc("GET /api/stocks/quotes", stocksAuthed(s.getStockQuotes))
 	mux.HandleFunc("GET /api/stocks/candles", stocksAuthed(s.getStockCandles))
 	mux.HandleFunc("GET /api/stocks/indices", stocksAuthed(s.getMarketIndices))
-	mux.HandleFunc("GET /api/stocks/portfolio", stocksAuthed(s.getPortfolio))
-	mux.HandleFunc("GET /api/stocks/trades", stocksAuthed(s.getStockTrades))
 	mux.HandleFunc("GET /api/stocks/events", stocksAuthed(s.getStockEvents))
 	mux.HandleFunc("GET /api/stocks/consensus", stocksAuthed(s.getStockConsensus))
 	mux.HandleFunc("GET /api/stocks/grades", stocksAuthed(s.getStockGrades))

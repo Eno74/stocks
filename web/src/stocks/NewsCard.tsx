@@ -55,7 +55,7 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
       ) : !own.data.configured ? (
         <p className="card-note">뉴스 제목을 주는 한국투자증권 Open API 키가 서버에 없습니다.</p>
       ) : !own.data.tracked ? (
-        <CardState kind="empty">관심·보유 종목의 뉴스만 모읍니다. 관심 종목에 추가하면 보입니다.</CardState>
+        <CardState kind="empty">관심 종목의 뉴스만 모읍니다. 관심 종목에 추가하면 보입니다.</CardState>
       ) : own.data.items.length === 0 ? (
         <CardState kind="empty">
           {own.data.fetchedAt === null ? '뉴스를 모으는 중입니다. 잠시 뒤 다시 읽습니다.' : '최근 14일 동안 나온 뉴스가 없습니다.'}

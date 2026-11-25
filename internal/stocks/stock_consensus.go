@@ -16,11 +16,11 @@ import (
 
 // Broker consensus: once a day the server asks the configured consensus provider for the investment
 // opinion, broker target prices and 12-month forward EPS estimate of every tracked symbol (the union of
-// every stocks account's watchlist and manual positions) and grade universe stock (collectedSymbols),
+// every stocks account's watchlist) and grade universe stock (collectedSymbols),
 // stores the snapshot in stock_consensus and records what
 // moved since the previous snapshot in stock_consensus_changes. The snapshots are shared market data, but
 // GET /api/stocks/consensus answers only for symbols the session account tracks itself, so it never tells
-// one account what another one watches or holds.
+// one account what another one watches.
 //
 // The provider is KIS (stock_consensus_kis.go), set in newStocksService when the KIS key is
 // configured; without it the collector does not run and GET /api/stocks/consensus answers

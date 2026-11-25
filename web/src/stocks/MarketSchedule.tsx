@@ -60,7 +60,7 @@ export function ScheduleList({ events, today, label }: { events: readonly Market
 }
 
 /**
- * Upcoming FOMC, CPI, option expiries, Korean export statistics and the watchlist's and holdings'
+ * Upcoming FOMC, CPI, option expiries, Korean export statistics and the watchlist's
  * earnings, dividend and lock-up dates, with category filters.
  * `days` bounds the window from today; `limit` caps the rows (home card).
  */

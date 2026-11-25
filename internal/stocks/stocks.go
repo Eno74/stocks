@@ -3,7 +3,6 @@ package stocks
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"math"
@@ -33,7 +32,6 @@ const (
 	stockCandlesTTL  = 10 * time.Minute
 	stockIndicesTTL  = 30 * time.Second
 	stockUniverseTTL = 24 * time.Hour
-	stockFxTTL       = 30 * time.Second
 
 	stocksNotConfigured  = "stock quotes not configured"
 	stocksUpstreamFailed = "stock quotes upstream failed"
@@ -108,54 +106,6 @@ type IndexClose struct {
 	Close float64 `json:"close"`
 }
 
-// StockHolding is one position; amounts are in Currency.
-type StockHolding struct {
-	Symbol       string   `json:"symbol"`
-	Name         string   `json:"name"`
-	Currency     string   `json:"currency"`
-	Quantity     float64  `json:"quantity"`
-	AveragePrice float64  `json:"averagePrice"`
-	Price        *float64 `json:"price"`
-	MarketValue  *float64 `json:"marketValue"`
-	ProfitLoss   *float64 `json:"profitLoss"`
-	ProfitRate   *float64 `json:"profitRate"`
-}
-
-// PortfolioAccount is one manual account with its positions valued at Toss prices.
-type PortfolioAccount struct {
-	ID       string         `json:"id"`
-	Broker   string         `json:"broker"`
-	Name     string         `json:"name"`
-	Holdings []StockHolding `json:"holdings"`
-}
-
-// Portfolio lists the session account's manual accounts and the current USD/KRW rate.
-type Portfolio struct {
-	UsdKrw   *float64           `json:"usdKrw"`
-	Accounts []PortfolioAccount `json:"accounts"`
-}
-
-// StockTrade is one fill or manual trade.
-type StockTrade struct {
-	ID        string   `json:"id"`
-	AccountID string   `json:"accountId"`
-	Broker    string   `json:"broker"`
-	Date      string   `json:"date"`
-	Symbol    string   `json:"symbol"`
-	Name      string   `json:"name"`
-	Side      string   `json:"side"`
-	Quantity  float64  `json:"quantity"`
-	Price     *float64 `json:"price"`
-	Amount    *float64 `json:"amount"`
-	Fee       *float64 `json:"fee"`
-	Currency  string   `json:"currency"`
-}
-
-// StockTradeList holds the session account's manual trades.
-type StockTradeList struct {
-	Trades []StockTrade `json:"trades"`
-}
-
 type stockInfoEntry struct {
 	at    time.Time
 	known bool
@@ -188,14 +138,9 @@ type universeEntry struct {
 	list []StockSearchResult
 }
 
-type rateEntry struct {
-	at   time.Time
-	rate *float64
-}
-
 // stocksService serves /api/stocks to the DASHBOARD_STOCKS_EMAIL owner and the DASHBOARD_STOCKS_MEMBERS
 // accounts. It is market data only, shared by all of them and fetched with the server's keys: neither
-// client calls an account, balance, order or fill endpoint. Positions and trades are the manual ledger.
+// client calls an account, balance, order or fill endpoint.
 // Cached slices are shared between responses and never modified after they are stored.
 type stocksService struct {
 	owner     string                    // lowercase owner email
@@ -204,7 +149,7 @@ type stocksService struct {
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
 	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
 	dart      *dartSource               // OpenDART for events and fundamentals; unconfigured without DART_API_KEY
-	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
+	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
 	prevs     map[string]prevEntry      // previous close per symbol for one trading date, 10m
@@ -212,7 +157,6 @@ type stocksService struct {
 	indices   indicesEntry              // 30s
 	universe  map[string]universeEntry  // per market, 24h
 	listedAt  time.Time                 // last /stocks/all call, spaced by toss.universeGap
-	fx        rateEntry                 // USD/KRW, 30s
 }
 
 // newStocksService returns nil when DASHBOARD_STOCKS_EMAIL is empty, which disables /api/stocks.
@@ -825,23 +769,6 @@ func (st *stocksService) search(ctx context.Context, q string) ([]StockSearchRes
 	return out, nil
 }
 
-// usdKrwRate is the shared Toss USD/KRW rate; nil without Toss or when the last fetch failed.
-func (st *stocksService) usdKrwRate(ctx context.Context) *float64 {
-	if st.toss == nil {
-		return nil
-	}
-	st.marketMu.Lock()
-	defer st.marketMu.Unlock()
-	if !st.fx.at.IsZero() && time.Since(st.fx.at) < stockFxTTL {
-		return st.fx.rate
-	}
-	st.fx = rateEntry{at: time.Now()}
-	if rate, err := st.toss.usdKrw(ctx); err == nil {
-		st.fx.rate = &rate
-	}
-	return st.fx.rate
-}
-
 // ---- handlers ----
 
 func (s *Server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int64) {
@@ -920,117 +847,4 @@ func (s *Server) searchStocks(w http.ResponseWriter, r *http.Request, uid int64)
 		return
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
-}
-
-// getPortfolio lists the account's manual accounts valued at Toss prices and the shared USD/KRW rate.
-func (s *Server) getPortfolio(w http.ResponseWriter, r *http.Request, uid int64) {
-	accounts, err := s.manualPortfolio(r.Context(), uid)
-	if err != nil {
-		shared.InternalError(w, "read stock portfolio", err)
-		return
-	}
-	// The rate is cached for everyone, so a closed request must not cut it short.
-	shared.WriteJSON(w, http.StatusOK, Portfolio{UsdKrw: s.stocks.usdKrwRate(context.WithoutCancel(r.Context())), Accounts: accounts})
-}
-
-func (s *Server) manualPortfolio(ctx context.Context, uid int64) ([]PortfolioAccount, error) {
-	accounts, err := s.manualAccountsOf(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	positions, err := s.manualPositions(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	symbols := make([]string, 0, len(positions))
-	for _, p := range positions {
-		symbols = append(symbols, p.Symbol)
-	}
-	var quotes map[string]StockQuote
-	if s.stocks.toss != nil && len(symbols) > 0 {
-		quotes, _ = s.stocks.quotes(ctx, symbols) // unpriced on failure
-	}
-	names := s.stocks.stockNames(ctx, symbols)
-	byAccount := map[int64][]StockHolding{}
-	for _, p := range positions {
-		h := StockHolding{
-			Symbol:       p.Symbol,
-			Name:         nameOr(names[p.Symbol], p.Symbol),
-			Currency:     stockCurrencyOf(p.Symbol),
-			Quantity:     p.Quantity,
-			AveragePrice: p.Cost / p.Quantity,
-		}
-		if q, ok := quotes[p.Symbol]; ok {
-			price := q.Price
-			value := p.Quantity * price
-			profit := value - p.Cost
-			h.Price, h.MarketValue, h.ProfitLoss = &price, &value, &profit
-			if p.Cost > 0 {
-				rate := profit / p.Cost * 100
-				h.ProfitRate = &rate
-			}
-		}
-		byAccount[p.AccountID] = append(byAccount[p.AccountID], h)
-	}
-	out := make([]PortfolioAccount, 0, len(accounts))
-	for _, a := range accounts {
-		holdings := byAccount[a.ID]
-		if holdings == nil {
-			holdings = []StockHolding{}
-		}
-		out = append(out, PortfolioAccount{ID: fmt.Sprintf("manual:%d", a.ID), Broker: "manual", Name: a.Name, Holdings: holdings})
-	}
-	return out, nil
-}
-
-// getStockTrades lists every manual trade, newest first.
-func (s *Server) getStockTrades(w http.ResponseWriter, r *http.Request, uid int64) {
-	st := s.stocks
-	manual, err := s.manualTradesOf(r.Context(), uid)
-	if err != nil {
-		shared.InternalError(w, "read stock trades", err)
-		return
-	}
-	trades := make([]StockTrade, 0, len(manual))
-	for _, m := range manual {
-		price, fee := m.Price, m.Fee
-		amount := m.Quantity * m.Price
-		trades = append(trades, StockTrade{
-			ID:        fmt.Sprintf("manual:%d", m.ID),
-			AccountID: fmt.Sprintf("manual:%d", m.AccountID),
-			Broker:    "manual",
-			Date:      m.Date,
-			Symbol:    m.Symbol,
-			Side:      m.Side,
-			Quantity:  m.Quantity,
-			Price:     &price,
-			Amount:    &amount,
-			Fee:       &fee,
-			Currency:  stockCurrencyOf(m.Symbol),
-		})
-	}
-	symbols := make([]string, 0, len(trades))
-	for _, t := range trades {
-		symbols = append(symbols, t.Symbol)
-	}
-	names := st.stockNames(r.Context(), symbols)
-	for i := range trades {
-		if name, ok := names[trades[i].Symbol]; ok {
-			trades[i].Name = name
-		} else {
-			trades[i].Name = nameOr(trades[i].Name, trades[i].Symbol)
-		}
-	}
-	sort.SliceStable(trades, func(i, j int) bool {
-		a, b := trades[i], trades[j]
-		if a.Date != b.Date {
-			return a.Date > b.Date
-		}
-		// Longer IDs first keeps numeric suffixes in numeric order (manual:10 before manual:9).
-		if len(a.ID) != len(b.ID) {
-			return len(a.ID) > len(b.ID)
-		}
-		return a.ID > b.ID
-	})
-	shared.WriteJSON(w, http.StatusOK, StockTradeList{Trades: trades})
 }

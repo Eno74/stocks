@@ -93,7 +93,7 @@ type LendingBalance struct {
 }
 
 // StockFlows is the answer of GET /api/stocks/flows. Configured: the KIS key is set, so the collector
-// runs. Covered: the market has a source (KR only). Tracked: the session account watches or holds
+// runs. Covered: the market has a source (KR only). Tracked: the session account watches
 // the symbol. The windows list the complete ones of flowShortDays and flowLongDays, shortest first.
 type StockFlows struct {
 	Symbol     string               `json:"symbol"`

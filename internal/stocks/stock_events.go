@@ -17,7 +17,7 @@ import (
 )
 
 // Stock events (#16): earnings dates, dividend record dates and lock-up expiries of tracked symbols
-// (watchlist and manual positions). The collector fetches the union of every stocks
+// (the watchlist). The collector fetches the union of every stocks
 // account's symbols (shared records); GET /api/stocks/events answers only the session account's own
 // symbols. Each upstream lives in its own file
 // (stock_events_<source>.go) and only reads. A collector fetches stale keys once at startup, every day

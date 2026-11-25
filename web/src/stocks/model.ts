@@ -7,9 +7,6 @@ export type StockCurrency = 'KRW' | 'USD';
 /** Aggregation interval of stock chart candles. */
 export type StockInterval = 'day' | 'week' | 'month';
 
-/** Source of an account or trade. Only the manual ledger exists: no brokerage account is linked or read. */
-export type StockBroker = 'manual';
-
 /** Supported domestic and US market indices. */
 export type MarketIndexCode = 'KOSPI' | 'KOSDAQ' | 'SPX' | 'COMP' | 'DJI';
 
@@ -62,54 +59,6 @@ export interface IndexClose {
   close: number;
 }
 
-/** Account position with nullable valuation and percentage return. */
-export interface StockHolding {
-  symbol: string;
-  name: string;
-  currency: StockCurrency;
-  quantity: number;
-  averagePrice: number;
-  price: number | null;
-  marketValue: number | null;
-  profitLoss: number | null;
-  profitRate: number | null;
-}
-
-/** Manually maintained account with its holdings valued at current quotes. */
-export interface PortfolioAccount {
-  id: string;
-  broker: StockBroker;
-  name: string;
-  holdings: StockHolding[];
-}
-
-/** The session account's manual accounts and the current USD-to-KRW rate. */
-export interface Portfolio {
-  usdKrw: number | null;
-  accounts: PortfolioAccount[];
-}
-
-/** Manually entered trade. */
-export interface StockTrade {
-  id: string;
-  accountId: string;
-  broker: StockBroker;
-  date: string;
-  symbol: string;
-  name: string;
-  side: 'buy' | 'sell';
-  quantity: number;
-  price: number | null;
-  amount: number | null;
-  fee: number | null;
-  currency: StockCurrency;
-}
-
-/** The session account's trade history. */
-export interface StockTradeList {
-  trades: StockTrade[];
-}
-
 /** Kind of a per-symbol event: earnings release, dividend record date, or lock-up release. */
 export type StockEventKind = 'earnings' | 'dividend' | 'lockup';
 
@@ -142,7 +91,7 @@ export interface StockEventSource {
   updatedAt: string | null;
 }
 
-/** Events of the stocks owner's watchlist and holdings, by date, and the state of every source. */
+/** Events of the account's watchlist, by date, and the state of every source. */
 export interface StockEventList {
   events: StockEvent[];
   sources: StockEventSource[];
@@ -524,47 +473,4 @@ export interface GradeBacktest {
   hold: { count: PerHorizon<number>; mean: PerHorizon<number | null> };
   scales: [BacktestScale, BacktestScale];
   recommended: 'seven' | 'five' | 'none' | 'insufficient';
-}
-
-/** Manually maintained brokerage account owned by the signed-in user. */
-export interface ManualAccount {
-  id: number;
-  name: string;
-}
-
-/** Complete input for creating or replacing a manually entered trade. */
-export interface ManualTradeInput {
-  accountId: number;
-  date: string;
-  symbol: string;
-  side: 'buy' | 'sell';
-  quantity: number;
-  price: number;
-  fee: number;
-}
-
-/** Stored manual trade with its server-issued ID. */
-export interface ManualTrade extends ManualTradeInput {
-  id: number;
-}
-
-/**
- * 'stopLoss': loss % from the average price; 'weightCap': max % of the priced holdings; 'earningsBlackout':
- * no new buys this many days before an earnings date; 'cashFloor': min cash % of holdings plus cash.
- */
-export type StockRuleKind = 'stopLoss' | 'weightCap' | 'earningsBlackout' | 'cashFloor';
-
-/** Complete input for creating or replacing a rule (POST/PATCH /api/stocks/rules). */
-export interface StockRuleInput {
-  kind: StockRuleKind;
-  /** Null covers every holding (every tracked symbol for earningsBlackout); a symbol's own rule replaces it. Always null for cashFloor. */
-  symbol: string | null;
-  value: number;
-  /** Won cash weighed by cashFloor; null for every other kind. */
-  cash: number | null;
-}
-
-/** Stored rule with its server-issued ID. */
-export interface StockRule extends StockRuleInput {
-  id: number;
 }

@@ -25,12 +25,6 @@ function shortDate(date: string): string {
   return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
 }
 
-/** The account's grades by symbol; null before the first answer. */
-export function useGrades(): { bySymbol: ReadonlyMap<string, StockGrade> | null } {
-  const data = useCached(caches.stocksGrades).data;
-  return { bySymbol: data === null ? null : new Map(data.grades.map((g) => [g.symbol, g] as const)) };
-}
-
 /** Board-4 chip: teal for favorable, orange for unfavorable, grey neutral. */
 export function GradeChip({ grade, named = false }: { grade: StockGradeValue; named?: boolean }) {
   return (
@@ -42,7 +36,7 @@ export function GradeChip({ grade, named = false }: { grade: StockGradeValue; na
 }
 
 /** Arrow against the grade a month earlier, coloured like the grades (never the price colours). */
-export function GradeDirection({ grade }: { grade: StockGrade }) {
+function GradeDirection({ grade }: { grade: StockGrade }) {
   const text = directionText(grade);
   if (grade.direction === null) return <span className="stocks-sub">{text}</span>;
   return (
@@ -50,11 +44,6 @@ export function GradeDirection({ grade }: { grade: StockGrade }) {
       <span aria-hidden="true">{ARROWS[grade.direction]}</span> {text}
     </span>
   );
-}
-
-/** Grade cell of the home holdings table. */
-export function GradeCell({ grade }: { grade: StockGrade | undefined }) {
-  return grade === undefined ? <span className="stocks-sub" title="아직 등급이 없습니다">—</span> : <GradeChip grade={grade.grade} />;
 }
 
 /** Segments sized by how many tracked symbols hold each grade, best on the left; empty grades are left out. */
@@ -77,14 +66,11 @@ function GradeDistribution({ grades }: { grades: readonly StockGrade[] }) {
   );
 }
 
-/** Watchlist and holdings ranked by grade, with the distribution bar; a row opens the stock tab. */
+/** Watchlist ranked by grade, with the distribution bar; a row opens the stock tab. */
 export function GradeRanking({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
   const cached = useCached(caches.stocksGrades);
   const quotes = useCached(caches.stocksQuotes).data;
-  const portfolio = useCached(caches.stocksPortfolio).data;
-  const names = new Map<string, string>();
-  for (const account of portfolio?.accounts ?? []) for (const h of account.holdings) names.set(h.symbol, h.name);
-  for (const q of quotes ?? []) names.set(q.symbol, q.name);
+  const names = new Map((quotes ?? []).map((q) => [q.symbol, q.name] as const));
   const grades = cached.data?.grades ?? [];
 
   return (
@@ -95,7 +81,7 @@ export function GradeRanking({ selected, onOpen }: { selected: string | null; on
           {cached.error === null ? '등급을 불러오는 중입니다…' : '저장된 등급이 없습니다.'}
         </CardState>
       ) : grades.length === 0 ? (
-        <CardState kind="empty">아직 등급이 없습니다. 관심·보유 종목의 일봉을 매일 장 마감 뒤 모은 다음 등급을 매깁니다.</CardState>
+        <CardState kind="empty">아직 등급이 없습니다. 관심 종목의 일봉을 매일 장 마감 뒤 모은 다음 등급을 매깁니다.</CardState>
       ) : (
         <>
           <GradeDistribution grades={grades} />
@@ -197,7 +183,7 @@ export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrad
       <CacheStatus cached={cached} label="등급" />
       {state.kind === 'loading' ? (
         <CardState kind="loading">
-          {state.asked ? '관심·보유 종목이 아니라 지금 등급을 계산하는 중입니다…' : '등급을 불러오는 중입니다…'}
+          {state.asked ? '관심 종목이 아니라 지금 등급을 계산하는 중입니다…' : '등급을 불러오는 중입니다…'}
         </CardState>
       ) : state.kind === 'error' ? (
         <CardState kind="error">{state.message}</CardState>
@@ -249,7 +235,7 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
         <GradeChip grade={grade.grade} named />
         <div className="stocks-grade-facts">
           <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {factors.total}개 중 {factors.used}개 사용</span>
-          {grade.preview ? <span className="stocks-sub">관심·보유 종목이 아니라 지난달 기록 없음</span> : <GradeDirection grade={grade} />}
+          {grade.preview ? <span className="stocks-sub">관심 종목이 아니라 지난달 기록 없음</span> : <GradeDirection grade={grade} />}
           <span className="stocks-sub">{hysteresisText(grade)}</span>
         </div>
       </div>
@@ -261,7 +247,7 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
       </p>
       {grade.preview ? (
         <p className="stocks-sub stocks-grade-note">
-          관심·보유 종목이 아니라 오늘 자료로 바로 계산한 등급입니다. 기록이 없어 히스테리시스 없이 점수 구간만으로 매겼고,
+          관심 종목이 아니라 오늘 자료로 바로 계산한 등급입니다. 기록이 없어 히스테리시스 없이 점수 구간만으로 매겼고,
           관심 종목에 넣으면 매일 기록합니다.
         </p>
       ) : (

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createManualTrade, getStockQuotes, STOCKS_NOT_ALLOWED, STOCKS_NOT_CONFIGURED, STOCKS_OVERSOLD } from './api.ts';
+import { getStockQuotes, STOCKS_NOT_ALLOWED, STOCKS_NOT_CONFIGURED } from './api.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -27,12 +27,5 @@ describe('stocks API', () => {
   it.each([[403, STOCKS_NOT_ALLOWED], [503, STOCKS_NOT_CONFIGURED]])('maps %i to a fixed message', async (status, message) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('private', { status })));
     await expect(getStockQuotes(['005930'])).rejects.toThrow(message);
-  });
-
-  it('maps an oversold manual trade to the 409 message', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('private', { status: 409 })));
-    await expect(createManualTrade({
-      accountId: 1, date: '2026-11-04', symbol: '005930', side: 'sell', quantity: 16, price: 300, fee: 0,
-    })).rejects.toThrow(STOCKS_OVERSOLD);
   });
 });

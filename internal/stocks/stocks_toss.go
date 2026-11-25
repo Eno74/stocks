@@ -3,17 +3,20 @@ package stocks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Toss Securities Open API, market data only (prices, candles, indices, FX, listings). Account, holding,
-// order and conditional-order endpoints are never called.
+// Toss Securities Open API, market data only (prices, candles, indices, listings). Account, holding,
+// order and conditional-order endpoints are never called: call, the only request path besides the
+// token, GETs nothing but the tossMarketPaths.
 
 // tossClient holds the one valid access token of the client; issuing a new token revokes the old one.
 type tossClient struct {
@@ -110,10 +113,32 @@ func (c *tossClient) dropToken(used string) {
 	}
 }
 
-// call GETs path and decodes result into out. A 401 drops the token and retries once, a 429 waits
-// Retry-After (at most tossRetryWait) and retries twice; a 404 is errStockNotFound and every other
-// failure errStockUpstream.
+// tossMarketPaths are the market-data reads call may reach. Anything else, such as an account or
+// order endpoint, is refused before a token is issued or a request is sent.
+var tossMarketPaths = map[string]bool{
+	"/api/v1/stocks":                   true,
+	"/api/v1/stocks/all":               true,
+	"/api/v1/prices":                   true,
+	"/api/v1/candles":                  true,
+	"/api/v1/market-indicators/prices": true,
+}
+
+var tossIndicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
+
+var errTossPathNotAllowed = errors.New("toss path is not a market-data read")
+
+func tossMarketPath(path string) bool {
+	return tossMarketPaths[path] || tossIndicatorCandlesRe.MatchString(path)
+}
+
+// call GETs a tossMarketPaths path and decodes result into out. A 401 drops the token and retries
+// once, a 429 waits Retry-After (at most tossRetryWait) and retries twice; a 404 is errStockNotFound,
+// a path outside tossMarketPaths errTossPathNotAllowed and every other failure errStockUpstream.
 func (c *tossClient) call(ctx context.Context, path string, q url.Values, out any) error {
+	if !tossMarketPath(path) {
+		log.Printf("toss %s: refused, not a market-data read", path)
+		return errTossPathNotAllowed
+	}
 	throttled := 0
 	for attempt := 0; ; attempt++ {
 		token, err := c.accessToken(ctx)
@@ -330,21 +355,6 @@ func (c *tossClient) indicatorDailyCandles(ctx context.Context, symbol string, c
 		q.Set("before", before)
 	}
 	return c.candlePage(ctx, "/api/v1/market-indicators/"+url.PathEscape(symbol)+"/candles", q)
-}
-
-func (c *tossClient) usdKrw(ctx context.Context) (float64, error) {
-	var res struct {
-		MidRate string `json:"midRate"`
-	}
-	if err := c.call(ctx, "/api/v1/exchange-rate", url.Values{"baseCurrency": {"USD"}, "quoteCurrency": {"KRW"}}, &res); err != nil {
-		return 0, err
-	}
-	var p numParser
-	rate := p.num(res.MidRate)
-	if p.err != nil {
-		return 0, badToss("/api/v1/exchange-rate")
-	}
-	return rate, nil
 }
 
 func (c *tossClient) listed(ctx context.Context, market string) ([]StockSearchResult, error) {

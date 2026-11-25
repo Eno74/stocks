@@ -38,7 +38,7 @@ export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
 const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: string; input: string }>> = {
   momentum: { source: '', data: '종가 자료가 없습니다', input: '12개월 수익률에 일봉 253개가 필요합니다' },
   revision: {
-    source: '미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심·보유 종목 먼저)',
+    source: '미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심 종목 먼저)',
     data: '45일 안의 컨센서스가 없습니다',
     input: '컨센서스를 30일 전 것과 비교합니다',
   },
@@ -49,7 +49,7 @@ const MISSING_TEXT: Readonly<Record<GradeFactorId, { source: string; data: strin
 
 /** US stocks have no investor-type flows: their flow factor is the FINRA short volume share. */
 const US_FLOW_NAME = '공매도 비중';
-const US_FLOW_MISSING = '전 20거래일 FINRA 공매도 자료가 없습니다(관심·보유 종목과 비교군만 모읍니다)';
+const US_FLOW_MISSING = '전 20거래일 FINRA 공매도 자료가 없습니다(관심 종목과 비교군만 모읍니다)';
 
 /**
  * Status of a factor without a value: "자료 없음", "출처 없음" or "쌓이는 중 (12거래일 더)". A preview
@@ -118,9 +118,9 @@ function universeName(symbol: string): string {
   return `${marketOf(symbol) === 'US' ? '미국' : '국내'} 대형주·관심 종목`;
 }
 
-/** Where a percentile stands: "관심·보유 종목 중 상위 12%", "국내 대형주·관심 종목 중 상위 5%" or "지난 1년 중 하위 30%". */
+/** Where a percentile stands: "관심 종목 중 상위 12%", "국내 대형주·관심 종목 중 상위 5%" or "지난 1년 중 하위 30%". */
 export function standingText(percentile: number, basis: GradeBasis, symbol: string): string {
-  const scope = basis === 'peers' ? '관심·보유 종목 중' : basis === 'universe' ? `${universeName(symbol)} 중` : '지난 1년 중';
+  const scope = basis === 'peers' ? '관심 종목 중' : basis === 'universe' ? `${universeName(symbol)} 중` : '지난 1년 중';
   return `${scope} ${rankText(percentile)}`;
 }
 
@@ -236,15 +236,15 @@ export function factorSummary(grade: StockGrade): FactorSummary {
 }
 
 /**
- * "관심·보유 12개 중 3위", "관심·보유 12개와 견줘 13개 중 3위" (a preview, counted with them), "국내 대형주·관심
+ * "관심 종목 12개 중 3위", "관심 종목 12개와 견줘 13개 중 3위" (a preview, counted with them), "국내 대형주·관심
  * 종목 125개 중 3위" or "자기 지난 1년(240일) 대비".
  */
 export function basisText(grade: StockGrade): string {
   if (grade.rank === null || grade.basis === 'history') return `자기 지난 1년(${grade.count}일) 대비`;
   if (grade.basis === 'universe') return `${universeName(grade.symbol)} ${grade.count}개 중 ${grade.rank}위`;
   return grade.preview
-    ? `관심·보유 ${grade.count - 1}개와 견줘 ${grade.count}개 중 ${grade.rank}위`
-    : `관심·보유 ${grade.count}개 중 ${grade.rank}위`;
+    ? `관심 종목 ${grade.count - 1}개와 견줘 ${grade.count}개 중 ${grade.rank}위`
+    : `관심 종목 ${grade.count}개 중 ${grade.rank}위`;
 }
 
 /** The change against the grade 30 days earlier. */

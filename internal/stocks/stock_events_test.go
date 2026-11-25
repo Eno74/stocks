@@ -210,10 +210,8 @@ func eventsTestServer(t *testing.T, f *fakeEventUpstreams, withKeys bool) (*Serv
 	t.Setenv("DART_API_KEY", dart)
 	t.Setenv("DATA_GO_KR_API_KEY", gokr)
 	s, h, _, _ := stocksTestServer(t, true, false)
-	// AAPL is tracked as a manual position.
-	testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/accounts", `{"name":"미래에셋증권"}`), http.StatusCreated)
-	testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/manual-trades",
-		`{"accountId":1,"date":"2026-11-01","symbol":"AAPL","side":"buy","quantity":1,"price":100,"fee":0}`), http.StatusCreated)
+	// AAPL is tracked on the watchlist.
+	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["AAPL"]`), http.StatusNoContent)
 	for _, src := range s.events.sources {
 		switch v := src.(type) {
 		case *edgarSource:
@@ -278,7 +276,7 @@ func TestStockEventsCollectAndServe(t *testing.T) {
 	withFakeTossStock(t, "005930", `{"symbol":"005930","name":"삼성전자","market":"KOSPI","currency":"KRW","status":"ACTIVE","isinCode":"KR7005930003","listDate":"1975-06-11"}`)
 	withFakeTossStock(t, "NEWCO", `{"symbol":"NEWCO","name":"뉴코","market":"NASDAQ","currency":"USD","status":"ACTIVE","listDate":"`+listed+`"}`)
 	s, h := eventsTestServer(t, f, true)
-	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","MSFT","NEWCO"]`), http.StatusNoContent)
+	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","AAPL","MSFT","NEWCO"]`), http.StatusNoContent)
 
 	var before StockEventList
 	getStocksJSON(t, h, "/api/stocks/events", &before)
@@ -373,7 +371,7 @@ func TestStockEventsUnconfiguredAndFailed(t *testing.T) {
 	s.events.collect(context.Background(), now)
 	var list StockEventList
 	getStocksJSON(t, h, "/api/stocks/events", &list)
-	// Only AAPL (manual position) is tracked: EDGAR still projects its earnings without any key.
+	// Only AAPL (watchlist) is tracked: EDGAR still projects its earnings without any key.
 	if got := sourceStates(list); got != "edgar=ok alphavantage=unconfigured dart=unconfigured datagokr=unconfigured toss=ok" {
 		t.Fatalf("sources without keys: %s", got)
 	}

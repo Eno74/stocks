@@ -85,7 +85,7 @@ type FundamentalsSnapshot struct {
 }
 
 // StockFundamentals is the answer of GET /api/stocks/fundamentals. Configured: the KIS key is set, so
-// the collector runs. Tracked: the session account watches or holds the symbol.
+// the collector runs. Tracked: the session account watches the symbol.
 type StockFundamentals struct {
 	Symbol     string                `json:"symbol"`
 	Currency   string                `json:"currency"`

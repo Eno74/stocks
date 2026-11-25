@@ -165,10 +165,14 @@ func TestCandleSyncBackfillAppendAndRebuild(t *testing.T) {
 
 func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	s, h, _, kis := stocksTestServer(t, true, true)
-	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","MSFT"]`), http.StatusNoContent)
-	testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/accounts", `{"name":"미래에셋증권"}`), http.StatusCreated)
-	testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/manual-trades",
-		`{"accountId":1,"date":"2026-11-01","symbol":"AAPL","side":"buy","quantity":1,"price":100,"fee":0}`), http.StatusCreated)
+	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","AAPL","MSFT"]`), http.StatusNoContent)
+	// A manual trade stored before holdings were withdrawn no longer tracks its symbol.
+	if _, err := s.db.Exec(`INSERT INTO stock_accounts (user_id, name) VALUES (1, 'a')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO stock_trades (account_id, traded_on, symbol, side, quantity, price, fee) VALUES (1, '2026-11-01', 'NVDA', 'buy', 1, 100, 0)`); err != nil {
+		t.Fatal(err)
+	}
 	c := &candleCollector{s: s}
 	ctx := context.Background()
 
@@ -180,7 +184,7 @@ func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// AAPL comes from the manual positions, MSFT from the watchlist.
+	// Only the watchlist is tracked.
 	if fmt.Sprint(kr) != "[005930]" || fmt.Sprint(us) != "[AAPL MSFT]" {
 		t.Fatalf("tracked KR %v US %v", kr, us)
 	}

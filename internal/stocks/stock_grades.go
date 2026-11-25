@@ -15,8 +15,8 @@ import (
 	"dashboard/internal/shared"
 )
 
-// Grades (#14): after each candle collection every stocks account's tracked symbols (watchlist and
-// manual positions) get a seven-step grade, +3 (very favorable) to -3 (very unfavorable), stored per
+// Grades (#14): after each candle collection every stocks account's tracked symbols (its watchlist)
+// get a seven-step grade, +3 (very favorable) to -3 (very unfavorable), stored per
 // account and symbol for each of the symbol's trading days in stock_grades.
 //
 // Five factors, equal weights: momentum from stock_daily_candles, earnings revision from

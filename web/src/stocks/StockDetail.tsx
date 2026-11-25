@@ -14,18 +14,7 @@ import { loadStockCandles } from './stockCandles.ts';
 import { atr, cloudPosition, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
 import { expectedRange, RANGE_HORIZON } from './expectedRange.ts';
 import { RANGE_TOOLTIP, RangeCard } from './RangeCard.tsx';
-import {
-  CHART_PERIODS,
-  type ChartPeriod,
-  type ChartPeriodId,
-  currencyOf,
-  formatPrice,
-  formatRate,
-  holdingRows,
-  marketOf,
-  portfolioTotals,
-  toneOf,
-} from './stocks.ts';
+import { CHART_PERIODS, type ChartPeriod, type ChartPeriodId, currencyOf, formatPrice, marketOf } from './stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { addDays, addSessions, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
@@ -40,7 +29,6 @@ import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
-import { SymbolRules } from './Rules.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
@@ -131,10 +119,9 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const gradeState = useSymbolGrade(symbol);
   const grade = gradeState.kind === 'done' ? gradeState.grade ?? undefined : undefined;
   // Each market refresh rewrites the indices cache, so its fetch time doubles as the refresh tick
-  // for the symbol-specific requests below (a holding outside the watchlist, and the chart).
+  // for the symbol-specific requests below (a symbol outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
   const events = useCached(caches.stocksEvents).data;
-  const portfolio = useCached(caches.stocksPortfolio).data;
 
   const needsQuote = symbol !== null && cachedQuote === undefined;
   useEffect(() => {
@@ -171,13 +158,12 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const bars = period?.bars[interval] ?? 0;
   const daily = day.kind === 'done' ? day.candles : null;
   const inWatchlist = editor.symbols.includes(symbol);
-  const holding = portfolio === null ? undefined : holdingRows(portfolio).find((r) => r.symbol === symbol && r.quantity > 0);
   // Earnings in the range window: from the symbol's schedule, which exists only for tracked symbols;
   // a symbol without any earnings date there is unknown rather than quiet.
   const market = marketOf(symbol);
   const lastDate = daily?.[daily.length - 1]?.date ?? null;
   const windowEnd = lastDate === null ? null : addSessions(lastDate, RANGE_HORIZON, market);
-  const earningsDates = (holding !== undefined || inWatchlist ? events?.events ?? [] : [])
+  const earningsDates = (inWatchlist ? events?.events ?? [] : [])
     .filter((e) => e.symbol === symbol && e.kind === 'earnings')
     .sort((a, b) => a.date.localeCompare(b.date));
   const nextEarnings = earningsDates.find((e) => lastDate !== null && windowEnd !== null && e.date > lastDate && e.date <= windowEnd) ?? null;
@@ -335,7 +321,6 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                   range={range}
                   current={quote?.price ?? range.close}
                   currency={currency}
-                  average={holding === undefined ? null : holding.cost / holding.quantity}
                   earnings={nextEarnings}
                 />
               ) : day.kind === 'loading' ? (
@@ -350,12 +335,6 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           events: (
             <Card title="이 종목 일정">
               <SymbolEvents symbol={symbol} />
-            </Card>
-          ),
-          mine: (
-            <Card title="내 보유 · 규칙">
-              <MyHolding symbol={symbol} />
-              <SymbolRules symbol={symbol} />
             </Card>
           ),
         }}
@@ -382,13 +361,12 @@ function EventWarning({ symbol }: { symbol: string }) {
 function SymbolEvents({ symbol }: { symbol: string }) {
   const cached = useCached(caches.stocksEvents);
   const watchlist = useCached(caches.stocksWatchlist).data ?? [];
-  const held = useCached(caches.stocksPortfolio).data?.accounts.some((a) => a.holdings.some((h) => h.symbol === symbol)) ?? false;
   const today = kstToday(new Date());
   const rows = stockScheduleEvents((cached.data?.events ?? []).filter((e) => e.symbol === symbol), today, addDays(today, 400));
   const notes = sourceNotes((cached.data?.sources ?? []).filter((s) =>
     marketOf(symbol) === 'KR' ? s.id === 'dart' || s.id === 'datagokr' : s.id !== 'dart' && s.id !== 'datagokr'));
-  if (!held && !watchlist.includes(symbol)) {
-    return <p className="card-note">관심 종목이나 보유 종목의 일정만 모읍니다. ☆로 관심 종목에 넣으면 다음 갱신 때 보입니다.</p>;
+  if (!watchlist.includes(symbol)) {
+    return <p className="card-note">관심 종목의 일정만 모읍니다. ☆로 관심 종목에 넣으면 다음 갱신 때 보입니다.</p>;
   }
   return (
     <>
@@ -428,24 +406,5 @@ function SignalChips({ daily, currency }: { daily: StockCandle[]; currency: Stoc
       )}
       <span className="stocks-sub">차트 신호는 단기 참고용이에요. 일봉 기준입니다.</span>
     </div>
-  );
-}
-
-/** Average price, return and weight of a held symbol, across every account. */
-function MyHolding({ symbol }: { symbol: string }) {
-  const portfolio = useCached(caches.stocksPortfolio);
-  const p = portfolio.data;
-  if (p === null) return <CardState kind="empty">보유 자료를 아직 가져오지 않았습니다.</CardState>;
-  const row = holdingRows(p).find((r) => r.symbol === symbol);
-  if (row === undefined || row.quantity === 0) return <CardState kind="empty">보유하지 않은 종목</CardState>;
-  const total = portfolioTotals(p).value;
-  const rate = row.profitLoss === null || row.cost === 0 ? null : row.profitLoss / row.cost * 100;
-  const weight = row.valueKrw === null || total <= 0 ? null : row.valueKrw / total * 100;
-  return (
-    <dl className="stocks-stats is-three">
-      <div><dt>평균 단가</dt><dd>{formatPrice(row.cost / row.quantity, row.currency)}</dd></div>
-      <div><dt>수익률</dt><dd className={`stock-${toneOf(rate)}`}>{formatRate(rate)}</dd></div>
-      <div><dt>비중</dt><dd>{weight === null ? '—' : `${weight.toFixed(1)}%`}</dd></div>
-    </dl>
   );
 }

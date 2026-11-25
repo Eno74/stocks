@@ -56,7 +56,7 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
       ) : !own.data.covered ? (
         <CardState kind="empty">한국투자증권 Open API는 국내 상장 종목의 투자의견·목표주가·추정실적만 주므로 이 종목은 다루지 않습니다.</CardState>
       ) : latest === null ? (
-        <p className="card-note">아직 모은 자료가 없습니다. 관심·보유 종목의 투자의견·목표주가·EPS 추정치를 매일 오전 8시에 모읍니다.</p>
+        <p className="card-note">아직 모은 자료가 없습니다. 관심 종목의 투자의견·목표주가·EPS 추정치를 매일 오전 8시에 모읍니다.</p>
       ) : latest.brokers.length === 0 && latest.eps12m === null ? (
         <CardState kind="empty">최근 6개월 동안 나온 증권사 리포트와 한국투자증권 추정실적이 없는 종목입니다.</CardState>
       ) : (

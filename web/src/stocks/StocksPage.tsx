@@ -8,23 +8,19 @@ import { type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/r
 import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../widgets/Card.tsx';
-import { HoldingsPanel } from './HoldingsPanel.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
-import { TradesPanel } from './TradesPanel.tsx';
 
 const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
   { id: 'stock', label: '종목' },
-  { id: 'holdings', label: '보유' },
-  { id: 'trades', label: '매매 기록' },
   { id: 'schedule', label: '일정' },
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
-  'stocksMarket', 'stocksPortfolio', 'stocksLedger', 'stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksRules',
+  'stocksMarket', 'stocksEvents', 'stocksWeather', 'stocksGrades',
 ];
 
 /** Keeps the stocks data fresh while a stocks view is on screen. */
@@ -38,12 +34,9 @@ export function useStocksRefresh(): void {
   }, []);
 }
 
-/** The symbol the stock tab shows before one is picked: the first watchlist symbol, else the first holding. */
+/** The symbol the stock tab shows before one is picked: the first watchlist symbol. */
 export function useDefaultSymbol(): string | null {
-  const watchlist = useCached(caches.stocksWatchlist);
-  const portfolio = useCached(caches.stocksPortfolio);
-  const firstHolding = portfolio.data?.accounts.flatMap((a) => a.holdings)[0]?.symbol ?? null;
-  return watchlist.data?.[0] ?? firstHolding;
+  return useCached(caches.stocksWatchlist).data?.[0] ?? null;
 }
 
 /** "15:30 기준" for today, "11. 18. 15:30 기준" for an older quote. */
@@ -54,18 +47,6 @@ function quoteTimeLabel(epochMs: number): string {
   return sameDay ? `${time} 기준` : `${at.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })} ${time} 기준`;
 }
 
-/** Holdings tab (one card). */
-export function StocksHoldingsLayout({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
-  return (
-    <PageLayout page="stocksHoldings" cards={{ holdings: <Card><HoldingsPanel selected={selected} onSelect={onOpen} /></Card> }} />
-  );
-}
-
-/** Trades tab (one card). */
-export function StocksTradesLayout() {
-  return <PageLayout page="stocksTrades" cards={{ trades: <Card><TradesPanel /></Card> }} />;
-}
-
 /** Schedule tab (one card). */
 export function StocksScheduleLayout() {
   return (
@@ -74,7 +55,7 @@ export function StocksScheduleLayout() {
 }
 
 /**
- * Stocks page (#/stocks): home, one symbol's detail, holdings, trades and schedule tabs.
+ * Stocks page (#/stocks): home, one symbol's detail and schedule tabs.
  * Each tab is its own hash (lib/route.ts stocksHash), so the browser's back button
  * walks back through the tabs before it leaves for the dashboard.
  */
@@ -134,8 +115,6 @@ export function StocksPage() {
         <div className="stocks-tabpanel" role="tabpanel" id="stocks-tabpanel" aria-labelledby={`stocks-tab-${tab}`}>
           {tab === 'home' && <StocksHome selected={symbol} onOpen={openSymbol} />}
           {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} />}
-          {tab === 'holdings' && <StocksHoldingsLayout selected={symbol} onOpen={openSymbol} />}
-          {tab === 'trades' && <StocksTradesLayout />}
           {tab === 'schedule' && <StocksScheduleLayout />}
         </div>
       )}

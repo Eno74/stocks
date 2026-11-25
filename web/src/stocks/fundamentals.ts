@@ -63,7 +63,7 @@ export function fundamentalCell(data: StockFundamentals | null, field: Fundament
   if (data === null) return { text: '…', reason: null };
   const latest = data.latest;
   if (latest === null) {
-    const reason = !data.configured ? '한국투자증권 미설정' : !data.tracked ? '관심·보유 종목만 수집' : '수집 대기';
+    const reason = !data.configured ? '한국투자증권 미설정' : !data.tracked ? '관심 종목만 수집' : '수집 대기';
     return { text: 'N/A', reason };
   }
   const value = latest[field];

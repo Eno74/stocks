@@ -56,7 +56,7 @@ export function FlowCard({ symbol }: { symbol: string }) {
       ) : !own.data.configured ? (
         <p className="card-note">수급을 주는 증권사 연동이 없습니다. 서버에 한국투자증권 Open API 키가 있어야 모읍니다.</p>
       ) : !own.data.tracked ? (
-        <p className="card-note">관심·보유 종목의 수급만 모읍니다. 관심 종목에 추가하면 다음 수집부터 보입니다.</p>
+        <p className="card-note">관심 종목의 수급만 모읍니다. 관심 종목에 추가하면 다음 수집부터 보입니다.</p>
       ) : own.data.investors.length === 0 && own.data.shortSales.length === 0 && own.data.lending === null ? (
         <p className="card-note">아직 모은 자료가 없습니다. 매일 오전 7시에 전 거래일까지의 수급을 모읍니다.</p>
       ) : (

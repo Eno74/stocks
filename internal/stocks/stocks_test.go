@@ -1,7 +1,9 @@
 package stocks
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -186,8 +188,6 @@ func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 			result(candlePage(tossCandleJSON("2026-11-18T00:00:00+09:00", 1, 1, 1, 2600.5, 1), tossCandleJSON("2026-11-17T00:00:00+09:00", 1, 1, 1, 2580, 1)))
 		case "/api/v1/market-indicators/KOSDAQ/candles":
 			result(candlePage(tossCandleJSON("2026-11-18T00:00:00+09:00", 1, 1, 1, 850.25, 1), tossCandleJSON("2026-11-17T00:00:00+09:00", 1, 1, 1, 860.25, 1)))
-		case "/api/v1/exchange-rate":
-			result(`{"baseCurrency":"USD","quoteCurrency":"KRW","rate":"1401","midRate":"1400.5"}`)
 		case "/api/v1/stocks/all":
 			switch q.Get("market") {
 			case "KOSPI":
@@ -474,78 +474,69 @@ func TestMarketIndicesWithoutKIS(t *testing.T) {
 	}
 }
 
-// addMovingAverageLedger enters the step-2 example: 15 shares of 005930 at a book cost of 2257.5.
-func addMovingAverageLedger(t *testing.T, h http.Handler) {
-	t.Helper()
-	testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/accounts", `{"name":"미래에셋증권"}`), http.StatusCreated)
-	for _, in := range []string{
-		trade("2026-11-01", "buy", 10, 100, 10),
-		trade("2026-11-02", "buy", 10, 200, 0),
-		trade("2026-11-03", "sell", 5, 300, 5),
-	} {
-		testutil.Expect(t, testutil.Do(h, http.MethodPost, "/api/stocks/manual-trades", in), http.StatusCreated)
-	}
-}
-
-func TestStockPortfolio(t *testing.T) {
-	_, h, _, _ := stocksTestServer(t, true, true)
-	addMovingAverageLedger(t, h)
-
-	var p Portfolio
-	getStocksJSON(t, h, "/api/stocks/portfolio", &p)
-	// Only the manual ledger: the fake brokers fail the test on any account, holding or balance call.
-	if !near(p.UsdKrw, 1400.5) || len(p.Accounts) != 1 {
-		t.Fatalf("portfolio = %+v", p)
-	}
-	manual := p.Accounts[0]
-	if manual.ID != "manual:1" || manual.Broker != "manual" || manual.Name != "미래에셋증권" || len(manual.Holdings) != 1 {
-		t.Fatalf("manual account = %+v", manual)
-	}
-	value := 15 * 71200.0
-	if h := manual.Holdings[0]; h.Symbol != "005930" || h.Name != "삼성전자" || h.Quantity != 15 || math.Abs(h.AveragePrice-2257.5/15) > 1e-9 ||
-		!near(h.Price, 71200) || !near(h.MarketValue, value) || !near(h.ProfitLoss, value-2257.5) || !near(h.ProfitRate, (value-2257.5)/2257.5*100) {
-		t.Fatalf("manual holding = %+v", h)
-	}
-}
-
-func TestStockTrades(t *testing.T) {
-	_, h, _, _ := stocksTestServer(t, true, true)
-	addMovingAverageLedger(t, h)
-
-	var list StockTradeList
-	getStocksJSON(t, h, "/api/stocks/trades", &list)
-	ids := make([]string, len(list.Trades))
-	for i, tr := range list.Trades {
-		ids[i] = tr.ID
-	}
-	if strings.Join(ids, ",") != "manual:3,manual:2,manual:1" {
-		t.Fatalf("trade ids = %v", ids)
-	}
-	first := list.Trades[2]
-	if first.AccountID != "manual:1" || first.Broker != "manual" || first.Name != "삼성전자" || first.Date != "2026-11-01" ||
-		!near(first.Amount, 1000) || !near(first.Fee, 10) || first.Currency != "KRW" {
-		t.Fatalf("manual trade = %+v", first)
-	}
-}
-
-// Broker account linking is withdrawn: its routes are gone and a link row stored earlier stays untouched.
-func TestBrokerLinksWithdrawn(t *testing.T) {
+// Broker linking, holdings, trade records and rules are withdrawn: their routes are gone and the rows
+// stored earlier stay untouched, so restoring the routes finds them again.
+func TestWithdrawnStockRoutesKeepStoredRows(t *testing.T) {
 	s, h, _, _ := stocksTestServer(t, true, true)
-	if _, err := s.db.Exec(`INSERT INTO stock_broker_links (user_id, broker, credentials, account_hint, updated_at) VALUES (1, 'toss', x'00', '', 1)`); err != nil {
-		t.Fatal(err)
+	rows := map[string]string{
+		"stock_broker_links": `INSERT INTO stock_broker_links (user_id, broker, credentials, account_hint, updated_at) VALUES (1, 'toss', x'00', '', 1)`,
+		"stock_accounts":     `INSERT INTO stock_accounts (user_id, name) VALUES (1, '미래에셋증권')`,
+		"stock_trades":       `INSERT INTO stock_trades (account_id, traded_on, symbol, side, quantity, price, fee) VALUES (1, '2026-11-01', 'AAPL', 'buy', 1, 100, 0)`,
+		"stock_rules":        `INSERT INTO stock_rules (user_id, kind, symbol, value) VALUES (1, 'stopLoss', '', 10)`,
+	}
+	for _, table := range []string{"stock_broker_links", "stock_accounts", "stock_trades", "stock_rules"} {
+		if _, err := s.db.Exec(rows[table]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/stocks/links", ""},
 		{http.MethodPut, "/api/stocks/links/toss", `{"appKey":"k","appSecret":"s","account":""}`},
 		{http.MethodDelete, "/api/stocks/links/toss", ""},
+		{http.MethodGet, "/api/stocks/portfolio", ""},
+		{http.MethodGet, "/api/stocks/trades", ""},
+		{http.MethodGet, "/api/stocks/accounts", ""},
+		{http.MethodPost, "/api/stocks/accounts", `{"name":"a"}`},
+		{http.MethodPatch, "/api/stocks/accounts/1", `{"name":"b"}`},
+		{http.MethodDelete, "/api/stocks/accounts/1", ""},
+		{http.MethodPost, "/api/stocks/manual-trades", `{"accountId":1,"date":"2026-11-02","symbol":"AAPL","side":"sell","quantity":1,"price":100,"fee":0}`},
+		{http.MethodPatch, "/api/stocks/manual-trades/1", `{"accountId":1,"date":"2026-11-02","symbol":"AAPL","side":"buy","quantity":2,"price":100,"fee":0}`},
+		{http.MethodDelete, "/api/stocks/manual-trades/1", ""},
+		{http.MethodGet, "/api/stocks/rules", ""},
+		{http.MethodPost, "/api/stocks/rules", `{"kind":"weightCap","symbol":null,"value":30,"cash":null}`},
+		{http.MethodPatch, "/api/stocks/rules/1", `{"kind":"stopLoss","symbol":null,"value":20,"cash":null}`},
+		{http.MethodDelete, "/api/stocks/rules/1", ""},
 	} {
-		testutil.Expect(t, testutil.Do(h, c.method, c.path, c.body), http.StatusNotFound)
+		if rec := testutil.Do(h, c.method, c.path, c.body); rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404", c.method, c.path, rec.Code)
+		}
 	}
-	var p Portfolio
-	getStocksJSON(t, h, "/api/stocks/portfolio", &p)
-	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM stock_broker_links`).Scan(&n); err != nil || n != 1 || len(p.Accounts) != 0 {
-		t.Fatalf("stored links %d (%v), accounts %+v", n, err, p.Accounts)
+	for table := range rows {
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s rows = %d (%v), want the stored 1", table, n, err)
+		}
+	}
+}
+
+// call reaches only market-data reads: an account or order path is refused before any token or request.
+func TestTossCallRefusesNonMarketPaths(t *testing.T) {
+	f := newFakeToss(t)
+	c := newTossClient("tid", "tsecret", f.srv.URL)
+	var out any
+	for _, path := range []string{"/api/v1/orders", "/api/v1/accounts", "/api/v1/stocks/005930/orders", "/api/v1/market-indicators/KOSPI/orders", "/api/v1/market-indicators/../orders/candles"} {
+		if err := c.call(context.Background(), path, nil, &out); !errors.Is(err, errTossPathNotAllowed) {
+			t.Errorf("call %s err = %v, want errTossPathNotAllowed", path, err)
+		}
+		if f.callCount(path) != 0 {
+			t.Errorf("call %s reached Toss", path)
+		}
+	}
+	if f.tokenCount() != 0 {
+		t.Fatalf("refused calls issued %d tokens", f.tokenCount())
+	}
+	if err := c.call(context.Background(), "/api/v1/market-indicators/KOSPI/candles", url.Values{"interval": {"1d"}}, &out); err != nil {
+		t.Fatalf("market-data read: %v", err)
 	}
 }
 

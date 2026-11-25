@@ -35,7 +35,7 @@ describe('fundamentals', () => {
 
   it('says why there is no snapshot yet', () => {
     expect(fundamentalCell(answer(null, { configured: false }), 'per').reason).toBe('한국투자증권 미설정');
-    expect(fundamentalCell(answer(null, { tracked: false }), 'per').reason).toBe('관심·보유 종목만 수집');
+    expect(fundamentalCell(answer(null, { tracked: false }), 'per').reason).toBe('관심 종목만 수집');
     expect(fundamentalCell(answer(null), 'per').reason).toBe('수집 대기');
   });
 

@@ -41,7 +41,7 @@ export function GradeBacktestCard() {
   return (
     <Card
       title="등급 백테스트"
-      meta={<span className="stocks-sub">관심·보유 종목 · 워크포워드 · 그냥 보유와 비교</span>}
+      meta={<span className="stocks-sub">관심 종목 · 워크포워드 · 그냥 보유와 비교</span>}
       actions={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="등급 단계">
@@ -55,7 +55,7 @@ export function GradeBacktestCard() {
       ) : 'error' in state ? (
         <CardState kind="error">{state.error}</CardState>
       ) : state.backtest.rebalances === 0 ? (
-        <CardState kind="empty">아직 검증할 일봉이 없습니다. 관심·보유 종목의 일봉이 1년 넘게 쌓이면 계산합니다.</CardState>
+        <CardState kind="empty">아직 검증할 일봉이 없습니다. 관심 종목의 일봉이 1년 넘게 쌓이면 계산합니다.</CardState>
       ) : (
         <BacktestBody backtest={state.backtest} scale={state.backtest.scales[steps === 7 ? 0 : 1]} />
       )}
