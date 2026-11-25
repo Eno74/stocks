@@ -16,8 +16,8 @@ import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 
-/** The 10-year yield has its own index card, so the home weather cards show the other three. */
-const HOME_SIGNALS: readonly MarketSignalId[] = ['curve', 'highYield', 'vix'];
+/** Every risk signal the verdict counts gets a home weather card, the 10-year yield included. */
+const HOME_SIGNALS: readonly MarketSignalId[] = ['curve', 'highYield', 'vix', 'us10y'];
 const EMPTY = '아직 자료를 가져오지 않았습니다.';
 
 /** A line over the points, coloured by the change over the span. */
@@ -59,7 +59,7 @@ function SignalCard({ id, signal }: { id: MarketSignalId; signal: MarketWeatherS
   );
 }
 
-/** Home: the weather verdict and the curve, high-yield and VIX cards. */
+/** Home: the weather verdict and one card per risk signal. */
 export function MarketWeatherPanel() {
   const cached = useCached(caches.stocksWeather);
   const weather = cached.data;

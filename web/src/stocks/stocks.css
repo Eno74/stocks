@@ -305,12 +305,12 @@
 .stocks-weather { flex-direction: row; flex-wrap: wrap; gap: 20px; align-items: stretch; }
 .stocks-weather-title { flex: 1 1 240px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .stocks-weather-cards {
-  flex: 999 1 560px;
+  flex: 999 1 640px;
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 .stocks-weather-cards li {
@@ -521,11 +521,15 @@
 .stocks-sentiment .card-note { margin-top: 6px; font-size: 12px; }
 .stocks-source-note { margin: 10px 0 0; color: #a7b4cc; font-size: 11px; line-height: 1.4; }
 
+/* Narrower than a four-tile row: the weather tiles go two by two. */
+@media (max-width: 1000px) {
+  .stocks-weather-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* Phones: card order comes from layoutConfig.ts. */
 @media (max-width: 640px) {
   .stocks-tabs { order: 5; flex: 1 1 100%; margin-right: 0; flex-wrap: nowrap; overflow-x: auto; }
   .stocks-bar-search { flex: 1 1 100%; order: 6; }
-  .stocks-weather-cards { grid-template-columns: minmax(0, 1fr); }
   .stocks-index-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stocks-quote-price { font-size: 1.9rem; }
   .stocks-chart-toggles { margin-left: 0; }

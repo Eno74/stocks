@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Toss Securities Open API, market data only (prices, candles, indices, listings). Account, holding,
+// Toss Securities Open API, market data only (prices, candles, indices, FX, listings). Account, holding,
 // order and conditional-order endpoints are never called: call, the only request path besides the
 // token, GETs nothing but the tossMarketPaths.
 
@@ -121,6 +121,7 @@ var tossMarketPaths = map[string]bool{
 	"/api/v1/prices":                   true,
 	"/api/v1/candles":                  true,
 	"/api/v1/market-indicators/prices": true,
+	"/api/v1/exchange-rate":            true,
 }
 
 var tossIndicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
@@ -355,6 +356,22 @@ func (c *tossClient) indicatorDailyCandles(ctx context.Context, symbol string, c
 		q.Set("before", before)
 	}
 	return c.candlePage(ctx, "/api/v1/market-indicators/"+url.PathEscape(symbol)+"/candles", q)
+}
+
+// usdKrw is the current USD/KRW mid rate.
+func (c *tossClient) usdKrw(ctx context.Context) (float64, error) {
+	var res struct {
+		MidRate string `json:"midRate"`
+	}
+	if err := c.call(ctx, "/api/v1/exchange-rate", url.Values{"baseCurrency": {"USD"}, "quoteCurrency": {"KRW"}}, &res); err != nil {
+		return 0, err
+	}
+	var p numParser
+	rate := p.num(res.MidRate)
+	if p.err != nil || rate <= 0 {
+		return 0, badToss("/api/v1/exchange-rate")
+	}
+	return rate, nil
 }
 
 func (c *tossClient) listed(ctx context.Context, market string) ([]StockSearchResult, error) {

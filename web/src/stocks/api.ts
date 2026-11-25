@@ -38,6 +38,7 @@ import type {
   StockEventList,
   StockEventSource,
   StockFlows,
+  StockFx,
   StockFundamentals,
   StockGrade,
   StockGradeHistory,
@@ -153,6 +154,13 @@ export async function getMarketIndices(): Promise<MarketIndex[]> {
   if (!isMarketIndexList(body)) throw new Error(BAD_SHAPE);
   return body.map(({ code, name, value, change, changeRate, at, error, history }) =>
     ({ code, name, value, change, changeRate, at, error, history: history.map(({ date, close }) => ({ date, close })) }));
+}
+
+/** GET /api/stocks/fx: the live won-dollar rate, shared by every stocks account and cached 30 seconds. */
+export async function getStockFx(): Promise<StockFx> {
+  const body = await readStocks('/fx');
+  if (!isRecord(body) || !isNumOrNull(body.usdKrw)) throw new Error(BAD_SHAPE);
+  return { usdKrw: body.usdKrw };
 }
 
 const EVENT_SOURCES: readonly unknown[] = ['edgar', 'alphavantage', 'dart', 'datagokr', 'toss'];

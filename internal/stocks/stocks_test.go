@@ -188,6 +188,11 @@ func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 			result(candlePage(tossCandleJSON("2026-11-18T00:00:00+09:00", 1, 1, 1, 2600.5, 1), tossCandleJSON("2026-11-17T00:00:00+09:00", 1, 1, 1, 2580, 1)))
 		case "/api/v1/market-indicators/KOSDAQ/candles":
 			result(candlePage(tossCandleJSON("2026-11-18T00:00:00+09:00", 1, 1, 1, 850.25, 1), tossCandleJSON("2026-11-17T00:00:00+09:00", 1, 1, 1, 860.25, 1)))
+		case "/api/v1/exchange-rate":
+			if q.Get("baseCurrency") != "USD" || q.Get("quoteCurrency") != "KRW" {
+				t.Errorf("exchange-rate query %v", q)
+			}
+			result(`{"baseCurrency":"USD","quoteCurrency":"KRW","rate":"1401","midRate":"1400.5"}`)
 		case "/api/v1/stocks/all":
 			switch q.Get("market") {
 			case "KOSPI":

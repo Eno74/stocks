@@ -40,6 +40,11 @@ export interface StockSearchResult {
   market: string;
 }
 
+/** GET /api/stocks/fx: the current Toss USD/KRW mid rate; null without Toss or when its last fetch failed. */
+export interface StockFx {
+  usdKrw: number | null;
+}
+
 /** Latest index value with an independent integration error. */
 export interface MarketIndex {
   code: MarketIndexCode;

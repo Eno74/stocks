@@ -149,12 +149,13 @@ type stocksService struct {
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
 	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
 	dart      *dartSource               // OpenDART for events and fundamentals; unconfigured without DART_API_KEY
-	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search)
+	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
 	infos     map[string]stockInfoEntry // 24h; known=false: Toss does not list the symbol
 	prices    map[string]priceEntry     // 15s
 	prevs     map[string]prevEntry      // previous close per symbol for one trading date, 10m
 	candles   map[string]candlesEntry   // key symbol+"|"+interval, 10m
 	indices   indicesEntry              // 30s
+	fx        fxEntry                   // USD/KRW, stockFxTTL
 	universe  map[string]universeEntry  // per market, 24h
 	listedAt  time.Time                 // last /stocks/all call, spaced by toss.universeGap
 }
