@@ -514,7 +514,8 @@
 .stocks-news-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .stocks-news-list li { display: flex; flex-direction: column; gap: 2px; padding: 7px 0; border-top: 1px solid #e4ecff14; }
 .stocks-news-list li:first-child { border-top: 0; padding-top: 0; }
-.stocks-news-title { color: #e6ecf5; line-height: 1.4; overflow-wrap: anywhere; }
+.stocks-news-title { color: #e6ecf5; line-height: 1.4; overflow-wrap: anywhere; text-decoration: none; }
+.stocks-news-title:hover { text-decoration: underline; }
 .stocks-news-name { margin-right: 6px; color: #c8d4ee; }
 .stocks-sentiment-group { margin: 12px 0 6px; font-size: 12px; font-weight: 500; color: #a7b4cc; }
 .stocks-sentiment-group:first-child { margin-top: 0; }
