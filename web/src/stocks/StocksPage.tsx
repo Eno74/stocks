@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { LoginPanel } from '../dashboard/LoginPanel.tsx';
 import { DivePage } from '../layout/DivePage.tsx';
+import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
-import { type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
+import { pushHash, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
 import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../widgets/Card.tsx';
@@ -72,13 +73,8 @@ export function StocksPage() {
   const symbol = shownSymbol ?? selected ?? fallback;
   const latestQuote = Math.max(...(quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at))).filter(Number.isFinite));
 
-  /** Pushes a history entry, except for the page already shown. */
-  function go(hash: string) {
-    if (location.hash !== hash) location.hash = hash;
-  }
-
   function openSymbol(next: string) {
-    go(stocksHash('stock', next));
+    pushHash(stocksHash('stock', next));
   }
 
   return (
@@ -86,22 +82,8 @@ export function StocksPage() {
       className="stocks"
       bar={account !== null && (
         <>
-          <div className="stocks-tabs" role="tablist" aria-label="주식 화면">
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`stocks-tab-${item.id}`}
-                aria-selected={tab === item.id}
-                aria-controls="stocks-tabpanel"
-                className="stocks-tab"
-                onClick={() => go(stocksHash(item.id, selected))}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          <PageTabs name="stocks" label="주식 화면" current={tab}
+            tabs={TABS.map((item) => ({ ...item, hash: stocksHash(item.id, selected) }))} />
           <div className="stocks-bar-search">
             <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
           </div>
@@ -112,11 +94,11 @@ export function StocksPage() {
       {account === null ? (
         <LoginPanel session={session} />
       ) : (
-        <div className="stocks-tabpanel" role="tabpanel" id="stocks-tabpanel" aria-labelledby={`stocks-tab-${tab}`}>
+        <PageTabPanel name="stocks" current={tab}>
           {tab === 'home' && <StocksHome selected={symbol} onOpen={openSymbol} />}
           {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
-        </div>
+        </PageTabPanel>
       )}
     </DivePage>
   );

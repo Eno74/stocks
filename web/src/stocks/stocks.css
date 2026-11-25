@@ -106,24 +106,6 @@
 .stocks-economy-value { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 8px; text-align: right; font-variant-numeric: tabular-nums; }
 .stocks-economy-value .stocks-sub { font-size: 12px; }
 
-/* Top bar (DivePage) */
-.stocks-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
-.stocks-tab {
-  min-height: 40px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: #a7b4cc;
-  padding: 0 14px;
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-}
-.stocks-tab:hover { background: #ffffff12; color: #e6ecf5; }
-.stocks-tab[aria-selected='true'] { background: #ffffff1c; border-color: #dbe8ff40; color: #e6ecf5; }
-
-.stocks-tabpanel { min-width: 0; }
-
 /* Search */
 .stocks-search, .stocks-search-out { display: flex; flex-direction: column; gap: .4rem; }
 .stocks-search input {
@@ -529,7 +511,7 @@
 
 /* Phones: card order comes from layoutConfig.ts. */
 @media (max-width: 640px) {
-  .stocks-tabs { order: 5; flex: 1 1 100%; margin-right: 0; flex-wrap: nowrap; overflow-x: auto; }
+  .stocks .page-tabs { order: 5; flex: 1 1 100%; margin-right: 0; }
   .stocks-bar-search { flex: 1 1 100%; order: 6; }
   .stocks-index-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stocks-quote-price { font-size: 1.9rem; }
