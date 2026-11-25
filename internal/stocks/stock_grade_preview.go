@@ -170,7 +170,7 @@ func previewOf(own, universe []*gradeSeries, se *gradeSeries) *StockGrade {
 	}
 	g := bandGrade(r.score)
 	out := &StockGrade{Symbol: se.symbol, Date: se.dates[i], Grade: g, Score: r.score, Basis: r.basis, Count: r.count,
-		Factors: r.factors, Preview: true}
+		Factors: r.factors, Strong: gradeStrong(se.symbol, r.score), Preview: true}
 	if r.rank > 0 {
 		out.Rank = &r.rank
 	}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { getGradeBacktest } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import { backtestReturnText, backtestVerdict, correlationText, FACTOR_NAMES, tText } from './grades.ts';
-import type { BacktestStat, GradeBacktest } from './model.ts';
+import type { BacktestGrade, BacktestStat, GradeBacktest } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../widgets/Card.tsx';
 import { GradeChip } from './Grades.tsx';
@@ -24,6 +24,27 @@ function StatCell({ stat, text }: { stat: BacktestStat; text(value: number | nul
       {text(stat.mean)}
       <span className="stocks-sub"> {tText(stat.t)}</span>
     </td>
+  );
+}
+
+/** One row of the table: the excess over holding per horizon, the rest on hover. */
+function GradeRow({ row, strong = false }: { row: BacktestGrade; strong?: boolean }) {
+  return (
+    <tr>
+      <th scope="row"><GradeChip grade={row.grade} strong={strong} /></th>
+      {HORIZONS.map((h) => (
+        <td
+          key={h}
+          title={[
+            `${row.count[h]}번`, `평균 ${backtestReturnText(row.mean[h])}`, `보유보다 나은 비율 ${shareText(row.hit[h])}`,
+            tText(row.excessT[h]),
+          ].filter((part) => part !== '').join(' · ')}
+        >
+          {backtestReturnText(row.excess[h], true)}
+          <span className="stocks-sub"> {row.count[h]}</span>
+        </td>
+      ))}
+    </tr>
   );
 }
 
@@ -82,23 +103,9 @@ function BacktestBody({ backtest }: { backtest: GradeBacktest }) {
             </tr>
           </thead>
           <tbody>
-            {backtest.grades.map((row) => (
-              <tr key={row.grade}>
-                <th scope="row"><GradeChip grade={row.grade} /></th>
-                {HORIZONS.map((h) => (
-                  <td
-                    key={h}
-                    title={[
-                      `${row.count[h]}번`, `평균 ${backtestReturnText(row.mean[h])}`, `보유보다 나은 비율 ${shareText(row.hit[h])}`,
-                      tText(row.excessT[h]),
-                    ].filter((part) => part !== '').join(' · ')}
-                  >
-                    {backtestReturnText(row.excess[h], true)}
-                    <span className="stocks-sub"> {row.count[h]}</span>
-                  </td>
-                ))}
-              </tr>
-            ))}
+            {backtest.grades.map((row) => <GradeRow key={row.grade} row={row} />)}
+            {/* US symbols only; a domestic list has no strong group. */}
+            {backtest.strong.count[0] > 0 && <GradeRow row={backtest.strong} strong />}
           </tbody>
           <tfoot>
             <tr>
@@ -118,7 +125,8 @@ function BacktestBody({ backtest }: { backtest: GradeBacktest }) {
       </div>
       <p className="stocks-sub">
         등급이 나온 다음 거래일 종가에 사서 {backtest.horizons.join('·')}거래일 보유. 초과는 같은 날 등급이 있는 종목을 모두 같은
-        비중으로 그냥 보유한 수익률과의 차이, 옆 숫자는 횟수. 순위 상관은 매수일마다 등급과 수익률의 순위 상관(종목 10개 이상인
+        비중으로 그냥 보유한 수익률과의 차이, 옆 숫자는 횟수. 강력 줄은 +2 가운데 점수 상위 5%(0.95 이상)인 미국 종목만 따로 잰
+        것입니다. 순위 상관은 매수일마다 등급과 수익률의 순위 상관(종목 10개 이상인
         날), 최상 − 최하는 +2 등급 평균에서 −2 등급 평균을 뺀 값이고, 둘 다 매수일 평균과 t(2 이상이면 우연으로 보기 어려움)를
         적습니다. 세 기간 중 둘 이상에서 t가 2 이상이어야 차이가 있다고 봅니다. 요인은{' '}
         {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 밸류·퀄리티와 참고 요인은 과거 기록이 수집 이후뿐이라 넣지

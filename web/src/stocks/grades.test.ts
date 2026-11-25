@@ -43,6 +43,7 @@ const grade: StockGrade = {
     factor('quality', 0.75, { roe: 0.123 }),
     factor('flow', null),
   ],
+  strong: false,
   preview: false,
 };
 

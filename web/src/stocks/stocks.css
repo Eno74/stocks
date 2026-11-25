@@ -215,6 +215,15 @@
 }
 .stocks-badges .stocks-grade-chip { min-height: 36px; padding: 0 14px; }
 .stocks-grade-name { font-weight: 600; }
+.stocks-grade-strong {
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: help;
+}
 .stocks-grade-dir { font-size: 12px; white-space: nowrap; }
 .stocks-grade-dir.is-up { color: var(--grade-teal); }
 .stocks-grade-dir.is-down { color: var(--grade-orange); }

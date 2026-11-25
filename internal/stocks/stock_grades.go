@@ -120,6 +120,19 @@ const gradeTop = 2
 
 var gradeBounds = [...]float64{0.20, 0.40, 0.60, 0.80}
 
+// strongBound is the score from which a US grade is marked strong (StockGrade.Strong): the top 5%,
+// where the +3 of models up to 5 started. In the ten-year US backtest that tier was the only part of
+// the momentum score clearly ahead of holding (+1.05/+2.50/+3.98%p over one to three months), which
+// the top fifth of five steps dilutes (+0.18/+0.50/+0.99%p). The marker has no hysteresis: it is the
+// newest day's score alone, so a stored row and a preview mark it alike. Domestic grades are not
+// marked: their top 5% was not tested apart.
+const strongBound = 0.95
+
+// gradeStrong reports whether a grade of symbol with score is marked strong.
+func gradeStrong(symbol string, score float64) bool {
+	return stockMarketOf(symbol) == "US" && score >= strongBound
+}
+
 // GradeFactor is one factor of a grade. Graded is whether the grade averages it (gradedFactors of the
 // symbol's market); a factor that is not is ranked the same way and shown as reference. Status "ok"
 // has a percentile (1 = most favorable) and its
@@ -149,7 +162,7 @@ type GradePoint struct {
 
 // StockGrade is the newest stored grade of one tracked symbol, or with Preview the grade computed on
 // request for a symbol the account does not track (stock_grade_preview.go): newest day only, no
-// hysteresis, no month-ago grade.
+// hysteresis, no month-ago grade. Strong marks a US score of strongBound or more (gradeStrong).
 type StockGrade struct {
 	Symbol    string        `json:"symbol"`
 	Date      string        `json:"date"`
@@ -163,6 +176,7 @@ type StockGrade struct {
 	MonthAgo  *GradePoint   `json:"monthAgo"`
 	Direction *string       `json:"direction"`
 	Factors   []GradeFactor `json:"factors"`
+	Strong    bool          `json:"strong"`
 	Preview   bool          `json:"preview"`
 }
 
@@ -1126,6 +1140,7 @@ func latestGrade(ctx context.Context, q queryer, uid int64, symbol string) (*Sto
 	err := q.QueryRowContext(ctx, `SELECT date, grade, score, basis, rank, count, factors FROM stock_grades
 		WHERE user_id = ? AND symbol = ? ORDER BY date DESC LIMIT 1`, uid, symbol).
 		Scan(&g.Date, &g.Grade, &g.Score, &g.Basis, &rank, &g.Count, &factors)
+	g.Strong = gradeStrong(symbol, g.Score)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

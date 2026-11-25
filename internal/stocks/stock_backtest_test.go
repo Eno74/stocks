@@ -39,8 +39,8 @@ func TestWalkGradesNoLookAhead(t *testing.T) {
 		n     int
 		alone bool
 	}{{12, false}, {3, false}, {3, true}} {
-		full, _, _, _ := walkGrades(build(c.n, len(dates)), c.alone)
-		part, _, _, first := walkGrades(build(c.n, 601), c.alone)
+		full, _, _, _, _ := walkGrades(build(c.n, len(dates)), c.alone)
+		part, _, _, _, first := walkGrades(build(c.n, 601), c.alone)
 		if first < 0 {
 			t.Fatalf("%+v: nothing graded", c)
 		}
@@ -99,11 +99,37 @@ func TestGradeBacktestAPI(t *testing.T) {
 			t.Fatalf("horizon %d: order %v", h, bt.Order[h])
 		}
 	}
+	// Domestic symbols are never marked strong.
+	if bt.Strong.Count != [3]int{} || bt.Strong.Excess[0] != nil {
+		t.Fatalf("domestic strong group %+v", bt.Strong)
+	}
 
 	// An account tracking nothing has nothing to test.
 	getStocksJSON(t, other, "/api/stocks/grades/backtest", &bt)
 	if bt.Rebalances != 0 || bt.Verdict != "insufficient" || len(bt.Grades) != 5 || bt.IC[0].Mean != nil {
 		t.Fatalf("empty backtest %+v", bt)
+	}
+}
+
+// TestBacktestStrongGroup: among twelve US trends only the steepest scores in the top 5%, so the strong
+// group is that one symbol, a part of the best grade and further ahead of holding than the grade.
+func TestBacktestStrongGroup(t *testing.T) {
+	dates := gradeDays(time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), 1000)
+	var all []*gradeSeries
+	for k := range 12 {
+		se, err := newGradeSeries(fmt.Sprintf("US%02d", k), trendCandles(dates, 0.0005*float64(k-6), float64(k)), nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, se)
+	}
+	bt := runGradeBacktest(all, false)
+	best, strong := bt.Grades[0], bt.Strong
+	for h := range backtestHorizons {
+		if strong.Count[h] == 0 || strong.Count[h]*3 > best.Count[h]+2 || strong.ExcessT[h] == nil ||
+			*strong.Excess[h] <= *best.Excess[h] {
+			t.Fatalf("horizon %d: strong %+v best %+v", h, strong, best)
+		}
 	}
 }
 

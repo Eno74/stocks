@@ -12,6 +12,7 @@ import {
   gradeText,
   hysteresisText,
   monthTicks,
+  STRONG_TITLE,
 } from './grades.ts';
 import type { GradePoint, StockGrade, StockGradeValue } from './model.ts';
 import { marketOf } from './stocks.ts';
@@ -25,12 +26,13 @@ function shortDate(date: string): string {
   return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
 }
 
-/** Board-4 chip: teal for favorable, orange for unfavorable, grey neutral. */
-export function GradeChip({ grade, named = false }: { grade: StockGradeValue; named?: boolean }) {
+/** Board-4 chip: teal for favorable, orange for unfavorable, grey neutral; `strong` adds the 강력 mark. */
+export function GradeChip({ grade, named = false, strong = false }: { grade: StockGradeValue; named?: boolean; strong?: boolean }) {
   return (
     <span className={`stocks-grade stocks-grade-chip is-${gradeClass(grade)}`} title={GRADE_NAMES[grade]}>
       {gradeText(grade)}
       {named && <span className="stocks-grade-name">{GRADE_NAMES[grade]}</span>}
+      {strong && <span className="stocks-grade-strong" title={STRONG_TITLE}>강력</span>}
     </span>
   );
 }
@@ -94,7 +96,7 @@ export function GradeRanking({ selected, onOpen }: { selected: string | null; on
                   <span className="stocks-sub">{g.symbol} · {marketOf(g.symbol)} · {basisText(g)}</span>
                 </button>
                 <GradeDirection grade={g} />
-                <GradeChip grade={g.grade} />
+                <GradeChip grade={g.grade} strong={g.strong} />
               </li>
             ))}
           </ol>
@@ -233,7 +235,7 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
   return (
     <div className="stocks-grade-body">
       <div className="stocks-grade-head">
-        <GradeChip grade={grade.grade} named />
+        <GradeChip grade={grade.grade} named strong={grade.strong} />
         <div className="stocks-grade-facts">
           <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {factors.total}개 중 {factors.used}개 사용</span>
           {grade.preview ? <span className="stocks-sub">관심 종목이 아니라 지난달 기록 없음</span> : <GradeDirection grade={grade} />}

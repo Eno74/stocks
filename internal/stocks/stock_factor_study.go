@@ -352,7 +352,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 	first := -1
 	for c, cand := range studyCandidates {
 		series := withCandidate(all, cand)
-		grades, _, d, f := walkGrades(series, false)
+		grades, _, _, d, f := walkGrades(series, false)
 		walks[c] = walk{series, grades}
 		// Every pairing needs momentum, so every walk starts on the same day; the dates are shared.
 		if c == 0 {

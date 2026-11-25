@@ -436,7 +436,8 @@ function toStockGrade(v: unknown): StockGrade | null {
     symbol: v.symbol, date: v.date, grade: v.grade, score: v.score, basis: v.basis, rank: v.rank, count: v.count,
     nextUp: v.nextUp, fallBelow: v.fallBelow, monthAgo, direction: v.direction,
     factors: factors.filter((f) => f !== null),
-    // Lists cached before the field existed hold stored grades only.
+    // Lists cached before the fields existed hold stored, unmarked grades only.
+    strong: v.strong === true,
     preview: v.preview === true,
   };
 }
@@ -571,16 +572,19 @@ function isBacktestStat(v: unknown): v is BacktestStat {
   return isRecord(v) && isNumOrNull(v.mean) && isNumOrNull(v.t) && isCount(v.n) && isNumOrNull(v.low) && isNumOrNull(v.high);
 }
 
-/** True for a GradeBacktest answer: every grade, best first, and the statistics of each horizon. */
+function isBacktestGrade(g: unknown, grade: number): boolean {
+  return isRecord(g) && g.grade === grade && isPerHorizon(g.count, isCount) && isPerHorizon(g.mean, isNumOrNull) &&
+    isPerHorizon(g.excess, isNumOrNull) && isPerHorizon(g.excessT, isNumOrNull) && isPerHorizon(g.hit, isNumOrNull);
+}
+
+/** True for a GradeBacktest answer: every grade, best first, the strong group and the statistics of each horizon. */
 export function isGradeBacktest(v: unknown): v is GradeBacktest {
   return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isCount(v.symbols) &&
     isCount(v.rebalances) && (v.basis === '' || v.basis === 'mixed' || isGradeBasis(v.basis)) &&
     Array.isArray(v.factors) && v.factors.every((f) => GRADE_FACTORS.includes(f as GradeFactorId)) &&
     isPerHorizon(v.horizons, isCount) && isRecord(v.hold) && isPerHorizon(v.hold.count, isCount) &&
     isPerHorizon(v.hold.mean, isNumOrNull) && Array.isArray(v.grades) && v.grades.length === 5 &&
-    v.grades.every((g: unknown, i) => isRecord(g) && g.grade === 2 - i && isPerHorizon(g.count, isCount) &&
-      isPerHorizon(g.mean, isNumOrNull) && isPerHorizon(g.excess, isNumOrNull) && isPerHorizon(g.excessT, isNumOrNull) &&
-      isPerHorizon(g.hit, isNumOrNull)) &&
+    v.grades.every((g: unknown, i) => isBacktestGrade(g, 2 - i)) && isBacktestGrade(v.strong, 2) &&
     isPerHorizon(v.ic, isBacktestStat) && isPerHorizon(v.spread, isBacktestStat) && isPerHorizon(v.order, isNumOrNull) &&
     (v.verdict === 'ranked' || v.verdict === 'ends' || v.verdict === 'none' || v.verdict === 'insufficient');
 }

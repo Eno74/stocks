@@ -20,6 +20,11 @@ export const GRADE_NAMES: Readonly<Record<StockGradeValue, string>> = {
   [-2]: '비우호적',
 };
 
+/** Tooltip of the strong mark (`StockGrade.strong`). */
+export const STRONG_TITLE =
+  '강력: 미국 종목 중 모멘텀 점수 상위 5%(0.95 이상). 지난 10년 백테스트에서 미국 등급 가운데 이 구간만 그냥 보유보다 ' +
+  '뚜렷하게 앞섰습니다(+2 등급 전체는 차이가 작음). 등급 백테스트의 강력 줄에서 계속 확인합니다.';
+
 export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
   momentum: '모멘텀',
   revision: '어닝 리비전',

@@ -342,7 +342,8 @@ export interface GradePoint {
  * drops (null at the ends). `direction` compares with `monthAgo`, the grade 30 days earlier.
  * `preview`: computed on request for a symbol the account does not track, against its tracked ones
  * (counted in `count` with it): newest day only, no hysteresis (`fallBelow` is the band's lower bound),
- * no `monthAgo` and no history.
+ * no `monthAgo` and no history. `strong`: a US score of 0.95 or more (the top 5%), the only part of
+ * the US momentum score the ten-year backtest found clearly ahead of holding; never set for domestic grades.
  */
 export interface StockGrade {
   symbol: string;
@@ -357,6 +358,7 @@ export interface StockGrade {
   monthAgo: GradePoint | null;
   direction: 'up' | 'down' | 'same' | null;
   factors: GradeFactor[];
+  strong: boolean;
   preview: boolean;
 }
 
@@ -502,7 +504,8 @@ export interface BacktestStat {
 /**
  * Walk-forward backtest of the account's grades on stored daily candles, momentum only.
  * Every 21 trading days each graded symbol is bought at the next close and held `horizons` trading
- * days; `hold` holds every graded symbol in equal weight. `grades` lists every grade, best first.
+ * days; `hold` holds every graded symbol in equal weight. `grades` lists every grade, best first, and
+ * `strong` the US symbols marked strong (a part of grade +2; zero counts without US symbols).
  * Per horizon, `ic` is the rank correlation of grade and forward return among the symbols of a date
  * (10 or more), `spread` the mean return of the best grade minus that of the worst, and `order` the
  * rank correlation of the grades with their excess returns. `verdict`: `ranked` when the IC is above
@@ -519,6 +522,7 @@ export interface GradeBacktest {
   horizons: PerHorizon<number>;
   hold: { count: PerHorizon<number>; mean: PerHorizon<number | null> };
   grades: BacktestGrade[];
+  strong: BacktestGrade;
   ic: PerHorizon<BacktestStat>;
   spread: PerHorizon<BacktestStat>;
   order: PerHorizon<number | null>;

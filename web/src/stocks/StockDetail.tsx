@@ -245,7 +245,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                 <div className="stocks-badges">
                   {grade === undefined
                     ? <span className="stocks-badge is-quiet">등급 없음</span>
-                    : <GradeChip grade={grade.grade} named />}
+                    : <GradeChip grade={grade.grade} named strong={grade.strong} />}
                   <EventWarning symbol={symbol} />
                 </div>
               </div>
