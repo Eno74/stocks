@@ -1,8 +1,8 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
+import type { DailyInterval, StockCandle, StockCurrency, StockInterval } from './model.ts';
 import { type ExpectedRange, quantilePrice } from './expectedRange.ts';
 import { ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
-import { candleGeometry, formatPrice, spreadLabels, toneOf } from './stocks.ts';
+import { candleGeometry, formatPrice, isMinuteInterval, spreadLabels, toneOf } from './stocks.ts';
 
 export interface ChartShow {
   ma: boolean;
@@ -31,7 +31,7 @@ const CONE_STEPS = 16;
 const VOLUME = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const AXIS_KRW = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const AXIS_USD = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const UNIT: Readonly<Record<StockInterval, string>> = { day: '일', week: '주', month: '개월' };
+const UNIT: Readonly<Record<DailyInterval, string>> = { day: '일', week: '주', month: '개월' };
 
 function axisPrice(value: number, currency: StockCurrency): string {
   return currency === 'KRW' ? AXIS_KRW.format(value) : AXIS_USD.format(value);
@@ -59,6 +59,16 @@ function dateLabel(date: string, interval: StockInterval): string {
   return interval === 'month' ? `${y.slice(2)}.${m}` : `${Number(m)}.${d}`;
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** A daily bar's date, or a minute bar's local start time ("09:31", with "11.25 " over several days). */
+function barLabel(candle: StockCandle, interval: StockInterval, withDate: boolean): string {
+  if (candle.at === undefined) return dateLabel(candle.date, interval);
+  const at = new Date(candle.at);
+  const time = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+  return withDate ? `${at.getMonth() + 1}.${pad2(at.getDate())} ${time}` : time;
+}
+
 /** Rendered width of an element, so the chart draws in real pixels and its text stays legible. */
 function useWidth<T extends HTMLElement>(fallback: number) {
   const ref = useRef<T>(null);
@@ -79,10 +89,10 @@ function useWidth<T extends HTMLElement>(fallback: number) {
 /**
  * Candles with optional moving averages, Ichimoku cloud and volume, plus a shaded one-month
  * range cone from the last close. `candles` is the whole series so averages exist from the first
- * visible bar; `bars` is how many of the latest are shown.
+ * visible bar; `bars` is how many of the latest are shown. Minute bars are labeled by their local time.
  */
 export function StockChart({ candles, bars, interval, currency, range, show }: {
-  candles: StockCandle[];
+  candles: readonly StockCandle[];
   bars: number;
   interval: StockInterval;
   currency: StockCurrency;
@@ -182,7 +192,8 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
 
   const volumeTop = priceHeight + VOLUME_GAP;
   const maxVolume = Math.max(1, ...visible.map((c) => c.volume));
-  const ratio = volumeRatio(candles);
+  // The newest minute bar is still forming (a live one starts at zero volume), so no ratio there.
+  const ratio = isMinuteInterval(interval) ? null : volumeRatio(candles);
   const dateCount = width < 560 ? 3 : 5;
   const dateIndices = [
     ...new Set(Array.from({ length: dateCount }, (_, k) => Math.floor((k + 0.5) * visible.length / dateCount))),
@@ -208,7 +219,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
         )}
       </ul>
       <figcaption className="stocks-chart-info">
-        {shown.date} 시 {price(shown.open)} 고 {price(shown.high)} 저 {price(shown.low)} 종 {price(shown.close)} 거래량{' '}
+        {barLabel(shown, interval, true)} 시 {price(shown.open)} 고 {price(shown.high)} 저 {price(shown.low)} 종 {price(shown.close)} 거래량{' '}
         {VOLUME.format(shown.volume)}
       </figcaption>
       <svg
@@ -216,7 +227,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
         width={width}
         height={height}
         role="img"
-        aria-label={`${first.date}부터 ${last.date}까지 가격 차트`}
+        aria-label={`${barLabel(first, interval, true)}부터 ${barLabel(last, interval, true)}까지 가격 차트`}
         onPointerMove={onPointerMove}
         onPointerLeave={() => setHover(null)}
       >
@@ -252,7 +263,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
             </g>
           )}
           {geometry.bars.map((bar, index) => (
-            <g key={visible[index]?.date ?? index} className={bar.up ? 'stock-up' : 'stock-down'}>
+            <g key={visible[index]?.at ?? visible[index]?.date ?? index} className={bar.up ? 'stock-up' : 'stock-down'}>
               <line x1={bar.x} x2={bar.x} y1={bar.wickTop} y2={bar.wickBottom} stroke="currentColor" />
               <rect
                 x={bar.x - bar.width / 2}
@@ -287,7 +298,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
               const h = (visible[index]?.volume ?? 0) / maxVolume * (VOLUME_HEIGHT - 18);
               return (
                 <rect
-                  key={visible[index]?.date ?? index}
+                  key={visible[index]?.at ?? visible[index]?.date ?? index}
                   className={`stocks-chart-volume ${bar.up ? 'stock-up' : 'stock-down'}`}
                   x={bar.x - bar.width / 2}
                   y={volumeTop + VOLUME_HEIGHT - h}
@@ -298,14 +309,19 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
               );
             })}
             <text className="stocks-chart-labels" x={8} y={volumeTop + 13}>
-              거래량{ratio === null ? '' : ` · 20${UNIT[interval]} 평균 대비 ${Math.round(ratio)}%`}
+              거래량{ratio === null || isMinuteInterval(interval) ? '' : ` · 20${UNIT[interval]} 평균 대비 ${Math.round(ratio)}%`}
             </text>
           </g>
         )}
         <g className="stocks-chart-labels">
-          {dateIndices.map((i) => (
-            <text key={i} x={xOf(i)} y={height - 4} textAnchor="middle">{dateLabel(visible[i]?.date ?? '', interval)}</text>
-          ))}
+          {dateIndices.map((i) => {
+            const candle = visible[i];
+            return (
+              <text key={i} x={xOf(i)} y={height - 4} textAnchor="middle">
+                {candle === undefined ? '' : barLabel(candle, interval, first.date !== last.date)}
+              </text>
+            );
+          })}
         </g>
       </svg>
     </figure>

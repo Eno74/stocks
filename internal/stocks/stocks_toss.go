@@ -340,6 +340,16 @@ func (c *tossClient) dailyCandles(ctx context.Context, symbol string, count int,
 	return c.candlePage(ctx, "/api/v1/candles", q)
 }
 
+// minuteCandles returns up to 200 one-minute candles, newest first, at or before before ("" is the
+// newest), and the cursor for older ones ("" when Toss has none).
+func (c *tossClient) minuteCandles(ctx context.Context, symbol, before string) ([]tossCandle, string, error) {
+	q := url.Values{"symbol": {symbol}, "interval": {"1m"}, "count": {"200"}}
+	if before != "" {
+		q.Set("before", before)
+	}
+	return c.candlePage(ctx, "/api/v1/candles", q)
+}
+
 func (c *tossClient) indicatorPrices(ctx context.Context, symbols []string) ([]tossPrice, error) {
 	const path = "/api/v1/market-indicators/prices"
 	var rows []tossPriceJSON

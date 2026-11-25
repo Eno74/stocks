@@ -67,9 +67,11 @@ type StockQuote struct {
 	At            *string  `json:"at"`
 }
 
-// StockCandle is one daily, weekly or monthly bar; Date is its first trading day.
+// StockCandle is one daily, weekly or monthly bar, Date its first trading day, or one minute bar
+// (1, 5 or 15 minutes) of the trading date Date that starts at At (RFC 3339, market time).
 type StockCandle struct {
 	Date   string  `json:"date"`
+	At     string  `json:"at,omitempty"`
 	Open   float64 `json:"open"`
 	High   float64 `json:"high"`
 	Low    float64 `json:"low"`
@@ -146,6 +148,7 @@ type stocksService struct {
 	owner     string                    // lowercase owner email
 	members   map[string]bool           // lowercase emails that may use stocks besides the owner
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
+	live      *liveHub                  // Toss trade stream relay (stock_live.go); set with toss
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
 	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
 	dart      *dartSource               // OpenDART for events and fundamentals; unconfigured without DART_API_KEY
@@ -154,6 +157,8 @@ type stocksService struct {
 	prices    map[string]priceEntry     // 15s
 	prevs     map[string]prevEntry      // previous close per symbol for one trading date, 10m
 	candles   map[string]candlesEntry   // key symbol+"|"+interval, 10m
+	minuteMu  sync.Mutex                // one minute-chart fetch at a time; quotes do not wait for it
+	minutes   map[string]*minuteSeries  // one-minute history per symbol, under minuteMu
 	indices   indicesEntry              // 30s
 	fx        fxEntry                   // USD/KRW, stockFxTTL
 	universe  map[string]universeEntry  // per market, 24h
@@ -173,6 +178,7 @@ func newStocksService() *stocksService {
 		prices:   map[string]priceEntry{},
 		prevs:    map[string]prevEntry{},
 		candles:  map[string]candlesEntry{},
+		minutes:  map[string]*minuteSeries{},
 		universe: map[string]universeEntry{},
 		dart:     newDartSource(),
 	}
@@ -183,6 +189,7 @@ func newStocksService() *stocksService {
 	}
 	if id, secret := os.Getenv("TOSS_CLIENT_ID"), os.Getenv("TOSS_CLIENT_SECRET"); id != "" && secret != "" {
 		st.toss = newTossClient(id, secret, shared.EnvOr("TOSS_BASE_URL", "https://openapi.tossinvest.com"))
+		st.live = newLiveHub(st.toss, shared.EnvOr("TOSS_WS_URL", "wss://openapi-ws.tossinvest.com/ws/v1"))
 	} else {
 		log.Print("stocks: toss disabled")
 	}
@@ -772,18 +779,25 @@ func (st *stocksService) search(ctx context.Context, q string) ([]StockSearchRes
 
 // ---- handlers ----
 
-func (s *Server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int64) {
-	raw := r.URL.Query().Get("symbols")
+// quoteSymbols parses a comma-separated list of 1 to maxStockQuoteSymbols distinct symbols.
+func quoteSymbols(raw string) ([]string, bool) {
 	symbols := strings.Split(raw, ",")
 	if raw == "" || len(symbols) > maxStockQuoteSymbols || len(uniqueSymbols(symbols)) != len(symbols) {
-		http.Error(w, "invalid symbols", http.StatusBadRequest)
-		return
+		return nil, false
 	}
 	for _, sym := range symbols {
 		if !stockSymbolRe.MatchString(sym) {
-			http.Error(w, "invalid symbols", http.StatusBadRequest)
-			return
+			return nil, false
 		}
+	}
+	return symbols, true
+}
+
+func (s *Server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int64) {
+	symbols, ok := quoteSymbols(r.URL.Query().Get("symbols"))
+	if !ok {
+		http.Error(w, "invalid symbols", http.StatusBadRequest)
+		return
 	}
 	got, err := s.stocks.quotes(r.Context(), symbols)
 	if err != nil {
@@ -799,21 +813,40 @@ func (s *Server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int6
 	shared.WriteJSON(w, http.StatusOK, out)
 }
 
+// getStockCandles answers daily, weekly and monthly bars (interval day, week, month) or the minute
+// bars (1m, 5m, 15m) of the newest days trading dates (1 to minuteMaxDays, default 1).
 func (s *Server) getStockCandles(w http.ResponseWriter, r *http.Request, uid int64) {
-	symbol, interval := r.URL.Query().Get("symbol"), r.URL.Query().Get("interval")
+	q := r.URL.Query()
+	symbol, interval := q.Get("symbol"), q.Get("interval")
 	if !stockSymbolRe.MatchString(symbol) {
 		http.Error(w, "invalid symbols", http.StatusBadRequest)
 		return
 	}
-	if _, ok := stockCandlePages[interval]; !ok {
+	minutes, minute := minuteIntervals[interval]
+	if _, ok := stockCandlePages[interval]; !ok && !minute {
 		http.Error(w, "invalid interval", http.StatusBadRequest)
 		return
+	}
+	days := 1
+	if v := q.Get("days"); minute && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > minuteMaxDays {
+			http.Error(w, "invalid days", http.StatusBadRequest)
+			return
+		}
+		days = n
 	}
 	if s.stocks.toss == nil {
 		stockMarketError(w, errStockNotConfigured)
 		return
 	}
-	candles, err := s.stocks.stockCandles(r.Context(), symbol, interval)
+	var candles []StockCandle
+	var err error
+	if minute {
+		candles, err = s.stocks.minuteCandles(r.Context(), symbol, minutes, days)
+	} else {
+		candles, err = s.stocks.stockCandles(r.Context(), symbol, interval)
+	}
 	if err != nil {
 		stockMarketError(w, err)
 		return

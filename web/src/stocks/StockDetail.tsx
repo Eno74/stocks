@@ -14,7 +14,19 @@ import { loadStockCandles } from './stockCandles.ts';
 import { atr, cloudPosition, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
 import { expectedRange, RANGE_HORIZON } from './expectedRange.ts';
 import { RANGE_TOOLTIP, RangeCard } from './RangeCard.tsx';
-import { CHART_PERIODS, type ChartPeriod, type ChartPeriodId, currencyOf, formatPrice, marketOf } from './stocks.ts';
+import {
+  CHART_PERIODS,
+  currencyOf,
+  formatPrice,
+  isMinuteInterval,
+  MINUTE_LENGTH,
+  MINUTE_PERIODS,
+  marketOf,
+  PERIOD_IDS,
+  type PeriodId,
+  periodIntervals,
+} from './stocks.ts';
+import { liveLabelOf, useLive, useLiveSymbols, withLiveCandle, withLiveTick } from './live.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { addDays, addSessions, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
@@ -22,6 +34,7 @@ import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
 import { Card, CardState } from '../widgets/Card.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
+import { FlashPrice, LiveLabel } from '../widgets/StockChange.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
@@ -33,6 +46,9 @@ import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
+  { id: '1m', label: '1분' },
+  { id: '5m', label: '5분' },
+  { id: '15m', label: '15분' },
   { id: 'day', label: '일' },
   { id: 'week', label: '주' },
   { id: 'month', label: '월' },
@@ -57,26 +73,29 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-/** Candles of one symbol and interval; null interval loads nothing. Refreshes on every tick. */
-function useCandles(accountId: number, symbol: string | null, interval: StockInterval | null, tick: number | null): ChartState {
+/**
+ * Candles of one symbol and interval (minute intervals over `days` trading dates); null interval
+ * loads nothing. Refreshes on every tick.
+ */
+function useCandles(accountId: number, symbol: string | null, interval: StockInterval | null, days: number, tick: number | null): ChartState {
   const [state, setState] = useState<ChartState>({ kind: 'loading' });
   const loadedKey = useRef<string | null>(null);
   useEffect(() => {
     if (symbol === null || interval === null) return;
     void tick;
     let current = true;
-    const key = `${accountId}|${symbol}|${interval}`;
-    // A tick refresh keeps the drawn chart; only a new symbol or interval shows the loading text.
+    const key = `${accountId}|${symbol}|${interval}|${days}`;
+    // A tick refresh keeps the drawn chart; only a new symbol, interval or range shows the loading text.
     if (loadedKey.current !== key) setState({ kind: 'loading' });
     loadedKey.current = key;
-    loadStockCandles(accountId, symbol, interval).then(
+    loadStockCandles(accountId, symbol, interval, days).then(
       (candles) => { if (current) setState({ kind: 'done', candles }); },
       (err: unknown) => {
         if (current) setState({ kind: 'failed', message: messageOf(err, '차트를 가져오지 못했습니다.') });
       },
     );
     return () => { current = false; };
-  }, [accountId, symbol, interval, tick]);
+  }, [accountId, symbol, interval, days, tick]);
   return state;
 }
 
@@ -112,8 +131,10 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const quotes = useCached(caches.stocksQuotes);
   const cachedQuote = symbol === null ? undefined : quotes.data?.find((q) => q.symbol === symbol);
   const [ownQuote, setOwnQuote] = useState<{ symbol: string; quote: StockQuote | null; error: string | null } | null>(null);
-  const [periodId, setPeriodId] = useState<ChartPeriodId>('3M');
+  // A period allows a fixed set of intervals; picking a period switches to one it allows.
+  const [periodId, setPeriodId] = useState<PeriodId>('3M');
   const [interval, setChartInterval] = useState<StockInterval>('day');
+  const minuteDays = MINUTE_PERIODS.find((p) => p.id === periodId)?.days ?? 1;
   const [show, setShow] = useState<ChartShow>({ ma: true, cloud: false, volume: true });
   const editor = useWatchlistEditor();
   const gradeState = useSymbolGrade(symbol);
@@ -137,9 +158,12 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
     return () => { current = false; };
   }, [needsQuote, symbol, tick]);
 
+  useLiveSymbols(symbol === null ? [] : [symbol]);
+  const live = useLive();
+
   // Day candles always load: the 52-week range, the expected range and the signal chips use them.
-  const day = useCandles(accountId, symbol, 'day', tick);
-  const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, tick);
+  const day = useCandles(accountId, symbol, 'day', 1, tick);
+  const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, minuteDays, tick);
   const fundamentals = useFundamentals(symbol, tick);
 
   if (symbol === null) {
@@ -151,11 +175,18 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   }
 
   const own = ownQuote?.symbol === symbol ? ownQuote : null;
-  const quote = cachedQuote ?? own?.quote ?? null;
+  const liveTick = live.ticks.get(symbol);
+  const shownQuote = cachedQuote ?? own?.quote ?? null;
+  const quote = shownQuote === null ? null : withLiveTick(shownQuote, liveTick);
+  const liveLabel = liveLabelOf(live, symbol, Date.now());
   const currency = quote?.currency ?? currencyOf(symbol);
   const chart = interval === 'day' ? day : other;
-  const period = CHART_PERIODS.find((p) => p.id === periodId) ?? CHART_PERIODS[0];
-  const bars = period?.bars[interval] ?? 0;
+  const period = CHART_PERIODS.find((p) => p.id === periodId);
+  // The live tick extends the newest minute candle between server refreshes.
+  const candles = chart.kind !== 'done'
+    ? []
+    : isMinuteInterval(interval) ? withLiveCandle(chart.candles, liveTick, MINUTE_LENGTH[interval], symbol) : chart.candles;
+  const bars = isMinuteInterval(interval) ? candles.length : period?.bars[interval] ?? 0;
   const daily = day.kind === 'done' ? day.candles : null;
   const inWatchlist = editor.symbols.includes(symbol);
   // Earnings in the range window: from the symbol's schedule, which exists only for tracked symbols;
@@ -175,12 +206,13 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const cell = (field: FundamentalField): FundamentalCell =>
     fundamentals?.error ? { text: 'N/A', reason: '불러오기 실패' } : fundamentalCell(fundamentals?.data ?? null, field);
 
-  function pickPeriod(next: ChartPeriod) {
-    setPeriodId(next.id);
-    if (next.bars[interval] === undefined) {
-      setChartInterval(INTERVALS.find((item) => next.bars[item.id] !== undefined)?.id ?? 'day');
-    }
+  function pickPeriod(id: PeriodId) {
+    setPeriodId(id);
+    const allowed = periodIntervals(id);
+    if (!allowed.includes(interval)) setChartInterval(allowed[0] ?? 'day');
   }
+
+  const allowedIntervals = periodIntervals(periodId);
 
   return (
     <>
@@ -219,9 +251,10 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               </div>
               {quote !== null ? (
                 <p className="stocks-quote-line">
-                  <strong className="stocks-quote-price">{price(quote.price)}</strong>
+                  <strong className="stocks-quote-price"><FlashPrice value={quote.price}>{price(quote.price)}</FlashPrice></strong>
                   <ArrowChange change={quote.change} rate={quote.changeRate} format={price} />
                   {quote.at !== null && <span className="stocks-sub">{formatTime(Date.parse(quote.at))} 기준</span>}
+                  <LiveLabel label={liveLabel} />
                 </p>
               ) : own?.error ? (
                 <CardState kind="error">{own.error}</CardState>
@@ -254,9 +287,9 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                 <>
                   {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
                   <div className="stocks-segment" role="group" aria-label="기간">
-                    {CHART_PERIODS.map((item) => (
-                      <button key={item.id} type="button" aria-pressed={periodId === item.id} onClick={() => pickPeriod(item)}>
-                        {item.id}
+                    {PERIOD_IDS.map((id) => (
+                      <button key={id} type="button" aria-pressed={periodId === id} onClick={() => pickPeriod(id)}>
+                        {id}
                       </button>
                     ))}
                   </div>
@@ -267,8 +300,8 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                         key={item.id}
                         type="button"
                         aria-pressed={interval === item.id}
-                        disabled={period?.bars[item.id] === undefined}
-                        title={period?.bars[item.id] === undefined ? `${period?.id} 기간에는 쓸 수 없는 간격입니다` : undefined}
+                        disabled={!allowedIntervals.includes(item.id)}
+                        title={allowedIntervals.includes(item.id) ? undefined : `${periodId} 기간에는 쓸 수 없는 간격입니다`}
                         onClick={() => setChartInterval(item.id)}
                       >
                         {item.label}
@@ -298,7 +331,14 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               {chart.kind === 'failed' && <CardState kind="error">{chart.message}</CardState>}
               {chart.kind === 'done' && chart.candles.length === 0 && <CardState kind="empty">표시할 시세가 없습니다.</CardState>}
               {chart.kind === 'done' && chart.candles.length > 0 && (
-                <StockChart candles={chart.candles} bars={bars} interval={interval} currency={currency} range={range} show={show} />
+                <StockChart
+                  candles={candles}
+                  bars={bars}
+                  interval={interval}
+                  currency={currency}
+                  range={isMinuteInterval(interval) ? null : range}
+                  show={show}
+                />
               )}
               {daily !== null && <SignalChips daily={daily} currency={currency} />}
             </Card>

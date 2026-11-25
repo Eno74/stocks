@@ -13,6 +13,7 @@ import { MarketSchedule } from './MarketSchedule.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
+import { useLive } from './live.ts';
 
 const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
@@ -66,12 +67,10 @@ export function StocksPage() {
   // The last symbol opened stays picked on the other tabs and is where the stock tab returns.
   const [selected, setSelected] = useState<string | null>(shownSymbol);
   if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
-  const quotes = useCached(caches.stocksQuotes);
   const fallback = useDefaultSymbol();
   useStocksRefresh();
 
   const symbol = shownSymbol ?? selected ?? fallback;
-  const latestQuote = Math.max(...(quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at))).filter(Number.isFinite));
 
   function openSymbol(next: string) {
     pushHash(stocksHash('stock', next));
@@ -87,7 +86,7 @@ export function StocksPage() {
           <div className="stocks-bar-search">
             <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
           </div>
-          {Number.isFinite(latestQuote) && <span className="stocks-sub">시세 {quoteTimeLabel(latestQuote)}</span>}
+          <QuoteTime />
         </>
       )}
     >
@@ -102,4 +101,13 @@ export function StocksPage() {
       )}
     </DivePage>
   );
+}
+
+/** Time of the newest quote or live trade; its own component so ticks re-render only this label. */
+function QuoteTime() {
+  const quotes = useCached(caches.stocksQuotes);
+  const live = useLive();
+  const times = [...(quotes.data ?? []).map((q) => q.at), ...[...live.ticks.values()].map((t) => t.at)];
+  const latest = Math.max(...times.map((at) => (at === null ? Number.NaN : Date.parse(at))).filter(Number.isFinite));
+  return Number.isFinite(latest) ? <span className="stocks-sub">시세 {quoteTimeLabel(latest)}</span> : null;
 }

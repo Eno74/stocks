@@ -1,5 +1,5 @@
 // Pure helpers for stock symbols, number formatting and candle charts.
-import type { StockCandle, StockCurrency, StockInterval } from './model.ts';
+import type { DailyInterval, MinuteInterval, StockCandle, StockCurrency, StockInterval } from './model.ts';
 
 const SYMBOL_RE = /^[0-9A-Z][0-9A-Z.-]{0,11}$/;
 const KR_SYMBOL_RE = /^[0-9][0-9A-Z]{5}$/;
@@ -63,7 +63,7 @@ export type ChartPeriodId = '1M' | '3M' | '6M' | '1Y' | '3Y';
 export interface ChartPeriod {
   id: ChartPeriodId;
   /** Most recent candles shown per interval; an interval left out cannot cover the period. */
-  bars: Partial<Record<StockInterval, number>>;
+  bars: Partial<Record<DailyInterval, number>>;
 }
 
 // Day candles reach back about 1.6 years, weeks about 3 years, months about 10 years.
@@ -74,6 +74,38 @@ export const CHART_PERIODS: readonly ChartPeriod[] = [
   { id: '1Y', bars: { day: 250, week: 52, month: 12 } },
   { id: '3Y', bars: { week: 156, month: 36 } },
 ];
+
+export interface MinutePeriod {
+  id: '1D' | '5D';
+  /** Trading dates asked of the server, newest first; every returned candle is shown. */
+  days: number;
+  intervals: readonly MinuteInterval[];
+}
+
+// One-minute bars of five US trading dates would be about 7,000 candles, too many to draw.
+export const MINUTE_PERIODS: readonly MinutePeriod[] = [
+  { id: '1D', days: 1, intervals: ['1m', '5m', '15m'] },
+  { id: '5D', days: 5, intervals: ['5m', '15m'] },
+];
+
+export const MINUTE_LENGTH: Readonly<Record<MinuteInterval, number>> = { '1m': 1, '5m': 5, '15m': 15 };
+
+export function isMinuteInterval(interval: StockInterval): interval is MinuteInterval {
+  return interval === '1m' || interval === '5m' || interval === '15m';
+}
+
+/** A period button: minute periods first, then the daily ones. */
+export type PeriodId = MinutePeriod['id'] | ChartPeriodId;
+
+export const PERIOD_IDS: readonly PeriodId[] = [...MINUTE_PERIODS.map((p) => p.id), ...CHART_PERIODS.map((p) => p.id)];
+
+/** Intervals a period can show, finest first. */
+export function periodIntervals(id: PeriodId): readonly StockInterval[] {
+  const minute = MINUTE_PERIODS.find((p) => p.id === id);
+  if (minute !== undefined) return minute.intervals;
+  const daily = CHART_PERIODS.find((p) => p.id === id);
+  return daily === undefined ? [] : (['day', 'week', 'month'] as const).filter((i) => daily.bars[i] !== undefined);
+}
 
 export function periodCandles(candles: readonly StockCandle[], bars: number | null): StockCandle[] {
   return bars === null ? [...candles] : candles.slice(-bars);

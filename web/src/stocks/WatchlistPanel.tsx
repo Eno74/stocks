@@ -7,7 +7,8 @@ import { useCached } from '../lib/useCached.ts';
 import { usePointerDrag } from '../lib/usePointerDrag.ts';
 import { CacheStatus } from '../widgets/CacheStatus.tsx';
 import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
-import { StockChange } from '../widgets/StockChange.tsx';
+import { FlashPrice, LiveLabel, StockChange } from '../widgets/StockChange.tsx';
+import { liveLabelOf, useLive, useLiveSymbols, withLiveTick } from './live.ts';
 import { StockSearch } from './StockSearch.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 
@@ -18,6 +19,9 @@ export function WatchlistPanel({ selected, onSelect }: { selected: string | null
   const listRef = useRef<HTMLUListElement>(null);
 
   const quoteOf = new Map((quotes.data ?? []).map((q) => [q.symbol, q] as const));
+  useLiveSymbols(symbols);
+  const live = useLive();
+  const now = Date.now();
   // Names of symbols added in this session, before their quote arrives.
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
 
@@ -73,7 +77,8 @@ export function WatchlistPanel({ selected, onSelect }: { selected: string | null
       ) : (
         <ul ref={listRef} className="stocks-rows" aria-label="관심 종목">
           {symbols.map((symbol, index) => {
-            const quote = quoteOf.get(symbol);
+            const cached = quoteOf.get(symbol);
+            const quote = cached && withLiveTick(cached, live.ticks.get(symbol));
             const name = quote?.name ?? names.get(symbol) ?? symbol;
             const classes = ['stocks-row'];
             if (symbol === selected) classes.push('is-selected');
@@ -93,10 +98,14 @@ export function WatchlistPanel({ selected, onSelect }: { selected: string | null
                   }}
                 >
                   <span className="stocks-name">{name}</span>
-                  <span className="stocks-sub">{symbol} · {quote?.market ?? marketOf(symbol)}</span>
+                  <span className="stocks-sub">
+                    {symbol} · {quote?.market ?? marketOf(symbol)} <LiveLabel label={liveLabelOf(live, symbol, now)} />
+                  </span>
                 </button>
                 <span className="stocks-price">
-                  {quote === undefined ? '시세 없음' : formatPrice(quote.price, quote.currency)}
+                  <FlashPrice value={quote?.price ?? null}>
+                    {quote === undefined ? '시세 없음' : formatPrice(quote.price, quote.currency)}
+                  </FlashPrice>
                 </span>
                 <StockChange
                   change={quote?.change ?? null}

@@ -1,5 +1,5 @@
 // Package stocks serves /api/stocks/*: watchlists per account, and the shared market data (quotes,
-// candles, events, consensus, fundamentals, flows, news, grades, market weather and sentiment) its
+// live prices, candles, events, consensus, fundamentals, flows, news, grades, market weather and sentiment) its
 // background collectors store. The backtest command and the factor and range studies behind
 // `backtest -study` and `backtest -range` also live here; no route reaches the studies.
 package stocks
@@ -73,6 +73,9 @@ func (s *Server) Start(ctx context.Context) {
 	if s.stocks != nil && (s.stocks.toss != nil || s.stocks.kis != nil) {
 		go newCandleCollector(s).run(ctx)
 	}
+	if s.stocks != nil && s.stocks.live != nil {
+		go s.stocks.live.run(ctx)
+	}
 	if s.stocks != nil && s.stocks.consensus != nil {
 		go newConsensusCollector(s).run(ctx)
 	}
@@ -101,6 +104,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/search", stocksAuthed(s.searchStocks))
 	mux.HandleFunc("GET /api/stocks/quotes", stocksAuthed(s.getStockQuotes))
 	mux.HandleFunc("GET /api/stocks/candles", stocksAuthed(s.getStockCandles))
+	mux.HandleFunc("GET /api/stocks/live", stocksAuthed(s.getStockLive))
 	mux.HandleFunc("GET /api/stocks/indices", stocksAuthed(s.getMarketIndices))
 	mux.HandleFunc("GET /api/stocks/fx", stocksAuthed(s.getStockFx))
 	mux.HandleFunc("GET /api/stocks/events", stocksAuthed(s.getStockEvents))

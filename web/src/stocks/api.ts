@@ -19,6 +19,8 @@ import type {
   IndexClose,
   InvestorFlowWindow,
   LendingBalance,
+  LiveStatus,
+  LiveTick,
   MarketIndex,
   MarketPoint,
   MarketSentiment,
@@ -52,6 +54,7 @@ import type {
   StockQuote,
   StockSearchResult,
 } from './model.ts';
+import { isMinuteInterval } from './stocks.ts';
 
 export const STOCKS_NOT_ALLOWED = '이 계정에서는 주식 기능을 쓸 수 없습니다.';
 export const STOCKS_NOT_CONFIGURED = '토스증권 Open API가 서버에 설정되지 않았습니다.';
@@ -87,8 +90,8 @@ function isStockQuote(v: unknown): v is StockQuote {
 }
 
 function isStockCandle(v: unknown): v is StockCandle {
-  return isRecord(v) && typeof v.date === 'string' && isNum(v.open) && isNum(v.high) && isNum(v.low) &&
-    isNum(v.close) && isNum(v.volume);
+  return isRecord(v) && typeof v.date === 'string' && (v.at === undefined || typeof v.at === 'string') &&
+    isNum(v.open) && isNum(v.high) && isNum(v.low) && isNum(v.close) && isNum(v.volume);
 }
 
 function isStockSearchResult(v: unknown): v is StockSearchResult {
@@ -141,12 +144,53 @@ export async function getStockQuotes(symbols: readonly string[]): Promise<StockQ
   return body.map(toQuote);
 }
 
-export async function getStockCandles(symbol: string, interval: StockInterval): Promise<StockCandle[]> {
+/** Candles of one symbol; a minute interval covers the newest `days` trading dates (1 to 5). */
+export async function getStockCandles(symbol: string, interval: StockInterval, days = 1): Promise<StockCandle[]> {
+  const range = isMinuteInterval(interval) ? `&days=${days}` : '';
   const body = await readStocks(
-    `/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`,
+    `/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}${range}`,
   );
   if (!Array.isArray(body) || !body.every(isStockCandle)) throw new Error(BAD_SHAPE);
-  return body.map(({ date, open, high, low, close, volume }) => ({ date, open, high, low, close, volume }));
+  return body.map(({ date, at, open, high, low, close, volume }) =>
+    at === undefined ? { date, open, high, low, close, volume } : { date, at, open, high, low, close, volume });
+}
+
+/** GET /api/stocks/live: server-sent `status` and `ticks` events for 1 to 100 symbols. */
+export function stockLiveUrl(symbols: readonly string[]): string {
+  return `/api/stocks/live?symbols=${encodeURIComponent(symbols.join(','))}`;
+}
+
+const LIVE_MODES: readonly unknown[] = ['live', 'delayed', 'poll'];
+
+/** The data of a `status` event, or null for any other shape. */
+export function toLiveStatus(data: string): LiveStatus | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (!isRecord(v) || !isRecord(v.symbols) || !isRecord(v.delaySeconds)) return null;
+  if (!Object.values(v.symbols).every((mode) => LIVE_MODES.includes(mode))) return null;
+  const { KR, US } = v.delaySeconds;
+  if ((KR !== undefined && !isNum(KR)) || (US !== undefined && !isNum(US))) return null;
+  return {
+    symbols: v.symbols as LiveStatus['symbols'],
+    delaySeconds: { ...(KR === undefined ? {} : { KR }), ...(US === undefined ? {} : { US }) },
+  };
+}
+
+/** The data of a `ticks` event, or null for any other shape. */
+export function toLiveTicks(data: string): LiveTick[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const isTick = (t: unknown): t is LiveTick =>
+    isRecord(t) && typeof t.symbol === 'string' && isNum(t.price) && typeof t.at === 'string' && Number.isFinite(Date.parse(t.at));
+  return Array.isArray(v) && v.every(isTick) ? v.map(({ symbol, price, at }) => ({ symbol, price, at })) : null;
 }
 
 export async function getMarketIndices(): Promise<MarketIndex[]> {

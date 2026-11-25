@@ -4,8 +4,14 @@
 /** Currency used for a stock's prices, amounts and fees. */
 export type StockCurrency = 'KRW' | 'USD';
 
+/** Daily candles and their weekly and monthly merges. */
+export type DailyInterval = 'day' | 'week' | 'month';
+
+/** Minute candles: 1, 5 or 15 minutes of one trading date. */
+export type MinuteInterval = '1m' | '5m' | '15m';
+
 /** Aggregation interval of stock chart candles. */
-export type StockInterval = 'day' | 'week' | 'month';
+export type StockInterval = DailyInterval | MinuteInterval;
 
 /** Supported domestic and US market indices. */
 export type MarketIndexCode = 'KOSPI' | 'KOSDAQ' | 'SPX' | 'COMP' | 'DJI';
@@ -23,14 +29,38 @@ export interface StockQuote {
   at: string | null;
 }
 
-/** OHLCV candle dated by the market's local trading day. */
+/**
+ * OHLCV candle dated by the market's local trading day. A minute candle also has `at`, its start
+ * (RFC 3339); a US trading date runs from 20:00 New York time the day before.
+ */
 export interface StockCandle {
   date: string;
+  at?: string;
   open: number;
   high: number;
   low: number;
   close: number;
   volume: number;
+}
+
+/**
+ * How GET /api/stocks/live updates a symbol: 'live' from the Toss trade stream, 'delayed' from a stream
+ * whose trades arrive 30 s or more late, 'poll' from REST prices every 10 s (beyond the stream's
+ * 100 symbols, a symbol Toss refused, or while the stream is down).
+ */
+export type LiveMode = 'live' | 'delayed' | 'poll';
+
+/** `status` event: each asked symbol's mode, and the median lag in seconds of each delayed market. */
+export interface LiveStatus {
+  symbols: Record<string, LiveMode>;
+  delaySeconds: Partial<Record<'KR' | 'US', number>>;
+}
+
+/** One entry of a `ticks` event: a symbol's newest trade (or polled price) and its time (RFC 3339). */
+export interface LiveTick {
+  symbol: string;
+  price: number;
+  at: string;
 }
 
 /** Listed stock matching a symbol or company-name search. */
