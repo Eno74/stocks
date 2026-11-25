@@ -174,11 +174,11 @@ func previewOf(own, universe []*gradeSeries, se *gradeSeries) *StockGrade {
 	if r.rank > 0 {
 		out.Rank = &r.rank
 	}
-	if g < 3 {
+	if g < gradeTop {
 		v := gradeLowerBound(g + 1)
 		out.NextUp = &v
 	}
-	if g > -3 {
+	if g > -gradeTop {
 		// Without hysteresis the grade drops as soon as the score leaves its band.
 		v := gradeLowerBound(g)
 		out.FallBelow = &v

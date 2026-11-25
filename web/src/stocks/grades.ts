@@ -10,16 +10,14 @@ import type {
 import { marketOf } from './stocks.ts';
 
 /** Grades best first. */
-export const GRADE_VALUES: readonly StockGradeValue[] = [3, 2, 1, 0, -1, -2, -3];
+export const GRADE_VALUES: readonly StockGradeValue[] = [2, 1, 0, -1, -2];
 
 export const GRADE_NAMES: Readonly<Record<StockGradeValue, string>> = {
-  3: '매우 우호적',
   2: '우호적',
   1: '약간 우호적',
   0: '중립',
   [-1]: '약간 비우호적',
   [-2]: '비우호적',
-  [-3]: '매우 비우호적',
 };
 
 export const FACTOR_NAMES: Readonly<Record<GradeFactorId, string>> = {
@@ -85,12 +83,20 @@ function missingWhy(factor: GradeFactor, grade: StockGrade): string {
   }
 }
 
-/** `+3`, `0`, `−2` (a real minus sign). */
+/**
+ * Why a factor the grade does not average is shown only as reference: US value, quality and short
+ * share did not separate returns over ten years; earnings revision and domestic flows have too short a
+ * record to test (docs/grade-backtest-analysis.md).
+ */
+const REFERENCE_NO_SIGNAL = '참고만: 10년 백테스트에서 미국 종목의 수익률을 가르지 못해 등급에 넣지 않습니다';
+const REFERENCE_UNTESTED = '참고만: 검증할 만큼 기록이 쌓이지 않아 등급에 넣지 않습니다';
+
+/** `+2`, `0`, `−2` (a real minus sign). */
 export function gradeText(grade: number): string {
   return grade > 0 ? `+${grade}` : grade < 0 ? `−${-grade}` : '0';
 }
 
-/** CSS suffix of the board-4 grade colours: `p3` … `0` … `m3`. */
+/** CSS suffix of the board-4 grade colours: `p2` … `0` … `m2`. */
 export function gradeClass(grade: StockGradeValue): string {
   return grade > 0 ? `p${grade}` : grade < 0 ? `m${-grade}` : '0';
 }
@@ -192,6 +198,8 @@ const TONE_LABELS = { plus: '좋음', neutral: '보통', minus: '나쁨' } as co
 export interface FactorRow {
   factor: GradeFactorId;
   name: string;
+  /** False for a factor the grade does not average, shown as reference. */
+  graded: boolean;
   tone: FactorTone;
   /** 0..1 (1 best), null when the factor has no value. */
   percentile: number | null;
@@ -201,14 +209,17 @@ export interface FactorRow {
   rank: string;
   /** factorValue; also on a missing factor whose value waits for its own history, else empty. */
   value: string;
-  /** The expanded text: the inputs in words and the full standing, or why the factor is missing. */
+  /**
+   * The expanded text: the inputs in words and the full standing, or why the factor is missing; a
+   * reference factor ends with why the grade leaves it out.
+   */
   detail: string;
 }
 
 export interface FactorSummary {
   /** Every factor, in the server's display order. */
   rows: FactorRow[];
-  /** How many of the factors the grade used. */
+  /** How many of the `total` graded factors have a value, so the grade used them. */
   used: number;
   total: number;
 }
@@ -217,22 +228,26 @@ export interface FactorSummary {
 export function factorSummary(grade: StockGrade): FactorSummary {
   const rows = grade.factors.map((factor): FactorRow => {
     const name = factor.id === 'flow' && marketOf(grade.symbol) === 'US' ? US_FLOW_NAME : FACTOR_NAMES[factor.id];
+    const reference = factor.graded
+      ? ''
+      : marketOf(grade.symbol) === 'US' && factor.id !== 'revision' ? REFERENCE_NO_SIGNAL : REFERENCE_UNTESTED;
+    const detailOf = (standing: string) => [factorDetail(factor), standing, reference].filter((part) => part !== '').join(' · ');
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
       return {
-        factor: factor.id, name, tone: 'missing', percentile: null, label: missingLabel(factor, grade.preview), rank: '',
-        value: factorValue(factor),
-        detail: [factorDetail(factor), missingWhy(factor, grade)].filter((part) => part !== '').join(' · '),
+        factor: factor.id, name, graded: factor.graded, tone: 'missing', percentile: null,
+        label: missingLabel(factor, grade.preview), rank: '', value: factorValue(factor), detail: detailOf(missingWhy(factor, grade)),
       };
     }
     const p = factor.percentile;
     const tone = p >= 0.6 ? 'plus' : p <= 0.4 ? 'minus' : 'neutral';
-    const detail = [factorDetail(factor), standingText(p, factor.basis, grade.symbol)].filter((part) => part !== '').join(' · ');
     return {
-      factor: factor.id, name, tone, percentile: p, label: TONE_LABELS[tone],
-      rank: factor.basis === 'history' ? `${rankText(p)} · 1년` : rankText(p), value: factorValue(factor), detail,
+      factor: factor.id, name, graded: factor.graded, tone, percentile: p, label: TONE_LABELS[tone],
+      rank: factor.basis === 'history' ? `${rankText(p)} · 1년` : rankText(p), value: factorValue(factor),
+      detail: detailOf(standingText(p, factor.basis, grade.symbol)),
     };
   });
-  return { rows, used: rows.filter((r) => r.tone !== 'missing').length, total: rows.length };
+  const graded = rows.filter((r) => r.graded);
+  return { rows, used: graded.filter((r) => r.tone !== 'missing').length, total: graded.length };
 }
 
 /**
@@ -287,16 +302,30 @@ export function backtestReturnText(fraction: number | null, points = false): str
   return points ? `${text}p` : text;
 }
 
-/** The backtest's answer to "do the grades come out in order?". */
+/** A correlation to three places with its sign: "+0.021", "0.000"; "—" without a value. */
+export function correlationText(value: number | null): string {
+  if (value === null) return '—';
+  const text = Math.abs(value).toFixed(3);
+  return text === '0.000' ? text : value > 0 ? `+${text}` : `−${text}`;
+}
+
+/** A t-statistic: "t 2.3", "t −0.7"; empty when there were too few dates for one. */
+export function tText(t: number | null): string {
+  if (t === null) return '';
+  const text = Math.abs(t).toFixed(1);
+  return t < 0 && text !== '0.0' ? `t −${text}` : `t ${text}`;
+}
+
+/** The backtest's answer to "do the grades tell returns apart?", from the t-statistics, not a strict order. */
 export function backtestVerdict(bt: GradeBacktest): string {
-  switch (bt.recommended) {
-    case 'seven':
-      return '7단계 순서대로 성과가 나왔습니다.';
-    case 'five':
-      return '7단계 순서는 깨지고, 5단계(±3을 ±2에 합침)로 줄이면 순서가 맞습니다.';
+  switch (bt.verdict) {
+    case 'ranked':
+      return '등급이 높을수록 수익률이 높았습니다. 등급과 수익률의 순위 상관이 우연으로 보기 어려운 수준입니다(t 2 이상).';
+    case 'ends':
+      return '맨 위 등급이 맨 아래 등급을 뚜렷하게 앞섰습니다(t 2 이상). 가운데 등급끼리는 구별되지 않았습니다.';
     case 'none':
-      return '7단계도 5단계도 등급 순서대로 성과가 나오지 않았습니다.';
+      return '이 기간에는 등급에 따른 수익률 차이가 우연과 구별되지 않았습니다(t 2 미만).';
     case 'insufficient':
-      return '순서를 판정할 만큼 기록이 쌓이지 않았습니다.';
+      return '판정할 만큼 기록이 쌓이지 않았습니다(매수일 20번 이상 필요).';
   }
 }

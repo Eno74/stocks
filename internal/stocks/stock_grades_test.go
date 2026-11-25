@@ -15,7 +15,7 @@ import (
 )
 
 func TestGradeBandsAndHysteresis(t *testing.T) {
-	for score, want := range map[float64]int{0: -3, 0.049: -3, 0.05: -2, 0.2: -1, 0.39: -1, 0.4: 0, 0.6: 1, 0.8: 2, 0.95: 3, 1: 3} {
+	for score, want := range map[float64]int{0: -2, 0.199: -2, 0.2: -1, 0.39: -1, 0.4: 0, 0.6: 1, 0.8: 2, 0.96: 2, 1: 2} {
 		if got := bandGrade(score); got != want {
 			t.Errorf("bandGrade(%v) = %d, want %d", score, got, want)
 		}
@@ -30,11 +30,11 @@ func TestGradeBandsAndHysteresis(t *testing.T) {
 		{0.60, grade(0), 1},  // up at the band bound
 		{0.56, grade(1), 1},  // kept above 0.55
 		{0.549, grade(1), 0}, // down below 0.55
-		{0.97, grade(-1), 3}, // up jumps straight to the band
-		{0.30, grade(3), -1}, // down walks every fall-below bound
-		{0.77, grade(3), 2},  // 0.90 and 0.75 bounds: one step down
-		{0.03, grade(-2), -2},
-		{0.02, grade(-2), -3}, // the margin halves near 0, so -3 stays reachable
+		{0.97, grade(-1), 2}, // up jumps straight to the band
+		{0.30, grade(2), -1}, // down walks every fall-below bound
+		{0.77, grade(2), 2},  // kept above 0.75
+		{0.16, grade(-1), -1},
+		{0.149, grade(-1), -2}, // the worst grade is below 0.15
 		{0.5, nil, 0},
 	} {
 		if got := applyHysteresis(c.score, c.prev); got != c.want {
@@ -222,6 +222,69 @@ func insertCandles(t *testing.T, s *Server, symbol string, candles []gradeCandle
 	}
 }
 
+// TestGradedFactorsByMarket: a domestic grade averages momentum, value and quality, a US grade is
+// momentum alone; the other factors are ranked beside them without moving the score.
+func TestGradedFactorsByMarket(t *testing.T) {
+	dates := gradeDays(time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), 400)
+	day, _ := dayNumber(dates[len(dates)-1])
+	num := func(v float64) *float64 { return &v }
+	// Twelve stocks, k of 12: the trend and so the momentum rise with k; the same EPS on a price that
+	// rises with k, so value falls with k; the flows fall with k.
+	build := func(symbol func(k int) string, roe func(k int) float64) []*gradeSeries {
+		var all []*gradeSeries
+		for k := range 12 {
+			var flows []gradeFlow
+			for _, d := range dates[len(dates)-40 : len(dates)-1] {
+				n, _ := dayNumber(d)
+				flows = append(flows, gradeFlow{day: n, net: -0.01 * float64(k+1), traded: 1})
+			}
+			fund := []gradeFundamentals{{day: day - 2, eps: num(8), roe: num(roe(k))}}
+			se, err := newGradeSeries(symbol(k), trendCandles(dates, 0.0004*float64(k-6), 0), nil, fund, flows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, se)
+		}
+		return all
+	}
+	for _, c := range []struct {
+		market string
+		symbol func(k int) string
+		roe    func(k int) float64
+		graded [gradeFactorCount]bool
+	}{
+		// Momentum and value cancel, so quality (rising with k) decides. Were the flows averaged too,
+		// every stock would tie.
+		{"KR", func(k int) string { return fmt.Sprintf("%06d", 100000+k) }, func(k int) float64 { return float64(k) },
+			[gradeFactorCount]bool{factorMomentum: true, factorValue: true, factorQuality: true}},
+		// Value, quality and the short share all fall with k: the five-factor mean ranked these stocks
+		// backwards.
+		{"US", func(k int) string { return fmt.Sprintf("U%02d", k) }, func(k int) float64 { return float64(11 - k) },
+			[gradeFactorCount]bool{factorMomentum: true}},
+	} {
+		all := build(c.symbol, c.roe)
+		got := scoreDay(all, day)
+		for k, se := range all {
+			r, want := got[se], float64(k)/11
+			if math.Abs(r.score-want) > 1e-9 || r.rank != 12-k || r.basis != "peers" {
+				t.Fatalf("%s stock %d: score %v rank %d, want %v and %d", c.market, k, r.score, r.rank, want, 12-k)
+			}
+			for f, gf := range r.factors {
+				if gf.Graded != c.graded[f] {
+					t.Fatalf("%s %s graded %v", c.market, gf.ID, gf.Graded)
+				}
+			}
+			// A factor outside the grade is still ranked: the flows the other way round.
+			if fl := r.factors[factorFlow]; fl.Status != "ok" || math.Abs(*fl.Percentile-(1-want)) > 1e-9 {
+				t.Fatalf("%s stock %d: flow %+v", c.market, k, fl)
+			}
+			if q := r.factors[factorQuality]; q.Status != "ok" || q.Percentile == nil {
+				t.Fatalf("%s stock %d: quality %+v", c.market, k, q)
+			}
+		}
+	}
+}
+
 func TestUpdateGradesAndAPI(t *testing.T) {
 	t.Setenv("DASHBOARD_STOCKS_MEMBERS", "b@example.com")
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
@@ -293,7 +356,8 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	}
 	for k, g := range list.Grades {
 		if g.Date != dates[len(dates)-1] || g.Basis != "history" || g.Rank != nil || len(g.Factors) != gradeFactorCount ||
-			g.MonthAgo == nil || g.Direction == nil || (g.NextUp == nil) != (g.Grade == 3) || (g.FallBelow == nil) != (g.Grade == -3) {
+			g.MonthAgo == nil || g.Direction == nil || (g.NextUp == nil) != (g.Grade == gradeTop) ||
+			(g.FallBelow == nil) != (g.Grade == -gradeTop) {
 			t.Fatalf("grade %+v", g)
 		}
 		if k > 0 && g.Grade > list.Grades[k-1].Grade {
@@ -380,6 +444,37 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	}
 	if _, rebuilt, _ := s.updateUserGrades(ctx, 1, now); !rebuilt || count(1) != 3*days {
 		t.Fatalf("legacy rows not rebuilt: %v, %d rows", rebuilt, count(1))
+	}
+	// The replaced rows went to the archive under the model that wrote them; the rebuild for the new
+	// flows, of the same model, archived nothing.
+	archived := func(model int) (n int) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT count(*) FROM stock_grade_archive WHERE user_id = 1 AND model = ?`, model).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if archived(1) != 3*days || archived(gradeModel) != 0 {
+		t.Fatalf("archive: %d rows of model 1, %d of the current one", archived(1), archived(gradeModel))
+	}
+	// Rows of model 5, on its seven-step scale: archived as they were and rebuilt on five steps.
+	last := dates[len(dates)-1]
+	if _, err := s.db.Exec(`UPDATE stock_grade_builds SET model = 5`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE stock_grades SET grade = 3 WHERE user_id = 1 AND symbol = 'AAPL' AND date = ?`, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, rebuilt, err := s.updateUserGrades(ctx, 1, now); err != nil || !rebuilt || count(1) != 3*days {
+		t.Fatalf("model 5 rows not rebuilt: %v, %v, %d rows", rebuilt, err, count(1))
+	}
+	var kept, wide int
+	if err := s.db.QueryRow(`SELECT (SELECT grade FROM stock_grade_archive WHERE user_id = 1 AND model = 5 AND symbol = 'AAPL' AND date = ?),
+		(SELECT count(*) FROM stock_grades WHERE abs(grade) > 2)`, last).Scan(&kept, &wide); err != nil {
+		t.Fatal(err)
+	}
+	if archived(5) != 3*days || kept != 3 || wide != 0 {
+		t.Fatalf("archive: %d rows of model 5, AAPL kept as %d, %d rows off the five-step scale", archived(5), kept, wide)
 	}
 
 	// A symbol dropped from the watchlist loses its rows on the next run.

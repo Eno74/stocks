@@ -4,23 +4,19 @@
   --stocks-up: #ff6b6b;
   --stocks-down: #5aa9ff;
   --stocks-flat: #a7b4cc;
-  /* Seven-step grade scale (board 4): teal for favorable, orange for unfavorable, grey neutral. */
+  /* Five-step grade scale (board 4): teal for favorable, orange for unfavorable, grey neutral. */
   --grade-teal: #2ec4b6;
   --grade-orange: #ff9f43;
-  --grade-p3-bg: #2ec4b6;
-  --grade-p3-fg: #04211e;
-  --grade-p2-bg: #2ec4b65c;
-  --grade-p2-fg: #b2f5ec;
-  --grade-p1-bg: #2ec4b61f;
+  --grade-p2-bg: #2ec4b6;
+  --grade-p2-fg: #04211e;
+  --grade-p1-bg: #2ec4b65c;
   --grade-p1-fg: #b2f5ec;
   --grade-0-bg: #ffffff12;
   --grade-0-fg: #d3dcef;
-  --grade-m1-bg: #ff9f431f;
-  --grade-m1-fg: #ffd3a6;
-  --grade-m2-bg: #ff9f435c;
-  --grade-m2-fg: #ffe4c7;
-  --grade-m3-bg: #ff9f43;
-  --grade-m3-fg: #2a1400;
+  --grade-m1-bg: #ff9f435c;
+  --grade-m1-fg: #ffe4c7;
+  --grade-m2-bg: #ff9f43;
+  --grade-m2-fg: #2a1400;
   /* Event warnings use this yellow only, never a grade or price color. */
   --stocks-warning: #ffd27a;
   --stocks-warning-bg: #ffd27a24;
@@ -275,13 +271,11 @@
 .stocks-grade-strip .stocks-grade { min-width: 0; min-height: 0; border-radius: 0; }
 .stocks-grade-ticks { position: relative; height: 16px; font-size: 11px; color: #a7b4cc; }
 .stocks-grade-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
-.stocks-grade.is-p3 { background: var(--grade-p3-bg); color: var(--grade-p3-fg); }
 .stocks-grade.is-p2 { background: var(--grade-p2-bg); color: var(--grade-p2-fg); }
 .stocks-grade.is-p1 { background: var(--grade-p1-bg); color: var(--grade-p1-fg); }
 .stocks-grade.is-0 { background: var(--grade-0-bg); color: var(--grade-0-fg); }
 .stocks-grade.is-m1 { background: var(--grade-m1-bg); color: var(--grade-m1-fg); }
 .stocks-grade.is-m2 { background: var(--grade-m2-bg); color: var(--grade-m2-fg); }
-.stocks-grade.is-m3 { background: var(--grade-m3-bg); color: var(--grade-m3-fg); }
 
 /* Home: market weather (a card laid out as a row: verdict, then the signal tiles) */
 .stocks-weather { flex-direction: row; flex-wrap: wrap; gap: 20px; align-items: stretch; }

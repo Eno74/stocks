@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { getGradeBacktest } from './api.ts';
 import { caches } from '../lib/cache.ts';
-import { backtestReturnText, backtestVerdict, FACTOR_NAMES, gradeText } from './grades.ts';
-import type { BacktestScale, GradeBacktest } from './model.ts';
+import { backtestReturnText, backtestVerdict, correlationText, FACTOR_NAMES, tText } from './grades.ts';
+import type { BacktestStat, GradeBacktest } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../widgets/Card.tsx';
 import { GradeChip } from './Grades.tsx';
@@ -12,6 +12,19 @@ const HORIZONS = [0, 1, 2] as const;
 
 function shareText(fraction: number | null): string {
   return fraction === null ? '—' : `${Math.round(fraction * 100)}%`;
+}
+
+/** One statistic of the foot rows: the mean, its t beside it, and the 95% interval and dates on hover. */
+function StatCell({ stat, text }: { stat: BacktestStat; text(value: number | null): string }) {
+  const title = stat.low === null || stat.high === null
+    ? `매수일 ${stat.n}번`
+    : `95% 구간 ${text(stat.low)} ~ ${text(stat.high)} · 매수일 ${stat.n}번`;
+  return (
+    <td title={title}>
+      {text(stat.mean)}
+      <span className="stocks-sub"> {tText(stat.t)}</span>
+    </td>
+  );
 }
 
 type BacktestState = { key: string; backtest: GradeBacktest } | { key: string; error: string };
@@ -37,19 +50,8 @@ function useGradeBacktest(): BacktestState | null {
 /** 등급 백테스트 card of the stocks home: excess return of each grade over holding the whole list. */
 export function GradeBacktestCard() {
   const state = useGradeBacktest();
-  const [steps, setSteps] = useState<7 | 5>(7);
   return (
-    <Card
-      title="등급 백테스트"
-      meta={<span className="stocks-sub">관심 종목 · 워크포워드 · 그냥 보유와 비교</span>}
-      actions={
-        /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
-        <div className="stocks-segment" role="group" aria-label="등급 단계">
-          <button type="button" aria-pressed={steps === 7} onClick={() => setSteps(7)}>7단계</button>
-          <button type="button" aria-pressed={steps === 5} onClick={() => setSteps(5)}>5단계</button>
-        </div>
-      }
-    >
+    <Card title="등급 백테스트" meta={<span className="stocks-sub">관심 종목 · 워크포워드 · 그냥 보유와 비교</span>}>
       {state === null ? (
         <CardState kind="loading">백테스트를 계산하는 중입니다…</CardState>
       ) : 'error' in state ? (
@@ -57,14 +59,13 @@ export function GradeBacktestCard() {
       ) : state.backtest.rebalances === 0 ? (
         <CardState kind="empty">아직 검증할 일봉이 없습니다. 관심 종목의 일봉이 1년 넘게 쌓이면 계산합니다.</CardState>
       ) : (
-        <BacktestBody backtest={state.backtest} scale={state.backtest.scales[steps === 7 ? 0 : 1]} />
+        <BacktestBody backtest={state.backtest} />
       )}
     </Card>
   );
 }
 
-function BacktestBody({ backtest, scale }: { backtest: GradeBacktest; scale: BacktestScale }) {
-  const top = (scale.steps - 1) / 2;
+function BacktestBody({ backtest }: { backtest: GradeBacktest }) {
   return (
     <div className="stocks-backtest">
       <p className="stocks-backtest-verdict">{backtestVerdict(backtest)}</p>
@@ -81,16 +82,17 @@ function BacktestBody({ backtest, scale }: { backtest: GradeBacktest; scale: Bac
             </tr>
           </thead>
           <tbody>
-            {scale.grades.map((row) => (
+            {backtest.grades.map((row) => (
               <tr key={row.grade}>
-                <th scope="row">
-                  <GradeChip grade={row.grade} />
-                  {Math.abs(row.grade) === top && top === 2 && (
-                    <span className="stocks-sub"> {gradeText(row.grade > 0 ? 3 : -3)} 포함</span>
-                  )}
-                </th>
+                <th scope="row"><GradeChip grade={row.grade} /></th>
                 {HORIZONS.map((h) => (
-                  <td key={h} title={`${row.count[h]}번 · 평균 ${backtestReturnText(row.mean[h])} · 보유보다 나은 비율 ${shareText(row.hit[h])}`}>
+                  <td
+                    key={h}
+                    title={[
+                      `${row.count[h]}번`, `평균 ${backtestReturnText(row.mean[h])}`, `보유보다 나은 비율 ${shareText(row.hit[h])}`,
+                      tText(row.excessT[h]),
+                    ].filter((part) => part !== '').join(' · ')}
+                  >
                     {backtestReturnText(row.excess[h], true)}
                     <span className="stocks-sub"> {row.count[h]}</span>
                   </td>
@@ -104,25 +106,23 @@ function BacktestBody({ backtest, scale }: { backtest: GradeBacktest; scale: Bac
               {HORIZONS.map((h) => <td key={h}>{backtestReturnText(backtest.hold.mean[h])}</td>)}
             </tr>
             <tr>
-              <th scope="row">순서</th>
-              {HORIZONS.map((h) => {
-                const ordered = scale.ordered[h];
-                const spread = scale.spread[h];
-                return (
-                  <td key={h} title={spread === null ? undefined : `최상·최하 차이 ${backtestReturnText(spread, true)}`}>
-                    {ordered === null ? '판정 불가' : ordered ? '맞음' : '깨짐'}
-                  </td>
-                );
-              })}
+              <th scope="row">순위 상관</th>
+              {HORIZONS.map((h) => <StatCell key={h} stat={backtest.ic[h]} text={correlationText} />)}
+            </tr>
+            <tr>
+              <th scope="row">최상 − 최하</th>
+              {HORIZONS.map((h) => <StatCell key={h} stat={backtest.spread[h]} text={(v) => backtestReturnText(v, true)} />)}
             </tr>
           </tfoot>
         </table>
       </div>
       <p className="stocks-sub">
         등급이 나온 다음 거래일 종가에 사서 {backtest.horizons.join('·')}거래일 보유. 초과는 같은 날 등급이 있는 종목을 모두 같은
-        비중으로 그냥 보유한 수익률과의 차이, 옆 숫자는 횟수. 관측 20번 미만인 등급은 순서 판정에서 뺍니다. 요인은{' '}
-        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 어닝 리비전·밸류·퀄리티·수급은 컨센서스·재무 지표·수급 기록이
-        수집 이후뿐입니다.
+        비중으로 그냥 보유한 수익률과의 차이, 옆 숫자는 횟수. 순위 상관은 매수일마다 등급과 수익률의 순위 상관(종목 10개 이상인
+        날), 최상 − 최하는 +2 등급 평균에서 −2 등급 평균을 뺀 값이고, 둘 다 매수일 평균과 t(2 이상이면 우연으로 보기 어려움)를
+        적습니다. 세 기간 중 둘 이상에서 t가 2 이상이어야 차이가 있다고 봅니다. 요인은{' '}
+        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 밸류·퀄리티와 참고 요인은 과거 기록이 수집 이후뿐이라 넣지
+        못합니다.
       </p>
     </div>
   );

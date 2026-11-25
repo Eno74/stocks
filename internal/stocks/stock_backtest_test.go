@@ -3,6 +3,7 @@ package stocks
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -51,8 +52,8 @@ func TestWalkGradesNoLookAhead(t *testing.T) {
 	}
 }
 
-// TestGradeBacktestAPI: twelve steady trends, steeper ones ahead. Momentum and chart rank them by
-// slope and slope decides the next months, so every grade beats the one below it.
+// TestGradeBacktestAPI: twelve wiggling trends, steeper ones ahead. Momentum ranks them by slope and
+// slope decides the next months, so the grades rank the returns on every date.
 func TestGradeBacktestAPI(t *testing.T) {
 	t.Setenv("DASHBOARD_STOCKS_MEMBERS", "b@example.com")
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
@@ -62,12 +63,7 @@ func TestGradeBacktestAPI(t *testing.T) {
 	var symbols []string
 	for k := range 12 {
 		sym := fmt.Sprintf("%06d", 100+k)
-		candles := make([]gradeCandle, len(dates))
-		for i, d := range dates {
-			c := 100 * math.Exp(0.0005*float64(k-6)*float64(i))
-			candles[i] = gradeCandle{date: d, high: c, close: c}
-		}
-		insertCandles(t, s, sym, candles)
+		insertCandles(t, s, sym, trendCandles(dates, 0.0005*float64(k-6), float64(k)))
 		symbols = append(symbols, `"`+sym+`"`)
 	}
 	body := "[" + symbols[0]
@@ -78,56 +74,91 @@ func TestGradeBacktestAPI(t *testing.T) {
 
 	var bt GradeBacktest
 	getStocksJSON(t, h, "/api/stocks/grades/backtest", &bt)
-	if bt.Symbols != 12 || bt.Basis != "peers" || bt.Rebalances < 20 || bt.From >= bt.To || bt.Recommended != "seven" ||
+	if bt.Symbols != 12 || bt.Basis != "peers" || bt.Rebalances < backtestMinDates || bt.From >= bt.To || bt.Verdict != "ranked" ||
 		!slices.Equal(bt.Factors, []string{"momentum"}) {
 		t.Fatalf("backtest %+v", bt)
 	}
-	seven := bt.Scales[0]
-	if seven.Steps != 7 || len(seven.Grades) != 7 || seven.Grades[0].Grade != 3 || bt.Scales[1].Steps != 5 || len(bt.Scales[1].Grades) != 5 {
-		t.Fatalf("scales %+v", bt.Scales)
+	if len(bt.Grades) != 5 || bt.Grades[0].Grade != 2 || bt.Grades[4].Grade != -2 {
+		t.Fatalf("grades %+v", bt.Grades)
 	}
 	for h := range backtestHorizons {
-		if seven.Ordered[h] == nil || !*seven.Ordered[h] || *seven.Spread[h] <= 0 || bt.Hold.Count[h] == 0 {
-			t.Fatalf("horizon %d: ordered %v spread %v hold %+v", h, seven.Ordered[h], seven.Spread[h], bt.Hold)
+		ic, spread := bt.IC[h], bt.Spread[h]
+		if ic.T == nil || *ic.T < backtestT || *ic.Mean < 0.5 || *ic.Low <= 0 || *ic.Low > *ic.Mean || *ic.High < *ic.Mean ||
+			ic.N > bt.Rebalances {
+			t.Fatalf("horizon %d: IC %+v", h, ic.StudyStat)
 		}
-		best, worst := seven.Grades[0], seven.Grades[6]
-		if *best.Excess[h] <= 0 || *worst.Excess[h] >= 0 || *best.Hit[h] != 1 || *best.Mean[h] <= *bt.Hold.Mean[h] {
+		if spread.T == nil || *spread.T < backtestT || *spread.Mean <= 0 || *spread.Low <= 0 || bt.Hold.Count[h] == 0 {
+			t.Fatalf("horizon %d: spread %+v hold %+v", h, spread.StudyStat, bt.Hold)
+		}
+		best, worst := bt.Grades[0], bt.Grades[4]
+		if *best.Excess[h] <= 0 || *worst.Excess[h] >= 0 || *best.ExcessT[h] < backtestT || *worst.ExcessT[h] > -backtestT ||
+			*best.Mean[h] <= *bt.Hold.Mean[h] {
 			t.Fatalf("horizon %d: best %+v worst %+v", h, best, worst)
+		}
+		if bt.Order[h] == nil || *bt.Order[h] != 1 {
+			t.Fatalf("horizon %d: order %v", h, bt.Order[h])
 		}
 	}
 
 	// An account tracking nothing has nothing to test.
 	getStocksJSON(t, other, "/api/stocks/grades/backtest", &bt)
-	if bt.Rebalances != 0 || bt.Recommended != "insufficient" || len(bt.Scales[0].Grades) != 7 {
+	if bt.Rebalances != 0 || bt.Verdict != "insufficient" || len(bt.Grades) != 5 || bt.IC[0].Mean != nil {
 		t.Fatalf("empty backtest %+v", bt)
 	}
 }
 
-// TestBacktestScaleFive: +3 trails +2, so seven steps break, but merged into +2 the order holds.
-func TestBacktestScaleFive(t *testing.T) {
-	acc := func(n int, excess float64) *backtestAcc {
-		a := &backtestAcc{}
-		for h := range backtestHorizons {
-			a.n[h], a.exc[h] = n, excess*float64(n)
+// TestBacktestStat: the t-statistic and the bootstrap interval need backtestMinDates dates, the
+// interval brackets the mean, and the same dates give the same interval again.
+func TestBacktestStat(t *testing.T) {
+	series := func(n int, mean float64) []float64 {
+		xs := make([]float64, n)
+		for i := range xs {
+			xs[i] = mean + 0.03*math.Sin(float64(i)*1.7)
 		}
-		return a
+		return xs
 	}
-	seven := map[int]*backtestAcc{3: acc(30, 0.01), 2: acc(60, 0.02), 1: acc(90, 0.01), 0: acc(90, 0), -1: acc(90, -0.01),
-		-2: acc(60, -0.02), -3: acc(5, 0.05)}
-	// The five-step rows merge ±3 into ±2: +2 is 90 at 0.0167, -2 is 65 (the -3 has too few to count alone).
-	five := map[int]*backtestAcc{2: acc(90, 0.05/3), 1: acc(90, 0.01), 0: acc(90, 0), -1: acc(90, -0.01), -2: acc(65, -0.0146)}
-	scales := [2]BacktestScale{backtestScale(7, seven), backtestScale(5, five)}
-	if o := scales[0].Ordered[0]; o == nil || *o {
-		t.Fatalf("seven steps ordered %v", o)
+	rng := func() *rand.Rand { return rand.New(rand.NewPCG(backtestSeed, backtestSeed)) }
+
+	few := newBacktestStat(series(backtestMinDates-1, 0.02), 0, rng())
+	if few.N != backtestMinDates-1 || few.Mean == nil || few.T != nil || few.Low != nil || few.High != nil {
+		t.Fatalf("few dates %+v", few)
 	}
-	// The -3 row has under backtestMinObs observations and stays out of the check and the spread.
-	if got := *scales[0].Spread[0]; math.Abs(got-0.03) > 1e-9 {
-		t.Fatalf("spread %v", got)
+	// Dates without a value do not count.
+	gaps := append(series(60, 0.02), math.NaN(), math.NaN())
+	st := newBacktestStat(gaps, 2, rng())
+	if st.N != 60 || *st.T < backtestT || *st.Low <= 0 || *st.Low >= *st.Mean || *st.High <= *st.Mean {
+		t.Fatalf("stat %+v low %v high %v", st.StudyStat, *st.Low, *st.High)
 	}
-	if o := scales[1].Ordered[0]; o == nil || !*o {
-		t.Fatalf("five steps ordered %v", o)
+	if again := newBacktestStat(gaps, 2, rng()); *again.Low != *st.Low || *again.High != *st.High {
+		t.Fatalf("interval moved: %v..%v then %v..%v", *st.Low, *st.High, *again.Low, *again.High)
 	}
-	if got := recommendScale(scales); got != "five" {
-		t.Fatalf("recommended %s", got)
+	// A mean within the noise is not above zero: the interval spans it.
+	if flat := newBacktestStat(series(60, 0.0005), 0, rng()); *flat.T >= backtestT || *flat.Low >= 0 || *flat.High <= 0 {
+		t.Fatalf("flat %+v low %v high %v", flat.StudyStat, *flat.Low, *flat.High)
+	}
+}
+
+// TestBacktestVerdict: two of three horizons decide, the IC before the spread, and only above zero.
+func TestBacktestVerdict(t *testing.T) {
+	stats := func(ts ...float64) (out [3]BacktestStat) {
+		for h, v := range ts {
+			out[h].T = new(v)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		ic, spread [3]BacktestStat
+		want       string
+	}{
+		{stats(2.9, 2.8, 1.2), stats(0.5, 0.4, 0.3), "ranked"},
+		{stats(0.9, 1.0, 0.8), stats(1.7, 2.4, 2.6), "ends"}, // the domestic momentum grade of the analysis
+		{stats(0.6, 0.8, 0.8), stats(0.4, 0.7, 2.1), "none"},
+		{stats(-2.9, -2.8, -2.7), stats(-3, -3, -3), "none"}, // grades that rank backwards are no signal
+		{stats(), stats(0.5, 2.5, 2.5), "ends"},              // too few names a date for an IC
+		{stats(), stats(), "insufficient"},
+	} {
+		if got := backtestVerdict(c.ic, c.spread); got != c.want {
+			t.Errorf("verdict of IC %v spread %v = %s, want %s", c.ic, c.spread, got, c.want)
+		}
 	}
 }

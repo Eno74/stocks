@@ -83,8 +83,8 @@ func TestGradePreviewOfUntrackedSymbol(t *testing.T) {
 	getStocksJSON(t, h, "/api/stocks/grades/symbol?symbol=035720", &one)
 	g := one.Grade
 	if g == nil || !g.Preview || g.Symbol != "035720" || g.Date != dates[len(dates)-1] || g.Basis != "peers" ||
-		g.Count != 13 || g.Rank == nil || *g.Rank != 1 || g.Grade != bandGrade(g.Score) || g.Grade != 3 ||
-		g.MonthAgo != nil || g.Direction != nil || g.NextUp != nil || g.FallBelow == nil || *g.FallBelow != gradeLowerBound(3) {
+		g.Count != 13 || g.Rank == nil || *g.Rank != 1 || g.Grade != bandGrade(g.Score) || g.Grade != gradeTop ||
+		g.MonthAgo != nil || g.Direction != nil || g.NextUp != nil || g.FallBelow == nil || *g.FallBelow != gradeLowerBound(gradeTop) {
 		t.Fatalf("preview %+v", g)
 	}
 	if m := g.Factors[factorMomentum]; m.Status != "ok" || *m.Basis != "peers" || *m.Percentile != 1 {

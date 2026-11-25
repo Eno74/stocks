@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getStockQuotes, STOCKS_NOT_ALLOWED, STOCKS_NOT_CONFIGURED } from './api.ts';
+import { getStockGrades, getStockQuotes, isStockGradeList, STOCKS_NOT_ALLOWED, STOCKS_NOT_CONFIGURED } from './api.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -27,5 +27,22 @@ describe('stocks API', () => {
   it.each([[403, STOCKS_NOT_ALLOWED], [503, STOCKS_NOT_CONFIGURED]])('maps %i to a fixed message', async (status, message) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('private', { status })));
     await expect(getStockQuotes(['005930'])).rejects.toThrow(message);
+  });
+
+  it('reads five-step grades, and a list cached before the graded flag as all graded', async () => {
+    const factors = ['momentum', 'revision', 'value', 'quality', 'flow'].map((id) => (
+      { id, graded: id === 'momentum', status: 'no-data', percentile: null, basis: null, metrics: {}, remaining: null, waitFor: null }));
+    const grade = {
+      symbol: 'AAPL', date: '2026-11-24', grade: 2, score: 0.9, basis: 'universe', rank: 11, count: 103,
+      nextUp: null, fallBelow: 0.75, monthAgo: null, direction: null, factors, preview: false,
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ grades: [grade] })));
+    expect((await getStockGrades()).grades[0]?.factors.map((f) => f.graded)).toEqual([true, false, false, false, false]);
+
+    const cached = { grades: [{ ...grade, factors: factors.map(({ graded: _, ...f }) => f) }] };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(cached)));
+    expect((await getStockGrades()).grades[0]?.factors.every((f) => f.graded)).toBe(true);
+    // A grade of the seven-step scale is not shown as if it were one of five.
+    expect(isStockGradeList({ grades: [{ ...grade, grade: 3 }] })).toBe(false);
   });
 });

@@ -16,26 +16,28 @@ import (
 )
 
 // Grades (#14): after each candle collection every stocks account's tracked symbols (its watchlist)
-// get a seven-step grade, +3 (very favorable) to -3 (very unfavorable), stored per
+// get a five-step grade, +2 (favorable) to -2 (unfavorable), stored per
 // account and symbol for each of the symbol's trading days in stock_grades.
 //
-// Five factors, equal weights: momentum from stock_daily_candles, earnings revision from
+// Five factors are measured: momentum from stock_daily_candles, earnings revision from
 // stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
-// quality (ROE) from stock_fundamentals, investor flows from stock_flows (consensus and flows cover
-// domestic stocks only; US stocks report no source, never an estimate). Each factor becomes a
-// percentile (1 = most favorable) among the account's other tracked symbols on that day, or, when
-// fewer than gradeMinPeers of them have it, against the symbol's own past year. The grade is the rank
-// of the factor mean in the same set, cut at the top 5/20/40/60/80/95%, with hysteresis: a grade is
-// reached at its band's lower bound and kept until the score falls gradeHysteresis below it (0.60 up,
-// 0.55 down for +1). An account tracking fewer than gradeMinPeers symbols is graded in the same way
-// among the grade universe of each symbol's market (stock_universe.go) plus its own symbols there.
+// quality (ROE) from stock_fundamentals, investor flows from stock_flows (FINRA short volume share for
+// US stocks). Each factor becomes a percentile (1 = most favorable) among the account's other tracked
+// symbols on that day, or, when fewer than gradeMinPeers of them have it, against the symbol's own past
+// year. The grade averages, in equal weights, only the factors of gradedFactors for the symbol's
+// market; the others are ranked and stored beside them as reference. The grade is the rank of that
+// mean in the same set, cut into fifths (top 20/40/60/80%), with hysteresis: a grade is reached at
+// its band's lower bound and kept until the score falls gradeHysteresis below it (0.60 up, 0.55 down
+// for +1). An account tracking fewer than gradeMinPeers symbols is graded in the same way among the
+// grade universe of each symbol's market (stock_universe.go) plus its own symbols there.
 //
 // Grades are per account because the peers are the account's own list: another account's symbols never
 // move this account's grades. Stored rows are not rewritten as days pass; a newly tracked symbol is
 // backfilled over gradeHistoryDays against the current list. An account's rows are rebuilt over that span,
 // from the inputs as of each day, when its stock_grade_builds row says they came from another gradeModel
 // or a graded symbol (or universe stock) has since gained a factor source (consensus, fundamentals,
-// fundamentals history from EDGAR, flows) it lacked.
+// fundamentals history from EDGAR, flows) it lacked. Rows of another model are copied to
+// stock_grade_archive first, so a model change never mixes or loses what was shown.
 
 // gradeModel versions the grade computation; a change rebuilds every account's rows once. 1 (rows
 // without a build record) predates the ROE quality, the trailing-EPS value and the flows (#47, #50);
@@ -43,8 +45,10 @@ import (
 // in the factor study (#53), and grades a symbol on a single factor (momentum alone); 4 grades an
 // account under gradeMinPeers symbols among the grade universe instead of each symbol's own past; 5
 // gives US stocks a flow factor (FINRA short volume share, ranked within the US only) and a revision
-// from Alpha Vantage estimates.
-const gradeModel = 5
+// from Alpha Vantage estimates; 6 follows docs/grade-backtest-analysis.md: five steps instead of seven
+// (±3 were 3 to 9 stocks a day, too few to tell apart) and a grade made of the factors with a
+// ten-year record only (gradedFactors).
+const gradeModel = 6
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -62,9 +66,9 @@ const (
 	gradeMinOwn    = 60
 	// gradeStaleDays: a symbol whose newest candle is older than this (halted, delisted) sits out.
 	gradeStaleDays = 10
-	// gradeMinFactors is how many factors a grade needs: one, so a symbol with momentum alone (a US
-	// stock before its fundamentals build up) is graded on it (gradeSeries.minFactors; the factor
-	// study raises it to require its pair).
+	// gradeMinFactors is how many graded factors a grade needs: one, so a symbol with momentum alone
+	// (every US stock; a domestic one without fundamentals) is graded on it (gradeSeries.minFactors;
+	// the factor study raises it to require its pair).
 	gradeMinFactors = 1
 	gradeHysteresis = 0.05
 	// Momentum: 12-month return without the latest month.
@@ -92,25 +96,43 @@ const (
 
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow"}
 
+// gradedFactors are the factors a market's grade averages, in equal weights: those the ten-year
+// reconstruction of docs/grade-backtest-analysis.md found a positive rank correlation for. Domestic
+// value and quality each had IC +0.057 and, with momentum, +0.052 against momentum's +0.020; US value
+// and quality ran the other way and the short volume share had none, so the US grade is momentum, the
+// one tested factor that separated its top. Earnings revision and the domestic investor flows have no
+// record long enough to test: they stay measured and shown as reference until they do. No weights
+// are fitted (about 100 independent rebalance dates); a factor is in or out.
+var gradedFactors = map[string][gradeFactorCount]bool{
+	"KR": {factorMomentum: true, factorValue: true, factorQuality: true},
+	"US": {factorMomentum: true},
+}
+
 // noSource reports whether the server has no feed for factor f of se: US revision until Alpha Vantage
 // estimates of the symbol are stored (stock_estimates_alphavantage.go). US flows come from FINRA.
 func (se *gradeSeries) noSource(f int) bool {
 	return f == factorRevision && stockMarketOf(se.symbol) != "KR" && len(se.cons) == 0
 }
 
-// gradeBounds are the lower score bounds of grades -2 to +3; -3 starts at 0.
-var gradeBounds = [...]float64{0.05, 0.20, 0.40, 0.60, 0.80, 0.95}
+// gradeTop is the best grade and -gradeTop the worst; gradeBounds are the lower score bounds of the
+// grades above the worst, which starts at 0.
+const gradeTop = 2
 
-// GradeFactor is one factor of a grade. Status "ok" has a percentile (1 = most favorable) and its
+var gradeBounds = [...]float64{0.20, 0.40, 0.60, 0.80}
+
+// GradeFactor is one factor of a grade. Graded is whether the grade averages it (gradedFactors of the
+// symbol's market); a factor that is not is ranked the same way and shown as reference. Status "ok"
+// has a percentile (1 = most favorable) and its
 // basis ("peers": among the account's list, "universe": among the grade universe of the market with the
 // account's symbols there, "history": against the symbol's own past year); "accumulating": still
 // building up, Remaining more days to the next requirement, which WaitFor
 // names: "history", own past values to rank against (trading days), or "input", the input history the
 // value needs (calendar days of consensus for revision, trading days otherwise); "no-data": this symbol
-// lacks it that day; "no-source": the server has no feed for it (US revision and flows; model 1 rows
-// also say so for quality and domestic flows). Metrics are the inputs behind it as fractions.
+// lacks it that day; "no-source": the server has no feed for it (US revision before its estimates).
+// Metrics are the inputs behind it as fractions.
 type GradeFactor struct {
 	ID         string             `json:"id"`
+	Graded     bool               `json:"graded"`
 	Status     string             `json:"status"`
 	Percentile *float64           `json:"percentile"`
 	Basis      *string            `json:"basis"`
@@ -157,7 +179,7 @@ type StockGradeHistory struct {
 
 // bandGrade is the grade of score without hysteresis.
 func bandGrade(score float64) int {
-	g := -3
+	g := -gradeTop
 	for _, b := range gradeBounds {
 		if score >= b {
 			g++
@@ -167,16 +189,15 @@ func bandGrade(score float64) int {
 }
 
 func gradeLowerBound(g int) float64 {
-	if g <= -3 {
+	if g <= -gradeTop {
 		return 0
 	}
-	return gradeBounds[g+2]
+	return gradeBounds[g+gradeTop-1]
 }
 
-// gradeFallBelow is the score under which grade g drops; the margin shrinks near 0 so -3 stays reachable.
+// gradeFallBelow is the score under which grade g (above the worst) drops.
 func gradeFallBelow(g int) float64 {
-	b := gradeLowerBound(g)
-	return b - math.Min(gradeHysteresis, b/2)
+	return gradeLowerBound(g) - gradeHysteresis
 }
 
 // applyHysteresis moves from prev (nil: none) to the grade of score: up as soon as score reaches a
@@ -259,8 +280,11 @@ type gradeSeries struct {
 	raw     [gradeFactorCount][]float64
 	own     []float64 // own-past composite memo
 	ownDone []bool
-	// minFactors is how many factors a grade of this series needs: gradeMinFactors, or two in the
-	// factor study's pairs.
+	// graded are the factors the grade averages: gradedFactors of the symbol's market, or momentum
+	// with the candidate in the factor study's pairs.
+	graded [gradeFactorCount]bool
+	// minFactors is how many graded factors a grade of this series needs: gradeMinFactors, or two in
+	// the factor study's pairs.
 	minFactors int
 }
 
@@ -274,7 +298,7 @@ func newGradeSeries(symbol string, candles []gradeCandle, cons []gradeConsensus,
 	se := &gradeSeries{symbol: symbol, cons: cons, fund: fund, flows: flows, dates: make([]string, n), days: make([]int, n),
 		high: make([]float64, n), close: make([]float64, n), volume: make([]float64, n), consAt: make([]int, n),
 		consThen: make([]int, n), fundAt: make([]int, n), flowAt: make([]int, n), own: make([]float64, n), ownDone: make([]bool, n),
-		minFactors: gradeMinFactors}
+		graded: gradedFactors[stockMarketOf(symbol)], minFactors: gradeMinFactors}
 	for i, c := range candles {
 		d, err := dayNumber(c.date)
 		if err != nil {
@@ -444,10 +468,11 @@ func (se *gradeSeries) indexAt(day int) int {
 	return i - 1
 }
 
+// factorCount is how many graded factors have a value on day i.
 func (se *gradeSeries) factorCount(i int) int {
 	n := 0
 	for f := range gradeFactorCount {
-		if !math.IsNaN(se.raw[f][i]) {
+		if se.graded[f] && !math.IsNaN(se.raw[f][i]) {
 			n++
 		}
 	}
@@ -479,21 +504,21 @@ func (se *gradeSeries) ownComposite(i int) float64 {
 		for f := range gradeFactorCount {
 			pcts[f] = se.ownPercentile(f, i)
 		}
-		se.own[i], se.ownDone[i] = composite(pcts, se.minFactors), true
+		se.own[i], se.ownDone[i] = se.composite(pcts), true
 	}
 	return se.own[i]
 }
 
-// composite is the mean of the percentiles present, NaN when fewer than minFactors are.
-func composite(pcts [gradeFactorCount]float64, minFactors int) float64 {
+// composite is the mean of the graded factors' percentiles present, NaN when fewer than minFactors are.
+func (se *gradeSeries) composite(pcts [gradeFactorCount]float64) float64 {
 	sum, n := 0.0, 0
-	for _, p := range pcts {
-		if !math.IsNaN(p) {
+	for f, p := range pcts {
+		if se.graded[f] && !math.IsNaN(p) {
 			sum += p
 			n++
 		}
 	}
-	if n < minFactors {
+	if n < se.minFactors {
 		return math.NaN()
 	}
 	return sum / float64(n)
@@ -511,7 +536,7 @@ type gradeResult struct {
 func (se *gradeSeries) factorsOf(i int, pcts [gradeFactorCount]float64, basis [gradeFactorCount]string) []GradeFactor {
 	out := make([]GradeFactor, gradeFactorCount)
 	for f := range gradeFactorCount {
-		gf := GradeFactor{ID: gradeFactorIDs[f], Status: "no-data", Metrics: map[string]float64{}}
+		gf := GradeFactor{ID: gradeFactorIDs[f], Graded: se.graded[f], Status: "no-data", Metrics: map[string]float64{}}
 		if m, ok := se.metrics(f, i); ok {
 			// Also kept while the value waits for its own history, so the card can show it.
 			gf.Metrics = m.asMap()
@@ -650,7 +675,7 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 	comps := map[int]float64{}
 	var vals []float64
 	for _, k := range universe {
-		if c := composite(pcts[k], all[k].minFactors); !math.IsNaN(c) {
+		if c := all[k].composite(pcts[k]); !math.IsNaN(c) {
 			comps[k] = c
 			vals = append(vals, c)
 		}
@@ -861,6 +886,19 @@ func (s *Server) updateUserGrades(ctx context.Context, uid int64, now time.Time)
 	}
 	rebuild := needsRebuild(found, model, built, sources, graded)
 	if rebuild {
+		if !found || model != gradeModel {
+			// Rows of another model go to the archive instead of being lost: stock_grades then
+			// holds one model only, and the replaced grades stay readable for a later comparison.
+			if !found {
+				model = 1
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO stock_grade_archive
+				(user_id, model, symbol, date, grade, score, basis, rank, count, factors)
+				SELECT user_id, ?, symbol, date, grade, score, basis, rank, count, factors FROM stock_grades WHERE user_id = ?`,
+				model, uid); err != nil {
+				return 0, false, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM stock_grades WHERE user_id = ?`, uid); err != nil {
 			return 0, false, err
 		}
@@ -1101,11 +1139,11 @@ func latestGrade(ctx context.Context, q queryer, uid int64, symbol string) (*Sto
 	if err := json.Unmarshal([]byte(factors), &g.Factors); err != nil {
 		return nil, err
 	}
-	if g.Grade < 3 {
+	if g.Grade < gradeTop {
 		v := gradeLowerBound(g.Grade + 1)
 		g.NextUp = &v
 	}
-	if g.Grade > -3 {
+	if g.Grade > -gradeTop {
 		v := gradeFallBelow(g.Grade)
 		g.FallBelow = &v
 	}

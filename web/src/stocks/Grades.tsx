@@ -229,6 +229,7 @@ function FactorItem({ row }: { row: FactorRow }) {
 
 function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryState | null }) {
   const factors = factorSummary(grade);
+  const reference = factors.rows.filter((row) => !row.graded);
   return (
     <div className="stocks-grade-body">
       <div className="stocks-grade-head">
@@ -239,9 +240,17 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
           <span className="stocks-sub">{hysteresisText(grade)}</span>
         </div>
       </div>
-      <ul className="stocks-grade-factors" aria-label="요인별 결과">
-        {factors.rows.map((row) => <FactorItem key={row.factor} row={row} />)}
+      <ul className="stocks-grade-factors" aria-label="등급에 쓰는 요인">
+        {factors.rows.filter((row) => row.graded).map((row) => <FactorItem key={row.factor} row={row} />)}
       </ul>
+      {reference.length > 0 && (
+        <>
+          <h3 className="stocks-grade-subhead">참고 요인 · 등급에 넣지 않음</h3>
+          <ul className="stocks-grade-factors" aria-label="등급에 넣지 않는 참고 요인">
+            {reference.map((row) => <FactorItem key={row.factor} row={row} />)}
+          </ul>
+        </>
+      )}
       <p className="stocks-sub stocks-grade-note">
         {factors.used < factors.total && '빠진 요인은 빼고 있는 요인만 같은 비중으로 씁니다. '}줄을 누르면 근거를 봅니다.
       </p>

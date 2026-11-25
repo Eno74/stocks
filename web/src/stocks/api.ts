@@ -3,7 +3,7 @@
 import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from '../lib/api.ts';
 import { isNum, isNumOrNull, isRecord, isStringArray, isStrOrNull } from '../lib/guards.ts';
 import type {
-  BacktestScale,
+  BacktestStat,
   BrokerConsensus,
   ConsensusChange,
   ConsensusSnapshot,
@@ -387,7 +387,7 @@ const GRADE_METRICS: readonly GradeMetric[] = [
 ];
 
 function isGradeValue(v: unknown): v is StockGradeValue {
-  return Number.isInteger(v) && (v as number) >= -3 && (v as number) <= 3;
+  return Number.isInteger(v) && (v as number) >= -2 && (v as number) <= 2;
 }
 
 function isGradeBasis(v: unknown): v is GradeBasis {
@@ -400,21 +400,27 @@ function toGradePoint(v: unknown): GradePoint | null {
 
 const GRADE_STATUSES: readonly GradeFactor['status'][] = ['ok', 'accumulating', 'no-data', 'no-source'];
 
-/** A grade factor; `remaining` and `waitFor` are absent from grades cached before the accumulating status. */
+/**
+ * A grade factor; `remaining` and `waitFor` are absent from grades cached before the accumulating
+ * status, `graded` from those cached before grade model 6, which averaged every factor.
+ */
 function toGradeFactor(v: unknown, id: GradeFactorId): GradeFactor | null {
   if (!isRecord(v) || v.id !== id || !GRADE_STATUSES.includes(v.status as GradeFactor['status']) ||
     !isNumOrNull(v.percentile) || !(v.basis === null || isGradeBasis(v.basis)) || !isRecord(v.metrics) ||
     (v.status === 'ok') !== (v.percentile !== null && v.basis !== null)) return null;
   const remaining = v.remaining ?? null;
   const waitFor = v.waitFor ?? null;
+  const graded = v.graded ?? true;
   if (!isNumOrNull(remaining) || !(waitFor === null || waitFor === 'history' || waitFor === 'input') ||
-    (v.status === 'accumulating') !== (remaining !== null && waitFor !== null)) return null;
+    (v.status === 'accumulating') !== (remaining !== null && waitFor !== null) || typeof graded !== 'boolean') return null;
   const metrics: GradeFactor['metrics'] = {};
   for (const [name, value] of Object.entries(v.metrics)) {
     if (!GRADE_METRICS.includes(name as GradeMetric) || !isNum(value)) return null;
     metrics[name as GradeMetric] = value;
   }
-  return { id, status: v.status as GradeFactor['status'], percentile: v.percentile, basis: v.basis, metrics, remaining, waitFor };
+  return {
+    id, graded, status: v.status as GradeFactor['status'], percentile: v.percentile, basis: v.basis, metrics, remaining, waitFor,
+  };
 }
 
 function toStockGrade(v: unknown): StockGrade | null {
@@ -560,25 +566,23 @@ function isPerHorizon<T>(v: unknown, is: (x: unknown) => x is T): v is PerHorizo
 }
 
 const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
-const isBoolOrNull = (v: unknown): v is boolean | null => v === null || typeof v === 'boolean';
 
-function isBacktestScale(v: unknown, steps: 7 | 5): v is BacktestScale {
-  const top = (steps - 1) / 2;
-  return isRecord(v) && v.steps === steps && Array.isArray(v.grades) && v.grades.length === steps &&
-    v.grades.every((g: unknown, i) => isRecord(g) && g.grade === top - i && isPerHorizon(g.count, isCount) &&
-      isPerHorizon(g.mean, isNumOrNull) && isPerHorizon(g.excess, isNumOrNull) && isPerHorizon(g.hit, isNumOrNull)) &&
-    isPerHorizon(v.ordered, isBoolOrNull) && isPerHorizon(v.spread, isNumOrNull);
+function isBacktestStat(v: unknown): v is BacktestStat {
+  return isRecord(v) && isNumOrNull(v.mean) && isNumOrNull(v.t) && isCount(v.n) && isNumOrNull(v.low) && isNumOrNull(v.high);
 }
 
-/** True for a GradeBacktest answer: both scales with every grade, best first. */
+/** True for a GradeBacktest answer: every grade, best first, and the statistics of each horizon. */
 export function isGradeBacktest(v: unknown): v is GradeBacktest {
   return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isCount(v.symbols) &&
     isCount(v.rebalances) && (v.basis === '' || v.basis === 'mixed' || isGradeBasis(v.basis)) &&
     Array.isArray(v.factors) && v.factors.every((f) => GRADE_FACTORS.includes(f as GradeFactorId)) &&
     isPerHorizon(v.horizons, isCount) && isRecord(v.hold) && isPerHorizon(v.hold.count, isCount) &&
-    isPerHorizon(v.hold.mean, isNumOrNull) && Array.isArray(v.scales) && v.scales.length === 2 &&
-    isBacktestScale(v.scales[0], 7) && isBacktestScale(v.scales[1], 5) &&
-    (v.recommended === 'seven' || v.recommended === 'five' || v.recommended === 'none' || v.recommended === 'insufficient');
+    isPerHorizon(v.hold.mean, isNumOrNull) && Array.isArray(v.grades) && v.grades.length === 5 &&
+    v.grades.every((g: unknown, i) => isRecord(g) && g.grade === 2 - i && isPerHorizon(g.count, isCount) &&
+      isPerHorizon(g.mean, isNumOrNull) && isPerHorizon(g.excess, isNumOrNull) && isPerHorizon(g.excessT, isNumOrNull) &&
+      isPerHorizon(g.hit, isNumOrNull)) &&
+    isPerHorizon(v.ic, isBacktestStat) && isPerHorizon(v.spread, isBacktestStat) && isPerHorizon(v.order, isNumOrNull) &&
+    (v.verdict === 'ranked' || v.verdict === 'ends' || v.verdict === 'none' || v.verdict === 'insufficient');
 }
 
 /** GET /api/stocks/grades/backtest: walk-forward backtest of the account's grades on stored candles. */

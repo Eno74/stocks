@@ -1,16 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { basisText, directionText, factorDetail, factorSummary, gradeText, hysteresisText, standingText } from './grades.ts';
+import {
+  basisText, correlationText, directionText, factorDetail, factorSummary, gradeText, hysteresisText, standingText, tText,
+} from './grades.ts';
 import type { GradeFactor, StockGrade } from './model.ts';
 
+const UNTESTED = '참고만: 검증할 만큼 기록이 쌓이지 않아 등급에 넣지 않습니다';
+const NO_SIGNAL = '참고만: 10년 백테스트에서 미국 종목의 수익률을 가르지 못해 등급에 넣지 않습니다';
+
+/** Graded as a domestic stock's factors are: momentum, value and quality. */
+function isGraded(id: GradeFactor['id']): boolean {
+  return id === 'momentum' || id === 'value' || id === 'quality';
+}
+
 function factor(id: GradeFactor['id'], percentile: number | null, metrics: GradeFactor['metrics'] = {}): GradeFactor {
+  const graded = isGraded(id);
   if (percentile === null) {
-    return { id, status: id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {}, remaining: null, waitFor: null };
+    return { id, graded, status: id === 'flow' ? 'no-source' : 'no-data', percentile: null, basis: null, metrics: {}, remaining: null, waitFor: null };
   }
-  return { id, status: 'ok', percentile, basis: 'peers', metrics, remaining: null, waitFor: null };
+  return { id, graded, status: 'ok', percentile, basis: 'peers', metrics, remaining: null, waitFor: null };
 }
 
 function waiting(id: GradeFactor['id'], remaining: number, waitFor: 'history' | 'input'): GradeFactor {
-  return { id, status: 'accumulating', percentile: null, basis: null, metrics: {}, remaining, waitFor };
+  return { id, graded: isGraded(id), status: 'accumulating', percentile: null, basis: null, metrics: {}, remaining, waitFor };
 }
 
 const grade: StockGrade = {
@@ -40,12 +51,14 @@ describe('grade factors', () => {
     const summary = factorSummary(grade);
     expect(summary.rows.map((r) => [r.name, r.tone, r.label, r.rank, r.value, r.detail])).toEqual([
       ['모멘텀', 'plus', '좋음', '상위 9%', '+34.2%', '12개월 수익률(최근 1개월 제외) +34.2% · 관심 종목 중 상위 9%'],
-      ['어닝 리비전', 'missing', '자료 없음', '', '', '45일 안의 컨센서스가 없습니다'],
+      ['어닝 리비전', 'missing', '자료 없음', '', '', `45일 안의 컨센서스가 없습니다 · ${UNTESTED}`],
       ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 선행 PER 20.0배 · 관심 종목 중 하위 20%'],
       ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% · 관심 종목 중 상위 25%'],
-      ['수급', 'missing', '출처 없음', '', '', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
+      ['수급', 'missing', '출처 없음', '', '', `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`],
     ]);
-    expect([summary.used, summary.total]).toEqual([3, 5]);
+    // The grade averages three factors; revision and flows are reference rows.
+    expect([summary.used, summary.total]).toEqual([3, 3]);
+    expect(summary.rows.map((r) => r.graded)).toEqual([true, false, true, true, false]);
   });
 
   it('marks the middle as 보통, a rank against the own past, and the revision and flow inputs', () => {
@@ -74,9 +87,9 @@ describe('grade factors', () => {
         : f.id === 'quality' ? { ...waiting('quality', 59, 'history'), metrics: { roe: 0.1 } } : f);
     const summary = factorSummary({ ...grade, factors });
     expect(summary.rows.filter((r) => r.tone === 'missing').map((r) => [r.name, r.label, r.value, r.detail])).toEqual([
-      ['어닝 리비전', '쌓이는 중 (30일 더)', '', '컨센서스를 30일 전 것과 비교합니다'],
+      ['어닝 리비전', '쌓이는 중 (30일 더)', '', `컨센서스를 30일 전 것과 비교합니다 · ${UNTESTED}`],
       ['퀄리티', '쌓이는 중 (59거래일 더)', 'ROE +10.0%', 'ROE +10.0% · 자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
-      ['수급', '출처 없음', '', '이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다'],
+      ['수급', '출처 없음', '', `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`],
     ]);
     expect(summary.used).toBe(2);
   });
@@ -88,24 +101,30 @@ describe('grade factors', () => {
         : f.id === 'quality' ? { ...waiting('quality', 59, 'history'), metrics: { roe: 0.1 } } : f);
     const rows = factorSummary({ ...grade, preview: true, factors }).rows;
     expect([rows[1], rows[3]].map((r) => [r?.label, r?.value, r?.detail])).toEqual([
-      ['비교 기록 없음', '', '추적하지 않는 종목이라 30일 전 컨센서스가 없습니다'],
+      ['비교 기록 없음', '', `추적하지 않는 종목이라 30일 전 컨센서스가 없습니다 · ${UNTESTED}`],
       ['비교 기록 없음', 'ROE +10.0%',
         'ROE +10.0% · 이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
     ]);
   });
 
-  it('names the US stand-ins: Alpha Vantage estimates for revision, FINRA short share for flows', () => {
-    const factors = grade.factors.map((f) =>
-      f.id === 'revision'
+  it('names the US stand-ins and marks every US factor but momentum as reference', () => {
+    const factors = grade.factors.map((f) => ({
+      ...(f.id === 'revision'
         ? { ...f, status: 'no-source' as const }
-        : f.id === 'flow' ? factor('flow', 0.7, { shortShare20d: 0.283, shortShare5d: 0.25 }) : f);
+        : f.id === 'flow' ? factor('flow', 0.7, { shortShare20d: 0.283, shortShare5d: 0.25 }) : f),
+      graded: f.id === 'momentum',
+    }));
     const us = factorSummary({ ...grade, symbol: 'AAPL', factors });
-    expect(us.rows[1]?.detail).toBe('미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심 종목 먼저)');
+    expect([us.used, us.total]).toEqual([1, 1]);
+    expect(us.rows[1]?.detail).toBe(
+      `미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심 종목 먼저) · ${UNTESTED}`);
+    expect(us.rows[2]?.detail).toBe(`12개월 선행 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`);
     expect([us.rows[4]?.name, us.rows[4]?.value, us.rows[4]?.label]).toEqual(['공매도 비중', '공매도 28.3%', '좋음']);
     expect(us.rows[4]?.detail).toBe(
-      'FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심 종목 중 상위 30%');
+      `FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심 종목 중 상위 30% · ${NO_SIGNAL}`);
     const none = factorSummary({ ...grade, symbol: 'AAPL', factors: factors.map((f) => (f.id === 'flow' ? { ...f, status: 'no-data' as const, percentile: null, basis: null, metrics: {} } : f)) });
-    expect([none.rows[4]?.label, none.rows[4]?.detail]).toEqual(['자료 없음', '전 20거래일 FINRA 공매도 자료가 없습니다(관심 종목과 비교군만 모읍니다)']);
+    expect([none.rows[4]?.label, none.rows[4]?.detail])
+      .toEqual(['자료 없음', `전 20거래일 FINRA 공매도 자료가 없습니다(관심 종목과 비교군만 모읍니다) · ${NO_SIGNAL}`]);
     expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });
@@ -129,12 +148,18 @@ describe('grade factors', () => {
   });
 
   it('words the grade, its standing, direction and hysteresis bounds', () => {
-    expect([gradeText(3), gradeText(0), gradeText(-2)]).toEqual(['+3', '0', '−2']);
+    expect([gradeText(2), gradeText(0), gradeText(-2)]).toEqual(['+2', '0', '−2']);
     expect(standingText(0.999, 'history', '005930')).toBe('지난 1년 중 상위 1%');
     expect(standingText(0.3, 'history', '005930')).toBe('지난 1년 중 하위 30%');
     expect(directionText(grade)).toBe('지난달 −1에서 상승');
     expect(directionText({ ...grade, direction: null, monthAgo: null })).toBe('지난달 기록 없음');
     expect(hysteresisText(grade)).toBe('+2 경계 0.80 · 0.55 미만이면 0');
-    expect(hysteresisText({ ...grade, grade: 3, nextUp: null, fallBelow: 0.9 })).toBe('0.90 미만이면 +2');
+    expect(hysteresisText({ ...grade, grade: 2, nextUp: null, fallBelow: 0.75 })).toBe('0.75 미만이면 +1');
+  });
+
+  it('words the backtest statistics with a real minus sign and no negative zero', () => {
+    expect([correlationText(0.0214), correlationText(-0.0049), correlationText(-0.0001), correlationText(null)])
+      .toEqual(['+0.021', '−0.005', '0.000', '—']);
+    expect([tText(2.26), tText(-0.72), tText(-0.04), tText(null)]).toEqual(['t 2.3', 't −0.7', 't 0.0', '']);
   });
 });

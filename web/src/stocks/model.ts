@@ -283,10 +283,10 @@ export interface StockConsensus {
   changes: ConsensusChange[];
 }
 
-/** Seven-step grade: +3 very favorable to -3 very unfavorable. */
-export type StockGradeValue = -3 | -2 | -1 | 0 | 1 | 2 | 3;
+/** Five-step grade: +2 favorable to -2 unfavorable. */
+export type StockGradeValue = -2 | -1 | 0 | 1 | 2;
 
-/** Grade factors in display order; equal weights. */
+/** Grade factors in display order. */
 export type GradeFactorId = 'momentum' | 'revision' | 'value' | 'quality' | 'flow';
 
 /**
@@ -308,15 +308,17 @@ export type GradeMetric =
   | 'epsRevision' | 'targetRevision' | 'netBuy20d' | 'netBuy5d' | 'shortShare20d' | 'shortShare5d';
 
 /**
- * One factor of a grade. `ok` has a percentile (1 = most favorable) and its basis; `accumulating`:
- * still building up, `remaining` more days to the next requirement, which `waitFor` names (`history`:
- * own past values to rank against, trading days; `input`: the input history the value needs, calendar
- * days of consensus for revision, trading days otherwise); `no-data`: this symbol lacks it that day;
- * `no-source`: the server has no feed for it (revision and flow of US stocks; grades of the previous
- * model also say so for quality and domestic flows).
+ * One factor of a grade. `graded`: the grade averages it, in equal weights with the other graded ones
+ * (domestic stocks: momentum, value, quality; US stocks: momentum); a factor that is not is ranked the
+ * same way and shown as reference. `ok` has a percentile (1 = most favorable) and its basis;
+ * `accumulating`: still building up, `remaining` more days to the next requirement, which `waitFor`
+ * names (`history`: own past values to rank against, trading days; `input`: the input history the value
+ * needs, calendar days of consensus for revision, trading days otherwise); `no-data`: this symbol lacks
+ * it that day; `no-source`: the server has no feed for it (revision of a US stock before its estimates).
  */
 export interface GradeFactor {
   id: GradeFactorId;
+  graded: boolean;
   status: 'ok' | 'accumulating' | 'no-data' | 'no-source';
   percentile: number | null;
   basis: GradeBasis | null;
@@ -334,7 +336,7 @@ export interface GradePoint {
 }
 
 /**
- * Newest grade of one symbol. `score` (0..1, 1 best) is the rank of the factor mean;
+ * Newest grade of one symbol. `score` (0..1, 1 best) is the rank of the graded factors' mean;
  * `rank` (1 best) and `count` are among the peers, or `count` own past days for basis `history`.
  * `nextUp` is the score that reaches the next grade, `fallBelow` the score under which this one
  * drops (null at the ends). `direction` compares with `monthAgo`, the grade 30 days earlier.
@@ -469,33 +471,43 @@ export interface StockFlows {
 /** One value per backtest horizon: 1, 2 and 3 months. */
 export type PerHorizon<T> = [T, T, T];
 
-/** Forward returns of one grade per horizon, as fractions; null without observations. */
+/**
+ * Forward returns of one grade per horizon, as fractions; null without observations. `mean`, `excess`
+ * and `hit` pool every observation.
+ */
 export interface BacktestGrade {
   grade: StockGradeValue;
   count: PerHorizon<number>;
   mean: PerHorizon<number | null>;
   /** Mean return minus the same date's hold return. */
   excess: PerHorizon<number | null>;
+  /** t-statistic of the grade's mean excess per rebalance date; null under 20 dates. */
+  excessT: PerHorizon<number | null>;
   /** Share of observations beating the same date's hold return. */
   hit: PerHorizon<number | null>;
 }
 
 /**
- * One grade scale: seven steps, or five (±3 merged into ±2), best grade first. `ordered`: the excess
- * return falls strictly from the best to the worst grade with 20+ observations; null under three such
- * grades. `spread` is the best such grade's excess minus the worst's.
+ * The mean of one per-date measure over the `n` rebalance dates that have it, its Newey-West
+ * t-statistic and the 95% block-bootstrap interval of the mean (`t`, `low`, `high`: null under 20 dates).
  */
-export interface BacktestScale {
-  steps: 7 | 5;
-  grades: BacktestGrade[];
-  ordered: PerHorizon<boolean | null>;
-  spread: PerHorizon<number | null>;
+export interface BacktestStat {
+  mean: number | null;
+  t: number | null;
+  n: number;
+  low: number | null;
+  high: number | null;
 }
 
 /**
- * Walk-forward backtest of the account's grades on stored daily candles, momentum and chart only.
+ * Walk-forward backtest of the account's grades on stored daily candles, momentum only.
  * Every 21 trading days each graded symbol is bought at the next close and held `horizons` trading
- * days; `hold` holds every graded symbol in equal weight.
+ * days; `hold` holds every graded symbol in equal weight. `grades` lists every grade, best first.
+ * Per horizon, `ic` is the rank correlation of grade and forward return among the symbols of a date
+ * (10 or more), `spread` the mean return of the best grade minus that of the worst, and `order` the
+ * rank correlation of the grades with their excess returns. `verdict`: `ranked` when the IC is above
+ * zero (t of 2 or more) at two of the three horizons, else `ends` when the spread is, else `none`;
+ * `insufficient` when neither has a t-statistic.
  */
 export interface GradeBacktest {
   from: string;
@@ -506,6 +518,9 @@ export interface GradeBacktest {
   factors: GradeFactorId[];
   horizons: PerHorizon<number>;
   hold: { count: PerHorizon<number>; mean: PerHorizon<number | null> };
-  scales: [BacktestScale, BacktestScale];
-  recommended: 'seven' | 'five' | 'none' | 'insufficient';
+  grades: BacktestGrade[];
+  ic: PerHorizon<BacktestStat>;
+  spread: PerHorizon<BacktestStat>;
+  order: PerHorizon<number | null>;
+  verdict: 'ranked' | 'ends' | 'none' | 'insufficient';
 }

@@ -285,7 +285,7 @@ func newStudyStat(xs []float64, lag int) StudyStat {
 // StudyPeriod is one candidate over a span of rebalance dates. CorrMomentum is the mean cross-sectional
 // rank correlation with momentum. Per horizon, IC is the rank correlation with the forward return and
 // Spread the mean forward return of the top fifth minus the bottom fifth: alone by the candidate's
-// percentile that date, paired by the grade of momentum with the candidate (+2 and +3 against -2 and -3).
+// percentile that date, paired by the grade of momentum with the candidate (+2 against -2).
 // The gains are the per-date differences of the paired IC and spread from those of momentum alone.
 type StudyPeriod struct {
 	From           string       `json:"from"`
@@ -321,7 +321,7 @@ type studySamples struct {
 }
 
 // withCandidate copies all with studySlot holding c, signed so that higher is favorable; a grade
-// then needs both momentum and c.
+// then averages momentum and c and needs both.
 func withCandidate(all []*gradeSeries, c studyCandidate) []*gradeSeries {
 	out := make([]*gradeSeries, len(all))
 	for k, se := range all {
@@ -334,6 +334,7 @@ func withCandidate(all []*gradeSeries, c studyCandidate) []*gradeSeries {
 			}
 		}
 		cp.own, cp.ownDone, cp.minFactors = make([]float64, len(se.days)), make([]bool, len(se.days)), 2
+		cp.graded = [gradeFactorCount]bool{factorMomentum: true, studySlot: true}
 		out[k] = &cp
 	}
 	return out
@@ -412,9 +413,9 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 					if x := w.series[o.k].raw[studySlot][o.i]; !math.IsNaN(x) {
 						ax, ar = append(ax, x), append(ar, o.ret[h])
 						switch p := percentileOf(x, xsAll); {
-						case p >= gradeBounds[4]:
+						case p >= gradeBounds[len(gradeBounds)-1]:
 							top = append(top, o.ret[h])
-						case p < gradeBounds[1]:
+						case p < gradeBounds[0]:
 							bottom = append(bottom, o.ret[h])
 						}
 					}
@@ -422,9 +423,9 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 						graded[o.k] = true
 						gx, gr = append(gx, float64(g)), append(gr, o.ret[h])
 						switch {
-						case g >= 2:
+						case g == gradeTop:
 							gTop = append(gTop, o.ret[h])
-						case g <= -2:
+						case g == -gradeTop:
 							gBottom = append(gBottom, o.ret[h])
 						}
 					}
@@ -462,7 +463,7 @@ func runFactorStudy(all []*gradeSeries) FactorStudy {
 			}
 			per := StudyPeriod{From: dayDate(dates[a]), To: dayDate(dates[b-1]), CorrMomentum: newStudyStat(sm.corr[a:b], 0)}
 			for h, n := range backtestHorizons {
-				lag := (n+backtestStep-1)/backtestStep - 1
+				lag := overlapLag(n)
 				per.AloneIC[h] = newStudyStat(sm.aloneIC[h][a:b], lag)
 				per.AloneSpread[h] = newStudyStat(sm.aloneSp[h][a:b], lag)
 				per.PairIC[h] = newStudyStat(sm.pairIC[h][a:b], lag)
@@ -522,8 +523,8 @@ func printFactorStudy(out io.Writer, market string, st FactorStudy) {
 	}
 	fmt.Fprintf(out, "factor study: market %s, %d symbols, %d rebalances every %d trading days, held %v trading days\n",
 		market, st.Symbols, st.Rebalances, backtestStep, st.Horizons)
-	fmt.Fprintln(out, "IC: rank correlation with the forward return; spread: top fifth minus bottom fifth (grades +2, +3")
-	fmt.Fprintln(out, "against -2, -3 next to momentum), in percent points; gain: over momentum alone, date by date;")
+	fmt.Fprintln(out, "IC: rank correlation with the forward return; spread: top fifth minus bottom fifth (grade +2")
+	fmt.Fprintln(out, "against -2 next to momentum), in percent points; gain: over momentum alone, date by date;")
 	fmt.Fprintln(out, "(t) Newey-West over rebalance dates; corr: rank correlation with momentum")
 	if len(st.Candidates) == 0 {
 		return

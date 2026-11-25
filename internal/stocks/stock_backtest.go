@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,24 +18,40 @@ import (
 	"dashboard/internal/store"
 )
 
-// Grade backtest (#15): a walk-forward check of the seven-step grade on the stored daily candles.
+// Grade backtest (#15): a walk-forward check of the five-step grade on the stored daily candles.
 // Every trading day is graded as of that day only, with the scoring and hysteresis of the daily run
 // (scoreDay, applyHysteresis) fed with candles up to that day. Every backtestStep trading days, each
 // graded symbol is bought at the next trading day's close and held 1, 2 and 3 months (21, 42, 63
 // trading days). A grade's return is compared with holding every symbol graded that date in equal
 // weight ("hold", the buy-and-hold of the list over the same window).
 //
+// The verdict is statistical (docs/grade-backtest-analysis.md): per rebalance date, the rank
+// correlation of grade and forward return (IC) and the best grade's mean return minus the worst's
+// (spread), each averaged over the dates with a Newey-West t-statistic and a block-bootstrap interval.
+// A strict "every grade beats the one below" check is not used: with a true slope it passed 12 to 37%
+// of the time on ten years of 122 stocks, so its failure said nothing.
+//
 // Only momentum has a past: consensus, fundamentals and flows begin with their collection
-// (fundamentals are kept 213 days, flows 223), so the backtest grades on momentum alone.
+// (fundamentals are kept 213 days, flows 223), so the backtest grades on momentum alone. That is the
+// whole US grade, and one of the three graded domestic factors.
 
 const (
 	backtestStep = 21
-	// backtestMinObs: a grade with fewer observations at a horizon stays out of the order check.
-	backtestMinObs = 20
+	// backtestMinDates: a measure with fewer rebalance dates gets no t-statistic and no interval.
+	backtestMinDates = 20
 	// backtestMaxGap: a symbol whose newest candle at a rebalance date is older than this (calendar
 	// days) is not bought that date.
 	backtestMaxGap = 7
-	noGrade        = math.MinInt8
+	// backtestT: the t-statistic a mean needs to count as above zero (about 5%, two-sided).
+	backtestT = 2.0
+	// Block bootstrap of the rebalance dates: backtestBlock consecutive dates a block (the longest
+	// holding period spans three), backtestDraws resamples from a fixed seed, so a rerun repeats.
+	backtestBlock = 3
+	backtestDraws = 2000
+	backtestSeed  = 15
+	noGrade       = math.MinInt8
+	// gradeSteps is the number of grades; grade g is row gradeTop-g, best first.
+	gradeSteps = 2*gradeTop + 1
 )
 
 // backtestHorizons are the holding periods in trading days: about 1, 2 and 3 months.
@@ -44,12 +61,15 @@ var backtestHorizons = [3]int{21, 42, 63}
 var backtestFactors = []string{gradeFactorIDs[factorMomentum]}
 
 // BacktestGrade is one grade's forward returns per horizon as fractions; nil without observations.
+// Mean, Excess and Hit pool every observation; ExcessT is the t-statistic of the grade's mean excess
+// per rebalance date.
 type BacktestGrade struct {
-	Grade  int         `json:"grade"`
-	Count  [3]int      `json:"count"`
-	Mean   [3]*float64 `json:"mean"`
-	Excess [3]*float64 `json:"excess"`
-	Hit    [3]*float64 `json:"hit"`
+	Grade   int         `json:"grade"`
+	Count   [3]int      `json:"count"`
+	Mean    [3]*float64 `json:"mean"`
+	Excess  [3]*float64 `json:"excess"`
+	ExcessT [3]*float64 `json:"excessT"`
+	Hit     [3]*float64 `json:"hit"`
 }
 
 // BacktestHold is holding every graded symbol in equal weight.
@@ -58,26 +78,36 @@ type BacktestHold struct {
 	Mean  [3]*float64 `json:"mean"`
 }
 
-// BacktestScale is the result on one grade scale: seven steps, or five (±3 merged into ±2).
-type BacktestScale struct {
-	Steps   int             `json:"steps"`
-	Grades  []BacktestGrade `json:"grades"`
-	Ordered [3]*bool        `json:"ordered"`
-	Spread  [3]*float64     `json:"spread"`
+// BacktestStat is the mean of one per-date measure over the rebalance dates that have it (N), its
+// Newey-West t-statistic and the 95% block-bootstrap interval of the mean; T, Low and High are nil
+// under backtestMinDates dates.
+type BacktestStat struct {
+	StudyStat
+	Low  *float64 `json:"low"`
+	High *float64 `json:"high"`
 }
 
-// GradeBacktest is the answer of GET /api/stocks/grades/backtest.
+// GradeBacktest is the answer of GET /api/stocks/grades/backtest. Grades lists every grade, best
+// first. Per horizon, IC is the rank correlation of grade and forward return among the symbols of a
+// date (gradeMinPeers or more), Spread the mean return of the best grade minus that of the worst, and
+// Order the rank correlation of the grades with their pooled excess returns (nil under three grades
+// with observations). Verdict: "ranked" when the IC is above zero (t of backtestT or more) at two of
+// the three horizons, else "ends" when the spread is, else "none"; "insufficient" when neither has a
+// t-statistic.
 type GradeBacktest struct {
-	From        string           `json:"from"`
-	To          string           `json:"to"`
-	Symbols     int              `json:"symbols"`
-	Rebalances  int              `json:"rebalances"`
-	Basis       string           `json:"basis"`
-	Factors     []string         `json:"factors"`
-	Horizons    [3]int           `json:"horizons"`
-	Hold        BacktestHold     `json:"hold"`
-	Scales      [2]BacktestScale `json:"scales"`
-	Recommended string           `json:"recommended"`
+	From       string          `json:"from"`
+	To         string          `json:"to"`
+	Symbols    int             `json:"symbols"`
+	Rebalances int             `json:"rebalances"`
+	Basis      string          `json:"basis"`
+	Factors    []string        `json:"factors"`
+	Horizons   [3]int          `json:"horizons"`
+	Hold       BacktestHold    `json:"hold"`
+	Grades     []BacktestGrade `json:"grades"`
+	IC         [3]BacktestStat `json:"ic"`
+	Spread     [3]BacktestStat `json:"spread"`
+	Order      [3]*float64     `json:"order"`
+	Verdict    string          `json:"verdict"`
 }
 
 type backtestAcc struct {
@@ -144,14 +174,62 @@ func walkGrades(all []*gradeSeries, alone bool) (grades [][]int8, basis [][]byte
 	return grades, basis, days, first
 }
 
+// overlapLag is how many later rebalance dates a holding period of horizon trading days overlaps: the
+// autocovariance lags of its Newey-West t-statistic.
+func overlapLag(horizon int) int {
+	return (horizon+backtestStep-1)/backtestStep - 1
+}
+
+// dateStat summarizes a per-date measure (NaN: none that date) without a t-statistic under
+// backtestMinDates dates.
+func dateStat(xs []float64, lag int) StudyStat {
+	st := newStudyStat(xs, lag)
+	if st.N < backtestMinDates {
+		st.T = nil
+	}
+	return st
+}
+
+// newBacktestStat is dateStat with the block-bootstrap interval of the mean: dates are redrawn in
+// blocks of backtestBlock consecutive ones, and the interval spans the middle 95% of the redrawn means.
+func newBacktestStat(xs []float64, lag int, rng *rand.Rand) BacktestStat {
+	st := BacktestStat{StudyStat: dateStat(xs, lag)}
+	if st.N < backtestMinDates {
+		return st
+	}
+	vals := make([]float64, 0, st.N)
+	for _, x := range xs {
+		if !math.IsNaN(x) {
+			vals = append(vals, x)
+		}
+	}
+	means := make([]float64, backtestDraws)
+	for d := range means {
+		sum, k := 0.0, 0
+		for k < len(vals) {
+			start := rng.IntN(len(vals) - backtestBlock + 1)
+			for j := start; j < start+backtestBlock && k < len(vals); j++ {
+				sum += vals[j]
+				k++
+			}
+		}
+		means[d] = sum / float64(len(vals))
+	}
+	slices.Sort(means)
+	st.Low, st.High = new(means[backtestDraws*25/1000]), new(means[backtestDraws*975/1000-1])
+	return st
+}
+
 // runGradeBacktest grades all walking forward (walkGrades) and measures the forward returns of
 // each grade. The series carry candles only, so only momentum counts.
 func runGradeBacktest(all []*gradeSeries, alone bool) GradeBacktest {
-	out := GradeBacktest{Factors: backtestFactors, Horizons: backtestHorizons}
+	out := GradeBacktest{Factors: backtestFactors, Horizons: backtestHorizons, Grades: make([]BacktestGrade, gradeSteps),
+		Verdict: "insufficient"}
+	for s := range out.Grades {
+		out.Grades[s].Grade = gradeTop - s
+	}
 	grades, basis, days, first := walkGrades(all, alone)
 	if first < 0 {
-		out.Scales = [2]BacktestScale{backtestScale(7, nil), backtestScale(5, nil)}
-		out.Recommended = "insufficient"
 		return out
 	}
 
@@ -160,8 +238,12 @@ func runGradeBacktest(all []*gradeSeries, alone bool) GradeBacktest {
 		ret   [3]float64
 		ok    [3]bool
 	}
-	accs := [2]map[int]*backtestAcc{{}, {}}
+	var accs [gradeSteps]backtestAcc
 	var hold backtestAcc
+	// Per rebalance date and horizon (NaN: none that date): the rank correlation of grade and return,
+	// the best grade's mean return minus the worst's, and each grade's mean return minus the hold's.
+	var ic, spread [3][]float64
+	var excess [gradeSteps][3][]float64
 	graded := make([]bool, len(all))
 	peers, history := 0, 0
 	for t := first; t < len(days); t += backtestStep {
@@ -198,44 +280,42 @@ func runGradeBacktest(all []*gradeSeries, alone bool) GradeBacktest {
 		}
 		out.To = dayDate(d)
 		out.Rebalances++
-		var base [3]float64
 		for h := range backtestHorizons {
-			n := 0
+			var gx, gr []float64
+			var sum [gradeSteps]float64
+			var n [gradeSteps]int
 			for _, o := range list {
 				if o.ok[h] {
-					base[h] += o.ret[h]
-					n++
+					gx, gr = append(gx, float64(o.grade)), append(gr, o.ret[h])
+					sum[gradeTop-o.grade] += o.ret[h]
+					n[gradeTop-o.grade]++
 				}
 			}
-			if n > 0 {
-				base[h] /= float64(n)
+			mean := func(s int) float64 {
+				if n[s] == 0 {
+					return math.NaN()
+				}
+				return sum[s] / float64(n[s])
 			}
-		}
-		for _, o := range list {
-			for s, g := range [2]int{o.grade, max(-2, min(2, o.grade))} {
-				a := accs[s][g]
-				if a == nil {
-					a = &backtestAcc{}
-					accs[s][g] = a
-				}
-				for h := range backtestHorizons {
-					if !o.ok[h] {
-						continue
-					}
-					ex := o.ret[h] - base[h]
-					a.n[h]++
-					a.sum[h] += o.ret[h]
-					a.exc[h] += ex
-					if ex > 0 {
-						a.hits[h]++
-					}
-				}
+			base := meanOf(gr)
+			ic[h] = append(ic[h], spearman(gx, gr))
+			spread[h] = append(spread[h], mean(0)-mean(gradeSteps-1))
+			for s := range gradeSteps {
+				excess[s][h] = append(excess[s][h], mean(s)-base)
 			}
-			for h := range backtestHorizons {
-				if o.ok[h] {
-					hold.n[h]++
-					hold.sum[h] += o.ret[h]
+			for _, o := range list {
+				if !o.ok[h] {
+					continue
 				}
+				a, ex := &accs[gradeTop-o.grade], o.ret[h]-base
+				a.n[h]++
+				a.sum[h] += o.ret[h]
+				a.exc[h] += ex
+				if ex > 0 {
+					a.hits[h]++
+				}
+				hold.n[h]++
+				hold.sum[h] += o.ret[h]
 			}
 		}
 	}
@@ -253,76 +333,58 @@ func runGradeBacktest(all []*gradeSeries, alone bool) GradeBacktest {
 		out.Basis = "history"
 	}
 	out.Hold.Count = hold.n
-	for h := range backtestHorizons {
+	rng := rand.New(rand.NewPCG(backtestSeed, backtestSeed))
+	for h, horizon := range backtestHorizons {
+		lag := overlapLag(horizon)
 		if hold.n[h] > 0 {
 			out.Hold.Mean[h] = new(hold.sum[h] / float64(hold.n[h]))
 		}
+		var gs, exs []float64
+		for s := range out.Grades {
+			row, a := &out.Grades[s], accs[s]
+			row.Count[h] = a.n[h]
+			if n := float64(a.n[h]); n > 0 {
+				row.Mean[h], row.Excess[h], row.Hit[h] = new(a.sum[h]/n), new(a.exc[h]/n), new(float64(a.hits[h])/n)
+				row.ExcessT[h] = dateStat(excess[s][h], lag).T
+				gs, exs = append(gs, float64(row.Grade)), append(exs, a.exc[h]/n)
+			}
+		}
+		if len(gs) >= 3 {
+			if r := pearson(ranks(gs), ranks(exs)); !math.IsNaN(r) {
+				out.Order[h] = new(r)
+			}
+		}
+		out.IC[h] = newBacktestStat(ic[h], lag, rng)
+		out.Spread[h] = newBacktestStat(spread[h], lag, rng)
 	}
-	out.Scales = [2]BacktestScale{backtestScale(7, accs[0]), backtestScale(5, accs[1])}
-	out.Recommended = recommendScale(out.Scales)
+	out.Verdict = backtestVerdict(out.IC, out.Spread)
 	return out
 }
 
-// backtestScale lists every grade of the scale, best first, and checks their order per horizon:
-// over the grades with backtestMinObs observations (at least three of them), the excess return must
-// fall strictly from the best grade to the worst.
-func backtestScale(steps int, accs map[int]*backtestAcc) BacktestScale {
-	top := (steps - 1) / 2
-	sc := BacktestScale{Steps: steps}
-	for g := top; g >= -top; g-- {
-		row := BacktestGrade{Grade: g}
-		if a := accs[g]; a != nil {
-			row.Count = a.n
-			for h := range backtestHorizons {
-				if n := float64(a.n[h]); n > 0 {
-					row.Mean[h], row.Excess[h], row.Hit[h] = new(a.sum[h]/n), new(a.exc[h]/n), new(float64(a.hits[h])/n)
-				}
-			}
-		}
-		sc.Grades = append(sc.Grades, row)
-	}
-	for h := range backtestHorizons {
-		var ex []float64
-		for _, row := range sc.Grades {
-			if row.Count[h] >= backtestMinObs {
-				ex = append(ex, *row.Excess[h])
-			}
-		}
-		if len(ex) < 3 {
-			continue
-		}
-		ordered := true
-		for k := 1; k < len(ex); k++ {
-			ordered = ordered && ex[k] < ex[k-1]
-		}
-		sc.Ordered[h], sc.Spread[h] = new(ordered), new(ex[0]-ex[len(ex)-1])
-	}
-	return sc
-}
-
-// recommendScale is "seven" when the seven-step order holds at two of the three horizons, else
-// "five" when the five-step order does, else "none"; "insufficient" when no order could be checked.
-func recommendScale(scales [2]BacktestScale) string {
-	held := func(sc BacktestScale) (n int, checked bool) {
-		for _, o := range sc.Ordered {
-			if o != nil {
-				checked = true
-				if *o {
+// backtestVerdict is "ranked" when the IC has a t-statistic of backtestT or more at two of the three
+// horizons (the grades order the whole list), else "ends" when the spread has (only the best and the
+// worst grade stand apart), else "none"; "insufficient" when neither could be tested.
+func backtestVerdict(ic, spread [3]BacktestStat) string {
+	held := func(stats [3]BacktestStat) (n int, tested bool) {
+		for _, st := range stats {
+			if st.T != nil {
+				tested = true
+				if *st.T >= backtestT {
 					n++
 				}
 			}
 		}
-		return n, checked
+		return n, tested
 	}
-	n7, checked := held(scales[0])
-	n5, _ := held(scales[1])
+	nIC, testedIC := held(ic)
+	nSpread, testedSpread := held(spread)
 	switch {
-	case !checked:
+	case !testedIC && !testedSpread:
 		return "insufficient"
-	case n7 >= 2:
-		return "seven"
-	case n5 >= 2:
-		return "five"
+	case nIC >= 2:
+		return "ranked"
+	case nSpread >= 2:
+		return "ends"
 	}
 	return "none"
 }
@@ -449,35 +511,56 @@ func printBacktest(out io.Writer, market string, bt GradeBacktest) {
 		}
 		return fmt.Sprintf(format, *p*100)
 	}
+	tOf := func(t *float64) string {
+		if t == nil {
+			return "(   -)"
+		}
+		return fmt.Sprintf("(%+4.1f)", *t)
+	}
 	fmt.Fprintf(out, "grade backtest: market %s, %d symbols, basis %s, %s..%s, %d rebalances every %d trading days\n",
 		market, bt.Symbols, bt.Basis, bt.From, bt.To, bt.Rebalances, backtestStep)
 	fmt.Fprintf(out, "factors: %s (revision, value, quality and flow have no history)\n", strings.Join(bt.Factors, ", "))
-	fmt.Fprintf(out, "bought at the next close, held %v trading days; excess is against holding every graded symbol that date\n", bt.Horizons)
-	for _, sc := range bt.Scales {
-		fmt.Fprintf(out, "\n%d steps  %-32s  %-32s  %-32s\n", sc.Steps, "1M: n, mean, excess, hit", "2M", "3M")
-		for _, g := range sc.Grades {
-			fmt.Fprintf(out, "  %+d    ", g.Grade)
-			for h := range bt.Horizons {
-				fmt.Fprintf(out, "%6d %s %s %s  ", g.Count[h], pct(g.Mean[h], "%+6.2f%%"), pct(g.Excess[h], "%+6.2f%%"), pct(g.Hit[h], "%5.1f%%"))
-			}
-			fmt.Fprintln(out)
-		}
-		if sc.Steps == 7 {
-			fmt.Fprint(out, "  hold  ")
-			for h := range bt.Horizons {
-				fmt.Fprintf(out, "%6d %s %-16s  ", bt.Hold.Count[h], pct(bt.Hold.Mean[h], "%+6.2f%%"), "")
-			}
-			fmt.Fprintln(out)
-		}
-		fmt.Fprint(out, "  order: ")
-		for h, o := range sc.Ordered {
-			state := "unchecked"
-			if o != nil {
-				state = map[bool]string{true: "holds", false: "broken"}[*o] + ", spread " + strings.TrimSpace(pct(sc.Spread[h], "%+.2f%%"))
-			}
-			fmt.Fprintf(out, "%dM %s; ", h+1, state)
+	fmt.Fprintf(out, "bought at the next close, held %v trading days; excess is against holding every graded symbol that date;\n", bt.Horizons)
+	fmt.Fprintf(out, "(t) Newey-West over rebalance dates, [..] 95%% block bootstrap of the dates\n")
+	fmt.Fprintf(out, "\ngrade  %-40s  %-40s  %-40s\n", "1M: n, mean, excess (t), hit", "2M", "3M")
+	for _, g := range bt.Grades {
+		fmt.Fprintf(out, "  %+d    ", g.Grade)
+		for h := range bt.Horizons {
+			fmt.Fprintf(out, "%6d %s %s %s %s  ", g.Count[h], pct(g.Mean[h], "%+6.2f%%"), pct(g.Excess[h], "%+6.2f%%"), tOf(g.ExcessT[h]),
+				pct(g.Hit[h], "%5.1f%%"))
 		}
 		fmt.Fprintln(out)
 	}
-	fmt.Fprintf(out, "\nrecommended: %s\n", bt.Recommended)
+	fmt.Fprint(out, "  hold  ")
+	for h := range bt.Horizons {
+		fmt.Fprintf(out, "%6d %s %-23s  ", bt.Hold.Count[h], pct(bt.Hold.Mean[h], "%+6.2f%%"), "")
+	}
+	fmt.Fprintln(out)
+	stat := func(name string, stats [3]BacktestStat, scale float64, unit string) {
+		fmt.Fprintf(out, "%-36s", name)
+		for h, st := range stats {
+			if st.Mean == nil {
+				fmt.Fprintf(out, " %dM -;", h+1)
+				continue
+			}
+			fmt.Fprintf(out, " %dM %+.3f%s %s", h+1, *st.Mean*scale, unit, tOf(st.T))
+			if st.Low != nil && st.High != nil {
+				fmt.Fprintf(out, " [%+.3f..%+.3f]", *st.Low*scale, *st.High*scale)
+			}
+			fmt.Fprintf(out, " n %d;", st.N)
+		}
+		fmt.Fprintln(out)
+	}
+	fmt.Fprintln(out)
+	stat("IC (grade and return, by date):", bt.IC, 1, "")
+	stat(fmt.Sprintf("spread (%+d minus %+d, by date):", gradeTop, -gradeTop), bt.Spread, 100, "%p")
+	fmt.Fprintf(out, "%-36s", "order (grades and their excess):")
+	for h, o := range bt.Order {
+		if o == nil {
+			fmt.Fprintf(out, " %dM -;", h+1)
+			continue
+		}
+		fmt.Fprintf(out, " %dM %+.2f;", h+1, *o)
+	}
+	fmt.Fprintf(out, "\n\nverdict: %s\n", bt.Verdict)
 }
