@@ -1,5 +1,6 @@
 // Command server is the stocks service: sign-in, /api/stocks/* with its market data collectors,
-// and the built page. `server backtest ...` runs the grade backtest over a database file instead.
+// and the built page. `server backtest ...` runs the grade backtest over a database file instead,
+// and `server import ...` copies the stock data of a dashboard backup into a stocks database.
 package main
 
 import (
@@ -65,6 +66,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backtest" {
 		if err := stocks.RunBacktestCommand(os.Args[2:], os.Stdout); err != nil {
 			log.Fatalf("backtest: %v", err)
+		}
+		return
+	}
+	// `import` copies a dashboard backup's stock tables into a stocks database and exits.
+	if len(os.Args) > 1 && os.Args[1] == "import" {
+		if err := runImport(os.Args[2:], os.Stdout); err != nil {
+			log.Fatalf("import: %v", err)
 		}
 		return
 	}

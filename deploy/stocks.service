@@ -2,10 +2,11 @@
 #
 # The stocks service. It runs as its own user and sees nothing of the
 # dashboard: not its home directory, not its database, not its server.env, and
-# not the tailnet address it listens on. Install steps: docs/migration-plan.md.
+# not the tailnet address it listens on. deploy/install-ser8.sh installs it;
+# steps and checks: docs/deploy.md.
 #
-# Draft: this unit has not been started on ser8 yet. If the service fails to
-# start under it, drop the hardening options one at a time from the bottom up.
+# If the service fails to start under it, read `journalctl -u stocks -n 50`
+# and drop the hardening options one at a time from the bottom up.
 
 [Unit]
 Description=stocks: personal stock research service
@@ -16,7 +17,15 @@ Wants=network-online.target
 User=stocks
 Group=stocks
 WorkingDirectory=/home/stocks/stocks
-# Secrets come from this file only.
+# Settings that are not secret live here. server.env holds the secrets and
+# the accounts; a name set there overrides the same name here, so the
+# template leaves these out.
+Environment=STOCKS_PUBLIC_URL=https://stocks.eno74.party
+Environment=STOCKS_ADDR=127.0.0.1:8092
+Environment=STOCKS_DB=/home/stocks/stocks/data/stocks.db
+Environment=STOCKS_BACKUP_DIR=/home/stocks/stocks/data/backups
+Environment=STOCKS_WEB_DIR=/home/stocks/stocks/web/dist
+# Secrets come from this file only. scripts/deploy.sh never reads or copies it.
 EnvironmentFile=/home/stocks/stocks/server.env
 ExecStart=/home/stocks/stocks/stocks-linux-amd64
 Restart=on-failure
@@ -40,10 +49,15 @@ UMask=0077
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
-# The grade backtest reads every stored daily candle into memory; this bounds
-# the service as a whole on a machine it shares.
+# The grade backtest reads every stored daily candle into memory; these bound
+# the service as a whole on a machine it shares with the dashboard and
+# vaultwarden. Past MemoryHigh the kernel reclaims, past MemoryMax it kills
+# inside this unit only.
+MemoryHigh=1536M
 MemoryMax=2G
+MemorySwapMax=512M
 TasksMax=128
+CPUWeight=50
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=

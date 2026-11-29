@@ -35,14 +35,14 @@
 
 | 경로 | 맡은 일 |
 |---|---|
-| `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트만 돌린다 |
+| `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트만 돌리고, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
 | `internal/auth` | Google 로그인, 서버 세션, 허용 목록, CSRF·응답 보안 헤더 |
 | `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산 |
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
-| `deploy/` | systemd 유닛과 환경변수 예시(초안) |
-| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(다음 단계) |
+| `deploy/`, `scripts/deploy*.sh` | ser8 설치 스크립트(root, 한 번), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
+| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리) |
 
 기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome. 의존성은 이것뿐이다.
 
@@ -87,9 +87,9 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 
 ## 실제 자료로 돌리기
 
-`deploy/server.env.example`의 변수를 채워 배포용 빌드(`go build ./cmd/server`)를 띄운다. 필수는 `STOCKS_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STOCKS_OWNER_EMAIL`이고, 제공자 키는 있는 만큼만 그 기능이 켜진다(없는 출처의 카드는 "설정되지 않음"으로 나온다). 변수 목록은 `docs/architecture.md` 4절, 서버에 올리는 절차는 `docs/migration-plan.md`.
+`deploy/server.env.example`의 변수를 채워 배포용 빌드(`go build ./cmd/server`)를 띄운다. 필수는 `STOCKS_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STOCKS_OWNER_EMAIL`이고, 제공자 키는 있는 만큼만 그 기능이 켜진다(없는 출처의 카드는 "설정되지 않음"으로 나온다). 변수 목록은 `docs/architecture.md` 4절, ser8에 올리는 절차는 `docs/owner-checklist.md`와 `docs/deploy.md`. `server import …`는 대시보드 백업의 주식 자료를 새 DB로 옮긴다(`docs/migration-plan.md` 2절).
 
-이 서비스는 **키를 가진 본인이 혼자 쓰는 것**을 전제로 한다. 아래 '데이터 출처'의 약관 때문에 시세를 다른 사람에게 보여 주는 공개 서비스로 열 수 없다.
+이 서비스는 **키를 가진 본인과 가족 몇 사람이 쓰는 비공개 서비스**다. 아래 '데이터 출처'의 약관 때문에 시세를 다른 사람에게 보여 주는 공개 서비스로 열 수 없고, 가족 계정에 시세를 보여 주는 것도 약관상 위험이 있다(`docs/architecture.md` 5절 '구성원 계정').
 
 ## 데이터 출처
 
@@ -108,7 +108,7 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 | FINRA | 미국 일별 공매도 거래량 | 없음 |
 
 - This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.
-- 토스증권과 한국투자증권의 Open API 약관은 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 그래서 이 저장소의 화면과 테스트 자료에는 실제 시세가 없고, 서비스는 소유자용이다. 검토 내용은 `docs/architecture.md` 5절(법률 자문 아님).
+- 토스증권과 한국투자증권의 Open API 약관은 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 그래서 이 저장소의 화면과 테스트 자료에는 실제 시세가 없고, 서비스는 비공개다. 가족 계정에 대한 검토까지 `docs/architecture.md` 5절(법률 자문 아님).
 - 화면의 등급, 예상 범위, 백테스트는 공개 자료로 만든 참고용 계산이며 투자 권유가 아니다.
 
 ## 라이선스

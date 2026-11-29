@@ -1,0 +1,54 @@
+# /etc/systemd/system/stocks-tunnel.service
+#
+# The Cloudflare tunnel of stocks.eno74.party, separate from the dashboard's
+# tunnel and token. It runs as the stocks user and forwards the public host
+# name to 127.0.0.1:8092 (the route is set on the tunnel in the Cloudflare
+# dashboard). deploy/install-ser8.sh installs it but does not enable it; the
+# owner puts the tunnel token in tunnel.env first (docs/owner-checklist.md).
+
+[Unit]
+Description=stocks: Cloudflare tunnel for stocks.eno74.party
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stocks
+Group=stocks
+# TUNNEL_TOKEN=<token> only. systemd reads the file before dropping to the user.
+EnvironmentFile=/home/stocks/stocks/tunnel.env
+ExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel run
+Restart=on-failure
+RestartSec=5
+
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+# The edge is public; the service is on loopback. Nothing private besides.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=256M
+TasksMax=64
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+[Install]
+WantedBy=multi-user.target
