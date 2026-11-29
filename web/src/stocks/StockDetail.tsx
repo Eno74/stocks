@@ -5,10 +5,13 @@ import type {
   FundamentalField,
   StockCandle,
   StockCurrency,
+  StockDisclosure,
+  StockDisclosureKind,
   StockFundamentals,
   StockInterval,
   StockQuote,
 } from './model.ts';
+import { chartMarks, DEFAULT_DISCLOSURE_KINDS, periodReaching } from './disclosures.ts';
 import { FUNDAMENTAL_STATS, type FundamentalCell, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
 import { loadStockCandles } from './stockCandles.ts';
 import { atr, cloudPosition, fiftyTwoWeekRange, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
@@ -41,6 +44,7 @@ import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
+import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
@@ -143,6 +147,10 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   // for the symbol-specific requests below (a symbol outside the watchlist, and the chart).
   const tick = useCached(caches.stocksIndices).fetchedAt;
   const events = useCached(caches.stocksEvents).data;
+  const disclosures = useDisclosures(symbol, tick);
+  const [kinds, setKinds] = useState<ReadonlySet<StockDisclosureKind>>(DEFAULT_DISCLOSURE_KINDS);
+  // The date a timeline entry pointed the chart at, for the symbol it belongs to.
+  const [focus, setFocus] = useState<{ symbol: string; date: string } | null>(null);
 
   const needsQuote = symbol !== null && cachedQuote === undefined;
   useEffect(() => {
@@ -211,6 +219,32 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
     const allowed = periodIntervals(id);
     if (!allowed.includes(interval)) setChartInterval(allowed[0] ?? 'day');
   }
+
+  const today = kstToday(new Date());
+  const marks = disclosures?.kind === 'done' ? chartMarks(disclosures.data.items, kinds, today) : [];
+  const focusDate = focus?.symbol === symbol ? focus.date : null;
+
+  const toggleKind = (kind: StockDisclosureKind) => setKinds((current) => {
+    const next = new Set(current);
+    if (!next.delete(kind)) next.add(kind);
+    return next;
+  });
+
+  // Points the chart at a filing's date, widening the period when the shown bars start after it;
+  // the same entry again lets go.
+  const focusOn = (item: StockDisclosure) => {
+    if (focusDate === item.date) {
+      setFocus(null);
+      return;
+    }
+    setFocus({ symbol, date: item.date });
+    const shownStart = candles[Math.max(0, candles.length - bars)]?.date;
+    if (isMinuteInterval(interval) || shownStart === undefined || item.date < shownStart) {
+      const target = lastDate === null ? null : periodReaching(lastDate, item.date);
+      if (target !== null) pickPeriod(target);
+    }
+    document.querySelector('.layout-slot[data-slot="chart"]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
 
   const allowedIntervals = periodIntervals(periodId);
 
@@ -338,6 +372,8 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
                   currency={currency}
                   range={isMinuteInterval(interval) ? null : range}
                   show={show}
+                  marks={marks}
+                  focus={focusDate}
                 />
               )}
               {daily !== null && <SignalChips daily={daily} currency={currency} />}
@@ -346,6 +382,17 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           flow: <FlowCard symbol={symbol} />,
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
           news: <NewsCard symbol={symbol} title="뉴스" />,
+          disclosures: (
+            <DisclosuresCard
+              symbol={symbol}
+              state={disclosures}
+              kinds={kinds}
+              onToggle={toggleKind}
+              focus={focusDate}
+              onFocus={focusOn}
+              today={today}
+            />
+          ),
           grade: <GradeCard symbol={symbol} state={gradeState} />,
           range: (
             <Card

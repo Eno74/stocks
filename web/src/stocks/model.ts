@@ -236,6 +236,41 @@ export interface StockNewsList {
   items: StockNewsItem[];
 }
 
+/** Timeline group of a filing: results releases, periodic reports, other current reports, ownership, the rest. */
+export type StockDisclosureKind = 'earnings' | 'periodic' | 'current' | 'ownership' | 'other';
+
+/**
+ * One filing or earnings release of the disclosure timeline. `date` is the market-local date it became
+ * public; `at` is the RFC 3339 acceptance time when the source gives one (EDGAR), null for DART and for
+ * upcoming releases. `url` is the original filing. `estimated`: an upcoming release projected from last
+ * year's, not announced. `timing`: before the open or after the close, when known.
+ */
+export interface StockDisclosure {
+  id: string;
+  date: string;
+  at: string | null;
+  kind: StockDisclosureKind;
+  title: string;
+  form: string;
+  url: string | null;
+  estimated: boolean;
+  timing: 'pre' | 'post' | null;
+  source: 'dart' | 'edgar' | 'alphavantage';
+}
+
+/**
+ * GET /api/stocks/disclosures. `status`: 'failed' (the last fetch failed; `items` are the copy of
+ * `fetchedAt`), 'unconfigured' (no DART key), 'nofiler' (the source lists no company under the symbol).
+ * Items newest first.
+ */
+export interface StockDisclosureList {
+  symbol: string;
+  source: 'dart' | 'edgar';
+  status: 'ok' | 'failed' | 'unconfigured' | 'nofiler';
+  fetchedAt: string | null;
+  items: StockDisclosure[];
+}
+
 /** Normalized broker investment opinion, most negative first. */
 export type StockOpinion = 'strong-sell' | 'sell' | 'hold' | 'buy' | 'strong-buy';
 

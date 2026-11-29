@@ -1,8 +1,12 @@
 import { type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { DailyInterval, StockCandle, StockCurrency, StockInterval } from './model.ts';
+import type { DailyInterval, StockCandle, StockCurrency, StockDisclosureKind, StockInterval } from './model.ts';
+import { barIndexOf, type ChartMark } from './disclosures.ts';
 import { type ExpectedRange, quantilePrice } from './expectedRange.ts';
 import { ichimoku, lastValue, movingAverage, volumeRatio } from './stockIndicators.ts';
 import { candleGeometry, formatPrice, isMinuteInterval, spreadLabels, toneOf } from './stocks.ts';
+
+/** A bar's dot takes the colour of its most telling filing: results, then periodic reports, and so on. */
+const KIND_ORDER: Readonly<Record<StockDisclosureKind, number>> = { earnings: 0, periodic: 1, current: 2, ownership: 3, other: 4 };
 
 export interface ChartShow {
   ma: boolean;
@@ -90,14 +94,18 @@ function useWidth<T extends HTMLElement>(fallback: number) {
  * Candles with optional moving averages, Ichimoku cloud and volume, plus a shaded one-month
  * range cone from the last close. `candles` is the whole series so averages exist from the first
  * visible bar; `bars` is how many of the latest are shown. Minute bars are labeled by their local time.
+ * `marks` (filings) sit as dots under the bar they fall in, daily, weekly and monthly bars only;
+ * `focus` is a date the crosshair points at while the pointer is away.
  */
-export function StockChart({ candles, bars, interval, currency, range, show }: {
+export function StockChart({ candles, bars, interval, currency, range, show, marks, focus }: {
   candles: readonly StockCandle[];
   bars: number;
   interval: StockInterval;
   currency: StockCurrency;
   range: ExpectedRange | null;
   show: ChartShow;
+  marks: readonly ChartMark[];
+  focus: string | null;
 }) {
   const [figureRef, width] = useWidth<HTMLElement>(640);
   const [hover, setHover] = useState<number | null>(null);
@@ -111,6 +119,18 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
   const last = visible[visible.length - 1];
   if (first === undefined || last === undefined) return null;
 
+  // Filings of each visible bar, the most telling kind first.
+  const barMarks = new Map<number, ChartMark[]>();
+  const dates = visible.map((c) => c.date);
+  if (!isMinuteInterval(interval)) {
+    for (const mark of marks) {
+      const index = barIndexOf(dates, mark.date);
+      if (index >= 0) barMarks.set(index, [...(barMarks.get(index) ?? []), mark]);
+    }
+    for (const list of barMarks.values()) list.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+  }
+  const focusIndex = focus === null || isMinuteInterval(interval) ? -1 : barIndexOf(dates, focus);
+
   const priceHeight = width < 560 ? 240 : 360;
   const height = priceHeight + (show.volume ? VOLUME_GAP + VOLUME_HEIGHT : 0) + DATES_HEIGHT;
   const extremes = [last.close, ...visible.map((c) => c.high), ...visible.map((c) => c.low)];
@@ -120,7 +140,7 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
   const future = range === null ? 0 : Math.round(plotRight * FUTURE_SHARE);
   const geometry = candleGeometry(
     visible,
-    { width, height: priceHeight, padLeft: 4, padRight: axis + future, padTop: 12, padBottom: 12 },
+    { width, height: priceHeight, padLeft: 4, padRight: axis + future, padTop: 12, padBottom: barMarks.size > 0 ? 24 : 12 },
     { include: range === null ? [] : [range.low, range.high], padRatio: 0.04 },
   );
   const { yOf, step } = geometry;
@@ -143,7 +163,8 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
   const tagYs = spreadLabels(tags.map((tag) => yOf(tag.value)), TAG_HEIGHT + 2, TAG_HEIGHT / 2, priceHeight - TAG_HEIGHT / 2);
   const axisTicks = ticks.filter((tick) => tagYs.every((y) => Math.abs(yOf(tick) - y) >= 16));
 
-  const shownIndex = hover !== null && hover < visible.length ? hover : visible.length - 1;
+  const shownIndex = hover !== null && hover < visible.length ? hover : focusIndex >= 0 ? focusIndex : visible.length - 1;
+  const shownMarks = barMarks.get(shownIndex) ?? [];
   const shown = visible[shownIndex] ?? last;
   const price = (value: number) => formatPrice(value, currency);
 
@@ -217,10 +238,18 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
         {range !== null && (
           <li><span className="stocks-legend-box stocks-legend-cone" aria-hidden="true" />1개월 예상 범위 (짙을수록 가능성 높음 · 끝값 80%)</li>
         )}
+        {barMarks.size > 0 && (
+          <li><span className="stocks-legend-dot" aria-hidden="true" />공시 (점 색은 유형, 큰 점은 여러 건)</li>
+        )}
       </ul>
       <figcaption className="stocks-chart-info">
         {barLabel(shown, interval, true)} 시 {price(shown.open)} 고 {price(shown.high)} 저 {price(shown.low)} 종 {price(shown.close)} 거래량{' '}
         {VOLUME.format(shown.volume)}
+        {shownMarks[0] !== undefined && (
+          <span className="stocks-chart-info-marks">
+            {' '}· 공시 {shownMarks[0].title}{shownMarks.length > 1 ? ` 외 ${shownMarks.length - 1}건` : ''}
+          </span>
+        )}
       </figcaption>
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -278,7 +307,18 @@ export function StockChart({ candles, bars, interval, currency, range, show }: {
           {show.ma && MA_PERIODS.map((period, i) => (
             <polyline key={period} className={`stocks-chart-ma stocks-ma-${period}`} points={line(averages[i] ?? [])} />
           ))}
-          {hover !== null && <line className="stocks-chart-cross" x1={xOf(shownIndex)} x2={xOf(shownIndex)} y1={0} y2={priceHeight} />}
+          {[...barMarks].map(([index, list]) => (
+            <circle
+              key={dates[index] ?? index}
+              className={`stocks-chart-mark is-kind-${list[0]?.kind ?? 'other'}${index === focusIndex ? ' is-focused' : ''}`}
+              cx={xOf(index)}
+              cy={priceHeight - 9}
+              r={list.length > 1 ? 4.5 : 3.5}
+            />
+          ))}
+          {(hover !== null || focusIndex >= 0) && (
+            <line className="stocks-chart-cross" x1={xOf(shownIndex)} x2={xOf(shownIndex)} y1={0} y2={priceHeight} />
+          )}
         </g>
         <g className="stocks-chart-labels">
           {axisTicks.map((tick) => (

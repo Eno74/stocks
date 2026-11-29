@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"dashboard/internal/shared"
@@ -21,6 +22,13 @@ const (
 	edgarTickerTTL = 7 * 24 * time.Hour
 	edgarGap       = 200 * time.Millisecond
 )
+
+// secSpacer spaces the requests of every edgarSource of the server (events, fundamentals,
+// disclosures) so that together they stay under SEC's limit: one start per gap.
+var secSpacer struct {
+	mu   sync.Mutex
+	last time.Time
+}
 
 type edgarSource struct {
 	www, data, agent string
@@ -42,7 +50,11 @@ func (e *edgarSource) id() string       { return "edgar" }
 func (e *edgarSource) configured() bool { return true }
 
 func (e *edgarSource) get(ctx context.Context, target string, out any) error {
-	if err := sleepCtx(ctx, e.gap); err != nil {
+	secSpacer.mu.Lock()
+	err := sleepCtx(ctx, time.Until(secSpacer.last.Add(e.gap)))
+	secSpacer.last = time.Now()
+	secSpacer.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	data, err := fetchStockEventBody(ctx, stockEventsClient, target, http.Header{"User-Agent": {e.agent}})
@@ -84,6 +96,10 @@ type edgarSubmissions struct {
 			Items      []string `json:"items"`
 			FilingDate []string `json:"filingDate"`
 			Accepted   []string `json:"acceptanceDateTime"`
+			// Accession, ReportDate and Document locate and describe a filing for the disclosure timeline.
+			Accession  []string `json:"accessionNumber"`
+			ReportDate []string `json:"reportDate"`
+			Document   []string `json:"primaryDocument"`
 		} `json:"recent"`
 	} `json:"filings"`
 }

@@ -170,12 +170,17 @@ type dartList struct {
 	List      []struct {
 		ReportName string `json:"report_nm"`
 		ReceiptDay string `json:"rcept_dt"`
+		ReceiptNo  string `json:"rcept_no"`
 	} `json:"list"`
 }
 
-// reports lists the report names and receipt dates (YYYY-MM-DD) of one disclosure type since from.
-func (d *dartSource) reports(ctx context.Context, corp, kind string, from, to time.Time) ([][2]string, error) {
-	var out [][2]string
+// dartFiling is one disclosure of a DART list: report name, receipt date (YYYY-MM-DD) and receipt
+// number (rcept_no, the key of its viewer page).
+type dartFiling struct{ name, date, receipt string }
+
+// reports lists the disclosures of one disclosure type since from, newest first.
+func (d *dartSource) reports(ctx context.Context, corp, kind string, from, to time.Time) ([]dartFiling, error) {
+	var out []dartFiling
 	for page := 1; page <= dartMaxPages; page++ {
 		data, err := d.get(ctx, "/api/list.json", url.Values{
 			"corp_code": {corp}, "bgn_de": {from.Format("20060102")}, "end_de": {to.Format("20060102")},
@@ -197,7 +202,7 @@ func (d *dartSource) reports(ctx context.Context, corp, kind string, from, to ti
 		}
 		for _, r := range body.List {
 			if t, err := time.Parse("20060102", r.ReceiptDay); err == nil {
-				out = append(out, [2]string{r.ReportName, t.Format(shared.DateLayout)})
+				out = append(out, dartFiling{r.ReportName, t.Format(shared.DateLayout), strings.TrimSpace(r.ReceiptNo)})
 			}
 		}
 		if page >= body.TotalPage {
@@ -222,7 +227,7 @@ func dartQuarter(date string) string {
 // dartEarnings projects one earnings date per fiscal quarter. A quarter's date is its earliest
 // preliminary results filing (first publication; companies like Samsung file one again with the
 // final results), or its periodic report when the company filed no preliminary results for it.
-func dartEarnings(symbol string, exchange, periodic [][2]string, today string) []StockEvent {
+func dartEarnings(symbol string, exchange, periodic []dartFiling, today string) []StockEvent {
 	first := map[string]string{}    // quarter end -> earliest preliminary results date
 	fallback := map[string]string{} // quarter end -> periodic report date
 	keep := func(m map[string]string, date string) {
@@ -231,15 +236,15 @@ func dartEarnings(symbol string, exchange, periodic [][2]string, today string) [
 		}
 	}
 	for _, r := range exchange {
-		if !strings.Contains(r[0], "정정") && strings.Contains(r[0], "(잠정)실적") {
-			keep(first, r[1])
+		if !strings.Contains(r.name, "정정") && strings.Contains(r.name, "(잠정)실적") {
+			keep(first, r.date)
 		}
 	}
 	for _, r := range periodic {
-		name := r[0]
+		name := r.name
 		if !strings.Contains(name, "정정") && (strings.HasPrefix(name, "분기보고서") ||
 			strings.HasPrefix(name, "반기보고서") || strings.HasPrefix(name, "사업보고서")) {
-			keep(fallback, r[1])
+			keep(fallback, r.date)
 		}
 	}
 	for q, date := range fallback {
@@ -280,7 +285,7 @@ func (d *dartSource) refresh(ctx context.Context, c *eventCollector, kr, _ []str
 		// ETFs and other funds have no DART corp code.
 		if ok {
 			exchange, err := d.reports(ctx, corp, "I", from, to)
-			var periodic [][2]string
+			var periodic []dartFiling
 			if err == nil {
 				// Periodic reports fill quarters without preliminary results.
 				periodic, err = d.reports(ctx, corp, "A", from, to)

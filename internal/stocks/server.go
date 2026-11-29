@@ -22,6 +22,8 @@ type Server struct {
 	db     *sql.DB
 	stocks *stocksService  // nil: DASHBOARD_STOCKS_EMAIL unset
 	events *eventCollector // set with stocks
+	// disclosures is set with stocks: the per-symbol DART and EDGAR filing timeline.
+	disclosures *disclosureService
 	// fundamentals and flows are set with stocks when KIS is configured; nil: no collector (tests run them themselves).
 	fundamentals *fundamentalsCollector
 	flows        *flowCollector
@@ -49,6 +51,7 @@ func New(db *sql.DB) *Server {
 	s.universe = gradeUniverses
 	if s.stocks != nil {
 		s.events = newEventCollector(s)
+		s.disclosures = newDisclosureService(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 	}
@@ -119,4 +122,5 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/market-weather", stocksAuthed(s.getMarketWeather))
 	mux.HandleFunc("GET /api/stocks/sentiment", stocksAuthed(s.getMarketSentiment))
 	mux.HandleFunc("GET /api/stocks/news", stocksAuthed(s.getStockNews))
+	mux.HandleFunc("GET /api/stocks/disclosures", stocksAuthed(s.getStockDisclosures))
 }

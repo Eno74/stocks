@@ -36,6 +36,9 @@ import type {
   ShortSaleWindow,
   StockCandle,
   StockConsensus,
+  StockDisclosure,
+  StockDisclosureKind,
+  StockDisclosureList,
   StockEvent,
   StockEventList,
   StockEventSource,
@@ -317,6 +320,31 @@ export async function getStockNews(symbol?: string): Promise<StockNewsList> {
     tracked: body.tracked,
     fetchedAt: body.fetchedAt,
     items: body.items.map(({ id, symbol, name, title, press, at }) => ({ id, symbol, name, title, press, at })),
+  };
+}
+
+const DISCLOSURE_KINDS: readonly StockDisclosureKind[] = ['earnings', 'periodic', 'current', 'ownership', 'other'];
+
+function isStockDisclosure(v: unknown): v is StockDisclosure {
+  return isRecord(v) && typeof v.id === 'string' && typeof v.date === 'string' && isStrOrNull(v.at) &&
+    DISCLOSURE_KINDS.includes(v.kind as StockDisclosureKind) && typeof v.title === 'string' && typeof v.form === 'string' &&
+    isStrOrNull(v.url) && typeof v.estimated === 'boolean' && (v.timing === null || v.timing === 'pre' || v.timing === 'post') &&
+    (v.source === 'dart' || v.source === 'edgar' || v.source === 'alphavantage');
+}
+
+/** GET /api/stocks/disclosures: the DART or EDGAR filing timeline of one symbol, fetched on demand by the server. */
+export async function getStockDisclosures(symbol: string): Promise<StockDisclosureList> {
+  const body = await readStocks(`/disclosures?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || (body.source !== 'dart' && body.source !== 'edgar') ||
+    (body.status !== 'ok' && body.status !== 'failed' && body.status !== 'unconfigured' && body.status !== 'nofiler') ||
+    !isStrOrNull(body.fetchedAt) || !Array.isArray(body.items) || !body.items.every(isStockDisclosure)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    source: body.source,
+    status: body.status,
+    fetchedAt: body.fetchedAt,
+    items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source }) =>
+      ({ id, date, at, kind, title, form, url, estimated, timing, source })),
   };
 }
 

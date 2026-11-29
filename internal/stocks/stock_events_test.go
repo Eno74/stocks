@@ -421,15 +421,15 @@ func TestDartTransportAcceptsRSAKeyExchange(t *testing.T) {
 func TestDartEarningsOnePerQuarter(t *testing.T) {
 	prelim := "연결재무제표기준영업(잠정)실적(공정공시)"
 	// Samsung-style: preliminary results early in the month, then again with the final results.
-	exchange := [][2]string{
-		{prelim, "2026-01-08"}, {prelim, "2026-01-29"},
-		{prelim, "2026-04-07"}, {prelim, "2026-04-30"},
-		{prelim, "2026-10-13"}, {prelim, "2026-10-30"},
+	exchange := []dartFiling{
+		{prelim, "2026-01-08", ""}, {prelim, "2026-01-29", ""},
+		{prelim, "2026-04-07", ""}, {prelim, "2026-04-30", ""},
+		{prelim, "2026-10-13", ""}, {prelim, "2026-10-30", ""},
 	}
 	// Q2 2026 has no preliminary results, so its half-year report stands in; the others are ignored.
-	periodic := [][2]string{
-		{"사업보고서 (2025.12)", "2026-03-10"}, {"분기보고서 (2026.03)", "2026-05-15"},
-		{"반기보고서 (2026.06)", "2026-08-14"}, {"분기보고서 (2026.09)", "2026-11-14"},
+	periodic := []dartFiling{
+		{"사업보고서 (2025.12)", "2026-03-10", ""}, {"분기보고서 (2026.03)", "2026-05-15", ""},
+		{"반기보고서 (2026.06)", "2026-08-14", ""}, {"분기보고서 (2026.09)", "2026-11-14", ""},
 	}
 	var got []string
 	for _, e := range dartEarnings("005930", exchange, periodic, "2026-11-22") {

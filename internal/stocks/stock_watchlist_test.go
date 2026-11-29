@@ -15,6 +15,8 @@ func enableStocks(t *testing.T, s *Server) {
 	// Tests drive the event collector themselves; a request must not start a background run.
 	s.events = newEventCollector(s)
 	s.events.autoKick = false
+	s.disclosures = newDisclosureService(s)
+	s.disclosures.autoRefresh = false
 }
 
 func TestStocksGate(t *testing.T) {
