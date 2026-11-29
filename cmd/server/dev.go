@@ -41,7 +41,12 @@ func prepareBuild(addr string) error {
 		}
 	}
 	if demo() && os.Getenv("STOCKS_DB") == "" {
-		path := filepath.Join(os.TempDir(), "stocks-demo.db")
+		// A directory of its own: the daily backup is written next to the database.
+		dir := filepath.Join(os.TempDir(), "stocks-demo")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		path := filepath.Join(dir, "stocks.db")
 		for _, suffix := range []string{"", "-wal", "-shm"} {
 			if err := os.Remove(path + suffix); err != nil && !os.IsNotExist(err) {
 				return err
