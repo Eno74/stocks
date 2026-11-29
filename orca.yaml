@@ -1,0 +1,6 @@
+# Orca worktree settings: https://orca.dev/docs/model/orca-yaml
+scripts:
+  # New worktrees are clean checkouts without node_modules.
+  # Needs Node 22.12+ and web/package-lock.json.
+  setup: |
+    npm --prefix web ci

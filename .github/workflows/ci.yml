@@ -1,0 +1,42 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check Go formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go vet -tags dev ./...
+      - run: go test -timeout 10m ./...
+      - name: Test the dev build (test login, demo data)
+        run: go test -timeout 10m -tags dev ./cmd/... ./internal/auth/... ./internal/stocks/...
+      - name: The production binary holds no dev code
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/server" ./cmd/server
+          for marker in "api/dev/login" "STOCKS_DEMO" "demo@example.com"; do
+            if grep -a -q "$marker" "$RUNNER_TEMP/server"; then
+              echo "the production binary contains dev code ($marker)"; exit 1
+            fi
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run compile
+      - run: npm --prefix web test
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run build
+      - name: Check third-party notices
+        run: node scripts/third-party-notices.mjs --check
