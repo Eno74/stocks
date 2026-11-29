@@ -528,3 +528,24 @@ export interface GradeBacktest {
   order: PerHorizon<number | null>;
   verdict: 'ranked' | 'ends' | 'none' | 'insufficient';
 }
+
+/** Compared periods of the watchlist returns table, in display order. */
+export type StockReturnPeriod = '1d' | '1w' | '1m' | '3m' | '6m' | '1y' | 'ytd';
+
+/** One period's price return in the symbol's own currency: `change` is a ratio (0.012 = 1.2%) over the close of `from`. */
+export interface StockPeriodReturn {
+  from: string;
+  change: number;
+}
+
+/**
+ * One watchlist symbol's returns on its newest stored close (`date`, `close`; null without stored
+ * candles). A period's base is the close on its target date or the trading day before; null when the
+ * stored series starts after the target.
+ */
+export interface StockReturns {
+  symbol: string;
+  date: string | null;
+  close: number | null;
+  returns: Record<StockReturnPeriod, StockPeriodReturn | null>;
+}

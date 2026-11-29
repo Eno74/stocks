@@ -18,6 +18,7 @@ import { GradeRanking } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
+import { ReturnsCard } from './ReturnsCard.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
@@ -56,6 +57,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         weather: <MarketWeatherPanel />,
         indices: <IndexCards closingRate={closingRate} />,
         ranking: <RankingCard selected={selected} onOpen={onOpen} />,
+        returns: <ReturnsCard selected={selected} onOpen={onOpen} />,
         backtest: <GradeBacktestCard />,
         economy: (
           <Card title="경제 지표 · 한국은행 ECOS">

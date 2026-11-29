@@ -113,6 +113,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/grades/history", stocksAuthed(s.getStockGradeHistory))
 	mux.HandleFunc("GET /api/stocks/grades/symbol", stocksAuthed(s.getStockGrade))
 	mux.HandleFunc("GET /api/stocks/grades/backtest", stocksAuthed(s.getStockGradeBacktest))
+	mux.HandleFunc("GET /api/stocks/returns", stocksAuthed(s.getStockReturns))
 	mux.HandleFunc("GET /api/stocks/fundamentals", stocksAuthed(s.getStockFundamentals))
 	mux.HandleFunc("GET /api/stocks/flows", stocksAuthed(s.getStockFlows))
 	mux.HandleFunc("GET /api/stocks/market-weather", stocksAuthed(s.getMarketWeather))

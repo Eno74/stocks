@@ -51,7 +51,10 @@ import type {
   StockNewsItem,
   StockNewsList,
   StockOpinion,
+  StockPeriodReturn,
   StockQuote,
+  StockReturnPeriod,
+  StockReturns,
   StockSearchResult,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
@@ -593,5 +596,25 @@ export function isGradeBacktest(v: unknown): v is GradeBacktest {
 export async function getGradeBacktest(): Promise<GradeBacktest> {
   const body = await readStocks('/grades/backtest');
   if (!isGradeBacktest(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** Compared periods of GET /api/stocks/returns, in display order. */
+export const STOCK_RETURN_PERIODS: readonly StockReturnPeriod[] = ['1d', '1w', '1m', '3m', '6m', '1y', 'ytd'];
+
+function isStockPeriodReturn(v: unknown): v is StockPeriodReturn {
+  return isRecord(v) && typeof v.from === 'string' && isNum(v.change);
+}
+
+function isStockReturns(v: unknown): v is StockReturns {
+  if (!isRecord(v) || typeof v.symbol !== 'string' || !isStrOrNull(v.date) || !isNumOrNull(v.close)) return false;
+  const returns = v.returns;
+  return isRecord(returns) && STOCK_RETURN_PERIODS.every((id) => returns[id] === null || isStockPeriodReturn(returns[id]));
+}
+
+/** GET /api/stocks/returns: the watchlist's period returns on the stored daily closes, in watchlist order. */
+export async function getStockReturns(): Promise<StockReturns[]> {
+  const body = await readStocks('/returns');
+  if (!Array.isArray(body) || !body.every(isStockReturns)) throw new Error(BAD_SHAPE);
   return body;
 }

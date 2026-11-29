@@ -1,6 +1,7 @@
 package stocks
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,27 +15,30 @@ const (
 )
 
 func (s *Server) getStockWatchlist(w http.ResponseWriter, r *http.Request, uid int64) {
-	rows, err := s.db.QueryContext(r.Context(), `SELECT symbol FROM stock_watchlist WHERE user_id = ? ORDER BY position`, uid)
+	out, err := s.watchlistOf(r.Context(), uid)
 	if err != nil {
 		shared.InternalError(w, "list stock watchlist", err)
 		return
 	}
-	defer rows.Close()
+	shared.WriteJSON(w, http.StatusOK, out)
+}
 
+// watchlistOf is the account's watchlist in display order; never nil.
+func (s *Server) watchlistOf(ctx context.Context, uid int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist WHERE user_id = ? ORDER BY position`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
 		var symbol string
 		if err := rows.Scan(&symbol); err != nil {
-			shared.InternalError(w, "scan stock watchlist", err)
-			return
+			return nil, err
 		}
 		out = append(out, symbol)
 	}
-	if err := rows.Err(); err != nil {
-		shared.InternalError(w, "list stock watchlist", err)
-		return
-	}
-	shared.WriteJSON(w, http.StatusOK, out)
+	return out, rows.Err()
 }
 
 // putStockWatchlist replaces the whole list; array order is the display order.
