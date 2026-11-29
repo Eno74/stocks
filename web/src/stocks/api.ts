@@ -27,6 +27,7 @@ import type {
   MarketSignalId,
   MarketWeather,
   MarketWeatherSignal,
+  NewStockThesis,
   PerHorizon,
   SentimentIndicator,
   SentimentIndicatorId,
@@ -59,6 +60,8 @@ import type {
   StockReturnPeriod,
   StockReturns,
   StockSearchResult,
+  StockThesis,
+  ThesisClose,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -645,4 +648,59 @@ export async function getStockReturns(): Promise<StockReturns[]> {
   const body = await readStocks('/returns');
   if (!Array.isArray(body) || !body.every(isStockReturns)) throw new Error(BAD_SHAPE);
   return body;
+}
+function isThesisClose(v: unknown): v is ThesisClose {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.close);
+}
+
+function isStockThesis(v: unknown): v is StockThesis {
+  return isRecord(v) && isNum(v.id) && typeof v.symbol === 'string' && typeof v.name === 'string' && isCurrency(v.currency) &&
+    (v.direction === 'up' || v.direction === 'down') && isNum(v.startPrice) && typeof v.startDate === 'string' &&
+    typeof v.startAt === 'string' && isNum(v.targetPrice) && typeof v.deadline === 'string' && typeof v.note === 'string' &&
+    typeof v.createdAt === 'string' && typeof v.updatedAt === 'string' &&
+    (v.status === 'open' || v.status === 'achieved' || v.status === 'expired' || v.status === 'canceled') &&
+    isStrOrNull(v.resolvedDate) && isNumOrNull(v.resolvedPrice) && isStrOrNull(v.canceledAt) &&
+    (v.latest === null || isThesisClose(v.latest));
+}
+
+/** Fixed messages of a refused thesis write; the server's text is never read. */
+export const THESIS_WRITE_ERRORS: Readonly<Record<number, string>> = {
+  400: '입력을 확인하세요. 상승 가설은 목표가가 지금 가격보다 높아야 하고 하락 가설은 낮아야 하며, 기한은 오늘 뒤 5년 안이어야 합니다. 메모는 2,000자까지입니다.',
+  404: '가설이나 종목을 찾지 못했습니다.',
+  502: '지금 가격을 가져오지 못해 가설을 저장하지 않았습니다.',
+};
+
+async function thesisRequest(path: string, init: RequestInit): Promise<StockThesis> {
+  let response: Response;
+  try {
+    response = await stocksRequest(path, { ...init, headers: JSON_BODY_HEADERS });
+  } catch (error) {
+    const message = error instanceof ServerError ? THESIS_WRITE_ERRORS[error.status] : undefined;
+    throw message === undefined ? error : new Error(message);
+  }
+  const body = await readJson(response);
+  if (!isStockThesis(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** GET /api/stocks/theses: the account's theses, newest first; `symbol` narrows them to one symbol. */
+export async function getStockTheses(symbol?: string): Promise<StockThesis[]> {
+  const body = await readStocks(symbol === undefined ? '/theses' : `/theses?symbol=${encodeURIComponent(symbol)}`);
+  if (!Array.isArray(body) || !body.every(isStockThesis)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** POST /api/stocks/theses: writes a thesis at the server's current quote of the symbol. */
+export function createStockThesis(thesis: NewStockThesis): Promise<StockThesis> {
+  return thesisRequest('/theses', { method: 'POST', body: JSON.stringify(thesis) });
+}
+
+/** PATCH /api/stocks/theses/{id}: replaces the note, the only part of a thesis that changes. */
+export function editStockThesisNote(id: number, note: string): Promise<StockThesis> {
+  return thesisRequest(`/theses/${id}`, { method: 'PATCH', body: JSON.stringify({ note }) });
+}
+
+/** POST /api/stocks/theses/{id}/cancel: ends an open thesis as canceled; it stays listed. */
+export function cancelStockThesis(id: number): Promise<StockThesis> {
+  return thesisRequest(`/theses/${id}/cancel`, { method: 'POST' });
 }

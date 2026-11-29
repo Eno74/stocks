@@ -1,7 +1,7 @@
 -- SQLite schema of the stocks service, embedded and applied at startup (CREATE IF NOT EXISTS).
 -- Spec: docs/data-model.md. Timestamps are Unix milliseconds (UTC) unless a column says otherwise.
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
--- stock_grade_archive); every other table is market data shared by all accounts.
+-- stock_grade_archive, stock_theses); every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,6 +29,55 @@ CREATE TABLE IF NOT EXISTS stock_watchlist (
   PRIMARY KEY (user_id, position),
   UNIQUE (user_id, symbol)
 ) STRICT;
+
+-- Investment theses of an account (stock_theses.go). The terms are fixed when written: start_price is the
+-- Toss quote then (start_at, Unix ms) and start_date its market-local date; direction 'up' needs
+-- target_price above it, 'down' below. Only note changes afterwards (updated_at). status moves once from
+-- 'open' to 'achieved' or 'expired' (judged on the stored daily closes after start_date up to deadline;
+-- resolved_date and resolved_price are the deciding close on the start price's basis, both NULL for an
+-- expiry without a trading day in the window) or to 'canceled' (canceled_at). anchor_date and anchor_close
+-- are the stored close the first judgement saw, which brings later re-adjusted closes back to that basis.
+-- Rows are never deleted but with their account.
+CREATE TABLE IF NOT EXISTS stock_theses (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id        INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  symbol         TEXT    NOT NULL,
+  name           TEXT    NOT NULL,
+  currency       TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  direction      TEXT    NOT NULL CHECK (direction IN ('up', 'down')),
+  start_price    REAL    NOT NULL CHECK (start_price > 0),
+  start_date     TEXT    NOT NULL,
+  start_at       INTEGER NOT NULL,
+  target_price   REAL    NOT NULL CHECK (target_price > 0),
+  deadline       TEXT    NOT NULL CHECK (deadline > start_date),
+  note           TEXT    NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  status         TEXT    NOT NULL CHECK (status IN ('open', 'achieved', 'expired', 'canceled')),
+  resolved_date  TEXT,
+  resolved_price REAL,
+  canceled_at    INTEGER,
+  anchor_date    TEXT,
+  anchor_close   REAL,
+  CHECK ((direction = 'up') = (target_price > start_price))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS stock_theses_user ON stock_theses (user_id, created_at);
+CREATE INDEX IF NOT EXISTS stock_theses_open ON stock_theses (status) WHERE status = 'open';
+
+-- The terms of a thesis never change, and a resolved or canceled thesis stays so.
+CREATE TRIGGER IF NOT EXISTS stock_theses_terms_fixed
+BEFORE UPDATE OF user_id, symbol, name, currency, direction, start_price, start_date, start_at, target_price, deadline, created_at
+ON stock_theses
+BEGIN
+  SELECT RAISE(ABORT, 'stock thesis terms are fixed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_theses_final
+BEFORE UPDATE OF status ON stock_theses WHEN OLD.status <> 'open'
+BEGIN
+  SELECT RAISE(ABORT, 'a resolved or canceled stock thesis is final');
+END;
 
 -- Daily candles collected after each market close (stock_history.go), shared by every account. kind 'stock': a Toss
 -- symbol any stocks account watches; kind 'index': KOSPI or KOSDAQ (Toss), SPX, COMP or DJI (KIS).

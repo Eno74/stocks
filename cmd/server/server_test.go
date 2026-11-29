@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,8 @@ func TestEveryAPIRouteNeedsASession(t *testing.T) {
 		{"GET", "/api/stocks/fundamentals?symbol=005930"}, {"GET", "/api/stocks/flows?symbol=005930"},
 		{"GET", "/api/stocks/market-weather"}, {"GET", "/api/stocks/sentiment"}, {"GET", "/api/stocks/news"},
 		{"GET", "/api/stocks/disclosures?symbol=005930"},
+		{"GET", "/api/stocks/theses"}, {"POST", "/api/stocks/theses"}, {"PATCH", "/api/stocks/theses/1"},
+		{"POST", "/api/stocks/theses/1/cancel"},
 		{"GET", "/api/economy/indicators"}, {"GET", "/api/economy/usdkrw"},
 	} {
 		rec := do(h, tc.method, tc.path, `[]`, "", "")
@@ -137,6 +140,48 @@ func TestOwnerAndMemberKeepSeparateWatchlists(t *testing.T) {
 		if got := strings.TrimSpace(rec.Body.String()); got != want {
 			t.Errorf("watchlist = %s, want %s", got, want)
 		}
+	}
+}
+
+func TestThesisWritesNeedTheirOwnSessionAndAccount(t *testing.T) {
+	s, db := newTestServer(t, "")
+	h := s.routes()
+	owner, member := session(t, db, "sub-a", "a@example.com"), session(t, db, "sub-b", "b@example.com")
+	csrfOf := func(token string) string {
+		var me struct{ CSRF string }
+		rec := do(h, "GET", "/api/auth/me", "", token, "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me.CSRF == "" {
+			t.Fatalf("me = %s", rec.Body.String())
+		}
+		return me.CSRF
+	}
+	ownerCSRF, memberCSRF := csrfOf(owner), csrfOf(member)
+	// The owner's thesis, stored as a write would (writing one needs a Toss quote, which this server lacks).
+	var id int64
+	if err := db.QueryRow(`INSERT INTO stock_theses (user_id, symbol, name, currency, direction, start_price, start_date, start_at,
+		target_price, deadline, note, created_at, updated_at, status)
+		SELECT id, '005930', 'Example', 'KRW', 'up', 100, '2026-11-18', 0, 120, '2026-12-31', 'mine', 0, 0, 'open'
+		FROM users WHERE google_sub = 'sub-a' RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/stocks/theses/" + strconv.FormatInt(id, 10)
+
+	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, ""), http.StatusForbidden)
+	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, memberCSRF), http.StatusForbidden)
+	expect(t, do(h, "POST", path+"/cancel", "", owner, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/stocks/theses", `{}`, owner, ""), http.StatusForbidden)
+	// Another account's thesis does not exist for the member, with its own valid token.
+	expect(t, do(h, "PATCH", path, `{"note":"x"}`, member, memberCSRF), http.StatusNotFound)
+	expect(t, do(h, "POST", path+"/cancel", "", member, memberCSRF), http.StatusNotFound)
+	if rec := do(h, "GET", "/api/stocks/theses", "", member, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("member's theses = %d %s", rec.Code, rec.Body.String())
+	}
+
+	expect(t, do(h, "PATCH", path, `{"note":"edited"}`, owner, ownerCSRF), http.StatusOK)
+	rec := do(h, "GET", "/api/stocks/theses", "", owner, "")
+	var list []stocks.StockThesis
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].Note != "edited" || list[0].Status != "open" {
+		t.Fatalf("owner's theses = %s", rec.Body.String())
 	}
 }
 

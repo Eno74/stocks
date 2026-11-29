@@ -584,3 +584,51 @@ export interface StockReturns {
   close: number | null;
   returns: Record<StockReturnPeriod, StockPeriodReturn | null>;
 }
+
+/** Which way a thesis expects the price to go: `up` aims above the start price, `down` below it. */
+export type ThesisDirection = 'up' | 'down';
+
+/** `open` until a stored close decides it; `achieved` and `expired` are final, as is `canceled`. */
+export type ThesisStatus = 'open' | 'achieved' | 'expired' | 'canceled';
+
+/** A stored daily close on the price basis of a thesis' start price. */
+export interface ThesisClose {
+  date: string;
+  close: number;
+}
+
+/**
+ * One of the account's investment theses. The terms (direction, start price and date, target,
+ * deadline) are fixed when written; only `note` changes. `resolvedDate`/`resolvedPrice` are the close
+ * that decided an achieved or expired thesis (null for an expiry without a trading day in the window),
+ * `latest` the newest stored close (null without candles). Times are RFC 3339.
+ */
+export interface StockThesis {
+  id: number;
+  symbol: string;
+  name: string;
+  currency: StockCurrency;
+  direction: ThesisDirection;
+  startPrice: number;
+  startDate: string;
+  startAt: string;
+  targetPrice: number;
+  deadline: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ThesisStatus;
+  resolvedDate: string | null;
+  resolvedPrice: number | null;
+  canceledAt: string | null;
+  latest: ThesisClose | null;
+}
+
+/** What a new thesis asks for; the server fixes the start price from its own quote. */
+export interface NewStockThesis {
+  symbol: string;
+  direction: ThesisDirection;
+  targetPrice: number;
+  deadline: string;
+  note: string;
+}

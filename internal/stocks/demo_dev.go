@@ -63,7 +63,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		return nil, err
 	}
 	if !seeded {
-		if err := s.seedDemo(context.Background(), time.Now()); err != nil {
+		if err := s.seedDemo(context.Background(), up, time.Now()); err != nil {
 			return nil, fmt.Errorf("seed: %w", err)
 		}
 	}
@@ -105,9 +105,9 @@ func weekdays(day time.Time, n int) []string {
 	return out
 }
 
-// seedDemo stores the demo account, its watchlist and everything the collectors that are not
-// started would have stored, dated relative to now.
-func (s *Server) seedDemo(ctx context.Context, now time.Time) error {
+// seedDemo stores the demo account, its watchlist, its theses and everything the collectors that are
+// not started would have stored, dated relative to now.
+func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) error {
 	var uid int64
 	// The subject the dev login signs in with, so that login finds this account.
 	if err := s.db.QueryRowContext(ctx, `INSERT INTO users (google_sub, email, created_at) VALUES (?, ?, ?) RETURNING id`,
@@ -126,6 +126,93 @@ func (s *Server) seedDemo(ctx context.Context, now time.Time) error {
 	} {
 		if err := seed(ctx, seoul); err != nil {
 			return err
+		}
+	}
+	return s.seedDemoTheses(ctx, uid, up, now)
+}
+
+// demoTheses are the account's theses: two that the stored closes achieve, one that expired, two still
+// open and one canceled. ago is the start in trading days before the newest settled one, days the
+// deadline in calendar days after the start.
+var demoTheses = []struct {
+	direction      string
+	ago, days      int
+	achieve, quits bool
+	note           string
+}{
+	{"up", 70, 60, true, false, "신규 공장 가동으로 하반기 출하가 늘 것으로 봄"},
+	{"down", 50, 45, true, false, "재고 부담이 커서 한 차례 조정이 올 것"},
+	{"up", 130, 40, false, false, "수주 공시가 이어지면 재평가될 것"},
+	{"up", 12, 120, false, false, "신제품 반응이 좋아 다음 분기 실적 상향 기대"},
+	{"down", 20, 90, false, false, "금리 부담으로 밸류에이션이 눌릴 것"},
+	{"up", 35, 80, false, true, "실적 발표 전 기대가 과하다고 판단해 실적 확인 뒤 다시 보기로 함"},
+}
+
+// seedDemoTheses writes demoTheses on the demo walks at their start days' closes. A thesis to achieve
+// takes the first unused company whose closes went at least 3% its way before the deadline, and its
+// target lies within that move; the others aim 6% beyond every close so far. The candle collection
+// that follows judges them as it would any thesis.
+func (s *Server) seedDemoTheses(ctx context.Context, uid int64, up *demoUpstream, now time.Time) error {
+	used := map[string]bool{}
+	for _, th := range demoTheses {
+		picked := false
+		for _, l := range demoListings {
+			if used[l.symbol] {
+				continue
+			}
+			loc := stockLocation(l.symbol)
+			settled := settledDate(loc, now)
+			var bars []demoBar
+			for _, b := range up.bars(l.symbol, false, loc, now) {
+				if b.day.Format(shared.DateLayout) <= settled {
+					bars = append(bars, b)
+				}
+			}
+			if len(bars) <= th.ago {
+				continue
+			}
+			start := bars[len(bars)-1-th.ago]
+			deadline := start.day.AddDate(0, 0, th.days).Format(shared.DateLayout)
+			sign := 1.0
+			if th.direction == "down" {
+				sign = -1
+			}
+			// The furthest close the thesis' way: within the deadline, or over everything stored so far.
+			furthest := start.close
+			for _, b := range bars[len(bars)-th.ago:] {
+				if th.achieve && b.day.Format(shared.DateLayout) > deadline {
+					break
+				}
+				if sign*(b.close-furthest) > 0 {
+					furthest = b.close
+				}
+			}
+			krw := krSymbolRe.MatchString(l.symbol)
+			target := roundPrice(furthest*(1+sign*0.06), krw)
+			if th.achieve {
+				if sign*(furthest/start.close-1) < 0.03 {
+					continue
+				}
+				target = roundPrice(start.close+(furthest-start.close)*0.7, krw)
+			}
+			used[l.symbol], picked = true, true
+			at := start.day.Add(15*time.Hour + 30*time.Minute).UnixMilli()
+			status, updated, canceled := thesisOpen, at, sql.NullInt64{}
+			if th.quits {
+				updated = at + 10*24*time.Hour.Milliseconds()
+				status, canceled = thesisCanceled, sql.NullInt64{Int64: updated, Valid: true}
+			}
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO stock_theses (user_id, symbol, name, currency, direction, start_price,
+				start_date, start_at, target_price, deadline, note, created_at, updated_at, status, canceled_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				uid, l.symbol, l.name, stockCurrencyOf(l.symbol), th.direction, start.close, start.day.Format(shared.DateLayout), at,
+				target, deadline, th.note, at, updated, status, canceled); err != nil {
+				return err
+			}
+			break
+		}
+		if !picked {
+			return fmt.Errorf("no demo company fits the %s thesis %d days back", th.direction, th.ago)
 		}
 	}
 	return nil

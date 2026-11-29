@@ -13,10 +13,11 @@ import (
 )
 
 // Daily candle collection: after each market's close the server stores the daily candles of every
-// stocks account's watchlist and of the grade universe (collectedSymbols; one
+// stocks account's watchlist, of the grade universe and of open theses (candleSymbols; one
 // shared series per symbol, Toss), of the domestic
 // indices (Toss) and of the US indices (KIS) in stock_daily_candles, fetched with the server's keys.
-// The stored series are the shared input of grades, volatility and backtests and feed the index sparklines.
+// The stored series are the shared input of grades, volatility, backtests and thesis judgements and feed
+// the index sparklines.
 
 const (
 	candleHistoryYears = 10
@@ -114,7 +115,7 @@ func (c *candleCollector) run(ctx context.Context) {
 func (c *candleCollector) collect(ctx context.Context, market string, now time.Time) {
 	var series []candleSeries
 	if toss := c.s.stocks.toss; toss != nil {
-		symbols, err := c.s.collectedSymbols(ctx, market)
+		symbols, err := c.s.candleSymbols(ctx, market)
 		if err != nil {
 			log.Printf("candles %s: tracked symbols: %v", market, err)
 			return
@@ -160,6 +161,7 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 		c.s.shortVolume.syncAndLog(ctx, now)
 	}
 	c.s.updateGrades(ctx, now)
+	c.s.judgeTheses(ctx)
 }
 
 // trackedSymbols is the union of userTrackedSymbols over every stocks account, sorted: what the shared

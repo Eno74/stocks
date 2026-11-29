@@ -30,8 +30,8 @@ export interface GridPage<K extends string> {
  * (TypeScript checks it); the layouts below decide where they go.
  */
 export const PAGE_CARDS = {
-  stocksHome: ['weather', 'indices', 'ranking', 'returns', 'backtest', 'economy', 'upcoming', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksHome: ['weather', 'indices', 'ranking', 'returns', 'theses', 'backtest', 'economy', 'upcoming', 'news', 'sentiment'],
+  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -42,7 +42,7 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
   stocksHome: {
     columns: [
       { span: 12, slots: ['weather', 'indices'] },
-      { span: 9, slots: ['ranking', 'returns', 'backtest'] },
+      { span: 9, slots: ['ranking', 'returns', 'theses', 'backtest'] },
       { span: 3, slots: ['economy', 'upcoming', 'news', 'sentiment'] },
     ],
   },
@@ -55,22 +55,24 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
           { card: 'quote', order: 1 },
           { card: 'chart', order: 3 },
           // Under the chart it marks; last on one column, after the news.
-          { card: 'disclosures', order: 10 },
+          { card: 'disclosures', order: 11 },
           {
             row: [
-              { card: 'flow', order: 6 },
-              { card: 'reports', order: 7 },
+              { card: 'flow', order: 7 },
+              { card: 'reports', order: 8 },
             ],
           },
-          { card: 'news', order: 9 },
+          // The theses this symbol's closes are judged against; right after the chart on one column.
+          { card: 'theses', order: 4 },
+          { card: 'news', order: 10 },
         ],
       },
       {
         span: 3,
         slots: [
-          { card: 'grade', order: 4 },
-          { card: 'range', order: 5 },
-          { card: 'events', order: 8 },
+          { card: 'grade', order: 5 },
+          { card: 'range', order: 6 },
+          { card: 'events', order: 9 },
         ],
       },
     ],
