@@ -1,0 +1,81 @@
+# ser8 배포
+
+stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 하는 root 작업은 `deploy/install-ser8.sh` 하나에, 매번 하는 배포는 `scripts/deploy.sh`에 있다. 소유자가 처음 올릴 때의 전체 순서(Google, Cloudflare, 데이터 이전, 키 전환)는 `owner-checklist.md`다.
+
+모양은 harness study와 같다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, 별도 터널. 포트 `8092`(대시보드 `8090`, study `8091`, vaultwarden `8222`와 겹치지 않음).
+
+## 배치
+
+```
+/home/stocks/                     stocks 계정의 홈 (700)
+  .ssh/authorized_keys            배포하는 계정의 공개 키 (install --ssh-key)
+  stocks/                         (700) 유닛의 WorkingDirectory, 서비스에는 읽기 전용
+    stocks-linux-amd64            서버 실행 파일 (ExecStart)
+    stocks-linux-amd64.prev       직전 버전 (배포가 남긴다, 되돌리기용)
+    web/dist/                     빌드한 화면 (STOCKS_WEB_DIR)
+    web/dist.prev/                직전 화면
+    server.env                    비밀값과 계정 (600, EnvironmentFile). 배포가 건드리지 않는다
+    tunnel.env                    Cloudflare 터널 토큰 (600). 배포가 건드리지 않는다
+    data/                         서비스가 쓸 수 있는 유일한 곳. 배포가 건드리지 않는다
+      stocks.db                   STOCKS_DB
+      backups/stocks-YYYYMMDD.db  일일 백업 최근 5개 (STOCKS_BACKUP_DIR)
+/etc/systemd/system/stocks.service         서비스 (deploy/stocks.service)
+/etc/systemd/system/stocks-tunnel.service  터널 (deploy/stocks-tunnel.service)
+/etc/sudoers.d/stocks             stocks 계정이 `systemctl restart stocks`만 sudo로
+```
+
+비밀이 아닌 설정(`STOCKS_PUBLIC_URL=https://stocks.eno74.party`, `STOCKS_ADDR=127.0.0.1:8092`, DB·백업·화면 경로)은 유닛의 `Environment=`에 있다. `server.env`에는 비밀값과 계정만 둔다. 같은 이름이 `server.env`에 있으면 그쪽이 이기므로, 틀에는 그 이름들을 넣지 않았다.
+
+## 설치 (root, 한 번)
+
+```sh
+cd <이 저장소>
+bash deploy/install-ser8.sh --dry-run --ssh-key ~/.ssh/id_ed25519.pub   # 무엇을 할지 보기
+sudo bash deploy/install-ser8.sh --ssh-key ~/.ssh/id_ed25519.pub
+```
+
+하는 일: `stocks` 계정과 그룹, 위 디렉터리와 권한, 배포 계정의 공개 키, 빈 `server.env`·`tunnel.env`(없을 때만, 600), 두 유닛 설치와 `stocks` enable(시작은 하지 않음, 첫 배포 전에는 실행 파일이 없다), sudoers 한 줄(`visudo -c`로 검사한 뒤 설치). 여러 번 돌려도 같은 결과이고, 이미 있는 `server.env`·`tunnel.env`는 읽지도 고치지도 않는다(소유자·권한만 맞춘다). 유닛 파일을 고친 뒤 다시 돌리면 새 유닛이 설치된다(적용은 다음 `systemctl restart stocks`).
+
+`--undo`는 두 유닛과 sudoers 파일을 지운다. 계정, 홈, DB, 환경 파일은 남긴다.
+
+유닛의 제한: 메모리 `MemoryHigh=1536M`·`MemoryMax=2G`·`MemorySwapMax=512M`, 작업 수 `TasksMax=128`, `CPUWeight=50`(대시보드·vaultwarden보다 뒤). 다른 홈 디렉터리는 보이지 않고 자기 디렉터리는 읽기 전용, `data/`만 쓴다. 사설·tailnet 대역으로 나가는 패킷은 커널이 막는다(tailnet 주소에서 듣는 대시보드에 닿을 수 없다). 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다. 이 유닛은 ser8에서 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다.
+
+## 배포 (배포 계정, 매번)
+
+```sh
+scripts/deploy.sh                # 검증 → 빌드 → 올리기 → 교체 → 재시작 → 상태 확인, 실패하면 이전 버전으로
+scripts/deploy.sh --skip-checks  # 검증 없이 (방금 검증을 따로 돌렸을 때)
+scripts/deploy.sh --rollback     # 직전 배포 이전 버전으로
+```
+
+기본으로 `stocks@localhost`에 ssh로 들어간다(ser8에서 돌릴 때). 다른 기계에서는 `STOCKS_DEPLOY_HOST=stocks@ser8`. 경로·주소는 `STOCKS_DEPLOY_DIR`, `STOCKS_DEPLOY_ADDR`로 바꾼다.
+
+1. `npm --prefix web ci`, 그리고 검증 전부(README '검증'과 같음: gofmt, vet 두 번, `go test` 두 번, 웹 compile·test·lint, 고지 파일 `--check`). 빌드와 테스트는 `guard`가 있으면 그 안에서 돈다(ser8은 대시보드·vaultwarden과 같은 기계다).
+2. `npm --prefix web run build`, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath ./cmd/server`. **`-tags dev` 없이.** 실행 파일에 dev 전용 표식(CI와 같은 목록)이 있으면 올리지 않고 멈춘다.
+3. `stocks-linux-amd64.new`, `web/dist.new`로 올린다(실패해도 돌고 있는 버전은 그대로).
+4. ser8에서 `scripts/deploy-remote.sh swap`: 지금 버전을 `.prev`로 남기고 새 것으로 바꾼 뒤 `sudo -n systemctl restart stocks`.
+5. 상태 확인: 20초 안에 유닛이 `active`이고 `http://127.0.0.1:8092/api/auth/me`가 401(세션 없이 서버가 직접 답함)이며, 3초 뒤에도 `active`인지.
+6. 실패하면 `.prev`를 제자리로 돌리고(실패한 것은 `.failed`로 남김) 다시 시작해 같은 확인을 한다. 스크립트는 실패로 끝난다.
+
+`server.env`, `tunnel.env`, `data/`는 읽지도 옮기지도 않는다. 첫 배포는 되돌아갈 이전 버전이 없다. 그때 실패하면 대개 `server.env`의 Google 값이 비어 있는 것이다(배포 빌드는 Google 클라이언트 없이는 시작하지 않는다).
+
+## 배포 뒤 확인
+
+- `systemctl is-active stocks`, `journalctl -u stocks -n 30`. 키·이메일·토큰·상위 응답 본문이 나오지 않아야 한다.
+- `curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/api/stocks/watchlist` → `401`.
+- `curl -sI https://stocks.eno74.party/ | grep -iE 'content-security-policy|strict-transport-security'` → 두 줄.
+- 브라우저로 `https://stocks.eno74.party` 로그인.
+
+## 데이터 가져오기
+
+대시보드 백업에서 주식 자료를 옮기는 하위 명령이다. 절차는 `migration-plan.md` 2절과 `owner-checklist.md` 7단계.
+
+```
+stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -accounts <이메일,이메일,...>
+```
+
+- 원본은 읽기 전용·immutable로 연다(SQLite가 옆에 아무 파일도 만들지 않는다). 옆에 `-wal` 파일이 있으면 운영 중인 DB로 보고 멈춘다. 주식 표(`migration-plan.md` 2.1)와 고른 계정의 `users` 행 밖은 읽지 않는다.
+- `-accounts`의 계정(소유자와 구성원)은 `users.id`·`google_sub`를 그대로 가져온다. 계정별 표는 그 계정들의 행만, 시장 자료는 전부.
+- 다시 돌려도 된다: 기본 키로 합친다(원본 값이 이기고, 대상에만 있는 행은 남는다). 고른 계정의 관심 종목은 원본 것으로 바뀐다. 대상의 같은 `id`가 다른 Google 계정이면 아무것도 쓰지 않고 멈춘다.
+- 한 트랜잭션이다. 원본에서 고른 행이 대상에 하나라도 그대로 없으면, 또는 외래 키 검사에 걸리면 되돌리고 멈춘다.
+- 출력: 계정 수와 `users.id`, 표별 원본 행 수·대상 행 수·늘어난 수·최신 날짜, `integrity_check`. 이메일은 출력하지 않는다.
