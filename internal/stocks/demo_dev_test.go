@@ -79,6 +79,18 @@ func TestDemoFillsEveryCard(t *testing.T) {
 	if get("/api/stocks/returns", &returns); len(returns) != len(demoListings) || returns[0]["returns"] == nil {
 		t.Fatalf("returns = %v", returns)
 	}
+	var theses []StockThesis
+	get("/api/stocks/theses", &theses)
+	statuses := map[string]int{}
+	for _, th := range theses {
+		statuses[th.Status]++
+		if th.Latest == nil || (th.Status != thesisOpen && th.Status != thesisCanceled && th.ResolvedPrice == nil) {
+			t.Errorf("thesis %d on %s: %+v", th.ID, th.Symbol, th)
+		}
+	}
+	if statuses[thesisAchieved] != 2 || statuses[thesisExpired] != 1 || statuses[thesisOpen] != 2 || statuses[thesisCanceled] != 1 {
+		t.Errorf("thesis statuses = %v", statuses)
+	}
 	var backtest struct{ Rebalances int }
 	if get("/api/stocks/grades/backtest", &backtest); backtest.Rebalances < 12 {
 		t.Errorf("backtest rebalances = %d", backtest.Rebalances)

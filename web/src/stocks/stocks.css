@@ -22,6 +22,10 @@
   --stocks-warning-bg: #ffd27a24;
   --stocks-warning-fg: #ffe2a8;
   --stocks-warning-border: #ffd27a55;
+  /* Thesis status: its own hues, never a price direction or grade color. */
+  --thesis-open: #a9b8ff;
+  --thesis-achieved: #8fe3b0;
+  --thesis-expired: #c8d4ee;
   /* Chart overlays. */
   --stocks-range: #c3a6ff;
   --stocks-range-fg: #dccbff;
@@ -624,6 +628,61 @@ a.stocks-disclosure-title:hover { text-decoration: underline; }
 .stocks-sentiment-group:first-child { margin-top: 0; }
 .stocks-sentiment .card-note { margin-top: 6px; font-size: 12px; }
 .stocks-source-note { margin: 10px 0 0; color: #a7b4cc; font-size: 11px; line-height: 1.4; }
+
+/* Investment theses: the stock tab's form and list, the home table */
+.stocks-thesis-form {
+  display: grid;
+  grid-template-columns: auto minmax(8rem, 1fr) minmax(9rem, 1fr);
+  align-items: end;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #e4ecff14;
+}
+.stocks-thesis-form label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.stocks-thesis-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid #dbe8ff26;
+  border-radius: 10px;
+  background: #ffffff0d;
+  padding: .4rem .6rem;
+}
+textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
+.stocks-thesis-form .is-wide { grid-column: 1 / -1; }
+.stocks-thesis-form .stocks-segment { align-self: end; }
+.stocks-thesis-form p { margin: 0; }
+.stocks-theses { display: flex; flex-direction: column; margin: 0 0 10px; padding: 0; list-style: none; }
+.stocks-thesis { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid #e4ecff14; }
+.stocks-thesis:first-child { border-top: 0; padding-top: 0; }
+.stocks-thesis.is-canceled { opacity: .7; }
+.stocks-thesis-head, .stocks-thesis-line, .stocks-thesis-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; }
+.stocks-thesis-line { font-size: 13px; }
+.stocks-thesis-note { margin: 0; color: #c8d4ee; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.stocks-thesis-actions .pill { min-height: 30px; padding: 0 12px; font-size: 12px; }
+.stocks-thesis-status {
+  display: inline-block;
+  padding: 1px 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.stocks-thesis-status.is-open { color: var(--thesis-open); }
+.stocks-thesis-status.is-achieved { color: var(--thesis-achieved); }
+.stocks-thesis-status.is-expired { color: var(--thesis-expired); }
+.stocks-thesis-status.is-canceled { color: #a7b4cc; border-style: dashed; font-weight: 400; }
+.stocks-theses-overview { display: flex; flex-direction: column; gap: 8px; }
+.stocks-theses-overview p { margin: 0; }
+.stocks-theses-table .stocks-row-pick { max-width: 14rem; }
+.stocks-theses-deadline, .stocks-theses-outcome { display: block; }
+.stocks-theses-outcome { margin-top: 2px; }
+@media (max-width: 560px) {
+  .stocks-thesis-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .stocks-thesis-form .stocks-segment, .stocks-thesis-form button[type='submit'] { grid-column: 1 / -1; }
+}
 
 /* Narrower than a four-tile row: the weather tiles go two by two. */
 @media (max-width: 1000px) {
