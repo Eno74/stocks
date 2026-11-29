@@ -18,7 +18,7 @@ import (
 	_ "time/tzdata" // America/New_York and Asia/Seoul even where the OS has no zone database
 	"unicode/utf8"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 const (
@@ -140,7 +140,7 @@ type universeEntry struct {
 	list []StockSearchResult
 }
 
-// stocksService serves /api/stocks to the DASHBOARD_STOCKS_EMAIL owner and the DASHBOARD_STOCKS_MEMBERS
+// stocksService serves /api/stocks to the STOCKS_OWNER_EMAIL owner and the STOCKS_MEMBER_EMAILS
 // accounts. It is market data only, shared by all of them and fetched with the server's keys: neither
 // client calls an account, balance, order or fill endpoint.
 // Cached slices are shared between responses and never modified after they are stored.
@@ -165,9 +165,9 @@ type stocksService struct {
 	listedAt  time.Time                 // last /stocks/all call, spaced by toss.universeGap
 }
 
-// newStocksService returns nil when DASHBOARD_STOCKS_EMAIL is empty, which disables /api/stocks.
+// newStocksService returns nil when STOCKS_OWNER_EMAIL is empty, which disables /api/stocks.
 func newStocksService() *stocksService {
-	owner := strings.ToLower(strings.TrimSpace(os.Getenv("DASHBOARD_STOCKS_EMAIL")))
+	owner := strings.ToLower(strings.TrimSpace(os.Getenv("STOCKS_OWNER_EMAIL")))
 	if owner == "" {
 		return nil
 	}
@@ -182,7 +182,7 @@ func newStocksService() *stocksService {
 		universe: map[string]universeEntry{},
 		dart:     newDartSource(),
 	}
-	for _, email := range strings.Split(os.Getenv("DASHBOARD_STOCKS_MEMBERS"), ",") {
+	for _, email := range strings.Split(os.Getenv("STOCKS_MEMBER_EMAILS"), ",") {
 		if email = strings.ToLower(strings.TrimSpace(email)); email != "" {
 			st.members[email] = true
 		}

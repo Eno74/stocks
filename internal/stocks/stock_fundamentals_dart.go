@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // OpenDART business reports (사업보고서) behind the domestic fundamentals (stock_fundamentals.go), three

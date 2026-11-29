@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // OpenDART (free key DART_API_KEY): domestic earnings dates estimated from the last year's

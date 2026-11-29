@@ -16,7 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 // fakeStream is a fake Toss with a trade stream at /ws/v1 and REST prices for the polled symbols.

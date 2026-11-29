@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 func TestSettledDateAndNextRun(t *testing.T) {
@@ -166,13 +166,6 @@ func TestCandleSyncBackfillAppendAndRebuild(t *testing.T) {
 func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	s, h, _, kis := stocksTestServer(t, true, true)
 	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930","AAPL","MSFT"]`), http.StatusNoContent)
-	// A manual trade stored before holdings were withdrawn no longer tracks its symbol.
-	if _, err := s.db.Exec(`INSERT INTO stock_accounts (user_id, name) VALUES (1, 'a')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`INSERT INTO stock_trades (account_id, traded_on, symbol, side, quantity, price, fee) VALUES (1, '2026-11-01', 'NVDA', 'buy', 1, 100, 0)`); err != nil {
-		t.Fatal(err)
-	}
 	c := &candleCollector{s: s}
 	ctx := context.Background()
 

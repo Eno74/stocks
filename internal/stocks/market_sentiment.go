@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/economy"
-	"dashboard/internal/shared"
+	"stocks/internal/economy"
+	"stocks/internal/shared"
 )
 
 // Auxiliary sentiment indicators (#24). They are cheap, public and most likely priced in already, so the

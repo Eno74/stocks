@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Grade previews: GET /api/stocks/grades/symbol answers the grade of any symbol. One the account

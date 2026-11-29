@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 func TestProjectReports(t *testing.T) {
@@ -97,7 +97,7 @@ func newFakeEventUpstreams(t *testing.T, now time.Time) *fakeEventUpstreams {
 		}
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/files/") || strings.HasPrefix(r.URL.Path, "/submissions/"):
-			if r.Header.Get("User-Agent") != "dashboard a@example.com" {
+			if r.Header.Get("User-Agent") != "stocks a@example.com" {
 				t.Errorf("SEC user agent %q", r.Header.Get("User-Agent"))
 			}
 		case r.URL.Path == "/query":

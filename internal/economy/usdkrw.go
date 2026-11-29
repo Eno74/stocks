@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // ECOS 731Y001 (주요국 통화의 대원화환율, daily) item 0000001: won per US dollar, the Seoul market's

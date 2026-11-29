@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Korea Investment & Securities Open API, market data only: US index quotes and daily candles, and

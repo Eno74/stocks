@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 // fredSeries renders FRED observations for every day of the last 400 days; value gets the days before

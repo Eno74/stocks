@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 // fakeMinutes is a fake Toss that serves one-minute candles of a few symbols, fakeMinutePage at a time.

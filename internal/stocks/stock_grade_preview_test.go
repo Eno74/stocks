@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 // previewToss is a Toss stand-in that serves the daily candles of one symbol, newest first, in pages.

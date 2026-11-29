@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 func enableStocks(t *testing.T, s *Server) {
-	t.Setenv("DASHBOARD_STOCKS_EMAIL", "a@example.com")
+	t.Setenv("STOCKS_OWNER_EMAIL", "a@example.com")
 	s.stocks = newStocksService()
 	// Tests drive the event collector themselves; a request must not start a background run.
 	s.events = newEventCollector(s)

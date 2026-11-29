@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"dashboard/internal/store"
-	"dashboard/internal/testutil"
+	"stocks/internal/store"
+	"stocks/internal/testutil"
 )
 
 // routes is the stocks part of the server's mux, with the session check replaced by testutil.Authed.

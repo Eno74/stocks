@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // US analyst EPS estimates from Alpha Vantage EARNINGS_ESTIMATES (the same free key as the events): one

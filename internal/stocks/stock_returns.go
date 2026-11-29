@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Watchlist period returns (#96): GET /api/stocks/returns compares the account's watchlist over fixed

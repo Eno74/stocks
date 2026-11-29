@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 // fakeFlowDay is the synthetic flows of 005930 on a weekday: amounts in million KRW as KIS sends them.

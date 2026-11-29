@@ -20,7 +20,7 @@ type queryer interface {
 // Server holds the stocks market data clients, collectors and the shared database.
 type Server struct {
 	db     *sql.DB
-	stocks *stocksService  // nil: DASHBOARD_STOCKS_EMAIL unset
+	stocks *stocksService  // nil: STOCKS_OWNER_EMAIL unset
 	events *eventCollector // set with stocks
 	// disclosures is set with stocks: the per-symbol DART and EDGAR filing timeline.
 	disclosures *disclosureService
@@ -44,7 +44,7 @@ type Server struct {
 }
 
 // New builds the stocks server over db. Stocks stay disabled (every route answers 403) unless
-// DASHBOARD_STOCKS_EMAIL is set.
+// STOCKS_OWNER_EMAIL is set.
 func New(db *sql.DB) *Server {
 	s := &Server{db: db}
 	s.stocks = newStocksService()
@@ -67,6 +67,13 @@ func New(db *sql.DB) *Server {
 	s.weather = newWeatherCollector(db)
 	return s
 }
+
+// Enabled reports whether an owner is configured; without one every route answers 403.
+func (s *Server) Enabled() bool { return s.stocks != nil }
+
+// Allowed reports whether the account with email may sign in and use /api/stocks: the owner
+// (STOCKS_OWNER_EMAIL) or a member (STOCKS_MEMBER_EMAILS).
+func (s *Server) Allowed(email string) bool { return s.stocks != nil && s.stocks.allowed(email) }
 
 // Start runs the background collectors New configured until ctx ends.
 func (s *Server) Start(ctx context.Context) {

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 // newsTestServer serves the two KIS headline quotations. 005930 gets one related and one unrelated

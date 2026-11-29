@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Fundamentals (#19): once a day the server stores the valuation inputs of every tracked symbol and grade

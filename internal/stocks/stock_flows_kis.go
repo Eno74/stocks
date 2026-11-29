@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // KIS quotations behind the investor flows (stock_flows.go), domestic market data only (KRX, market

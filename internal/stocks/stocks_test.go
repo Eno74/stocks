@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 // fakeBroker records what a fake Toss or KIS server received.
@@ -479,21 +479,10 @@ func TestMarketIndicesWithoutKIS(t *testing.T) {
 	}
 }
 
-// Broker linking, holdings, trade records and rules are withdrawn: their routes are gone and the rows
-// stored earlier stay untouched, so restoring the routes finds them again.
-func TestWithdrawnStockRoutesKeepStoredRows(t *testing.T) {
-	s, h, _, _ := stocksTestServer(t, true, true)
-	rows := map[string]string{
-		"stock_broker_links": `INSERT INTO stock_broker_links (user_id, broker, credentials, account_hint, updated_at) VALUES (1, 'toss', x'00', '', 1)`,
-		"stock_accounts":     `INSERT INTO stock_accounts (user_id, name) VALUES (1, '미래에셋증권')`,
-		"stock_trades":       `INSERT INTO stock_trades (account_id, traded_on, symbol, side, quantity, price, fee) VALUES (1, '2026-11-01', 'AAPL', 'buy', 1, 100, 0)`,
-		"stock_rules":        `INSERT INTO stock_rules (user_id, kind, symbol, value) VALUES (1, 'stopLoss', '', 10)`,
-	}
-	for _, table := range []string{"stock_broker_links", "stock_accounts", "stock_trades", "stock_rules"} {
-		if _, err := s.db.Exec(rows[table]); err != nil {
-			t.Fatal(err)
-		}
-	}
+// Broker linking, holdings, trade records and rules were withdrawn before this service was split
+// from the dashboard: it has neither their routes nor their tables.
+func TestWithdrawnStockRoutesAreGone(t *testing.T) {
+	_, h, _, _ := stocksTestServer(t, true, true)
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/stocks/links", ""},
 		{http.MethodPut, "/api/stocks/links/toss", `{"appKey":"k","appSecret":"s","account":""}`},
@@ -514,12 +503,6 @@ func TestWithdrawnStockRoutesKeepStoredRows(t *testing.T) {
 	} {
 		if rec := testutil.Do(h, c.method, c.path, c.body); rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s = %d, want 404", c.method, c.path, rec.Code)
-		}
-	}
-	for table := range rows {
-		var n int
-		if err := s.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil || n != 1 {
-			t.Errorf("%s rows = %d (%v), want the stored 1", table, n, err)
 		}
 	}
 }

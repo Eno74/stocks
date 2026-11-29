@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // stockFxTTL is how long one Toss USD/KRW rate serves every stocks account.

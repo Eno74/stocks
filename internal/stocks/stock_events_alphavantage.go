@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Alpha Vantage (free key ALPHAVANTAGE_API_KEY): announced US earnings dates from EARNINGS_CALENDAR

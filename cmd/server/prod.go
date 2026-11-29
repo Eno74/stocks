@@ -1,0 +1,29 @@
+//go:build !dev
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"stocks/internal/auth"
+	"stocks/internal/stocks"
+)
+
+// prepareBuild has nothing to prepare in a production build.
+func prepareBuild(string) error { return nil }
+
+// newMarket is the stocks server on the real providers and the function that starts its collectors.
+func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), error) {
+	market := stocks.New(db)
+	return market, market.Start, nil
+}
+
+// checkBuild refuses to start a production build that could not sign anyone in.
+func checkBuild(signIn *auth.Server) error {
+	if !signIn.Configured() {
+		return errors.New("missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET")
+	}
+	return nil
+}

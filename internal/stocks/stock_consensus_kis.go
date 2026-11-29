@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // KIS broker consensus, domestic stocks only: the KIS Open API has no opinion, target price or

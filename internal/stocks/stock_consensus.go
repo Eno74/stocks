@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Broker consensus: once a day the server asks the configured consensus provider for the investment

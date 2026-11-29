@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // OpenDART disclosure list (list.json) for the disclosure timeline: one list per disclosure type

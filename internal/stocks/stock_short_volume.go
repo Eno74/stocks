@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // FINRA short sale volume: the US stand-in of the investor flows, which no free US feed splits by

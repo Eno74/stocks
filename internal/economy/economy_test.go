@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 func TestEconomyIndicators(t *testing.T) {

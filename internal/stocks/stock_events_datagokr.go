@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // 공공데이터포털 (free key DATA_GO_KR_API_KEY): domestic dividend record dates (금융위원회_주식배당정보,

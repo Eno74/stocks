@@ -1,0 +1,145 @@
+// Command server is the stocks service: sign-in, /api/stocks/* with its market data collectors,
+// and the built page. `server backtest ...` runs the grade backtest over a database file instead.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"stocks/internal/auth"
+	"stocks/internal/economy"
+	"stocks/internal/ratelimit"
+	"stocks/internal/stocks"
+	"stocks/internal/store"
+)
+
+// server holds what the routes need.
+type server struct {
+	webDir string // built page directory; empty serves no page
+
+	auth   *auth.Server   // /api/auth/* and the session check of every other route
+	stocks *stocks.Server // /api/stocks/* and the market data collectors
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	// The page. Method and /api checks live in serveStatic because a method-qualified "GET /"
+	// would conflict with the "/api/" catch-all.
+	mux.HandleFunc("/", s.serveStatic)
+
+	// Sign-in is one login plus one callback per attempt, limited per client.
+	s.auth.Register(mux, ratelimit.New(20, time.Minute))
+	authed := s.auth.Authed
+
+	// Watchlists are per account; market data is shared by the owner and the members.
+	s.stocks.Register(mux, authed)
+	// Bank of Korea ECOS figures of the home tab.
+	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))
+	mux.HandleFunc("GET /api/economy/usdkrw", authed(economy.GetUsdKrwHistory))
+
+	// An unknown API path is a 404, never the page.
+	mux.HandleFunc("/api/", http.NotFound)
+
+	return s.auth.Guard(mux)
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	// `backtest` runs the grade backtest over a database file and exits; it serves nothing.
+	if len(os.Args) > 1 && os.Args[1] == "backtest" {
+		if err := stocks.RunBacktestCommand(os.Args[2:], os.Stdout); err != nil {
+			log.Fatalf("backtest: %v", err)
+		}
+		return
+	}
+	if err := run(); err != nil {
+		log.Fatalf("stocks: %v", err)
+	}
+}
+
+func run() error {
+	addr := envOr("STOCKS_ADDR", "127.0.0.1:8092")
+	// Nothing in a production build; a dev build checks the address and fills in its defaults (dev.go).
+	if err := prepareBuild(addr); err != nil {
+		return err
+	}
+	path := envOr("STOCKS_DB", store.DefaultPath)
+	db, err := store.Open(path)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer db.Close()
+
+	market, startCollectors, err := newMarket(db)
+	if err != nil {
+		return err
+	}
+	// Errors from here name the variable, never its value.
+	signIn, err := auth.New(db, auth.Config{
+		PublicURL:    os.Getenv("STOCKS_PUBLIC_URL"),
+		ClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
+		ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
+		Allowed:      market.Allowed,
+	})
+	if err != nil {
+		return fmt.Errorf("STOCKS_PUBLIC_URL: %w", err)
+	}
+	if err := checkBuild(signIn); err != nil {
+		return err
+	}
+	if !market.Enabled() {
+		log.Print("STOCKS_OWNER_EMAIL is empty: nobody can sign in")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	startCollectors(ctx)
+	go runDailyBackups(db, envOr("STOCKS_BACKUP_DIR", filepath.Join(filepath.Dir(path), "backups")))
+
+	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market}
+	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,
+	// a first disclosure fetch; the live price stream sets its own deadline per event.
+	srv := &http.Server{
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("listening on %s", listener.Addr())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(listener) }()
+
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	// Open price streams never finish on their own; close them after a short wait.
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		log.Printf("shutdown: %v", err)
+	}
+	return srv.Close()
+}

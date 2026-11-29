@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // News headlines (#22): the titles, press and time KIS gives for the tracked symbols, read-only market

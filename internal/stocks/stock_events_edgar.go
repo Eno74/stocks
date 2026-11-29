@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // SEC EDGAR (keyless, official): US earnings dates estimated from past 8-K Item 2.02 ("Results of
@@ -41,7 +41,7 @@ func newEdgarSource(owner string) *edgarSource {
 	return &edgarSource{
 		www:   shared.EnvOr("SEC_BASE_URL", "https://www.sec.gov"),
 		data:  shared.EnvOr("SEC_DATA_BASE_URL", "https://data.sec.gov"),
-		agent: "dashboard " + owner,
+		agent: "stocks " + owner,
 		gap:   edgarGap,
 	}
 }

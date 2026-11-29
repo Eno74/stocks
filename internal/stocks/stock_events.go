@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Stock events (#16): earnings dates, dividend record dates and lock-up expiries of tracked symbols

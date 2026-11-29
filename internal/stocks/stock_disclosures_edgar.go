@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // SEC EDGAR submissions index for the disclosure timeline: the "recent" filings of the company (at

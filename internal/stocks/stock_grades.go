@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Grades (#14): after each candle collection every stocks account's tracked symbols (its watchlist)

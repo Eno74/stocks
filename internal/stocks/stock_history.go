@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Daily candle collection: after each market's close the server stores the daily candles of every

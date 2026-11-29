@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 // fakeSentimentSources serves data.go.kr (options and VKOSPI), FRED, ECOS and the KIS option quotations

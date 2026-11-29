@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // US fundamentals history from SEC EDGAR (keyless, official XBRL company concepts). The KIS quote gives

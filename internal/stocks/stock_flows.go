@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Investor flows (#18): once a day the server stores, for every tracked domestic symbol, the daily

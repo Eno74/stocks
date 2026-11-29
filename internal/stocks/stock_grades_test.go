@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/testutil"
+	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 func TestGradeBandsAndHysteresis(t *testing.T) {
@@ -286,7 +286,7 @@ func TestGradedFactorsByMarket(t *testing.T) {
 }
 
 func TestUpdateGradesAndAPI(t *testing.T) {
-	t.Setenv("DASHBOARD_STOCKS_MEMBERS", "b@example.com")
+	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
 	enableStocks(t, s)
 	other := testutil.AsUser(s.routes(), testutil.AddUser(t, s.db, "sub-b", "b@example.com"))

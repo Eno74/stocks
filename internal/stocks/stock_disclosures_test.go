@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"dashboard/internal/testutil"
+	"stocks/internal/testutil"
 )
 
 // fakeDisclosureUpstreams serves DART and SEC with fixed answers relative to now and counts calls.
@@ -61,7 +61,7 @@ func newFakeDisclosureUpstreams(t *testing.T, now time.Time) *fakeDisclosureUpst
 			t.Errorf("dart key %q", q.Get("crtfc_key"))
 		}
 		if (strings.HasPrefix(r.URL.Path, "/files/") || strings.HasPrefix(r.URL.Path, "/submissions/")) &&
-			r.Header.Get("User-Agent") != "dashboard a@example.com" {
+			r.Header.Get("User-Agent") != "stocks a@example.com" {
 			t.Errorf("SEC user agent %q", r.Header.Get("User-Agent"))
 		}
 		if strings.HasPrefix(key, "/api/list.json") {

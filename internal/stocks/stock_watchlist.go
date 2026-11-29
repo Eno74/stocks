@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 const (

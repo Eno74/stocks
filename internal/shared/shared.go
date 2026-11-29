@@ -1,0 +1,62 @@
+// Package shared holds the small helpers every server feature package uses:
+// JSON and error responses, upstream base-URL overrides and the Seoul clock.
+package shared
+
+import (
+	"encoding/json"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// DateLayout is the YYYY-MM-DD layout of calendar dates.
+const DateLayout = "2006-01-02"
+
+// Seoul is the Asia/Seoul location, or UTC when the zone database is missing.
+var Seoul = loadSeoul()
+
+func loadSeoul() *time.Location {
+	loc, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// NowMillis is the current time in Unix milliseconds.
+func NowMillis() int64 { return time.Now().UnixMilli() }
+
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func InternalError(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s: %v", what, err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+// EnvOr reads an upstream base URL override. Only HTTPS, or plain HTTP to a loopback
+// test server, is accepted: a stray value must not send secrets or tokens elsewhere.
+func EnvOr(key, fallback string) string {
+	v := strings.TrimRight(os.Getenv(key), "/")
+	if v == "" {
+		return fallback
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.User != nil || !(u.Scheme == "https" || u.Scheme == "http" && IsLoopback(u.Hostname())) {
+		log.Printf("%s ignored: not an HTTPS URL", key)
+		return fallback
+	}
+	return v
+}
+
+func IsLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}

@@ -10,12 +10,13 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
-	"dashboard/internal/shared"
-	"dashboard/internal/store"
+	"stocks/internal/shared"
+	"stocks/internal/store"
 )
 
 // Grade backtest (#15): a walk-forward check of the five-step grade on the stored daily candles.
@@ -456,7 +457,11 @@ func (s *Server) getStockGradeBacktest(w http.ResponseWriter, r *http.Request, u
 func RunBacktestCommand(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("backtest", flag.ContinueOnError)
 	fs.SetOutput(out)
-	path := fs.String("db", shared.EnvOr("DASHBOARD_DB", store.DefaultPath), "database file, opened read-only")
+	defaultPath := os.Getenv("STOCKS_DB")
+	if defaultPath == "" {
+		defaultPath = store.DefaultPath
+	}
+	path := fs.String("db", defaultPath, "database file, opened read-only")
 	market := fs.String("market", "all", "KR, US or all")
 	alone := fs.Bool("history", false, "grade each symbol against its own past only, as a list under 10 symbols is")
 	asJSON := fs.Bool("json", false, "print JSON")

@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"dashboard/internal/shared"
+	"stocks/internal/shared"
 )
 
 // Market weather (#12): four daily FRED series give one risk signal each, and the count of signals
