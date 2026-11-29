@@ -1,0 +1,68 @@
+# /etc/systemd/system/stocks.service
+#
+# The stocks service. It runs as its own user and sees nothing of the
+# dashboard: not its home directory, not its database, not its server.env, and
+# not the tailnet address it listens on. Install steps: docs/migration-plan.md.
+#
+# Draft: this unit has not been started on ser8 yet. If the service fails to
+# start under it, drop the hardening options one at a time from the bottom up.
+
+[Unit]
+Description=stocks: personal stock research service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stocks
+Group=stocks
+WorkingDirectory=/home/stocks/stocks
+# Secrets come from this file only.
+EnvironmentFile=/home/stocks/stocks/server.env
+ExecStart=/home/stocks/stocks/stocks-linux-amd64
+Restart=on-failure
+RestartSec=3
+# Open price streams are closed five seconds after SIGTERM.
+TimeoutStopSec=20
+
+# Files: the service's own directory, read-only, and its data directory (the
+# database and its daily backups). Every other home directory is not there.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/stocks/stocks
+BindPaths=/home/stocks/stocks/data
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# Network: market data providers and Google out, the tunnel on loopback in.
+# Private ranges are refused in the kernel, so no bug in the service can reach
+# the dashboard (on a tailnet address, in the CGNAT range Tailscale uses) or the LAN.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# The grade backtest reads every stored daily candle into memory; this bounds
+# the service as a whole on a machine it shares.
+MemoryMax=2G
+TasksMax=128
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+[Install]
+WantedBy=multi-user.target
