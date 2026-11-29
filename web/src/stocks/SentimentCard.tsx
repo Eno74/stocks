@@ -14,7 +14,7 @@ import {
   statusOf,
 } from './sentiment.ts';
 import { useCached } from '../lib/useCached.ts';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 type State = { kind: 'done'; data: MarketSentiment } | { kind: 'failed'; message: string };
 

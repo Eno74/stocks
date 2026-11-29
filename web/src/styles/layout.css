@@ -1,0 +1,286 @@
+/*
+ * Layout system of the page: spacing scale, card tokens, page shell, page grid,
+ * card shell and the shared controls. Placement lives in src/lib/layoutConfig.ts.
+ */
+:root {
+  /* Spacing scale: margins, gaps and paddings use these steps. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --grid-gap: var(--space-3);
+  --page-max: 96rem;
+  --page-pad: var(--space-4) var(--space-5) var(--space-8);
+
+  /* Card surface. */
+  --card-pad-y: var(--space-4);
+  --card-pad-x: var(--space-5);
+  --card-gap: var(--space-3);
+  --card-bg: #00000073;
+  --card-border: #e4ecff25;
+  --card-border-hover: #e4ecff45;
+  --card-radius: 28px;
+  --card-shadow: 0 8px 30px #00000012;
+  --card-highlight: linear-gradient(90deg, transparent, #ffffff40 30%, #ffffff40 70%, transparent);
+  --card-title-color: #c8d4ee99;
+  --card-muted: #a7b4cc;
+  /* Title dot colour; a page overrides it. */
+  --widget-accent: #9fb4dc;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --page-pad: var(--space-3) var(--space-3) var(--space-6);
+    --card-pad-y: var(--space-3);
+    --card-pad-x: var(--space-4);
+  }
+}
+
+/* ---- Page shell ---- */
+.page {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  min-height: 100svh;
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: var(--page-pad);
+  display: flex;
+  flex-direction: column;
+  gap: var(--grid-gap);
+}
+
+/* ---- Page grid (PageLayout) ----
+   12 columns once the grid is 1000px wide; below that every slot stacks in one
+   column in its config order. A column stacks its slots; a row puts its slots
+   side by side in equal widths. */
+.layout {
+  container: layout / inline-size;
+  min-width: 0;
+}
+.layout-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--grid-gap);
+  align-items: start;
+}
+.layout-col,
+.layout-row {
+  display: contents;
+}
+.layout-slot {
+  position: relative;
+  order: var(--slot-order, 0);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+@container layout (min-width: 1000px) {
+  .layout-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .layout-col {
+    grid-column: span var(--span, 12);
+    display: flex;
+    flex-direction: column;
+    gap: var(--grid-gap);
+    min-width: 0;
+  }
+  .layout-row {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--grid-gap);
+    align-items: start;
+  }
+  .layout-slot { order: 0; }
+}
+
+/* ---- Card shell (ui/Card.tsx) ---- */
+.card {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  transition: border-color .25s ease;
+}
+/* Top-edge highlight; it fades out before the rounded corners. */
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 0 28px auto;
+  height: 1px;
+  background: var(--card-highlight);
+  pointer-events: none;
+}
+.card:hover { border-color: var(--card-border-hover); }
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+/* Small spaced label with the accent dot. */
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: .75rem;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--card-title-color);
+}
+.card-title::before {
+  content: '';
+  flex: none;
+  width: .45rem;
+  height: .45rem;
+  border-radius: 50%;
+  background: var(--widget-accent);
+  box-shadow: 0 0 8px var(--widget-accent);
+}
+.card-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .4rem;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gap);
+  min-width: 0;
+}
+/* Spacing inside a card comes from the gap. */
+.card-body > p { margin: 0; }
+
+/* Small stat card (index tiles). */
+.card-tile {
+  gap: var(--space-1);
+  align-items: flex-start;
+  padding: 14px var(--space-4);
+  border-radius: 20px;
+}
+
+/* States: loading and empty use .card-note, failures .cache-error (style.css). */
+.card-note { margin: 0; color: var(--card-muted); font-size: .85rem; }
+
+/* Top bar: tabs, search, then the account control at the end. */
+.page-bar {
+  position: relative;
+  z-index: 5;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  user-select: none;
+}
+.page-bar h1 { margin: 0; font-size: 1.1rem; }
+.page-bar-end { flex: none; margin-inline-start: auto; }
+/* Tabs of a page bar (layout/PageTabs.tsx); each tab is its own hash. */
+.page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
+.page-tab {
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: #a7b4cc;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.page-tab:hover { background: #ffffff12; color: #e6ecf5; }
+.page-tab[aria-selected='true'] { background: #ffffff1c; border-color: #dbe8ff40; color: #e6ecf5; }
+.page-tabpanel { min-width: 0; }
+@media (max-width: 640px) {
+  .page-bar { padding: 8px 10px; }
+  .page-tabs { min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
+}
+
+/* ---- Controls ---- */
+.pill {
+  border: 1px solid #dbe8ff26;
+  border-radius: 999px;
+  background: #ffffff0d;
+  color: #e6ecf5;
+  padding: .35rem .9rem;
+  font: inherit;
+  font-size: .85rem;
+  text-decoration: none;
+  transition: background .15s, border-color .15s;
+}
+.pill:hover:not(:disabled) {
+  background: #ffffff1c;
+  border-color: #dbe8ff40;
+}
+.pill-primary {
+  background: #0a0f1e;
+  border-color: #dbe8ff1f;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 #ffffff1f;
+}
+.pill-primary:hover:not(:disabled) {
+  background: #111830;
+  border-color: #dbe8ff33;
+}
+.pill-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: #a7b4cc;
+}
+.pill-quiet:hover:not(:disabled) {
+  background: #ffffff12;
+  border-color: transparent;
+  color: #e6ecf5;
+}
+.pill-danger {
+  border-color: #ff9aa840;
+  background: #ff9aa814;
+  color: #ffc4cc;
+  padding: .3rem .85rem;
+  font-size: .78rem;
+}
+.pill-danger:hover:not(:disabled) { background: #ff9aa82e; border-color: #ff9aa880; }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+/* ---- Sign-in card (ui/LoginPanel.tsx) ---- */
+.login-card {
+  width: 100%;
+  max-width: 30rem;
+  margin: 12vh auto 0;
+}
+
+@supports (corner-shape: squircle) {
+  .card { corner-shape: squircle; border-radius: 38px; }
+  .card-tile { border-radius: 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card { transition: none; }
+}

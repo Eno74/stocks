@@ -4,7 +4,7 @@ import { caches } from '../lib/cache.ts';
 import { backtestReturnText, backtestVerdict, correlationText, FACTOR_NAMES, tText } from './grades.ts';
 import type { BacktestGrade, BacktestStat, GradeBacktest } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 import { GradeChip } from './Grades.tsx';
 
 const HORIZON_NAMES = ['1개월', '2개월', '3개월'] as const;

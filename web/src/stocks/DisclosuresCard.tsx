@@ -3,8 +3,8 @@ import { getStockDisclosures } from './api.ts';
 import type { StockDisclosure, StockDisclosureKind, StockDisclosureList } from './model.ts';
 import { DISCLOSURE_KINDS, disclosureKindLabel, disclosureWhen } from './disclosures.ts';
 import { marketOf } from './stocks.ts';
-import { formatTime } from '../widgets/CacheStatus.tsx';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { formatTime } from '../ui/CacheStatus.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 export type DisclosuresState =
   | { symbol: string; kind: 'done'; data: StockDisclosureList }

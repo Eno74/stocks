@@ -3,7 +3,7 @@ import { putStockWatchlist } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import { requestRefresh } from '../lib/refresh.ts';
 import { useCached } from '../lib/useCached.ts';
-import { errorMessage, type SaveState } from '../widgets/SaveStatus.tsx';
+import { errorMessage, type SaveState } from '../ui/SaveStatus.tsx';
 
 /**
  * Watchlist edits: every change is one PUT of the whole list; the screen shows the pending

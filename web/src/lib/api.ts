@@ -1,0 +1,165 @@
+// Requests to the server that served this page (same origin, /api/...). Errors
+// carry only a fixed description and the HTTP status; the response body is
+// never read into an error or a log.
+import { isNum, isNumOrNull, isRecord } from './guards.ts';
+import type { Account, EconomyIndicator, RatePoint } from './model.ts';
+
+export const TIMEOUT_MS = 10_000;
+export const LOGIN_PATH = '/api/auth/login';
+const ACCOUNT_PATH = '/api/auth/me';
+const CSRF_HEADER = 'X-CSRF-Token';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+/** A non-2xx answer from the server. The message is fixed text; the body is never kept. */
+export class ServerError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`서버가 오류를 반환했습니다. (HTTP ${status})`);
+    this.name = 'ServerError';
+    this.status = status;
+  }
+}
+
+const RETRY_DELAY_MS = 300;
+
+/** A caller's own `init.signal` replaces the default timeout. */
+function send(path: string, init: RequestInit): Promise<Response> {
+  return fetch(path, { ...init, signal: init.signal ?? AbortSignal.timeout(TIMEOUT_MS), credentials: 'same-origin' });
+}
+
+/**
+ * The session's CSRF token (GET /api/auth/me). The server refuses every write without it; it is
+ * kept in memory only and fetched again after a reload.
+ */
+let csrf: string | null = null;
+
+async function csrfToken(): Promise<string> {
+  if (csrf === null) await getAccount();
+  return csrf ?? '';
+}
+
+function isRead(init: RequestInit): boolean {
+  return init.method === undefined || init.method === 'GET' || init.method === 'HEAD';
+}
+
+export async function request(path: string, init: RequestInit): Promise<Response> {
+  const read = isRead(init);
+  let response: Response;
+  try {
+    const sent = read ? init : { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [CSRF_HEADER]: await csrfToken() } };
+    try {
+      response = await send(path, sent);
+    } catch (err) {
+      // A read is safe to repeat once after a dropped connection; a timeout
+      // is not retried and a write is never repeated.
+      if (!read || (err instanceof Error && err.name === 'TimeoutError')) throw err;
+      const delay = Promise.withResolvers<void>();
+      setTimeout(delay.resolve, RETRY_DELAY_MS);
+      await delay.promise;
+      response = await send(path, sent);
+    }
+  } catch (err) {
+    // The kind tells apart a timeout (TimeoutError), a cancelled request (AbortError) and a network failure (TypeError).
+    throw new Error(`서버에 연결할 수 없습니다. (${err instanceof Error ? err.name : 'unknown'})`);
+  }
+  if (response.status === 401) {
+    csrf = null;
+    unauthorizedHandler?.();
+  }
+  if (!response.ok) throw new ServerError(response.status);
+  return response;
+}
+
+export async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('서버 응답을 해석할 수 없습니다.');
+  }
+}
+
+export const BAD_SHAPE = '서버 응답의 형식이 올바르지 않습니다.';
+
+export const JSON_HEADERS = { Accept: 'application/json' };
+export const JSON_BODY_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
+
+// ---- account ----
+
+export function isAccount(value: unknown): value is Account {
+  return isRecord(value) && Number.isInteger(value.id) && typeof value.id === 'number' &&
+    value.id > 0 && typeof value.email === 'string';
+}
+
+/** The signed-in account, or null without a session. Also learns the session's CSRF token. */
+export async function getAccount(): Promise<Account | null> {
+  let response: Response;
+  try {
+    response = await request(ACCOUNT_PATH, { headers: JSON_HEADERS });
+  } catch (error) {
+    if (error instanceof ServerError && error.status === 401) return null;
+    throw error;
+  }
+  const body = await readJson(response);
+  if (!isRecord(body) || !isAccount(body) || typeof body.csrf !== 'string') throw new Error(BAD_SHAPE);
+  csrf = body.csrf;
+  return { id: body.id, email: body.email };
+}
+
+/** Ends this session. Sent directly: the server asks no CSRF token for it. */
+export async function logout(): Promise<void> {
+  let response: Response;
+  try {
+    response = await send('/api/auth/logout', { method: 'POST' });
+  } catch (err) {
+    throw new Error(`서버에 연결할 수 없습니다. (${err instanceof Error ? err.name : 'unknown'})`);
+  }
+  if (response.status !== 204) throw new ServerError(response.status);
+  csrf = null;
+}
+
+// ---- Bank of Korea ECOS ----
+
+export const ECONOMY_NOT_CONFIGURED = '한국은행 ECOS API 키가 서버에 설정되지 않았습니다.';
+
+function isEconomyIndicator(v: unknown): v is EconomyIndicator {
+  return isRecord(v) && typeof v.category === 'string' && typeof v.name === 'string' && isNumOrNull(v.value) &&
+    typeof v.unit === 'string' && typeof v.period === 'string';
+}
+
+/** GET /api/economy/indicators: the latest ECOS key statistics. 503 when the server has no ECOS key. */
+export async function getEconomyIndicators(): Promise<EconomyIndicator[]> {
+  let response: Response;
+  try {
+    response = await request('/api/economy/indicators', { headers: JSON_HEADERS });
+  } catch (error) {
+    if (error instanceof ServerError && error.status === 503) throw new Error(ECONOMY_NOT_CONFIGURED);
+    throw error;
+  }
+  const body = await readJson(response);
+  if (!Array.isArray(body) || !body.every(isEconomyIndicator)) throw new Error(BAD_SHAPE);
+  return body.map(({ category, name, value, unit, period }) => ({ category, name, value, unit, period }));
+}
+
+function isRatePoint(v: unknown): v is RatePoint {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.value);
+}
+
+/** GET /api/economy/usdkrw: ECOS daily won-dollar closing rates of about three months, oldest first. */
+export async function getUsdKrwHistory(): Promise<RatePoint[]> {
+  let response: Response;
+  try {
+    response = await request('/api/economy/usdkrw', { headers: JSON_HEADERS });
+  } catch (error) {
+    if (error instanceof ServerError && error.status === 503) throw new Error(ECONOMY_NOT_CONFIGURED);
+    throw error;
+  }
+  const body = await readJson(response);
+  if (!Array.isArray(body) || !body.every(isRatePoint)) throw new Error(BAD_SHAPE);
+  return body.map(({ date, value }) => ({ date, value }));
+}

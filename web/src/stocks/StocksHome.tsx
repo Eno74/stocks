@@ -4,13 +4,13 @@ import { getUsdKrwHistory } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
 import type { EconomyIndicator, RatePoint } from '../lib/model.ts';
 import type { MarketIndexCode } from './model.ts';
-import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/markets.ts';
+import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/economy.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { formatIndex } from './stocks.ts';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
-import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { GradeBacktestCard } from './GradeBacktest.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
@@ -40,12 +40,12 @@ const RATE_KRW = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maxi
 export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
   const economy = useCached(caches.economy);
   const indicators = economy.data ?? [];
-  const names = economyNamesOf({}, indicators);
+  const names = economyNamesOf(indicators);
   const closingRate = indicators.find((indicator) => indicator.name === '원/달러 환율(종가)' &&
     indicator.value !== null && indicator.value > 0);
 
   useEffect(() => {
-    const stop = trackRefreshTarget('economy', {});
+    const stop = trackRefreshTarget('economy');
     void requestRefresh('economy');
     return stop;
   }, []);

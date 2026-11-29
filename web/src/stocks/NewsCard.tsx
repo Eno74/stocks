@@ -3,8 +3,8 @@ import { getStockNews } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import type { StockNewsList } from './model.ts';
 import { useCached } from '../lib/useCached.ts';
-import { formatTime } from '../widgets/CacheStatus.tsx';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { formatTime } from '../ui/CacheStatus.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 type State =
   | { key: string; kind: 'done'; data: StockNewsList }

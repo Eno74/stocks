@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { LoginPanel } from '../dashboard/LoginPanel.tsx';
-import { DivePage } from '../layout/DivePage.tsx';
+import { PageShell } from '../layout/PageShell.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { pushHash, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
-import { useActiveAccount } from '../lib/session.ts';
+import { signOut, useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
-import { Card } from '../widgets/Card.tsx';
+import { Card } from '../ui/Card.tsx';
+import { LoginPanel } from '../ui/LoginPanel.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
@@ -28,7 +28,7 @@ const TARGETS: readonly RefreshTarget[] = [
 /** Keeps the stocks data fresh while a stocks view is on screen. */
 export function useStocksRefresh(): void {
   useEffect(() => {
-    const untrack = TARGETS.map((target) => trackRefreshTarget(target, {}));
+    const untrack = TARGETS.map((target) => trackRefreshTarget(target));
     for (const target of TARGETS) void requestRefresh(target);
     return () => {
       for (const stop of untrack) stop();
@@ -57,9 +57,9 @@ export function StocksScheduleLayout() {
 }
 
 /**
- * Stocks page (#/stocks): home, one symbol's detail and schedule tabs.
+ * The page: home, one symbol's detail and schedule tabs.
  * Each tab is its own hash (lib/route.ts stocksHash), so the browser's back button
- * walks back through the tabs before it leaves for the dashboard.
+ * walks back through the tabs.
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
@@ -77,7 +77,7 @@ export function StocksPage() {
   }
 
   return (
-    <DivePage
+    <PageShell
       className="stocks"
       bar={account !== null && (
         <>
@@ -87,6 +87,9 @@ export function StocksPage() {
             <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
           </div>
           <QuoteTime />
+          <button type="button" className="pill pill-quiet page-bar-end" title={account.email} onClick={() => void signOut()}>
+            로그아웃
+          </button>
         </>
       )}
     >
@@ -99,7 +102,7 @@ export function StocksPage() {
           {tab === 'schedule' && <StocksScheduleLayout />}
         </PageTabPanel>
       )}
-    </DivePage>
+    </PageShell>
   );
 }
 

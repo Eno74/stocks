@@ -3,7 +3,7 @@ import { getStockConsensus } from './api.ts';
 import { changeText, epsChange, OPINION_LABELS, targetGap } from './consensus.ts';
 import type { StockConsensus, StockCurrency } from './model.ts';
 import { formatPrice, formatRate, toneOf } from './stocks.ts';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 type State =
   | { symbol: string; kind: 'done'; data: StockConsensus }

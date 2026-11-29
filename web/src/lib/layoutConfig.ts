@@ -1,0 +1,79 @@
+// Where every card sits: which cards each tab shows, in what order and size.
+// Moving, resizing or removing a card is an edit to this file only.
+
+/**
+ * A card the page renders under this key. `order` is the position once the
+ * page stacks into one column (below 1000px); without it the slot keeps its
+ * place in reading order.
+ */
+export type CardSlot<K extends string> = K | { card: K; order?: number };
+
+/** Slots side by side in equal widths (one column on narrow screens). */
+export interface RowSlot<K extends string> {
+  row: readonly CardSlot<K>[];
+}
+
+export type Slot<K extends string> = CardSlot<K> | RowSlot<K>;
+
+/** A stack of slots `span` columns wide out of 12. Columns fill the grid left to right, wrapping like text. */
+export interface Column<K extends string> {
+  span: number;
+  slots: readonly Slot<K>[];
+}
+
+export interface GridPage<K extends string> {
+  columns: readonly Column<K>[];
+}
+
+/**
+ * Cards each tab can place. The tab's module renders every key listed here
+ * (TypeScript checks it); the layouts below decide where they go.
+ */
+export const PAGE_CARDS = {
+  stocksHome: ['weather', 'indices', 'ranking', 'returns', 'backtest', 'economy', 'upcoming', 'news', 'sentiment'],
+  stocksDetail: ['weather', 'quote', 'chart', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksSchedule: ['schedule'],
+} as const satisfies Record<string, readonly string[]>;
+
+export type GridPageId = keyof typeof PAGE_CARDS;
+export type CardKey<P extends GridPageId> = (typeof PAGE_CARDS)[P][number];
+
+export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = {
+  stocksHome: {
+    columns: [
+      { span: 12, slots: ['weather', 'indices'] },
+      { span: 9, slots: ['ranking', 'returns', 'backtest'] },
+      { span: 3, slots: ['economy', 'upcoming', 'news', 'sentiment'] },
+    ],
+  },
+  stocksDetail: {
+    columns: [
+      { span: 12, slots: [{ card: 'weather', order: 2 }] },
+      {
+        span: 9,
+        slots: [
+          { card: 'quote', order: 1 },
+          { card: 'chart', order: 3 },
+          // Under the chart it marks; last on one column, after the news.
+          { card: 'disclosures', order: 10 },
+          {
+            row: [
+              { card: 'flow', order: 6 },
+              { card: 'reports', order: 7 },
+            ],
+          },
+          { card: 'news', order: 9 },
+        ],
+      },
+      {
+        span: 3,
+        slots: [
+          { card: 'grade', order: 4 },
+          { card: 'range', order: 5 },
+          { card: 'events', order: 8 },
+        ],
+      },
+    ],
+  },
+  stocksSchedule: { columns: [{ span: 12, slots: ['schedule'] }] },
+};

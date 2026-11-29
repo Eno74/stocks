@@ -13,7 +13,7 @@ import {
 import type { MarketPoint, MarketSignalId, MarketWeatherSignal } from './model.ts';
 import { sparklinePoints, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
-import { CacheStatus, formatTime } from '../widgets/CacheStatus.tsx';
+import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 
 /** Every risk signal the verdict counts gets a home weather card, the 10-year yield included. */

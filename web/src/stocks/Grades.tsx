@@ -17,8 +17,8 @@ import {
 import type { GradePoint, StockGrade, StockGradeValue } from './model.ts';
 import { marketOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
-import { CacheStatus } from '../widgets/CacheStatus.tsx';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { CacheStatus } from '../ui/CacheStatus.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 const ARROWS = { up: '↑', down: '↓', same: '→' } as const;
 

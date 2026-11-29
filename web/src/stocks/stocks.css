@@ -1,6 +1,6 @@
-/* Stocks page (#/stocks). Shared .stock-up/.stock-down/.stock-flat live in widgets.css. */
+/* The stocks page. */
 .stocks {
-  /* Price direction (Korean convention), same values as widgets.css. */
+  /* Price direction (Korean convention), same values as .stock-up/.stock-down below. */
   --stocks-up: #ff6b6b;
   --stocks-down: #5aa9ff;
   --stocks-flat: #a7b4cc;
@@ -29,6 +29,57 @@
   --widget-accent: #c3a6ff;
 
   font-variant-numeric: tabular-nums;
+}
+
+/* Price direction by Korean convention: up red, down blue. */
+.stock-up { color: #ff6b6b; }
+.stock-down { color: #5aa9ff; }
+.stock-flat { color: #a7b4cc; }
+
+/* A live price that just moved flashes in its direction's color. */
+.stock-flash {
+  border-radius: 4px;
+  animation: stock-flash 0.9s ease-out;
+}
+
+.stock-flash.is-up { --stock-flash: #ff6b6b4d; }
+.stock-flash.is-down { --stock-flash: #5aa9ff4d; }
+
+@keyframes stock-flash {
+  from { background: var(--stock-flash); }
+  to { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stock-flash { animation: none; }
+}
+
+/* How a price is updated: 실시간 (Toss trade stream), N분 지연, 10초 간격. */
+.stock-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.4rem;
+  border: 1px solid #dbe8ff26;
+  border-radius: 999px;
+  color: #a7b4cc;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.stock-live.is-live {
+  border-color: #7ee2a855;
+  color: #7ee2a8;
+}
+
+.stock-live.is-live::before {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
 }
 
 .stocks-sub { color: #a7b4cc; font-size: .8rem; }

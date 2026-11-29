@@ -1,0 +1,52 @@
+import type { ReactNode } from 'react';
+import { pushHash } from '../lib/route.ts';
+
+export interface PageTab<T extends string> {
+  id: T;
+  label: string;
+  /** Hash of the tab; each tab is its own history entry. */
+  hash: string;
+}
+
+interface TabsProps<T extends string> {
+  /** Id prefix of the tabs and their panel (`<name>-tab-<id>`, `<name>-tabpanel`). */
+  name: string;
+  /** Accessible name of the tab list. */
+  label: string;
+  tabs: readonly PageTab<T>[];
+  current: T;
+}
+
+/**
+ * Tabs in the page bar. Picking one pushes its hash, so the browser's back button walks
+ * back through the tabs.
+ */
+export function PageTabs<T extends string>({ name, label, tabs, current }: TabsProps<T>) {
+  return (
+    <div className="page-tabs" role="tablist" aria-label={label}>
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          id={`${name}-tab-${tab.id}`}
+          aria-selected={current === tab.id}
+          aria-controls={`${name}-tabpanel`}
+          className="page-tab"
+          onClick={() => pushHash(tab.hash)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The panel of the shown tab of PageTabs with the same `name`. */
+export function PageTabPanel({ name, current, children }: { name: string; current: string; children: ReactNode }) {
+  return (
+    <div className="page-tabpanel" role="tabpanel" id={`${name}-tabpanel`} aria-labelledby={`${name}-tab-${current}`}>
+      {children}
+    </div>
+  );
+}

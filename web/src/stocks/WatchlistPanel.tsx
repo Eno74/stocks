@@ -1,13 +1,13 @@
 import { type PointerEvent, useRef, useState } from 'react';
 import { caches } from '../lib/cache.ts';
-import { moveItem } from '../lib/links.ts';
+import { moveItem } from '../lib/list.ts';
 import type { StockSearchResult } from './model.ts';
 import { currencyOf, formatPrice, marketOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { usePointerDrag } from '../lib/usePointerDrag.ts';
-import { CacheStatus } from '../widgets/CacheStatus.tsx';
-import { SaveMessage, Toast } from '../widgets/SaveStatus.tsx';
-import { FlashPrice, LiveLabel, StockChange } from '../widgets/StockChange.tsx';
+import { CacheStatus } from '../ui/CacheStatus.tsx';
+import { SaveMessage, Toast } from '../ui/SaveStatus.tsx';
+import { FlashPrice, LiveLabel, StockChange } from './StockChange.tsx';
 import { liveLabelOf, useLive, useLiveSymbols, withLiveTick } from './live.ts';
 import { StockSearch } from './StockSearch.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';

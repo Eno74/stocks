@@ -4,7 +4,7 @@ import { changeRate, formatFlowAmount, formatShares } from './flows.ts';
 import { formatMarketCap } from './fundamentals.ts';
 import type { InvestorFlowWindow, StockFlows } from './model.ts';
 import { formatRate, toneOf } from './stocks.ts';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 type State =
   | { symbol: string; kind: 'done'; data: StockFlows }

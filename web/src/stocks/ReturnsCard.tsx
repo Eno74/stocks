@@ -5,7 +5,7 @@ import type { StockReturns } from './model.ts';
 import { nextReturnSort, RETURN_PERIOD_LABELS, type ReturnSort, returnText, sortReturns, WATCHLIST_ORDER } from './returns.ts';
 import { marketOf, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
-import { Card, CardState } from '../widgets/Card.tsx';
+import { Card, CardState } from '../ui/Card.tsx';
 
 type ReturnsState = { key: string; rows: StockReturns[] } | { key: string; error: string };
 

@@ -11,7 +11,7 @@ import {
 } from './marketSchedule.ts';
 import { attributionOf, sourceNotes, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
-import { CacheStatus } from '../widgets/CacheStatus.tsx';
+import { CacheStatus } from '../ui/CacheStatus.tsx';
 
 type Filter = 'all' | MarketEventCategory;
 
