@@ -1,0 +1,367 @@
+//go:build dev
+
+package stocks
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"strconv"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// Demo mode of a dev build (STOCKS_DEMO=1): the whole service over made-up data, for working on the
+// page and for screenshots. Prices, candles, indices and FX come from the demo upstream through the
+// real Toss and KIS clients; the tables the other collectors would fill (events, filings, consensus,
+// fundamentals, flows, news, market weather, sentiment) are seeded once, and those collectors are
+// not started. No real provider is called and no real company, broker or account appears.
+
+// DemoAccount is the only account of the demo; the dev login signs in as it.
+const DemoAccount = "demo@example.com"
+
+// NewDemo points every provider at the demo upstream, builds the server as New does and seeds db
+// when it holds no account yet.
+func NewDemo(db *sql.DB) (*Server, error) {
+	up, err := startDemoUpstream()
+	if err != nil {
+		return nil, err
+	}
+	// Keys only switch the sources on; the demo upstream checks none of them.
+	for key, value := range map[string]string{
+		"STOCKS_OWNER_EMAIL": DemoAccount, "STOCKS_MEMBER_EMAILS": "",
+		"TOSS_CLIENT_ID": "demo", "TOSS_CLIENT_SECRET": "demo", "TOSS_BASE_URL": up.url + "/toss",
+		"KIS_APP_KEY": "demo", "KIS_APP_SECRET": "demo", "KIS_BASE_URL": up.url + "/kis",
+		"ECOS_API_KEY": "demo", "ECOS_BASE_URL": up.url + "/ecos",
+		"FRED_API_KEY": "demo", "FRED_BASE_URL": up.url + "/none",
+		"DART_API_KEY": "demo", "DART_BASE_URL": up.url + "/none",
+		"DATA_GO_KR_API_KEY": "demo", "DATA_GO_KR_BASE_URL": up.url + "/none",
+		"ALPHAVANTAGE_API_KEY": "demo", "ALPHAVANTAGE_BASE_URL": up.url + "/none",
+		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
+		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			return nil, err
+		}
+	}
+	s := New(db)
+	// The demo upstream is in this process: no pacing, and nothing reaches out on its own.
+	s.stocks.kis.gap, s.stocks.kis.throttleWait = 0, 0
+	s.stocks.toss.universeGap = 0
+	s.stocks.live = nil // no trade stream; the page polls instead
+	s.shortVolume = nil
+	s.events.autoKick = false
+	s.disclosures.autoRefresh = false
+	s.news.autoKick = false
+
+	var seeded bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users)`).Scan(&seeded); err != nil {
+		return nil, err
+	}
+	if !seeded {
+		if err := s.seedDemo(context.Background(), time.Now()); err != nil {
+			return nil, fmt.Errorf("seed: %w", err)
+		}
+	}
+	return s, nil
+}
+
+// StartDemo runs the one collector the demo keeps: daily candles from the demo upstream, and the
+// grades computed from them.
+func (s *Server) StartDemo(ctx context.Context) {
+	go func() {
+		c := &candleCollector{s: s}
+		s.collectDemo(ctx, c, time.Now())
+		c.run(ctx)
+	}()
+}
+
+// collectDemo fills the candles of both markets and grades the watchlist over them.
+func (s *Server) collectDemo(ctx context.Context, c *candleCollector, now time.Time) {
+	for _, m := range candleMarkets {
+		c.collect(ctx, m.market, now)
+	}
+	// The first market was graded before the other had candles, so its symbols had too few
+	// peers. Grade once more over both; stored grades are otherwise never rewritten.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM stock_grade_builds; DELETE FROM stock_grades`); err != nil {
+		log.Printf("demo: reset grades: %v", err)
+	}
+	s.updateGrades(ctx, now)
+}
+
+// weekdays lists the n newest weekdays up to day, oldest first, as YYYY-MM-DD.
+func weekdays(day time.Time, n int) []string {
+	out := make([]string, n)
+	for i := n - 1; i >= 0; day = day.AddDate(0, 0, -1) {
+		if day.Weekday() != time.Saturday && day.Weekday() != time.Sunday {
+			out[i] = day.Format(shared.DateLayout)
+			i--
+		}
+	}
+	return out
+}
+
+// seedDemo stores the demo account, its watchlist and everything the collectors that are not
+// started would have stored, dated relative to now.
+func (s *Server) seedDemo(ctx context.Context, now time.Time) error {
+	var uid int64
+	// The subject the dev login signs in with, so that login finds this account.
+	if err := s.db.QueryRowContext(ctx, `INSERT INTO users (google_sub, email, created_at) VALUES (?, ?, ?) RETURNING id`,
+		"dev:"+DemoAccount, DemoAccount, now.UnixMilli()).Scan(&uid); err != nil {
+		return err
+	}
+	for i, l := range demoListings {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO stock_watchlist (user_id, position, symbol) VALUES (?, ?, ?)`, uid, i, l.symbol); err != nil {
+			return err
+		}
+	}
+	seoul := now.In(shared.Seoul)
+	for _, seed := range []func(context.Context, time.Time) error{
+		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures,
+		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
+	} {
+		if err := seed(ctx, seoul); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// demoSeries is a mean-reverting series of n weekdays ending at day.
+func demoSeries(key string, day time.Time, n int, mean, swing float64) []MarketPoint {
+	r := demoSeed(key)
+	out := make([]MarketPoint, 0, n)
+	v := mean
+	for _, d := range weekdays(day, n) {
+		v += (mean-v)*0.05 + r.NormFloat64()*swing
+		out = append(out, MarketPoint{d, math.Round(v*100) / 100})
+	}
+	return out
+}
+
+func (s *Server) seedDemoWeather(ctx context.Context, now time.Time) error {
+	for series, shape := range map[string][2]float64{"T10Y2Y": {0.45, 0.02}, "BAMLH0A0HYM2": {3.4, 0.04}, "VIXCLS": {17.5, 0.7}, "DGS10": {4.2, 0.03}} {
+		if err := s.weather.save(ctx, series, demoSeries(series, now.AddDate(0, 0, -1), 270, shape[0], shape[1]), now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) seedDemoSentiment(ctx context.Context, now time.Time) error {
+	var points []sentimentPoint
+	daily := map[string][2]float64{
+		seriesCallVolume: {1450000, 60000}, seriesPutVolume: {1250000, 60000}, seriesCallOI: {2100000, 30000}, seriesPutOI: {2300000, 30000},
+		seriesVKOSPI: {19, 0.5}, seriesATMIV: {18, 0.5},
+	}
+	for _, series := range fredSentimentSeries {
+		daily[series] = [2]float64{24, 0.8}
+	}
+	for series, shape := range daily {
+		for _, p := range demoSeries(series, now.AddDate(0, 0, -1), 260, shape[0], shape[1]) {
+			points = append(points, sentimentPoint{series, p.Date, p.Value})
+		}
+	}
+	for series, start := range map[string]float64{seriesDRAM: 78, seriesFlash: 64} {
+		r := demoSeed(series)
+		v := start
+		for back := 26; back >= 1; back-- {
+			v *= 1 + 0.012 + r.NormFloat64()*0.02
+			month := time.Date(now.Year(), now.Month()-time.Month(back), 1, 0, 0, 0, 0, shared.Seoul)
+			points = append(points, sentimentPoint{series, month.Format(shared.DateLayout), math.Round(v*100) / 100})
+		}
+	}
+	return s.sentiment.store(ctx, points, now)
+}
+
+func (s *Server) seedDemoEvents(ctx context.Context, now time.Time) error {
+	var announced []StockEvent
+	for i, l := range demoListings {
+		today := marketToday(l.symbol, now)
+		earnings := addDate(today, 9+i*5)
+		if stockMarketOf(l.symbol) == "KR" {
+			if err := s.events.save(ctx, "dart", l.symbol, []StockEvent{
+				{Symbol: l.symbol, Kind: "earnings", Date: earnings, Estimated: true, Source: "dart"},
+			}, now); err != nil {
+				return err
+			}
+			if err := s.events.save(ctx, "datagokr", l.symbol, []StockEvent{
+				{Symbol: l.symbol, Kind: "dividend", Date: addDate(today, 31), Amount: new(float64(300 + i*150)), Source: "datagokr"},
+			}, now); err != nil {
+				return err
+			}
+			continue
+		}
+		timing := []string{"post", "pre"}[i%2]
+		announced = append(announced, StockEvent{Symbol: l.symbol, Kind: "earnings", Date: earnings, Timing: &timing, Source: "alphavantage"})
+		if err := s.events.save(ctx, "edgar", l.symbol, []StockEvent{
+			{Symbol: l.symbol, Kind: "earnings", Date: addDate(earnings, 2), Estimated: true, Source: "edgar"},
+			{Symbol: l.symbol, Kind: "dividend", Date: addDate(today, 24+i), ExDate: new(addDate(today, 23+i)), Amount: new(0.12 + float64(i)*0.03), Source: "edgar"},
+		}, now); err != nil {
+			return err
+		}
+	}
+	return s.events.save(ctx, "alphavantage", "*", announced, now)
+}
+
+// seedDemoDisclosures stores about three years of made-up filings per company: a results release
+// and a periodic report each quarter, with current and ownership reports between them.
+func (s *Server) seedDemoDisclosures(ctx context.Context, now time.Time) error {
+	for i, l := range demoListings {
+		kr := stockMarketOf(l.symbol) == "KR"
+		today := marketToday(l.symbol, now)
+		r := demoSeed("filings:" + l.symbol)
+		source := "edgar"
+		if kr {
+			source = "dart"
+		}
+		var items []StockDisclosure
+		add := func(back int, kind, title, form string) {
+			date := addDate(today, -back)
+			it := StockDisclosure{ID: fmt.Sprintf("%s-%s-%04d", source, l.symbol, back), Date: date, Kind: kind, Title: title, Form: form, Source: source}
+			if !kr {
+				at := date + "T21:" + strconv.Itoa(10+r.IntN(49)) + ":00Z"
+				it.At = &at
+			}
+			items = append(items, it)
+		}
+		for q := range 12 {
+			back := 20 + i*3 + q*91
+			if kr {
+				add(back, disclosureEarnings, "연결재무제표 기준 영업(잠정)실적(공정공시)", "")
+				add(back-14, disclosurePeriodic, []string{"분기보고서", "반기보고서", "분기보고서", "사업보고서"}[q%4], "")
+				add(back+30+r.IntN(20), disclosureCurrent, []string{"단일판매ㆍ공급계약체결", "현금ㆍ현물배당결정", "주요사항보고서(자기주식취득결정)", "기업설명회(IR)개최"}[r.IntN(4)], "")
+				add(back+50+r.IntN(20), disclosureOwnership, "임원ㆍ주요주주특정증권등소유상황보고서", "")
+			} else {
+				add(back, disclosureEarnings, "Results of Operations and Financial Condition", "8-K")
+				add(back-10, disclosurePeriodic, []string{"Quarterly report", "Quarterly report", "Quarterly report", "Annual report"}[q%4], []string{"10-Q", "10-Q", "10-Q", "10-K"}[q%4])
+				add(back+30+r.IntN(20), disclosureCurrent, "Current report", "8-K")
+				add(back+50+r.IntN(20), disclosureOwnership, "Statement of changes in beneficial ownership", "4")
+			}
+		}
+		// The next release, projected a quarter after the newest one.
+		next := addDate(today, 91-(20+i*3))
+		items = append(items, StockDisclosure{ID: source + ":" + next, Date: next, Kind: disclosureEarnings, Title: "실적 발표 예상", Estimated: true, Source: source})
+		if err := s.disclosures.save(ctx, l.symbol, true, items, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// demoBrokers are made-up research houses.
+var demoBrokers = []string{"한빛리서치", "새벽증권", "두레투자", "온누리증권", "바다리서치"}
+
+// seedDemoConsensus stores two snapshots per domestic company, 35 days apart, so the newer one
+// carries changes.
+func (s *Server) seedDemoConsensus(ctx context.Context, now time.Time) error {
+	date := consensusDate(now)
+	for _, symbol := range demoSymbols("KR") {
+		price, _, _ := demoStart(symbol, false)
+		r := demoSeed("consensus:" + symbol)
+		target, eps := price*(1.05+r.Float64()*0.3), price/(8+r.Float64()*14)
+		for _, step := range []struct {
+			date string
+			lift float64
+		}{{shiftDate(date, -35), 1}, {date, 1.04 + r.Float64()*0.05}} {
+			snap := &ConsensusSnapshot{Date: step.date, Source: "kis", Opinion: new("buy"),
+				TargetPrice: new(math.Round(target*step.lift/100) * 100), EPS12M: new(math.Round(eps * step.lift))}
+			for j, broker := range demoBrokers {
+				opinion := "buy"
+				if (j+len(symbol)+int(price))%4 == 0 {
+					opinion = "hold"
+				}
+				snap.Brokers = append(snap.Brokers, BrokerConsensus{Broker: broker, Opinion: &opinion,
+					TargetPrice: new(math.Round(target*step.lift*(0.92+float64(j)*0.04)/100) * 100), ReportDate: new(shiftDate(step.date, -3*j-1))})
+			}
+			if err := s.storeConsensus(ctx, symbol, snap); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// seedDemoFundamentals stores a snapshot every week for seven months: the grades read the newest one
+// before each graded day.
+func (s *Server) seedDemoFundamentals(ctx context.Context, now time.Time) error {
+	day, err := time.ParseInLocation(shared.DateLayout, fundamentalsDate(now), shared.Seoul)
+	if err != nil {
+		return err
+	}
+	fetched := now.Unix()
+	for _, l := range demoListings {
+		kr := stockMarketOf(l.symbol) == "KR"
+		price, _, _ := demoStart(l.symbol, false)
+		r := demoSeed("fundamentals:" + l.symbol)
+		per, pbr := 7+r.Float64()*22, 0.7+r.Float64()*3.5
+		snap := FundamentalsSnapshot{
+			Currency: stockCurrencyOf(l.symbol), Price: &price, Shares: new(math.Round(4e7 + r.Float64()*6e8)),
+			EPS: new(math.Round(price/per*100) / 100), BPS: new(math.Round(price/pbr*100) / 100), DPS: new(math.Round(price*0.015*100) / 100),
+			QuoteSource: "kis", Missing: map[string]string{}, statementsAt: &fetched,
+		}
+		if kr {
+			snap.ForeignRate, snap.Period, snap.StatementSource = new(math.Round((8+r.Float64()*40)*100)/100), new(strconv.Itoa(now.Year()-1)), new("dart")
+		} else {
+			snap.StatementSource = new("kis")
+			snap.Missing["foreignRate"] = missingNotApplicable
+		}
+		for back := 30; back >= 0; back-- {
+			snap.Date = day.AddDate(0, 0, -7*back).Format(shared.DateLayout)
+			if err := storeFundamentals(ctx, s.db, l.symbol, &snap); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) seedDemoFlows(ctx context.Context, now time.Time) error {
+	end, err := time.ParseInLocation(shared.DateLayout, flowEnd(now), shared.Seoul)
+	if err != nil {
+		return err
+	}
+	for _, symbol := range demoSymbols("KR") {
+		price, _, _ := demoStart(symbol, false)
+		r := demoSeed("flows:" + symbol)
+		lending := 1.5e6 + r.Float64()*3e6
+		for _, date := range weekdays(end, 150) {
+			volume := math.Round(3e5 + r.Float64()*2e6)
+			foreign, institution := math.Round(r.NormFloat64()*volume*0.08)*price, math.Round(r.NormFloat64()*volume*0.05)*price
+			lending = math.Max(1e5, lending+r.NormFloat64()*4e4)
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO stock_flows
+				(symbol, date, individual_net, foreign_net, institution_net, traded_value, volume, short_volume, lending_balance, lending_value)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, symbol, date, -(foreign + institution), foreign, institution, volume*price,
+				volume, math.Round(volume*(0.02+r.Float64()*0.06)), math.Round(lending), math.Round(lending)*price); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) seedDemoNews(ctx context.Context, now time.Time) error {
+	headlines := []string{
+		"%s, 분기 영업이익 시장 예상치 웃돌아", "%s 신규 공급 계약 체결 소식", "%s, 설비 투자 계획 발표",
+		"증권가 \"%s 목표주가 상향\"", "%s 주주환원 정책 확대 검토",
+	}
+	press := []string{"가람경제", "누리일보", "한빛뉴스"}
+	for i, l := range demoListings {
+		var items []StockNewsItem
+		for j, format := range headlines {
+			at := now.Add(-time.Duration(3+i*5+j*19) * time.Hour).UTC().Format(time.RFC3339)
+			items = append(items, StockNewsItem{ID: fmt.Sprintf("demo-%s-%d", l.symbol, j), Symbol: l.symbol, Title: fmt.Sprintf(format, l.name), Press: press[(i+j)%len(press)], At: at})
+		}
+		if err := storeNews(ctx, s.db, l.symbol, items); err != nil {
+			return err
+		}
+		s.news.mu.Lock()
+		s.news.fetched[l.symbol] = now
+		s.news.mu.Unlock()
+	}
+	return nil
+}

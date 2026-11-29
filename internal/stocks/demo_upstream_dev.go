@@ -1,0 +1,420 @@
+//go:build dev
+
+package stocks
+
+import (
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// The demo upstream stands in for the market data providers in a dev build: Toss (prices, candles,
+// listings, FX), the KIS overseas index chart and the two ECOS calls of the home tab. It listens on
+// loopback and makes every number up: prices are a seeded random walk per symbol, the same on every
+// call and every restart. Nothing here is real market data.
+
+// demoListing is one made-up company of the demo watchlist.
+type demoListing struct {
+	symbol, name, market string
+}
+
+// demoListings are fictional companies: made-up prices and filings must not carry a real name.
+var demoListings = []demoListing{
+	{"900110", "가람전자", "KOSPI"},
+	{"900120", "누리반도체", "KOSPI"},
+	{"900130", "다온바이오", "KOSDAQ"},
+	{"900140", "라온모빌리티", "KOSPI"},
+	{"900150", "마루에너지", "KOSPI"},
+	{"900160", "보람소프트", "KOSDAQ"},
+	{"ACMX", "Acme Robotics", "NASDAQ"},
+	{"BRZL", "Brazil Nut Foods", "NYSE"},
+	{"CYAN", "Cyan Cloud Systems", "NASDAQ"},
+	{"DLTA", "Delta Semiconductors", "NASDAQ"},
+	{"EVRG", "Evergreen Power", "NYSE"},
+	{"FLUX", "Flux Motors", "NASDAQ"},
+}
+
+func demoSymbols(market string) []string {
+	var out []string
+	for _, l := range demoListings {
+		if (market == "KR") == krSymbolRe.MatchString(l.symbol) {
+			out = append(out, l.symbol)
+		}
+	}
+	return out
+}
+
+// demoEpoch is where every walk starts, so a bar keeps its value as the days go by.
+var demoEpoch = time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC)
+
+type demoBar struct {
+	day                            time.Time // market-local midnight
+	open, high, low, close, volume float64
+}
+
+type demoUpstream struct {
+	url string
+
+	mu     sync.Mutex
+	series map[string][]demoBar // key -> bars up to the day they were built for
+	built  map[string]string    // key -> that day
+}
+
+func demoSeed(key string) *rand.Rand {
+	h := fnv.New64a()
+	h.Write([]byte(key))
+	return rand.New(rand.NewPCG(h.Sum64(), 0x5eed))
+}
+
+// demoStart is the first price of a walk and its yearly drift and daily volatility.
+func demoStart(key string, index bool) (price, drift, vol float64) {
+	r := demoSeed("start:" + key)
+	switch {
+	case index:
+		base := map[string]float64{"KOSPI": 2400, "KOSDAQ": 780, "SPX": 4100, "COMP": 12500, ".DJI": 33500}[key]
+		return base, 0.09, 0.009
+	case krSymbolRe.MatchString(key):
+		return math.Round((20000+r.Float64()*180000)/100) * 100, -0.05 + r.Float64()*0.30, 0.012 + r.Float64()*0.014
+	default:
+		return 40 + r.Float64()*360, -0.05 + r.Float64()*0.35, 0.012 + r.Float64()*0.016
+	}
+}
+
+func roundPrice(v float64, krw bool) float64 {
+	if krw {
+		return math.Round(v/100) * 100
+	}
+	return math.Round(v*100) / 100
+}
+
+// bars is the daily walk of key from demoEpoch to now's market day, oldest first: one bar per weekday.
+// The last bar is the running day and moves with the minute of now.
+func (u *demoUpstream) bars(key string, index bool, loc *time.Location, now time.Time) []demoBar {
+	local := now.In(loc)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	stamp := today.Format(shared.DateLayout)
+	if u.built[key] != stamp {
+		price, drift, vol := demoStart(key, index)
+		krw := !index && krSymbolRe.MatchString(key)
+		r := demoSeed("walk:" + key)
+		var out []demoBar
+		for d := time.Date(demoEpoch.Year(), demoEpoch.Month(), demoEpoch.Day(), 0, 0, 0, 0, loc); !d.After(today); d = d.AddDate(0, 0, 1) {
+			if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+				continue
+			}
+			open := price * (1 + r.NormFloat64()*vol*0.3)
+			closing := open * math.Exp(drift/252+r.NormFloat64()*vol)
+			high := math.Max(open, closing) * (1 + math.Abs(r.NormFloat64())*vol*0.4)
+			low := math.Min(open, closing) * (1 - math.Abs(r.NormFloat64())*vol*0.4)
+			volume := math.Round(200000 + r.Float64()*1800000)
+			if !index {
+				open, closing, high, low = roundPrice(open, krw), roundPrice(closing, krw), roundPrice(high, krw), roundPrice(low, krw)
+			}
+			out = append(out, demoBar{d, open, high, low, closing, volume})
+			price = closing
+		}
+		u.series[key], u.built[key] = out, stamp
+	}
+	out := slices.Clone(u.series[key])
+	// The running day drifts from its open towards its close through the session.
+	if n := len(out); n > 0 && out[n-1].day.Equal(today) {
+		last := &out[n-1]
+		done := math.Min(1, math.Max(0, (local.Sub(today).Hours()-9)/6.5))
+		running := last.open + (last.close-last.open)*done
+		if !index {
+			running = roundPrice(running, krSymbolRe.MatchString(key))
+		}
+		last.close = running
+		last.high, last.low = math.Max(last.open, running), math.Min(last.open, running)
+		last.volume = math.Round(last.volume * math.Max(done, 0.05))
+	}
+	return out
+}
+
+func demoNum(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// startDemoUpstream serves the demo upstream on a loopback port until the process ends.
+func startDemoUpstream() (*demoUpstream, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	u := &demoUpstream{url: "http://" + listener.Addr().String(), series: map[string][]demoBar{}, built: map[string]string{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /toss/oauth2/token", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"access_token":"demo","token_type":"Bearer","expires_in":86400}`)
+	})
+	mux.HandleFunc("GET /toss/api/v1/stocks", u.tossStocks)
+	mux.HandleFunc("GET /toss/api/v1/stocks/all", u.tossListed)
+	mux.HandleFunc("GET /toss/api/v1/prices", u.tossPrices)
+	mux.HandleFunc("GET /toss/api/v1/candles", u.tossCandles)
+	mux.HandleFunc("GET /toss/api/v1/market-indicators/prices", u.tossIndicatorPrices)
+	mux.HandleFunc("GET /toss/api/v1/market-indicators/{code}/candles", u.tossIndicatorCandles)
+	mux.HandleFunc("GET /toss/api/v1/exchange-rate", func(w http.ResponseWriter, _ *http.Request) {
+		demoResult(w, map[string]string{"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1392.5", "midRate": "1392.5"})
+	})
+	mux.HandleFunc("POST /kis/oauth2/tokenP", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"access_token":"demo","token_type":"Bearer","expires_in":86400}`)
+	})
+	mux.HandleFunc("GET /kis"+kisIndexPath, u.kisIndexChart)
+	// Every other KIS quotation is not emulated: the tables it would fill are seeded instead.
+	mux.HandleFunc("/kis/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"DEMO","msg1":"not emulated"}`)
+	})
+	mux.HandleFunc("GET /ecos/api/KeyStatisticList/", u.ecosKeyStatistics)
+	mux.HandleFunc("GET /ecos/api/StatisticSearch/", u.ecosUsdKrw)
+	go func() { _ = http.Serve(listener, mux) }()
+	return u, nil
+}
+
+func demoResult(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"result": v})
+}
+
+// demoKnown reports whether the demo lists symbol: its own companies and the grade universe.
+func demoKnown(symbol string) (demoListing, bool) {
+	for _, l := range demoListings {
+		if l.symbol == symbol {
+			return l, true
+		}
+	}
+	market := "NASDAQ"
+	if krSymbolRe.MatchString(symbol) {
+		market = "KOSPI"
+	}
+	if slices.Contains(gradeUniverses[stockMarketOf(symbol)], symbol) {
+		return demoListing{symbol, "비교군 " + symbol, market}, true
+	}
+	return demoListing{}, false
+}
+
+func (u *demoUpstream) tossStocks(w http.ResponseWriter, r *http.Request) {
+	out := []tossStockInfo{}
+	for _, sym := range strings.Split(r.URL.Query().Get("symbols"), ",") {
+		if l, ok := demoKnown(sym); ok {
+			out = append(out, tossStockInfo{Symbol: l.symbol, Name: l.name, Market: l.market, Currency: stockCurrencyOf(l.symbol), Status: "ACTIVE", ListDate: "2015-03-02"})
+		}
+	}
+	demoResult(w, out)
+}
+
+func (u *demoUpstream) tossListed(w http.ResponseWriter, r *http.Request) {
+	out := []map[string]string{}
+	for _, l := range demoListings {
+		if l.market == r.URL.Query().Get("market") {
+			out = append(out, map[string]string{"symbol": l.symbol, "name": l.name})
+		}
+	}
+	demoResult(w, out)
+}
+
+// demoPrice is the last price of a walk and when it traded: now during the session, the close after it.
+func demoPrice(symbol string, bars []demoBar, now time.Time) map[string]string {
+	last := bars[len(bars)-1]
+	at := last.day.Add(15*time.Hour + 30*time.Minute)
+	if now.Before(at) && now.After(last.day.Add(9*time.Hour)) {
+		at = now.Truncate(time.Second)
+	}
+	return map[string]string{"symbol": symbol, "timestamp": at.Format(time.RFC3339), "lastPrice": demoNum(last.close)}
+}
+
+func (u *demoUpstream) tossPrices(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	out := []map[string]string{}
+	for _, sym := range strings.Split(r.URL.Query().Get("symbols"), ",") {
+		if _, ok := demoKnown(sym); ok {
+			out = append(out, demoPrice(sym, u.bars(sym, false, stockLocation(sym), now), now))
+		}
+	}
+	demoResult(w, out)
+}
+
+func (u *demoUpstream) tossIndicatorPrices(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	out := []map[string]string{}
+	for _, code := range strings.Split(r.URL.Query().Get("symbols"), ",") {
+		if slices.Contains(candleIndexCodes, code) {
+			out = append(out, demoPrice(code, u.bars(code, true, shared.Seoul, now), now))
+		}
+	}
+	demoResult(w, out)
+}
+
+// demoCandlePage answers one Toss candle page: the count newest bars before the cursor, newest first.
+func demoCandlePage(w http.ResponseWriter, r *http.Request, bars []demoBar) {
+	q := r.URL.Query()
+	count, err := strconv.Atoi(q.Get("count"))
+	if err != nil || count < 1 || count > 200 {
+		http.Error(w, `{"error":{"code":"invalid-request"}}`, http.StatusBadRequest)
+		return
+	}
+	if before := q.Get("before"); before != "" {
+		cut, err := time.Parse(time.RFC3339, before)
+		if err != nil {
+			http.Error(w, `{"error":{"code":"invalid-request"}}`, http.StatusBadRequest)
+			return
+		}
+		n, _ := slices.BinarySearchFunc(bars, cut, func(b demoBar, t time.Time) int { return b.day.Compare(t) })
+		bars = bars[:n]
+	}
+	type candle struct {
+		Timestamp string `json:"timestamp"`
+		Open      string `json:"openPrice"`
+		High      string `json:"highPrice"`
+		Low       string `json:"lowPrice"`
+		Close     string `json:"closePrice"`
+		Volume    string `json:"volume"`
+	}
+	page := struct {
+		Candles    []candle `json:"candles"`
+		NextBefore *string  `json:"nextBefore"`
+	}{Candles: []candle{}}
+	for i := len(bars) - 1; i >= 0 && len(page.Candles) < count; i-- {
+		b := bars[i]
+		page.Candles = append(page.Candles, candle{b.day.Format(time.RFC3339), demoNum(b.open), demoNum(b.high), demoNum(b.low), demoNum(b.close), demoNum(b.volume)})
+	}
+	if len(bars) > count {
+		next := bars[len(bars)-count].day.Format(time.RFC3339)
+		page.NextBefore = &next
+	}
+	demoResult(w, page)
+}
+
+// demoMinuteBars splits the running day of a walk into one-minute bars up to now.
+func demoMinuteBars(key string, day demoBar, now time.Time, krw bool) []demoBar {
+	open := day.day.Add(9 * time.Hour)
+	minutes := int(math.Min(390, now.Sub(open).Minutes()))
+	if minutes <= 0 {
+		return nil
+	}
+	r := demoSeed("minute:" + key + day.day.Format(shared.DateLayout))
+	out := make([]demoBar, 0, minutes)
+	price := day.open
+	for i := range minutes {
+		// Pulled towards the day's running close, so the last bar meets the quote.
+		target := day.open + (day.close-day.open)*float64(i+1)/float64(minutes)
+		next := roundPrice(target+(price-target)*0.6+r.NormFloat64()*day.open*0.0006, krw)
+		if i == minutes-1 {
+			next = day.close
+		}
+		out = append(out, demoBar{open.Add(time.Duration(i) * time.Minute), price, math.Max(price, next), math.Min(price, next), next, math.Round(500 + r.Float64()*4000)})
+		price = next
+	}
+	return out
+}
+
+func (u *demoUpstream) tossCandles(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("symbol")
+	if _, ok := demoKnown(symbol); !ok {
+		http.Error(w, `{"error":{"code":"not-found"}}`, http.StatusNotFound)
+		return
+	}
+	now := time.Now()
+	bars := u.bars(symbol, false, stockLocation(symbol), now)
+	if r.URL.Query().Get("interval") == "1m" {
+		// Minute bars exist for the running day only.
+		bars = demoMinuteBars(symbol, bars[len(bars)-1], now, krSymbolRe.MatchString(symbol))
+	}
+	demoCandlePage(w, r, bars)
+}
+
+func (u *demoUpstream) tossIndicatorCandles(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if !slices.Contains(candleIndexCodes, code) {
+		http.Error(w, `{"error":{"code":"not-found"}}`, http.StatusNotFound)
+		return
+	}
+	demoCandlePage(w, r, u.bars(code, true, shared.Seoul, time.Now()))
+}
+
+// kisIndexChart answers the overseas index daily chart: the latest quote and the kisIndexPageSize
+// newest bars up to FID_INPUT_DATE_2.
+func (u *demoUpstream) kisIndexChart(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	code := q.Get("FID_INPUT_ISCD")
+	to, err := time.ParseInLocation(kisDay, q.Get("FID_INPUT_DATE_2"), newYork)
+	if err != nil || !slices.Contains([]string{"SPX", "COMP", ".DJI"}, code) {
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"DEMO","msg1":"unknown index"}`)
+		return
+	}
+	bars := u.bars(code, true, newYork, time.Now())
+	last, prev := bars[len(bars)-1], bars[len(bars)-2]
+	change := last.close - prev.close
+	sign := "2"
+	if change < 0 {
+		sign = "5"
+	}
+	type row struct {
+		Date   string `json:"stck_bsop_date"`
+		Open   string `json:"ovrs_nmix_oprc"`
+		High   string `json:"ovrs_nmix_hgpr"`
+		Low    string `json:"ovrs_nmix_lwpr"`
+		Close  string `json:"ovrs_nmix_prpr"`
+		Volume string `json:"acml_vol"`
+	}
+	rows := []row{}
+	for i := len(bars) - 1; i >= 0 && len(rows) < kisIndexPageSize; i-- {
+		if b := bars[i]; !b.day.After(to) {
+			rows = append(rows, row{b.day.Format(kisDay), fmt.Sprintf("%.2f", b.open), fmt.Sprintf("%.2f", b.high), fmt.Sprintf("%.2f", b.low), fmt.Sprintf("%.2f", b.close), demoNum(b.volume)})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"rt_cd": "0", "msg_cd": "MCA00000",
+		"output1": map[string]string{
+			"ovrs_nmix_prpr": fmt.Sprintf("%.2f", last.close), "ovrs_nmix_prdy_vrss": fmt.Sprintf("%.2f", math.Abs(change)),
+			"prdy_vrss_sign": sign, "prdy_ctrt": fmt.Sprintf("%.2f", math.Abs(change/prev.close*100)),
+		},
+		"output2": rows,
+	})
+}
+
+func (u *demoUpstream) ecosKeyStatistics(w http.ResponseWriter, _ *http.Request) {
+	day := time.Now().In(shared.Seoul).AddDate(0, 0, -1)
+	type row struct {
+		Class string `json:"CLASS_NAME"`
+		Name  string `json:"KEYSTAT_NAME"`
+		Value string `json:"DATA_VALUE"`
+		Cycle string `json:"CYCLE"`
+		Unit  string `json:"UNIT_NAME"`
+	}
+	daily, monthly := day.Format("20060102"), day.AddDate(0, -1, 0).Format("200601")
+	_ = json.NewEncoder(w).Encode(map[string]any{"KeyStatisticList": map[string]any{"row": []row{
+		{"시장금리", "한국은행 기준금리", "2.75", daily, "%"},
+		{"시장금리", "국고채수익률(3년)", "2.94", daily, "%"},
+		{"환율", "원/달러 환율(종가)", "1,391.20", daily, "원"},
+		{"소비자/생산자 물가", "소비자물가지수", "118.42", monthly, "2020=100"},
+	}}})
+}
+
+func (u *demoUpstream) ecosUsdKrw(w http.ResponseWriter, _ *http.Request) {
+	type row struct {
+		Time  string `json:"TIME"`
+		Value string `json:"DATA_VALUE"`
+	}
+	rows := []row{}
+	r := demoSeed("usdkrw")
+	rate := 1370.0
+	end := time.Now().In(shared.Seoul)
+	for d := end.AddDate(0, 0, -92); !d.After(end); d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		rate += r.NormFloat64() * 4
+		rows = append(rows, row{d.Format("20060102"), fmt.Sprintf("%.1f", rate)})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"StatisticSearch": map[string]any{"row": rows}})
+}

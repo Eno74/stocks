@@ -1,0 +1,132 @@
+//go:build dev
+
+package stocks
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"stocks/internal/store"
+	"stocks/internal/testutil"
+)
+
+// The demo is what the README tells a newcomer to start, and what the screenshots come from: every
+// card of the home and stock tabs must have data right after it starts, with no provider configured.
+func TestDemoFillsEveryCard(t *testing.T) {
+	// NewDemo sets these for the process; restore them for the other tests.
+	for _, key := range []string{
+		"STOCKS_OWNER_EMAIL", "STOCKS_MEMBER_EMAILS", "TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET", "TOSS_BASE_URL", "KIS_APP_KEY", "KIS_APP_SECRET",
+		"KIS_BASE_URL", "ECOS_API_KEY", "ECOS_BASE_URL", "FRED_API_KEY", "FRED_BASE_URL", "DART_API_KEY", "DART_BASE_URL", "DATA_GO_KR_API_KEY",
+		"DATA_GO_KR_BASE_URL", "ALPHAVANTAGE_API_KEY", "ALPHAVANTAGE_BASE_URL", "SEC_BASE_URL", "SEC_DATA_BASE_URL", "FINRA_SHORT_VOLUME_BASE_URL",
+	} {
+		t.Setenv(key, "")
+	}
+	db, err := store.Open(filepath.Join(t.TempDir(), "demo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s, err := NewDemo(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.collectDemo(context.Background(), &candleCollector{s: s}, time.Now())
+
+	var uid int64
+	if err := db.QueryRow(`SELECT id FROM users WHERE email = ?`, DemoAccount).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	h := testutil.AsUser(s.routes(), uid)
+	get := func(path string, out any) {
+		t.Helper()
+		rec := testutil.Do(h, http.MethodGet, path, "")
+		testutil.Expect(t, rec, http.StatusOK)
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	kr, us := demoSymbols("KR")[0], demoSymbols("US")[0]
+
+	var watchlist []string
+	if get("/api/stocks/watchlist", &watchlist); len(watchlist) != len(demoListings) {
+		t.Fatalf("watchlist = %v", watchlist)
+	}
+	var quotes []StockQuote
+	if get("/api/stocks/quotes?symbols="+kr+","+us, &quotes); len(quotes) != 2 || quotes[0].Price <= 0 || quotes[0].Change == nil {
+		t.Fatalf("quotes = %+v", quotes)
+	}
+	var indices []MarketIndex
+	get("/api/stocks/indices", &indices)
+	for _, it := range indices {
+		if it.Error != nil || it.Value == nil || len(it.History) < 30 {
+			t.Errorf("index %s: error %v, %d history points", it.Code, it.Error, len(it.History))
+		}
+	}
+	var grades struct{ Grades []StockGrade }
+	if get("/api/stocks/grades", &grades); len(grades.Grades) != len(demoListings) {
+		t.Fatalf("graded %d of %d symbols", len(grades.Grades), len(demoListings))
+	}
+	for _, g := range grades.Grades {
+		if g.Basis != "peers" {
+			t.Errorf("%s graded on %q, want its %d watchlist peers", g.Symbol, g.Basis, len(demoListings))
+		}
+	}
+	var returns []map[string]any
+	if get("/api/stocks/returns", &returns); len(returns) != len(demoListings) || returns[0]["returns"] == nil {
+		t.Fatalf("returns = %v", returns)
+	}
+	var backtest struct{ Rebalances int }
+	if get("/api/stocks/grades/backtest", &backtest); backtest.Rebalances < 12 {
+		t.Errorf("backtest rebalances = %d", backtest.Rebalances)
+	}
+	var events StockEventList
+	if get("/api/stocks/events", &events); len(events.Events) < len(demoListings) {
+		t.Errorf("events = %d", len(events.Events))
+	}
+	var weather struct {
+		Status  string
+		Signals []struct{ Value *float64 }
+	}
+	if get("/api/stocks/market-weather", &weather); weather.Status != "ok" || len(weather.Signals) != 4 || weather.Signals[0].Value == nil {
+		t.Errorf("weather = %+v", weather)
+	}
+	var sentiment MarketSentiment
+	if get("/api/stocks/sentiment", &sentiment); len(sentiment.Indicators) < 7 {
+		t.Errorf("sentiment indicators = %d", len(sentiment.Indicators))
+	}
+	for _, it := range sentiment.Indicators {
+		if len(it.History) == 0 {
+			t.Errorf("sentiment indicator %s has no history", it.ID)
+		}
+	}
+	var news StockNewsList
+	if get("/api/stocks/news", &news); !news.Configured || len(news.Items) == 0 {
+		t.Errorf("news = %+v", news)
+	}
+	for _, symbol := range []string{kr, us} {
+		var disclosures StockDisclosureList
+		if get("/api/stocks/disclosures?symbol="+symbol, &disclosures); disclosures.Status != "ok" || len(disclosures.Items) < 40 {
+			t.Errorf("%s disclosures: status %q, %d items", symbol, disclosures.Status, len(disclosures.Items))
+		}
+		var fundamentals StockFundamentals
+		if get("/api/stocks/fundamentals?symbol="+symbol, &fundamentals); fundamentals.Latest == nil || fundamentals.Latest.PER == nil {
+			t.Errorf("%s fundamentals = %+v", symbol, fundamentals)
+		}
+		var candles []StockCandle
+		if get("/api/stocks/candles?symbol="+symbol+"&interval=day", &candles); len(candles) < 200 {
+			t.Errorf("%s daily candles = %d", symbol, len(candles))
+		}
+	}
+	var consensus StockConsensus
+	if get("/api/stocks/consensus?symbol="+kr, &consensus); consensus.Latest == nil || len(consensus.Latest.Brokers) == 0 || len(consensus.Changes) == 0 {
+		t.Errorf("consensus = %+v", consensus)
+	}
+	var flows StockFlows
+	if get("/api/stocks/flows?symbol="+kr, &flows); len(flows.Investors) == 0 || len(flows.ShortSales) == 0 {
+		t.Errorf("flows = %+v", flows)
+	}
+}
