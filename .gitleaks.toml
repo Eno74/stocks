@@ -1,0 +1,10 @@
+# gitleaks configuration: the default rules, minus the made-up values of the switch-over script
+# test (cmd/server/switch_script_test.go), which the generic-api-key rule takes for real keys.
+# Each one is allowed by its exact text, so a real key in the same file is still reported.
+# Run: gitleaks git . --log-opts=--all   (docs/migration-plan.md 5)
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "made-up provider keys of the switch-over script test"
+regexes = ['''^kis-secret-8f9a0b$''', '''^ecos-key-0f1a2b$''']

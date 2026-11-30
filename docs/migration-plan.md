@@ -18,11 +18,11 @@
 | `sudo bash deploy/switch-over.sh`: 대시보드 `server.env`에 `DASHBOARD_STOCKS_URL`(전환 스위치)과 `DASHBOARD_STOCKS_SUMMARY_TOKEN`을 넣고 재시작, stocks `server.env`에 `STOCKS_SUMMARY_TOKEN`과 증권사·공공 API 키를 옮기고 재시작(3절) | 운영 서비스의 비밀값과 재시작. 에이전트는 어느 `server.env`도 읽지 않으므로 스크립트를 소유자가 돌린다 | ③ |
 | 정할 것: 대시보드 DB의 주식 표와 거둬들인 표(봉인된 증권사 키 포함)를 언제 지울지, 저장소를 언제 공개할지 | 되돌리기 어렵거나 약관 판단이 드는 선택 | ④·⑤ 전 |
 
-정한 것(2026-11-29): 가족 계정도 로그인한다(`STOCKS_MEMBER_EMAILS`, 약관 위험은 `architecture.md` 5절 '구성원 계정'). 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 요약 API는 `design.md` 7절).
+정한 것(2026-11-29): 구성원 계정도 로그인한다(`STOCKS_MEMBER_EMAILS`, 약관 위험은 `architecture.md` 5절 '구성원 계정'). 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 요약 API는 `design.md` 7절).
 
 ## 1. ser8 배포
 
-harness study와 같은 모양이다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, 터널. 포트는 `8092`(대시보드 `8090`, study `8091`, vaultwarden `8222`와 겹치지 않음). 배치와 스크립트의 동작은 `deploy.md`.
+같은 기계의 다른 서비스와 같은 모양이다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, 터널. 포트는 `8092`(같은 기계의 다른 서비스와 겹치지 않음). 배치와 스크립트의 동작은 `deploy.md`.
 
 ### 1.1 설치 (root, `deploy/install-ser8.sh`)
 
@@ -32,7 +32,7 @@ harness study와 같은 모양이다: 전용 OS 계정, 자체 환경 파일, sy
 stocks ALL=(root) NOPASSWD: /usr/bin/systemctl restart stocks
 ```
 
-`dashboard`·`study`·`contest` 계정과 홈·그룹을 같이 쓰지 않는다. 다시 돌려도 같은 결과이고, 채운 `server.env`는 읽지도 덮어쓰지도 않는다. `--dry-run`은 명령만 보여 주고, `--undo`는 유닛과 sudoers를 지운다.
+다른 서비스의 계정과 홈·그룹을 같이 쓰지 않는다. 다시 돌려도 같은 결과이고, 채운 `server.env`는 읽지도 덮어쓰지도 않는다. `--dry-run`은 명령만 보여 주고, `--undo`는 유닛과 sudoers를 지운다.
 
 ### 1.2 환경 파일
 
@@ -40,13 +40,13 @@ stocks ALL=(root) NOPASSWD: /usr/bin/systemctl restart stocks
 
 ### 1.3 유닛
 
-유닛은 다른 홈 디렉터리를 보이지 않게 하고, 자기 디렉터리는 읽기 전용에 `data/`만 쓰게 하며, 사설·tailnet 대역으로 나가는 패킷을 막는다(tailnet 주소에서 듣는 대시보드에 닿을 수 없다). 메모리(`MemoryHigh` 1.5G, `MemoryMax` 2G)와 작업 수(128)에 상한이 있다. 이 유닛은 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다. 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다.
+유닛은 다른 홈 디렉터리를 보이지 않게 하고, 자기 디렉터리는 읽기 전용에 `data/`만 쓰게 하며, 사설·CGNAT 대역으로 나가는 패킷을 막는다(같은 기계와 내부망의 다른 서비스에 닿을 수 없다). 메모리(`MemoryHigh` 1.5G, `MemoryMax` 2G)와 작업 수(128)에 상한이 있다. 이 유닛은 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다. 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다.
 
 ### 1.4 터널
 
-서버는 `127.0.0.1:8092`에서만 듣는다. 대시보드처럼 tailnet 주소에 묶지 않는다.
+서버는 `127.0.0.1:8092`에서만 듣는다. 다른 주소에는 묶지 않는다.
 
-- 운영에서 쓴 방식(2026-11-30): 대시보드 터널 `ser8-dashboard`에 공개 호스트 이름 `stocks.eno74.party` → `http://127.0.0.1:8092`를 하나 더 걸었다. ser8에서 할 일이 없는 대신 이 서비스의 입구가 `dashboard` 계정의 `cloudflared` 프로세스다.
+- 운영에서 쓴 방식(2026-11-30): 대시보드 터널에 공개 호스트 이름 `stocks.eno74.party` → `http://127.0.0.1:8092`를 하나 더 걸었다. ser8에서 할 일이 없는 대신 이 서비스의 입구가 `dashboard` 계정의 `cloudflared` 프로세스다.
 - 선택: **전용 터널** `stocks-tunnel.service`(stocks 계정, 토큰은 `tunnel.env`). 대시보드의 터널·토큰과 섞이지 않는다. 설치 스크립트가 유닛을 깔아 두었고(꺼져 있다), 쓰려면 소유자가 Cloudflare에서 터널을 만들어 토큰을 넣고 켠 뒤 대시보드 터널의 경로를 지운다(`owner-checklist.md` 5단계).
 
 Cloudflare Access는 쓰지 않는다(대시보드와 같음). 보호는 앱의 Google 로그인과 허용 목록이다. 서버는 `CF-Connecting-IP`를 루프백 연결에서만 믿는다.
@@ -112,7 +112,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 - 끝나기 전에 원본에서 고른 행이 모두 대상에 그대로 있는지(`EXCEPT`)와 `foreign_key_check`를 보고, 아니면 되돌린다. 끝나면 표별 행 수(원본에서 고른 수, 대상의 수, 늘어난 수), 표별 최신 날짜, `integrity_check`를 출력한다. 이메일은 출력하지 않는다.
 - 테스트(`internal/store/import_test.go`): 대시보드 모양의 임시 DB(다른 표, 거둬들인 표, 고르지 않은 계정의 행, 대시보드에만 있는 열 포함)를 `VACUUM INTO` 백업으로 만들어 가져온다. 고른 계정의 행만 오는지, 다른 표가 생기지 않는지, 원본 파일의 해시가 같고 옆에 파일이 생기지 않는지, 두 번째 실행이 아무것도 늘리지 않는지, 거부될 때 아무것도 쓰지 않는지 본다.
 
-파일 권한 문제: 백업 파일은 `dashboard` 계정의 것이고 주식 밖의 자료(봉인된 Google·메일 토큰, 세션 해시)도 들어 있다. `stocks` 계정에 그 파일을 주지 않는다. 소유자가 `sudo bash deploy/import-from-dashboard.sh`로 root 전용 임시 디렉터리에 복사해 새 파일로 가져오고, 2.3의 1~3을 스크립트가 검사한 뒤 서비스 자리에 놓는다(`owner-checklist.md` 7단계, 손으로 하는 절차는 `deploy.md` '손으로 가져오기'). ①에서 로그인해 생긴 계정 행은 이때 새 DB로 바뀌며 사라진다.
+파일 권한 문제: 백업 파일은 `dashboard` 계정의 것이고 주식 밖의 개인 자료와 인증 정보도 들어 있다. `stocks` 계정에 그 파일을 주지 않는다. 소유자가 `sudo bash deploy/import-from-dashboard.sh`로 root 전용 임시 디렉터리에 복사해 새 파일로 가져오고, 2.3의 1~3을 스크립트가 검사한 뒤 서비스 자리에 놓는다(`owner-checklist.md` 7단계, 손으로 하는 절차는 `deploy.md` '손으로 가져오기'). ①에서 로그인해 생긴 계정 행은 이때 새 DB로 바뀌며 사라진다.
 
 ### 2.3 검증
 
@@ -151,11 +151,17 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 
 ## 5. 공개 전 점검 (⑤)
 
-- 전체 기록을 다시 검사한다: `gitleaks git .`(0건이어야 한다), 이메일·계좌번호 모양·IP·호스트 이름 검색(`design.md` 3절과 같은 항목). 분리 뒤에 쌓인 커밋이 대상이다.
-- `docs/images/`의 화면이 예시 데이터인지(가상의 회사 이름, `demo@example.com`), 실제 시세·실제 계정이 없는지.
-- 문서에 운영 경로·tailnet 주소·개인 메일이 없는지. 지금 문서에 있는 운영 정보는 공개 주소(`stocks.eno74.party`), 호스트 별명(`ser8`), 포트, 계정 이름, 설치 경로(`/home/stocks/stocks`)뿐이다.
-- GitHub 설정: secret scanning과 push protection 켜기, `main` 보호(PR·CI 통과 필수), Actions 권한 읽기 전용.
-- 운영 서비스가 소유자와 가족 전용인지 다시 확인한다(허용 목록, `architecture.md` 5절의 약관 검토). 저장소 공개는 코드 공개이고 서비스 공개가 아니다.
+공개 직전에 아래를 다시 한다. 2026-11-30에 한 번 했고 결과는 그때의 PR에 있다(기록에서 지울 것은 없었다).
+
+- 전체 기록 검사. 브랜치·태그뿐 아니라 PR이 남긴 참조까지 받아서 본다(`git fetch origin '+refs/pull/*/head:refs/remotes/pr/*'`). 공개하면 지운 브랜치의 커밋도 PR 참조로 남는다.
+  - `gitleaks git . --log-opts=--all`이 0건. 테스트의 지어낸 키 값은 `.gitleaks.toml`에 그 문자열만 허용해 두었다. CI의 `Secrets` 작업이 같은 검사를 밀 때마다 돌린다.
+  - 손으로 찾는 것: 이메일(예시 주소와 라이선스 고지의 저작자 주소만 있어야 한다), 계좌번호 모양, IP와 호스트 이름(사설·CGNAT 주소가 없어야 한다), `/home/…` 같은 운영 경로(무작위 접미사가 붙은 실제 디렉터리 이름이 없어야 한다), 키·토큰 모양의 긴 문자열, 커밋 작성자·커미터 메일(GitHub noreply 주소뿐이어야 한다)과 커밋 메시지.
+- `docs/images/`의 모든 화면(기록에 있던 판 포함)이 예시 데이터인지: 가상의 회사 이름, 지어낸 수치, 실제 계정·실제 시세 없음. 화면을 고쳤으면 `STOCKS_DEMO=1` dev 빌드로 다시 찍는다.
+- GitHub에 있는 글: PR·이슈의 본문과 댓글, 첨부 그림. 공개하면 같이 공개된다. Actions 실행 기록과 로그도 공개된다(시크릿을 쓰지 않으므로 로그에 값이 없어야 한다).
+- 문서에 운영 경로·사설망 주소·개인 메일·다른 비공개 저장소 이름이 없는지. 지금 문서에 있는 운영 정보는 공개 주소(`stocks.eno74.party`, `dash.eno74.party`), 호스트 별명(`ser8`), 이 서비스의 루프백 포트, 계정 이름(`stocks`, `dashboard`), 설치 경로(`/home/stocks/stocks`)뿐이다. 같은 기계의 다른 서비스 이름·포트, 터널 이름, 구성원이 누구인지는 적지 않는다.
+- 의존성: `govulncheck ./...`(Go 표준 라이브러리 포함)와 `npm --prefix web audit`가 0건.
+- GitHub 설정: secret scanning과 push protection, Dependabot 알림, 비공개 취약점 제보 켜기. `main` 보호(PR·CI 통과 필수, 강제 푸시 금지). Actions는 읽기 전용 토큰(지금 그렇다), 포크 PR의 워크플로는 승인 뒤 실행.
+- 운영 서비스가 허용 목록의 계정 전용인지 다시 확인한다(허용 목록, `architecture.md` 5절의 약관 검토). 저장소 공개는 코드 공개이고 서비스 공개가 아니다.
 
 ## 6. 확인한 것과 못 한 것
 
