@@ -40,6 +40,18 @@ sudo bash deploy/install-ser8.sh --ssh-key ~/.ssh/id_ed25519.pub
 
 유닛의 제한: 메모리 `MemoryHigh=1536M`·`MemoryMax=2G`·`MemorySwapMax=512M`, 작업 수 `TasksMax=128`, `CPUWeight=50`(대시보드·vaultwarden보다 뒤). 다른 홈 디렉터리는 보이지 않고 자기 디렉터리는 읽기 전용, `data/`만 쓴다. 사설·tailnet 대역으로 나가는 패킷은 커널이 막는다(tailnet 주소에서 듣는 대시보드에 닿을 수 없다). 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다. 이 유닛은 ser8에서 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다.
 
+## 요약 토큰 (`STOCKS_SUMMARY_TOKEN`)
+
+대시보드 서버가 `GET /api/summary`(`design.md` 7절)를 부를 때 쓰는 값이다. `server.env`에 없거나 32자 미만이면 그 경로는 503으로 꺼져 있고, 그 밖의 기능은 그대로다.
+
+```sh
+openssl rand -base64 48                        # 64자 한 줄. 화면의 값을 복사한다
+sudoedit /home/stocks/stocks/server.env        # STOCKS_SUMMARY_TOKEN=<붙여넣기>  (따옴표·공백 없이)
+sudo systemctl restart stocks
+```
+
+같은 값을 대시보드 서버의 환경 파일에도 넣고 대시보드를 다시 시작한다(변수 이름과 방법은 대시보드 문서). 값은 두 환경 파일에만 둔다: 저장소·채팅·스크린샷에 남기지 않는다. 바꿀 때는 새 값을 양쪽에 넣고 둘 다 다시 시작한다(그 사이 요약 카드는 "가져오지 못함"). 끄려면 줄의 값을 지우고 다시 시작한다. 서버 로그에는 변수 이름만 나온다(`STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off`).
+
 ## 배포 (배포 계정, 매번)
 
 ```sh
@@ -63,6 +75,11 @@ scripts/deploy.sh --rollback     # 직전 배포 이전 버전으로
 
 - `systemctl is-active stocks`, `journalctl -u stocks -n 30`. 키·이메일·토큰·상위 응답 본문이 나오지 않아야 한다.
 - `curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/api/stocks/watchlist` → `401`.
+- `curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/api/summary` → 요약 토큰을 넣었으면 `401`, 아직이면 `503`(꺼짐). `200`이나 `404`면 잘못된 것이다. 토큰까지 확인하려면(값이 화면·명령 기록·프로세스 목록에 남지 않는다):
+  ```sh
+  sudo sed -n 's/^STOCKS_SUMMARY_TOKEN=/Authorization: Bearer /p' /home/stocks/stocks/server.env \
+    | curl -s -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8092/api/summary     # 200
+  ```
 - `curl -sI https://stocks.eno74.party/ | grep -iE 'content-security-policy|strict-transport-security'` → 두 줄.
 - 브라우저로 `https://stocks.eno74.party` 로그인.
 
