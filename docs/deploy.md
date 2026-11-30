@@ -78,6 +78,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 - `-accounts`의 계정(소유자와 구성원)은 `users.id`·`google_sub`를 그대로 가져온다. 계정별 표는 그 계정들의 행만, 시장 자료는 전부.
 - 다시 돌려도 된다: 기본 키로 합친다(원본 값이 이기고, 대상에만 있는 행은 남는다). 고른 계정의 관심 종목은 원본 것으로 바뀐다. 대상의 같은 `id`가 다른 Google 계정이면 아무것도 쓰지 않고 멈춘다.
 - 한 트랜잭션이다. 원본에서 고른 행이 대상에 하나라도 그대로 없으면, 또는 외래 키 검사에 걸리면 되돌리고 멈춘다.
+- 원본에 표나 열이 없으면 표·열 이름을 대며 멈춘다. 다만 다시 받으면 되는 캐시(`stock_event_fetches`, `stock_disclosure_fetches`, `market_series`)는 건너뛰고 그 표 줄에 `skipped (not in source)`를 적는다(옛 백업, `migration-plan.md` 2.1).
 - 출력: 계정 수와 `users.id`, 표별 원본 행 수·대상 행 수·늘어난 수·최신 날짜, `integrity_check`. 이메일은 출력하지 않는다.
 
 ### 스크립트 (`deploy/import-from-dashboard.sh`)
@@ -103,7 +104,7 @@ sudo /home/stocks/stocks/stocks-linux-amd64 import \
 ```
 
 - `accounts: 3 (user ids …)`가 넘긴 계정 수와 같다. 계정이 대시보드에 없으면 "account N of -accounts is not in the source"로 멈추고 아무것도 쓰지 않는다(그 구성원을 빼고 다시 돌린다. 처음 로그인할 때 새로 생긴다).
-- 표마다 `source`와 `target`이 같다. 마지막 두 줄이 `foreign_key_check: no rows`, `integrity_check: ok`.
+- 표마다 `source`와 `target`이 같다(`skipped (…)`인 캐시 표는 빼고). 마지막 두 줄이 `foreign_key_check: no rows`, `integrity_check: ok`.
 
 같은 계산을 양쪽에서 돌려 비교한다. 일봉만으로 정해지는 계산이라 글자 하나까지 같아야 한다:
 

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,7 +43,9 @@ type importRig struct {
 	env       []string
 }
 
-func newImportRig(t *testing.T) *importRig {
+// newImportRig builds the made-up ser8; drop makes its newest backup an older dashboard's
+// (testutil.DashboardBackup).
+func newImportRig(t *testing.T, drop ...string) *importRig {
 	t.Helper()
 	for _, tool := range []string{"bash", "curl", "awk", "cmp", "install"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -73,7 +76,7 @@ func newImportRig(t *testing.T) *importRig {
 			t.Fatal(err)
 		}
 	}
-	backup := testutil.DashboardBackup(t, string(schema))
+	backup := testutil.DashboardBackup(t, string(schema), drop...)
 	copyFile(t, backup, filepath.Join(backups, "dashboard-20261128.db"))
 	// An older backup that is not a database: picking it instead of the newest fails the run.
 	writeFile(t, filepath.Join(backups, "dashboard-20261127.db"), "not a database", 0o600)
@@ -224,6 +227,29 @@ func TestImportScriptInstallsTheBackupAndRunsAgain(t *testing.T) {
 	kept := r.archives()
 	if len(kept) != 1 || hashFile(t, kept[0]) != first {
 		t.Fatalf("kept %v", kept)
+	}
+}
+
+// The newest backup predates a fetch cache (stock_disclosure_fetches, dashboard #106): the import
+// skips it, the checks pass on the other tables and the database is installed.
+func TestImportScriptInstallsABackupOlderThanAFetchCache(t *testing.T) {
+	r := newImportRig(t, "stock_disclosure_fetches")
+	out, ok := r.run(nil)
+	if !ok {
+		t.Fatalf("failed:\n%s", out)
+	}
+	for _, want := range []string{
+		"skipped (not in source)",
+		"tables: source = target (skipped: stock_disclosure_fetches); foreign_key_check: no rows",
+		"backtest KR: same", "backtest US: same",
+		"stocks is active and answering",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^  stock_disclosure_fetches +skipped \(not in source\)$`).MatchString(out) {
+		t.Fatalf("the result does not show the skipped table:\n%s", out)
 	}
 }
 

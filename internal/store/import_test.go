@@ -12,10 +12,11 @@ import (
 	"stocks/internal/testutil"
 )
 
-// dashboardBackup is the made-up dashboard backup of testutil.DashboardBackup.
-func dashboardBackup(t *testing.T) string {
+// dashboardBackup is the made-up dashboard backup of testutil.DashboardBackup, without the tables
+// and columns of drop.
+func dashboardBackup(t *testing.T, drop ...string) string {
 	t.Helper()
-	return testutil.DashboardBackup(t, schema)
+	return testutil.DashboardBackup(t, schema, drop...)
 }
 
 func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
@@ -212,5 +213,54 @@ func TestImportRefusesADatabaseWithoutStockTables(t *testing.T) {
 	other.Close()
 	if _, err := Import(context.Background(), openTarget(t), path, []string{"a@example.com"}); err == nil || !strings.Contains(err.Error(), "not a dashboard database") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A backup older than a fetch cache's dashboard release (stock_disclosure_fetches came with #106)
+// imports everything else and reports the cache as skipped.
+func TestImportSkipsFetchCachesAnOlderBackupLacks(t *testing.T) {
+	backup := dashboardBackup(t, "stock_disclosure_fetches", "market_series.observations")
+	db := openTarget(t)
+	// A copy the stocks service fetched itself stays.
+	mustExec(t, db, `INSERT INTO stock_disclosure_fetches VALUES ('A000002', 1764201600, 0, '[]')`)
+
+	r, err := Import(context.Background(), db, backup, []string{"a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := tableReport(t, r, "stock_disclosure_fetches"); d.Skipped != "not in source" || d.Source != 0 || d.Target != 0 {
+		t.Fatalf("disclosures report = %+v", d)
+	}
+	if m := tableReport(t, r, "market_series"); m.Skipped != "column observations not in source" {
+		t.Fatalf("market series report = %+v", m)
+	}
+	if n := count(t, db, `SELECT count(*) FROM stock_disclosure_fetches`); n != 1 {
+		t.Fatalf("disclosure fetches = %d, want the target's own 1", n)
+	}
+	if n := count(t, db, `SELECT count(*) FROM market_series`); n != 0 {
+		t.Fatalf("market series = %d rows, want 0", n)
+	}
+	for _, tr := range r.Tables {
+		if tr.Name != "stock_disclosure_fetches" && tr.Name != "market_series" && (tr.Skipped != "" || tr.Source == 0 || tr.Source != tr.Target) {
+			t.Fatalf("%s report = %+v", tr.Name, tr)
+		}
+	}
+}
+
+// A backup without a table or column of data the stocks service cannot fetch again stops.
+func TestImportRefusesABackupWithoutData(t *testing.T) {
+	for drop, want := range map[string]string{
+		"stock_grade_archive":                 "the source has no stock_grade_archive table: not a dashboard database",
+		"stock_consensus_brokers.report_date": "stock_consensus_brokers: the source has no column report_date",
+	} {
+		t.Run(drop, func(t *testing.T) {
+			db := openTarget(t)
+			if _, err := Import(context.Background(), db, dashboardBackup(t, drop), []string{"a@example.com"}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if n := count(t, db, `SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM stock_daily_candles)`); n != 0 {
+				t.Fatalf("%d rows written by a refused import", n)
+			}
+		})
 	}
 }

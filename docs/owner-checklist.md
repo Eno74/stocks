@@ -128,6 +128,7 @@ sudo bash deploy/import-from-dashboard.sh
 - `accounts: N (user ids …)`. 대시보드에서 주식을 쓴 적이 없는 구성원은 `member account K is not in the backup: leaving it out`으로 빠지고 끝에 빠진 수가 나온다(처음 로그인할 때 새로 생긴다). 소유자 계정이 대시보드에 없으면 멈춘다.
 - `backtest KR: same`, `backtest US: same`, `stocks is active and answering`.
 - `--- result`의 표별 행 수와 `newest daily candle`이 어제나 그 전 거래일이다.
+- `skipped (not in source)`인 표가 있으면 백업이 그 캐시 표보다 옛것이라는 뜻이다(`stock_event_fetches`, `stock_disclosure_fetches`, `market_series`만 그럴 수 있다). stocks가 다시 받으므로 그대로 둔다. 다른 표가 없으면 스크립트가 멈춘다.
 
 `stopped: …`로 끝나면 그 줄이 이유다. `nothing was installed`이면 stocks는 그대로다.
 

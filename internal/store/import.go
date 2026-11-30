@@ -21,6 +21,10 @@ type importTable struct {
 	replace bool
 	// newest is the SQL expression of a row's day, for the summary; empty prints nothing.
 	newest string
+	// optional tables hold only the last fetch of an upstream that the service asks again on its
+	// own (docs/migration-plan.md 2.1): a source without the table, or without one of its columns
+	// (a backup older than the table's dashboard release), skips it instead of stopping the import.
+	optional bool
 }
 
 // importTables are the stock tables of the dashboard database, in foreign-key order. Nothing else
@@ -32,9 +36,9 @@ var importTables = []importTable{
 	{name: "stock_grade_builds", perAccount: true},
 	{name: "stock_grade_archive", perAccount: true, newest: "date"},
 	{name: "stock_daily_candles", newest: "date"},
-	{name: "stock_event_fetches", newest: "date(fetched_at, 'unixepoch')"},
-	{name: "stock_disclosure_fetches", newest: "date(fetched_at, 'unixepoch')"},
-	{name: "market_series", newest: "date(fetched_at, 'unixepoch')"},
+	{name: "stock_event_fetches", newest: "date(fetched_at, 'unixepoch')", optional: true},
+	{name: "stock_disclosure_fetches", newest: "date(fetched_at, 'unixepoch')", optional: true},
+	{name: "market_series", newest: "date(fetched_at, 'unixepoch')", optional: true},
 	{name: "market_sentiment", newest: "date"},
 	{name: "stock_consensus", newest: "date"},
 	{name: "stock_consensus_brokers", newest: "date"},
@@ -52,6 +56,9 @@ type ImportTableReport struct {
 	Target int64  // rows in the target in the same scope (the chosen accounts, or the whole table)
 	Added  int64  // net change of the target's rows in that scope (0 when run again on the same source)
 	Newest string // newest day in the target in that scope, "" when the table has no day column
+	// Skipped is why an optional table was not copied ("not in source", "column x not in source");
+	// "" when it was. A skipped table's counts are zero and its target rows are left as they were.
+	Skipped string
 }
 
 // ImportReport is what an import did and the checks it ran on the result.
@@ -123,14 +130,16 @@ func Import(ctx context.Context, db *sql.DB, from string, emails []string) (*Imp
 }
 
 func importInto(ctx context.Context, conn *sql.Conn, emails []string) (*ImportReport, error) {
+	missing := map[string]bool{}
 	for _, t := range append([]importTable{{name: "users"}}, importTables...) {
 		var n int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM src.sqlite_schema WHERE type = 'table' AND name = ?`, t.name).Scan(&n); err != nil {
 			return nil, fmt.Errorf("read source: %w", err)
 		}
-		if n == 0 {
+		if n == 0 && !t.optional {
 			return nil, fmt.Errorf("the source has no %s table: not a dashboard database", t.name)
 		}
+		missing[t.name] = n == 0
 	}
 
 	tx, err := conn.BeginTx(ctx, nil)
@@ -153,6 +162,10 @@ func importInto(ctx context.Context, conn *sql.Conn, emails []string) (*ImportRe
 		idArgs[i] = id
 	}
 	for _, t := range importTables {
+		if missing[t.name] {
+			report.Tables = append(report.Tables, ImportTableReport{Name: t.name, Skipped: "not in source"})
+			continue
+		}
 		r, ignored, err := importOne(ctx, tx, t, inList, idArgs)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.name, err)
@@ -271,6 +284,9 @@ func importOne(ctx context.Context, tx *sql.Tx, t importTable, inList string, id
 	}
 	for _, c := range cols {
 		if !have[c] {
+			if t.optional {
+				return ImportTableReport{Name: t.name, Skipped: "column " + c + " not in source"}, nil, nil
+			}
 			return r, nil, fmt.Errorf("the source has no column %s", c)
 		}
 		delete(have, c)

@@ -3,6 +3,7 @@ package testutil
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -11,8 +12,9 @@ import (
 // DashboardBackup writes a made-up database in the dashboard's shape and returns the path of its
 // daily backup (VACUUM INTO, as the dashboard makes it). Besides the stock tables it holds tables the
 // import must leave alone, and a third account whose rows must not come over. schema is the stocks
-// schema (internal/store/schema.sql): the stock tables are defined alike in both services.
-func DashboardBackup(t *testing.T, schema string) string {
+// schema (internal/store/schema.sql): the stock tables are defined alike in both services. drop
+// makes an older dashboard: each "table" or "table.column" is dropped before the backup.
+func DashboardBackup(t *testing.T, schema string, drop ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	live := filepath.Join(dir, "dashboard.db")
@@ -60,6 +62,13 @@ func DashboardBackup(t *testing.T, schema string) string {
 	mustExec(t, db, `INSERT INTO stock_flows (symbol, date, foreign_net) VALUES ('A000001', '2026-11-27', -5)`)
 	mustExec(t, db, `INSERT INTO stock_short_volume VALUES ('FAKE', '2026-11-26', 10, 100)`)
 	mustExec(t, db, `INSERT INTO stock_news VALUES ('A000001', 'n1', '2026-11-28T01:00:00Z', 'Made-up headline', 'Made-up press', 'https://example.com')`)
+	for _, d := range drop {
+		if table, column, ok := strings.Cut(d, "."); ok {
+			mustExec(t, db, `ALTER TABLE `+table+` DROP COLUMN `+column)
+		} else {
+			mustExec(t, db, `DROP TABLE `+table)
+		}
+	}
 
 	backup := filepath.Join(dir, "dashboard-20261128.db")
 	mustExec(t, db, `VACUUM INTO ?`, backup)

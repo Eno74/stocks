@@ -13,7 +13,8 @@
 #      server.env as the accounts to bring over. A member who is not in the backup is left out
 #      and counted; a missing owner stops the run. Addresses are never printed.
 #   3. runs `stocks-linux-amd64 import` into a new database in the temporary directory and checks
-#      its report: source equals target in every table, foreign_key_check, integrity_check. Then
+#      its report: source equals target in every copied table (an optional fetch cache the backup
+#      predates is reported as skipped), foreign_key_check, integrity_check. Then
 #      runs the KR and US backtests on the backup and on the new database and compares the bytes.
 #      Any difference stops the run before the service is touched.
 #   4. stops stocks, keeps the current data/stocks.db beside it as
@@ -211,15 +212,18 @@ done
 cat "$out"
 
 echo "--- 4. checks"
-awk '
+# A table row is "name source target added newest"; an optional fetch cache the backup does not have
+# (internal/store/import.go) is "name - - - skipped (reason)" and has no counts to compare.
+skipped=$(awk '
 	/^ *table +source +target +added +newest/ { t = 1; next }
 	t && NF == 0 { t = 0 }
-	t { n++; if ($2 != $3) { bad++; printf "%s: source %s, target %s\n", $1, $2, $3 } }
-	END { if (n == 0) { print "no table rows in the import report" } exit (n == 0 || bad > 0) }
-' "$out" >&2 || die "the import report does not match the backup (above); nothing was installed"
+	t && $5 == "skipped" && $2 == "-" && $3 == "-" { n++; s = s (s == "" ? "" : ", ") $1; next }
+	t { n++; if ($2 !~ /^[0-9]+$/ || $2 != $3) { bad++; printf "%s: source %s, target %s\n", $1, $2, $3 > "/dev/stderr" } }
+	END { if (n == 0) { print "no table rows in the import report" > "/dev/stderr" } print s; exit (n == 0 || bad > 0) }
+' "$out") || die "the import report does not match the backup (above); nothing was installed"
 grep -qx 'foreign_key_check: no rows' "$out" || die "foreign_key_check is not clean; nothing was installed"
 grep -qx 'integrity_check: ok' "$out" || die "integrity_check is not ok; nothing was installed"
-echo "tables: source = target; foreign_key_check: no rows; integrity_check: ok"
+echo "tables: source = target${skipped:+ (skipped: $skipped)}; foreign_key_check: no rows; integrity_check: ok"
 for market in KR US; do
 	"$bin" backtest -db "$src" -market "$market" -json >"$tmp/backtest-$market-backup.json" ||
 		die "backtest $market on the backup failed; nothing was installed"
@@ -266,6 +270,7 @@ grep -m 1 '^accounts: .*user ids' "$out" || true
 awk '
 	/^ *table +source +target +added +newest/ { t = 1; next }
 	t && NF == 0 { t = 0 }
+	t && $5 == "skipped" { r = $5; for (i = 6; i <= NF; i++) r = r " " $i; printf "  %-28s %s\n", $1, r; next }
 	t { printf "  %-28s %10s rows\n", $1, $3; if ($1 == "stock_daily_candles") newest = $5 }
 	END { print "newest daily candle: " (newest == "" ? "-" : newest) }
 ' "$out"
