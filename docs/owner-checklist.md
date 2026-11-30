@@ -112,53 +112,35 @@ scripts/deploy.sh
 
 ## 7. 대시보드 자료 가져오기 (ser8, sudo)
 
-대시보드가 매일 만드는 백업 파일을 root만 볼 수 있는 곳에 복사해서 읽는다. 운영 중인 `dashboard.db`와 대시보드 `server.env`는 열지 않는다. 백업 파일에는 주식 밖의 개인 자료도 있으므로 `stocks` 계정에 주지 않는다.
+대시보드가 매일 만드는 백업 파일을 root만 볼 수 있는 임시 디렉터리에 복사해서 읽는다. 운영 중인 `dashboard.db`와 대시보드 `server.env`는 열지 않는다. 백업 파일에는 주식 밖의 개인 자료도 있으므로 `stocks` 계정에 주지 않는다. 가져올 계정은 3단계에 넣은 `STOCKS_OWNER_EMAIL`·`STOCKS_MEMBER_EMAILS`다.
 
 ```sh
-sudo ls /home/dashboard/*/backups/                        # 가장 최근 dashboard-YYYYMMDD.db 를 고른다
-sudo install -d -m 700 /root/stocks-import
-sudo cp /home/dashboard/<대시보드 디렉터리>/backups/dashboard-YYYYMMDD.db /root/stocks-import/
-sudo /home/stocks/stocks/stocks-linux-amd64 import \
-     -from /root/stocks-import/dashboard-YYYYMMDD.db \
-     -db /root/stocks-import/stocks.db \
-     -accounts '<소유자 이메일>,<구성원 이메일>,<구성원 이메일>'
+cd <저장소> && git pull
+sudo bash deploy/import-from-dashboard.sh --dry-run     # 어느 백업을 쓰고 무엇을 할지 읽어 본다
+sudo bash deploy/import-from-dashboard.sh
 ```
 
-확인 (명령의 출력):
+스크립트가 하는 일(손으로 하는 같은 절차는 `deploy.md` '손으로 가져오기'): 가장 최근 `dashboard-YYYYMMDD.db`를 고른다(대시보드 디렉터리가 여럿이거나 백업이 없으면 멈춘다. 그때는 `--from <백업 파일>`) → 새 DB로 가져온다 → 표별 `source`·`target`, `foreign_key_check`, `integrity_check`를 보고 KR·US 백테스트를 백업과 새 DB에서 돌려 바이트 단위로 비교한다 → 하나라도 어긋나면 서비스를 건드리지 않고 멈춘다 → 맞으면 stocks를 멈추고, 지금 DB를 `data/stocks-before-import-<날짜-시각>.db`로 옆에 두고, 새 DB를 놓고 다시 시작한다. 시작한 서비스가 응답하지 않으면 옆에 둔 DB를 되돌려 놓는다. 임시 디렉터리는 끝나면(실패해도) 지운다.
 
-- `accounts: 3 (user ids …)`: 넘긴 계정 수와 같다. 계정이 대시보드에 없으면 "account N of -accounts is not in the source"로 멈추고 아무것도 쓰지 않는다(구성원이 대시보드에서 주식을 쓴 적이 없으면 그 계정은 빼고 돌린다. 처음 로그인할 때 새로 생긴다).
-- 표마다 `source`와 `target`이 같다(처음이므로 `added`도 같다). `stock_daily_candles`·`stock_grades`의 `newest`가 어제나 그 전 거래일이다.
-- 마지막 두 줄이 `foreign_key_check: no rows`, `integrity_check: ok`.
+확인 (스크립트의 출력):
 
-같은 계산을 양쪽에서 돌려 비교한다. 일봉만으로 정해지는 계산이라 글자 하나까지 같아야 한다:
+- `backup: …/dashboard-YYYYMMDD.db`가 어제나 오늘 날짜다.
+- `accounts: N (user ids …)`. 대시보드에서 주식을 쓴 적이 없는 구성원은 `member account K is not in the backup: leaving it out`으로 빠지고 끝에 빠진 수가 나온다(처음 로그인할 때 새로 생긴다). 소유자 계정이 대시보드에 없으면 멈춘다.
+- `backtest KR: same`, `backtest US: same`, `stocks is active and answering`.
+- `--- result`의 표별 행 수와 `newest daily candle`이 어제나 그 전 거래일이다.
 
-```sh
-cd /root/stocks-import
-sudo /home/stocks/stocks/stocks-linux-amd64 backtest -db dashboard-YYYYMMDD.db -market KR -json | sudo tee a.json >/dev/null
-sudo /home/stocks/stocks/stocks-linux-amd64 backtest -db stocks.db -market KR -json | sudo tee b.json >/dev/null
-sudo cmp a.json b.json && echo same       # US도 같은 방법
-```
+`stopped: …`로 끝나면 그 줄이 이유다. `nothing was installed`이면 stocks는 그대로다.
 
-맞으면 새 DB를 서비스 자리에 놓는다:
+확인 (브라우저, 다시 로그인한 뒤. 새 DB에는 6단계의 세션이 없다):
 
-```sh
-sudo systemctl stop stocks
-sudo install -o stocks -g stocks -m 600 /root/stocks-import/stocks.db /home/stocks/stocks/data/stocks.db
-sudo rm -f /home/stocks/stocks/data/stocks.db-wal /home/stocks/stocks/data/stocks.db-shm
-sudo systemctl start stocks
-sudo rm -rf /root/stocks-import        # 사본 삭제. 대시보드의 원본 백업과 운영 DB는 그대로
-```
-
-확인 (브라우저, 다시 로그인한 뒤):
-
-- `https://stocks.eno74.party/api/auth/me`의 `id`가 출력의 `user ids`의 소유자 값과 같다. 다르면 Google 계정이 이어지지 않은 것이므로 9단계로 가지 않는다(구성원도 각자 확인).
+- `https://stocks.eno74.party/api/auth/me`의 `id`가 출력의 `user ids` 첫 값(소유자)과 같다. 다르면 Google 계정이 이어지지 않은 것이므로 9단계로 가지 않는다(구성원도 각자 확인).
 - 관심 종목 순서, 종목 하나의 등급 이력(6개월), 증권사 리포트 변화 기록, 수급 20일 합이 대시보드의 같은 화면과 같다. 키가 아직 없어 시세 칸은 "설정되지 않음"이고 저장된 자료만 보인다.
 
-되돌리기: `sudo systemctl stop stocks && sudo rm /home/stocks/stocks/data/stocks.db* && sudo systemctl start stocks` → 빈 상태. 대시보드는 아무것도 바뀌지 않았다.
+되돌리기: `sudo systemctl stop stocks`, `sudo mv /home/stocks/stocks/data/stocks-before-import-<날짜-시각>.db /home/stocks/stocks/data/stocks.db`(빈 상태로 가려면 대신 `sudo rm /home/stocks/stocks/data/stocks.db*`), `sudo systemctl start stocks`. 대시보드는 아무것도 바뀌지 않았다. 옆에 둔 DB는 스크립트가 지우지 않으므로 새 DB를 확인한 뒤 `sudo rm`으로 지운다.
 
 ## 8. 며칠 두고 보기
 
-대시보드가 계속 주식을 모으는 동안 stocks는 저장된 자료만 보여 준다. 이 사이 stocks에서 관심 종목을 바꾸지 않는다(9단계의 다시 가져오기가 대시보드 것으로 덮어쓴다).
+대시보드가 계속 주식을 모으는 동안 stocks는 저장된 자료만 보여 준다. 이 사이 stocks에서 관심 종목을 바꾸지 않는다(9단계의 다시 가져오기가 대시보드 것으로 바꾼다).
 
 ## 9. 키 전환 (ser8, sudo, 장이 닫힌 시간)
 
@@ -166,19 +148,15 @@ sudo rm -rf /root/stocks-import        # 사본 삭제. 대시보드의 원본 �
 
 1. 대시보드 주식 끄기: `sudoedit <대시보드 server.env>`에서 `DASHBOARD_STOCKS_EMAIL=`의 값을 지우고(값은 메모해 두지 않아도 된다, `STOCKS_OWNER_EMAIL`과 같다) `sudo systemctl restart dashboard`.
    확인: `https://dash.eno74.party`의 다른 위젯은 그대로, 주식 위젯은 "쓸 수 없습니다".
-2. 1을 하고 나서 생긴 대시보드 백업으로 마지막 가져오기(7단계 이후 쌓인 스냅샷). 대시보드는 시작할 때와 그 뒤 24시간마다 백업하고 그날 백업이 이미 있으면 건너뛰므로, 1의 재시작으로는 새 백업이 생기지 않을 수 있다. 1에서 24시간쯤 지나 생긴 다음 날짜의 `dashboard-YYYYMMDD.db`를 쓴다. 서비스를 멈추고 지금 DB에 그대로 합친다(다시 돌려도 중복이 생기지 않는다):
+2. 1을 하고 나서 생긴 대시보드 백업으로 마지막 가져오기(7단계 이후 쌓인 스냅샷). 대시보드는 시작할 때와 그 뒤 24시간마다 백업하고 그날 백업이 이미 있으면 건너뛰므로, 1의 재시작으로는 새 백업이 생기지 않을 수 있다. 1에서 24시간쯤 지나 다음 날짜의 `dashboard-YYYYMMDD.db`가 생긴 뒤에 7단계와 같은 명령을 다시 돌린다:
    ```sh
-   sudo install -d -m 700 /root/stocks-import
-   sudo cp /home/dashboard/<대시보드 디렉터리>/backups/dashboard-YYYYMMDD.db /root/stocks-import/
-   sudo systemctl stop stocks
-   sudo /home/stocks/stocks/stocks-linux-amd64 import -from /root/stocks-import/dashboard-YYYYMMDD.db \
-        -db /home/stocks/stocks/data/stocks.db -accounts '<소유자 이메일>,<구성원 이메일>,<구성원 이메일>'
-   sudo chown stocks:stocks /home/stocks/stocks/data/stocks.db
-   sudo rm -rf /root/stocks-import
+   sudo bash deploy/import-from-dashboard.sh --dry-run    # backup: 의 날짜가 1을 한 날보다 뒤인지 본다
+   sudo bash deploy/import-from-dashboard.sh
    ```
-   확인: `integrity_check: ok`, `stock_daily_candles`의 `newest`가 마지막 거래일.
+   그 백업으로 DB를 새로 만들어 바꿔 놓는다(7단계의 DB는 `stocks-before-import-…`로 옆에 남는다). 다시 로그인해야 한다. 7단계 뒤 stocks에서만 생긴 것(대시보드에 없던 구성원의 계정 행 등)은 새 DB에 없고 다음 로그인 때 다시 생긴다.
+   확인: `stocks is active and answering`, `newest daily candle`이 마지막 거래일.
 3. 키 옮기기: 대시보드 `server.env`의 `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `KIS_APP_KEY`, `KIS_APP_SECRET`, `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY`, `FRED_API_KEY`, `ECOS_API_KEY` 값을 `sudoedit /home/stocks/stocks/server.env`의 같은 이름에 옮긴다. 대시보드 쪽 값은 아직 지우지 않는다(되돌리기용, 대시보드는 1에서 주식을 껐으므로 쓰지 않는다). `ECOS_API_KEY`는 대시보드 경제 위젯도 쓰므로 양쪽에 둔다.
-4. `sudo systemctl start stocks`.
+4. `sudo systemctl restart stocks`.
 
 확인:
 

@@ -1,4 +1,4 @@
-// Package testutil holds the request helpers the server packages' tests share. Only tests import it.
+// Package testutil holds the request helpers and fixtures the server packages' tests share. Only tests import it.
 package testutil
 
 import (
