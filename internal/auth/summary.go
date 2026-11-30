@@ -1,0 +1,51 @@
+package auth
+
+import (
+	"crypto/subtle"
+	"net/http"
+	"strings"
+
+	"stocks/internal/ratelimit"
+)
+
+// summaryTokenMin is the shortest summary token accepted. A shorter one (or none) leaves the
+// summary route off: it never opens on a default or a guessable value.
+const summaryTokenMin = 32
+
+// summaryHash is the SHA-256 of the configured summary token, or nil when the token is unset or
+// shorter than summaryTokenMin. Only the hash is kept.
+func summaryHash(token string) []byte {
+	if token = strings.TrimSpace(token); len(token) < summaryTokenMin {
+		return nil
+	}
+	return hashToken(token)
+}
+
+// SummaryEnabled reports whether a usable summary token is configured.
+func (s *Server) SummaryEnabled() bool { return s.summary != nil }
+
+// Summary guards the one route another server reads (the dashboard's summary card) with the
+// summary token instead of a session: `Authorization: Bearer <token>`, compared by SHA-256 in
+// constant time. Cookies and the CSRF header are not looked at, and no other route accepts the
+// token. Every answer is no-store. Without a usable token the route answers 503; otherwise each
+// client gets limit requests per window (429 beyond, counted before the token check so guesses
+// are bounded too) and 401 for a missing or wrong token. Nothing of the request is logged.
+func (s *Server) Summary(limit *ratelimit.Limiter, h http.HandlerFunc) http.HandlerFunc {
+	checked := limit.Wrap(func(w http.ResponseWriter, r *http.Request) {
+		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(hashToken(token), s.summary) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "summary token required", http.StatusUnauthorized)
+			return
+		}
+		h(w, r)
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if s.summary == nil {
+			http.Error(w, "summary not configured", http.StatusServiceUnavailable)
+			return
+		}
+		checked(w, r)
+	}
+}
