@@ -2,7 +2,7 @@
 
 stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 하는 root 작업은 `deploy/install-ser8.sh` 하나에, 매번 하는 배포는 `scripts/deploy.sh`에, 대시보드에서 넘겨받는 전환은 `deploy/switch-over.sh`에 있다. 소유자가 처음 올릴 때의 전체 순서(Google, Cloudflare, 데이터 이전, 키 전환)는 `owner-checklist.md`다.
 
-모양은 harness study와 같다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, Cloudflare 터널. 운영에서는 대시보드 터널 `ser8-dashboard`에 `stocks.eno74.party` 경로를 더해 쓰고(2026-11-30), 전용 터널 유닛은 깔려 있지만 켜지 않았다(`owner-checklist.md` 5단계). 포트 `8092`(대시보드 `8090`, study `8091`, vaultwarden `8222`와 겹치지 않음).
+모양: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, Cloudflare 터널. 운영에서는 대시보드 터널에 `stocks.eno74.party` 경로를 더해 쓰고(2026-11-30), 전용 터널 유닛은 깔려 있지만 켜지 않았다(`owner-checklist.md` 5단계). 포트는 루프백의 `8092`다.
 
 ## 배치
 
@@ -38,7 +38,7 @@ sudo bash deploy/install-ser8.sh --ssh-key ~/.ssh/id_ed25519.pub
 
 `--undo`는 두 유닛과 sudoers 파일을 지운다. 계정, 홈, DB, 환경 파일은 남긴다.
 
-유닛의 제한: 메모리 `MemoryHigh=1536M`·`MemoryMax=2G`·`MemorySwapMax=512M`, 작업 수 `TasksMax=128`, `CPUWeight=50`(대시보드·vaultwarden보다 뒤). 다른 홈 디렉터리는 보이지 않고 자기 디렉터리는 읽기 전용, `data/`만 쓴다. 사설·tailnet 대역으로 나가는 패킷은 커널이 막는다(tailnet 주소에서 듣는 대시보드에 닿을 수 없다). 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다. 이 유닛은 ser8에서 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다.
+유닛의 제한: 메모리 `MemoryHigh=1536M`·`MemoryMax=2G`·`MemorySwapMax=512M`, 작업 수 `TasksMax=128`, `CPUWeight=50`(같은 기계의 다른 서비스보다 뒤). 다른 홈 디렉터리는 보이지 않고 자기 디렉터리는 읽기 전용, `data/`만 쓴다. 사설·CGNAT 대역으로 나가는 패킷은 커널이 막는다(같은 기계와 내부망의 다른 서비스에 닿을 수 없다). 서버는 순수 Go(cgo 없음)이고 자식 프로세스를 띄우지 않는다. 이 유닛은 ser8에서 띄워 본 적이 없다(`systemd-analyze verify`만 통과). 뜨지 않으면 `journalctl -u stocks -n 50`을 보고 격리 옵션을 아래에서부터 하나씩 빼 가며 원인을 찾는다.
 
 ## 요약 토큰 (`STOCKS_SUMMARY_TOKEN`)
 
@@ -62,7 +62,7 @@ scripts/deploy.sh --rollback     # 직전 배포 이전 버전으로
 
 기본으로 `stocks@localhost`에 ssh로 들어간다(ser8에서 돌릴 때). 다른 기계에서는 `STOCKS_DEPLOY_HOST=stocks@ser8`. 경로·주소는 `STOCKS_DEPLOY_DIR`, `STOCKS_DEPLOY_ADDR`로 바꾼다.
 
-1. `npm --prefix web ci`, 그리고 검증 전부(README '검증'과 같음: gofmt, vet 두 번, `go test` 두 번, 웹 compile·test·lint, 고지 파일 `--check`). 빌드와 테스트는 `guard`가 있으면 그 안에서 돈다(ser8은 대시보드·vaultwarden과 같은 기계다).
+1. `npm --prefix web ci`, 그리고 검증 전부(README '검증'과 같음: gofmt, vet 두 번, `go test` 두 번, 웹 compile·test·lint, 고지 파일 `--check`). 빌드와 테스트는 `guard`가 있으면 그 안에서 돈다(ser8은 다른 운영 서비스와 같이 쓰는 기계다).
 2. `npm --prefix web run build`, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath ./cmd/server`. **`-tags dev` 없이.** 실행 파일에 dev 전용 표식(CI와 같은 목록)이 있으면 올리지 않고 멈춘다.
 3. `stocks-linux-amd64.new`, `web/dist.new`로 올린다(실패해도 돌고 있는 버전은 그대로).
 4. ser8에서 `scripts/deploy-remote.sh swap`: 지금 버전을 `.prev`로 남기고 새 것으로 바꾼 뒤 `sudo -n systemctl restart stocks`.
@@ -165,7 +165,7 @@ sudo bash deploy/switch-over.sh --rollback   # 대시보드로 되돌리기
   # <<< deploy/switch-over.sh
   ```
   systemd는 같은 이름의 마지막 줄을 쓰므로 위쪽의 빈 줄을 이긴다. 값은 대시보드 파일에 적힌 그대로(따옴표 포함) 옮긴다. `--rollback`은 이 구역만 지운다(손으로 넣은 키는 건드리지 않고, 남아 있으면 경고한다).
-- 대시보드가 주식을 껐는지는 로그인 없이 `https://dash.eno74.party/api/stocks/watchlist`로 본다: 대시보드가 주식을 맡고 있으면 401(세션 없음), 스위치가 켜지면 그 라우트가 없어 404. 대시보드는 tailnet 주소에서 듣기 때문에 공개 주소로 묻는다(다른 주소로 물으려면 `SWITCH_DASHBOARD_URL`).
+- 대시보드가 주식을 껐는지는 로그인 없이 `https://dash.eno74.party/api/stocks/watchlist`로 본다: 대시보드가 주식을 맡고 있으면 401(세션 없음), 스위치가 켜지면 그 라우트가 없어 404. 대시보드는 루프백에서 듣지 않으므로 공개 주소로 묻는다(다른 주소로 물으려면 `SWITCH_DASHBOARD_URL`).
 - 최신 자료(4): 대시보드는 시작할 때와 그 뒤 24시간마다 `backups/dashboard-YYYYMMDD.db`를 만들고 **그 날짜의 파일이 있으면 건너뛴다**(대시보드 `cmd/server/backup.go`). 그래서 전환하는 날 이미 백업이 있으면 3의 재시작으로는 새 백업이 생기지 않는다. 스크립트는 재시작 직전에 오늘 백업을 같은 디렉터리의 `dashboard-YYYYMMDD.db.before-switch-<시각>`으로 옮겨(대시보드의 5개 보관 규칙이 세지 않는 이름) 대시보드가 스위치가 켜진 채 시작하면서 새 백업을 만들게 하고, 재시작보다 새것인 백업이 나타나기를 기다려(기본 300초) `import-from-dashboard.sh --from <그 백업>`으로 가져온다. 운영 중인 `dashboard.db`는 대시보드 말고는 아무도 열지 않는다. 새 백업이 나타나지 않으면 옮겨 둔 것을 제자리에 돌려놓고 되돌린다. 옮겨 둔 파일은 지우지 않는다(끝에 경로를 출력한다).
 - 가져오기를 하지 않는 경우: stocks `server.env`에 스크립트의 구역이 이미 있으면(앞선 실행이 키를 옮겼으면) stocks가 모으고 있으므로 가져오지 않는다. 구역은 없는데 stocks에 증권사 키(`TOSS_*`, `KIS_*`)가 손으로 들어 있으면 어느 쪽 자료가 맞는지 스크립트가 정하지 않고 멈춘다(`--no-import`로 stocks DB를 지키거나, 그 키를 비우고 다시 돌린다).
 - 6의 확인 가운데 stocks가 응답하지 않거나 토큰으로 `GET /api/summary`가 200이 아니면 실패다. 토스·한투의 호출 실패(401·403)와 대시보드 토큰으로 공개 주소를 부른 결과는 경고로만 알린다. 대시보드의 요약 카드 자체(`/api/stocks-summary`)는 소유자 세션이 있어야 해서 스크립트가 부르지 못한다. 브라우저에서 본다.

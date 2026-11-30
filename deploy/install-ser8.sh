@@ -7,7 +7,7 @@
 #   sudo bash deploy/install-ser8.sh --undo             remove the units and the sudoers line
 #
 # What it does (safe to run again; every step checks or overwrites with the same result):
-#   1. the stocks user and group (its own home; no group shared with dashboard, study or contest)
+#   1. the stocks user and group (its own home; no group shared with another service's account)
 #   2. /home/stocks/stocks with data/, data/backups/, web/ (owner stocks, mode 700)
 #   3. --ssh-key: the deploying account's public key in ~stocks/.ssh/authorized_keys
 #      (scripts/deploy.sh logs in as stocks to swap files)

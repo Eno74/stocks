@@ -9,7 +9,7 @@
 
 ## 0. 이미 정한 것
 
-- 가족 계정도 쓴다(`STOCKS_MEMBER_EMAILS`). 구성원에게 소유자 키로 받은 시세가 보이는 것은 증권사 약관상 문제가 될 수 있다: `architecture.md` 5절 '구성원 계정'을 먼저 읽는다. 줄이는 방법 중 하나를 고를 때까지는 그 위험을 알고 쓰는 것이다.
+- 구성원 계정도 쓴다(`STOCKS_MEMBER_EMAILS`). 구성원에게 소유자 키로 받은 시세가 보이는 것은 증권사 약관상 문제가 될 수 있다: `architecture.md` 5절 '구성원 계정'을 먼저 읽는다. 줄이는 방법 중 하나를 고를 때까지는 그 위험을 알고 쓰는 것이다.
 - 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 대시보드 쪽은 dashboard #107로 들어갔다). 요약 API(`GET /api/summary`, `design.md` 7절)는 `STOCKS_SUMMARY_TOKEN`을 넣어야 켜진다(9단계의 스크립트가 만들어 넣는다).
 - 남은 결정: 대시보드 DB의 주식 표와 거둬들인 표를 언제 지울지(`dashboard-cleanup.md` 순서 3), 저장소를 언제 공개할지(`migration-plan.md` 5절).
 
@@ -37,7 +37,7 @@ sudo bash deploy/install-ser8.sh --ssh-key ~/.ssh/id_ed25519.pub
 
 확인 (스크립트 끝의 `--- result`):
 
-- `id stocks`가 나오고 그룹이 `stocks` 하나뿐이다(`dashboard`·`study` 그룹 없음).
+- `id stocks`가 나오고 그룹이 `stocks` 하나뿐이다(다른 서비스 계정의 그룹 없음).
 - `drwx------ stocks:stocks`인 `/home/stocks/stocks`, `data`, `web`. `-rw------- stocks:stocks`인 `server.env`, `tunnel.env`. `-r--r----- root:root`인 `/etc/sudoers.d/stocks`.
 - `stocks.service: enabled / inactive`(아직 실행 파일이 없다), `stocks-tunnel.service: disabled / inactive`(전용 터널을 쓸 때만 켠다, 5단계).
 - `ssh stocks@localhost true`가 비밀번호 없이 끝난다. 안 되면 sshd 설정(`AllowUsers` 등)에 `stocks`를 더한다.
@@ -83,18 +83,18 @@ scripts/deploy.sh
 
 ## 5. DNS와 터널 (Cloudflare, 브라우저)
 
-운영에서 쓴 방식(2026-11-30): 대시보드 터널 `ser8-dashboard`에 경로를 하나 더한다. ser8에서 할 일은 없다.
+운영에서 쓴 방식(2026-11-30): 대시보드 터널에 경로를 하나 더한다. ser8에서 할 일은 없다.
 
-1. <https://one.dash.cloudflare.com/> → 계정 → **Networks → Tunnels** → `ser8-dashboard` → **Public Hostname**(새 화면에서는 **Published application routes**) → 추가: 하위 도메인 `stocks`, 도메인 `eno74.party`, 경로 비움, 서비스 유형 **HTTP**, URL `127.0.0.1:8092`. 저장하면 DNS에 `stocks` CNAME이 저절로 생긴다.
+1. <https://one.dash.cloudflare.com/> → 계정 → **Networks → Tunnels** → 대시보드 터널 → **Public Hostname**(새 화면에서는 **Published application routes**) → 추가: 하위 도메인 `stocks`, 도메인 `eno74.party`, 경로 비움, 서비스 유형 **HTTP**, URL `127.0.0.1:8092`. 저장하면 DNS에 `stocks` CNAME이 저절로 생긴다.
 2. Cloudflare Access 정책은 걸지 않는다(대시보드와 같음. 보호는 앱의 Google 로그인과 허용 목록).
 
 이 방식에서는 stocks의 입구가 `dashboard` 계정의 `cloudflared` 프로세스다(대시보드 터널이 내려가면 stocks도 밖에서 안 보인다). 2단계가 깔아 둔 `stocks-tunnel.service`는 켜지 않는다.
 
-선택: stocks 전용 터널(대시보드 터널·토큰과 섞이지 않게 하려면). Tunnels에서 **Create a tunnel** → **Cloudflared** → 이름 `ser8-stocks`. 설치 안내 화면의 명령(`cloudflared service install eyJ...`)에서 **토큰(`eyJ`로 시작하는 긴 문자열)만** 복사하고 그 명령은 실행하지 않는다(root 서비스로 깔린다). ser8에서 `sudoedit /home/stocks/stocks/tunnel.env`에 `TUNNEL_TOKEN=<토큰>` 한 줄을 넣고 `sudo systemctl enable --now stocks-tunnel`, 그 터널의 Public Hostname에 위 1과 같은 줄을 넣은 다음 `ser8-dashboard`의 `stocks` 줄을 지운다.
+선택: stocks 전용 터널(대시보드 터널·토큰과 섞이지 않게 하려면). Tunnels에서 **Create a tunnel** → **Cloudflared** → 이름은 알아볼 수 있는 것으로. 설치 안내 화면의 명령(`cloudflared service install eyJ...`)에서 **토큰(`eyJ`로 시작하는 긴 문자열)만** 복사하고 그 명령은 실행하지 않는다(root 서비스로 깔린다). ser8에서 `sudoedit /home/stocks/stocks/tunnel.env`에 `TUNNEL_TOKEN=<토큰>` 한 줄을 넣고 `sudo systemctl enable --now stocks-tunnel`, 그 터널의 Public Hostname에 위 1과 같은 줄을 넣은 다음 대시보드 터널의 `stocks` 줄을 지운다.
 
 확인:
 
-- Tunnels 목록에서 `ser8-dashboard`가 **HEALTHY**이고 Public Hostname에 `stocks.eno74.party`가 있다(전용 터널이면 `ser8-stocks`가 HEALTHY, ser8에서 `systemctl is-active stocks-tunnel` → `active`).
+- Tunnels 목록에서 대시보드 터널이 **HEALTHY**이고 Public Hostname에 `stocks.eno74.party`가 있다(전용 터널이면 그 터널이 HEALTHY, ser8에서 `systemctl is-active stocks-tunnel` → `active`).
 - `curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/api/stocks/watchlist` → `401`.
 - `curl -sI https://stocks.eno74.party/ | grep -iE 'content-security-policy|strict-transport-security'` → 두 줄.
 

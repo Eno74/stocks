@@ -11,7 +11,7 @@
 #
 # It builds WITHOUT the dev tag and refuses a binary that holds dev-only code (the same check as CI).
 # It never reads, copies or writes server.env, tunnel.env or data/. Builds and tests run under guard
-# when it is installed, because ser8 runs the dashboard and vaultwarden too.
+# when it is installed, because ser8 runs other production services too.
 set -euo pipefail
 
 host=${STOCKS_DEPLOY_HOST:-stocks@localhost}

@@ -1,9 +1,9 @@
 # /etc/systemd/system/stocks.service
 #
-# The stocks service. It runs as its own user and sees nothing of the
-# dashboard: not its home directory, not its database, not its server.env, and
-# not the tailnet address it listens on. deploy/install-ser8.sh installs it;
-# steps and checks: docs/deploy.md.
+# The stocks service. It runs as its own user and sees nothing of the other
+# services on the machine: not their home directories, not their databases,
+# not their env files, and not the private addresses they listen on.
+# deploy/install-ser8.sh installs it; steps and checks: docs/deploy.md.
 #
 # If the service fails to start under it, read `journalctl -u stocks -n 50`
 # and drop the hardening options one at a time from the bottom up.
@@ -45,14 +45,14 @@ UMask=0077
 
 # Network: market data providers and Google out, the tunnel on loopback in.
 # Private ranges are refused in the kernel, so no bug in the service can reach
-# the dashboard (on a tailnet address, in the CGNAT range Tailscale uses) or the LAN.
+# another service on a private or CGNAT (100.64.0.0/10) address, or the LAN.
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 # The grade backtest reads every stored daily candle into memory; these bound
-# the service as a whole on a machine it shares with the dashboard and
-# vaultwarden. Past MemoryHigh the kernel reclaims, past MemoryMax it kills
-# inside this unit only.
+# the service as a whole on a machine it shares with other services. Past
+# MemoryHigh the kernel reclaims, past MemoryMax it kills inside this unit
+# only.
 MemoryHigh=1536M
 MemoryMax=2G
 MemorySwapMax=512M

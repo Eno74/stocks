@@ -7,7 +7,7 @@
 - 새 저장소로 분리한다. 옮기는 동안 비공개, 점검 뒤 공개한다.
 - 대시보드와 프로세스, 데이터베이스, 비밀값을 같이 쓰지 않는다. 주소는 `stocks.eno74.party`로 예정한다.
 - 대시보드에는 나중에 링크나 요약만 남긴다.
-- 선례는 `Eno74/harness`의 study 서비스다: 전용 OS 계정, 자체 환경 파일, 자체 Google OAuth 클라이언트.
+- 선례는 같은 기계에서 먼저 돌던 다른 서비스다: 전용 OS 계정, 자체 환경 파일, 자체 Google OAuth 클라이언트.
 
 ## 2. 무엇을 옮기고, 복제하고, 바꿨나
 
@@ -17,7 +17,7 @@
 | `internal/economy/` (ECOS) | `internal/economy/` | 기록과 함께 옮김. 홈 탭의 경제 지표 카드와 보조 심리 지표가 쓴다 |
 | `web/src/stocks/`, `web/src/widgets/StockChange.tsx` | `web/src/stocks/` | 기록과 함께 옮김. import 경로와 탭 해시만 바꿈 |
 | `docs/grade-backtest-analysis.md`, `LICENSE` | 같은 경로 | 기록과 함께 옮김 |
-| `internal/shared`, `internal/ratelimit` | 같은 경로 | 복제. `ratelimit`은 터널이 붙이는 `CF-Connecting-IP`를 루프백 연결에서만 믿게 바꿈(tailnet 주소 상수 제거) |
+| `internal/shared`, `internal/ratelimit` | 같은 경로 | 복제. `ratelimit`은 터널이 붙이는 `CF-Connecting-IP`를 루프백 연결에서만 믿게 바꿈(사설망 주소 상수 제거) |
 | `internal/store` | `internal/store` | 새로 씀. 스키마는 `users`·`sessions`와 주식 테이블만. 대시보드의 옛 DB용 마이그레이션은 뺌(새 DB에서 시작) |
 | `internal/auth` + `internal/oauth` + `cmd/server/origin.go` | `internal/auth` | 새로 씀(4절). 캘린더·메일용 refresh token 봉인은 필요 없어 없음 |
 | `cmd/server/main.go`, `static.go`, `backup.go` | `cmd/server/` | `main.go`는 새로 씀, 나머지는 복제 |
@@ -41,7 +41,7 @@
 
 ## 4. 로그인
 
-소유자 한 사람이 쓰는 서비스다. 대시보드의 로그인을 가져오지 않고 harness study의 방식으로 새로 썼다. 구현은 `internal/auth`, 계약은 `architecture.md` 3절이다.
+소유자 한 사람이 쓰는 서비스다. 대시보드의 로그인을 가져오지 않고 새로 썼다. 구현은 `internal/auth`, 계약은 `architecture.md` 3절이다.
 
 | 항목 | 대시보드 | 이 서비스 | 이유 |
 |---|---|---|---|
@@ -82,7 +82,7 @@
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 같은 이름, **다른 값** | 전용 클라이언트 |
 | `GOOGLE_REDIRECT_URL` | `STOCKS_PUBLIC_URL` | origin만 적는다 |
 | `DASHBOARD_DB`, `DASHBOARD_BACKUP_DIR`, `DASHBOARD_WEB_DIR` | `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR` | |
-| (코드에 고정된 tailnet 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092` | 터널만 닿는 루프백 |
+| (코드에 고정된 사설망 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092` | 터널만 닿는 루프백 |
 | `DASHBOARD_STOCKS_SUMMARY_TOKEN`(전환 스위치 `DASHBOARD_STOCKS_URL`과 함께, dashboard #107) | `STOCKS_SUMMARY_TOKEN` | 요약 API의 Bearer 토큰, 양쪽에 같은 값(7절) |
 | `DASHBOARD_TOKEN_KEY`, `DASHBOARD_ALLOWED_EMAILS`, `DASHBOARD_BROKER_KEY` | 없음 | 저장하는 토큰이 없고, 허용 목록은 소유자·구성원 변수 하나로 합쳤다 |
 
@@ -117,7 +117,7 @@
 
 ## 8. 보수적으로 정한 것
 
-- **구성원 계정(2026-11-29 결정: 가족 계정을 넣는다).** 코드는 대시보드의 소유자·구성원 구분을 그대로 옮겼다(`STOCKS_MEMBER_EMAILS`). 이 서비스는 소유자 한 사람용으로 설계했고 시세 약관 검토도 그쪽을 가리킨다. 구성원이 보는 것 중 약관상 문제가 될 수 있는 것과 줄이는 방법은 `architecture.md` 5절 '구성원 계정'에 있다. 동작은 바꾸지 않았다.
+- **구성원 계정(2026-11-29 결정: 구성원 계정을 넣는다).** 코드는 대시보드의 소유자·구성원 구분을 그대로 옮겼다(`STOCKS_MEMBER_EMAILS`). 이 서비스는 소유자 한 사람용으로 설계했고 시세 약관 검토도 그쪽을 가리킨다. 구성원이 보는 것 중 약관상 문제가 될 수 있는 것과 줄이는 방법은 `architecture.md` 5절 '구성원 계정'에 있다. 동작은 바꾸지 않았다.
 - **거둬들인 기능의 테이블은 옮기지 않는다.** 보유 수량과 봉인된 증권사 키는 공개될 서비스의 DB에 둘 이유가 없다.
 - **실시간 화면·예시 화면에 실제 시세를 쓰지 않는다.** 저장소의 스크린샷과 테스트 자료는 `-tags dev` 빌드의 예시 데이터(가상의 회사와 지어낸 수치)로만 만든다. 시세 재배포 금지 조항 때문이다.
 - **서비스 워커(오프라인 캐시)는 뺐다.** 시세 화면은 서버 없이 쓸모가 없고, 캐시된 옛 화면이 배포를 가리는 문제만 생긴다.
