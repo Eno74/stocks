@@ -175,7 +175,7 @@
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 필수(배포 빌드). 이 서비스 전용 Google 웹 애플리케이션 OAuth 클라이언트. 대시보드의 클라이언트와 따로 만든다 |
 | `STOCKS_OWNER_EMAIL` | 소유자 계정 이메일. 앞뒤 공백·대소문자를 무시한다. 비우면 아무도 로그인할 수 없고 수집기도 돌지 않는다. SEC EDGAR 요청의 연락처(User-Agent)로도 쓴다. 대시보드의 `DASHBOARD_STOCKS_EMAIL` |
 | `STOCKS_MEMBER_EMAILS` | 선택. 소유자 외에 쓸 계정 이메일(쉼표 구분). 시장 자료는 함께 쓰고 관심 종목은 각자 것만 본다. 대시보드의 `DASHBOARD_STOCKS_MEMBERS` |
-| `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 서버의 환경 파일에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다. 서버는 SHA-256만 메모리에 둔다 |
+| `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다(`deploy/switch-over.sh`가 양쪽에 넣는다). 서버는 SHA-256만 메모리에 둔다 |
 | `STOCKS_ADDR` | 선택. 대기 주소, 기본 `127.0.0.1:8092`. 같은 호스트의 터널이 이 주소로 연결한다 |
 | `STOCKS_DB` | 선택. SQLite 파일 경로, 기본 작업 디렉터리의 `stocks.db`. `backtest` 명령의 `-db` 기본값이기도 하다 |
 | `STOCKS_BACKUP_DIR` | 선택. 일일 백업 디렉터리, 기본 DB 옆 `backups`. `stocks-YYYYMMDD.db` 최근 5개를 둔다 |

@@ -1,8 +1,8 @@
 # ser8 배포
 
-stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 하는 root 작업은 `deploy/install-ser8.sh` 하나에, 매번 하는 배포는 `scripts/deploy.sh`에 있다. 소유자가 처음 올릴 때의 전체 순서(Google, Cloudflare, 데이터 이전, 키 전환)는 `owner-checklist.md`다.
+stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 하는 root 작업은 `deploy/install-ser8.sh` 하나에, 매번 하는 배포는 `scripts/deploy.sh`에, 대시보드에서 넘겨받는 전환은 `deploy/switch-over.sh`에 있다. 소유자가 처음 올릴 때의 전체 순서(Google, Cloudflare, 데이터 이전, 키 전환)는 `owner-checklist.md`다.
 
-모양은 harness study와 같다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, 별도 터널. 포트 `8092`(대시보드 `8090`, study `8091`, vaultwarden `8222`와 겹치지 않음).
+모양은 harness study와 같다: 전용 OS 계정, 자체 환경 파일, systemd 유닛, 루프백 포트, Cloudflare 터널. 운영에서는 대시보드 터널 `ser8-dashboard`에 `stocks.eno74.party` 경로를 더해 쓰고(2026-11-30), 전용 터널 유닛은 깔려 있지만 켜지 않았다(`owner-checklist.md` 5단계). 포트 `8092`(대시보드 `8090`, study `8091`, vaultwarden `8222`와 겹치지 않음).
 
 ## 배치
 
@@ -20,7 +20,7 @@ stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 
       stocks.db                   STOCKS_DB
       backups/stocks-YYYYMMDD.db  일일 백업 최근 5개 (STOCKS_BACKUP_DIR)
 /etc/systemd/system/stocks.service         서비스 (deploy/stocks.service)
-/etc/systemd/system/stocks-tunnel.service  터널 (deploy/stocks-tunnel.service)
+/etc/systemd/system/stocks-tunnel.service  전용 터널 (deploy/stocks-tunnel.service). 선택이고 운영에서는 켜지 않았다
 /etc/sudoers.d/stocks             stocks 계정이 `systemctl restart stocks`만 sudo로
 ```
 
@@ -42,7 +42,7 @@ sudo bash deploy/install-ser8.sh --ssh-key ~/.ssh/id_ed25519.pub
 
 ## 요약 토큰 (`STOCKS_SUMMARY_TOKEN`)
 
-대시보드 서버가 `GET /api/summary`(`design.md` 7절)를 부를 때 쓰는 값이다. `server.env`에 없거나 32자 미만이면 그 경로는 503으로 꺼져 있고, 그 밖의 기능은 그대로다.
+대시보드 서버가 `GET /api/summary`(`design.md` 7절)를 부를 때 쓰는 값이다. `server.env`에 없거나 32자 미만이면 그 경로는 503으로 꺼져 있고, 그 밖의 기능은 그대로다. 대시보드 쪽 이름은 `DASHBOARD_STOCKS_SUMMARY_TOKEN`이다. `deploy/switch-over.sh`가 없으면 만들어 양쪽에 넣는다(아래 '키 전환'). 손으로 넣거나 바꿀 때:
 
 ```sh
 openssl rand -base64 48                        # 64자 한 줄. 화면의 값을 복사한다
@@ -50,7 +50,7 @@ sudoedit /home/stocks/stocks/server.env        # STOCKS_SUMMARY_TOKEN=<붙여넣
 sudo systemctl restart stocks
 ```
 
-같은 값을 대시보드 서버의 환경 파일에도 넣고 대시보드를 다시 시작한다(변수 이름과 방법은 대시보드 문서). 값은 두 환경 파일에만 둔다: 저장소·채팅·스크린샷에 남기지 않는다. 바꿀 때는 새 값을 양쪽에 넣고 둘 다 다시 시작한다(그 사이 요약 카드는 "가져오지 못함"). 끄려면 줄의 값을 지우고 다시 시작한다. 서버 로그에는 변수 이름만 나온다(`STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off`).
+같은 값을 대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에도 넣고 대시보드를 다시 시작한다. 값은 두 환경 파일에만 둔다: 저장소·채팅·스크린샷에 남기지 않는다. 바꿀 때는 새 값을 양쪽에 넣고 둘 다 다시 시작한다(그 사이 요약 카드는 "가져오지 못함"). 끄려면 줄의 값을 지우고 다시 시작한다. 서버 로그에는 변수 이름만 나온다(`STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off`).
 
 ## 배포 (배포 계정, 매번)
 
@@ -142,3 +142,75 @@ sudo rm -f /home/stocks/stocks/data/stocks.db-wal /home/stocks/stocks/data/stock
 sudo systemctl start stocks
 sudo rm -rf /root/stocks-import        # 사본 삭제. 대시보드의 원본 백업과 운영 DB는 그대로
 ```
+
+## 키 전환 (`deploy/switch-over.sh`)
+
+대시보드의 주식을 끄고 stocks가 넘겨받는 전환이다(`owner-checklist.md` 9단계, 순서의 이유는 `migration-plan.md` 3절).
+
+```sh
+sudo bash deploy/switch-over.sh --dry-run    # 지금 상태와 계획을 출력하고 아무것도 바꾸지 않는다
+sudo bash deploy/switch-over.sh              # 전환
+sudo bash deploy/switch-over.sh --rollback   # 대시보드로 되돌리기
+```
+
+옵션: `--force`(정규장 중에도 진행), `--no-import`(stocks DB를 그대로 두고 4를 건너뜀), `--dashboard-env <파일>`(systemd가 대시보드 환경 파일을 알려 주지 않을 때).
+
+- root로만 돈다(`--dry-run`도. 두 `server.env`는 각 계정만 읽는다). 대시보드의 환경 파일 위치는 `systemctl show -p EnvironmentFiles dashboard`로 얻는다(대시보드 디렉터리 이름을 이 저장소에 적지 않는다).
+- 값을 출력하지 않는다: 키는 이름만, 토큰은 길이만. 환경 파일의 값은 bash 안에서만 다루고 다른 명령의 인자로 넘기지 않는다(토큰은 `curl -H @-`의 표준 입력으로). stocks 로그는 그대로 보여 주지 않고 센 것만 말한다(토스·한투가 켜졌는지, 실패한 호출 수와 HTTP 상태, 숫자뿐인 `candles`·`grades` 줄).
+- 환경 파일을 고칠 때: 그 실행에서 처음 고치기 전에 같은 디렉터리에 `server.env.before-switch-<날짜-시각>`(600, 같은 소유자)로 사본을 두고, 같은 디렉터리의 임시 파일에 쓴 뒤 소유자·권한을 맞춰 `mv`로 바꾼다. 주석과 다른 줄은 그대로다. `STOCKS_SUMMARY_TOKEN`·`DASHBOARD_STOCKS_SUMMARY_TOKEN`·`DASHBOARD_STOCKS_URL`은 그 이름의 마지막 줄을 그 자리에서 채우고(없으면 끝에 더함), 제공자 키는 stocks `server.env` 끝의 구역에 넣는다:
+  ```
+  # >>> deploy/switch-over.sh: provider keys copied from the dashboard's server.env.
+  …
+  TOSS_CLIENT_ID=…
+  # <<< deploy/switch-over.sh
+  ```
+  systemd는 같은 이름의 마지막 줄을 쓰므로 위쪽의 빈 줄을 이긴다. 값은 대시보드 파일에 적힌 그대로(따옴표 포함) 옮긴다. `--rollback`은 이 구역만 지운다(손으로 넣은 키는 건드리지 않고, 남아 있으면 경고한다).
+- 대시보드가 주식을 껐는지는 로그인 없이 `https://dash.eno74.party/api/stocks/watchlist`로 본다: 대시보드가 주식을 맡고 있으면 401(세션 없음), 스위치가 켜지면 그 라우트가 없어 404. 대시보드는 tailnet 주소에서 듣기 때문에 공개 주소로 묻는다(다른 주소로 물으려면 `SWITCH_DASHBOARD_URL`).
+- 최신 자료(4): 대시보드는 시작할 때와 그 뒤 24시간마다 `backups/dashboard-YYYYMMDD.db`를 만들고 **그 날짜의 파일이 있으면 건너뛴다**(대시보드 `cmd/server/backup.go`). 그래서 전환하는 날 이미 백업이 있으면 3의 재시작으로는 새 백업이 생기지 않는다. 스크립트는 재시작 직전에 오늘 백업을 같은 디렉터리의 `dashboard-YYYYMMDD.db.before-switch-<시각>`으로 옮겨(대시보드의 5개 보관 규칙이 세지 않는 이름) 대시보드가 스위치가 켜진 채 시작하면서 새 백업을 만들게 하고, 재시작보다 새것인 백업이 나타나기를 기다려(기본 300초) `import-from-dashboard.sh --from <그 백업>`으로 가져온다. 운영 중인 `dashboard.db`는 대시보드 말고는 아무도 열지 않는다. 새 백업이 나타나지 않으면 옮겨 둔 것을 제자리에 돌려놓고 되돌린다. 옮겨 둔 파일은 지우지 않는다(끝에 경로를 출력한다).
+- 가져오기를 하지 않는 경우: stocks `server.env`에 스크립트의 구역이 이미 있으면(앞선 실행이 키를 옮겼으면) stocks가 모으고 있으므로 가져오지 않는다. 구역은 없는데 stocks에 증권사 키(`TOSS_*`, `KIS_*`)가 손으로 들어 있으면 어느 쪽 자료가 맞는지 스크립트가 정하지 않고 멈춘다(`--no-import`로 stocks DB를 지키거나, 그 키를 비우고 다시 돌린다).
+- 6의 확인 가운데 stocks가 응답하지 않거나 토큰으로 `GET /api/summary`가 200이 아니면 실패다. 토스·한투의 호출 실패(401·403)와 대시보드 토큰으로 공개 주소를 부른 결과는 경고로만 알린다. 대시보드의 요약 카드 자체(`/api/stocks-summary`)는 소유자 세션이 있어야 해서 스크립트가 부르지 못한다. 브라우저에서 본다.
+- 실패하면(3에서 스위치를 넣은 뒤) `--rollback`과 같은 일을 한다: stocks의 구역 삭제 → stocks 재시작 → 대시보드 `DASHBOARD_STOCKS_URL` 비움 → 대시보드 재시작(401로 돌아오는지 확인). 이 실행이 스위치도 키도 바꾸지 않았으면(다시 돌린 것이면) 되돌리지 않고 실패만 알린다.
+- 다시 돌리면 이미 된 것은 건너뛴다: 토큰이 양쪽에 같으면 그대로, 스위치가 켜져 있고 404면 대시보드를 재시작하지 않고, 옮길 키가 없으면 stocks도 재시작하지 않는다.
+- 테스트(`cmd/server/switch_script_test.go`)는 `SWITCH_*` 환경변수로 경로·`systemctl`·`journalctl`·주소·시각을 임시 디렉터리의 가짜로 바꿔 root 없이 돌린다: 전환과 다시 돌리기, stocks에 이미 있는 키, 대시보드 재시작 실패와 stocks 재시작 실패 뒤의 되돌리기, `--rollback`과 다시 전환, `--dry-run`, 장중 멈춤과 `--force`. 모든 실행에서 두 환경 파일의 값이 출력에 없는지 본다.
+
+### 어느 키를 누가 쓰나
+
+두 서버의 `server.env`에서 이름이 같다(대시보드 `.env.example`과 이 저장소 `deploy/server.env.example`). 스위치(`DASHBOARD_STOCKS_URL`)가 켜진 대시보드는 `internal/stocks`를 만들지 않으므로 그 패키지만 읽던 키는 쓰지 않는다(대시보드 `main`의 `os.Getenv` 호출로 확인, dashboard #107 기준).
+
+| 키 | stocks에서 | 스위치를 켠 대시보드에서 | 대시보드 파일에서 지워도 되나 |
+|---|---|---|---|
+| `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET` | 시세·차트·실시간 | 안 씀 | 정리 때(`dashboard-cleanup.md`). 그 전에는 되돌리기용으로 둔다 |
+| `KIS_APP_KEY`, `KIS_APP_SECRET` | 미국 지수·컨센서스·재무·수급·뉴스 | 안 씀 | 위와 같음 |
+| `DART_API_KEY` | 공시·종목 일정·재무 | 안 씀 | 위와 같음 |
+| `DATA_GO_KR_API_KEY` | 배당·옵션·VKOSPI | 안 씀 | 위와 같음 |
+| `ALPHAVANTAGE_API_KEY` | 미국 실적일·EPS 추정치 | 안 씀 | 위와 같음 |
+| `FRED_API_KEY` | 시장 날씨·변동성 지수 | 안 씀(시장 날씨·심리 지표가 `internal/stocks`에 있다) | 위와 같음 |
+| `ECOS_API_KEY` | 경제 지표·원/달러·반도체 물가 | **씀**: `internal/economy`의 `/api/economy/indicators`·`/api/economy/usdkrw`(경제 지표 위젯) | 안 된다. 양쪽에 둔다 |
+
+토큰을 폐기하는 것은 토스뿐이다(새 토큰이 앞의 것을 무효로 만든다). 한투는 키당 호출 한도를 나눠 쓰고, 나머지는 같은 키를 두 서버가 써도 한도만 같이 쓴다.
+
+### 손으로 전환하기
+
+스크립트를 쓸 수 없을 때의 같은 순서다. `<대시보드 server.env>`는 `systemctl show -p EnvironmentFiles --value dashboard`가 알려 준다.
+
+```sh
+# 0. 요약 토큰이 없으면 ('요약 토큰' 절)
+# 1. 대시보드 주식 끄기. 오늘 백업이 이미 있으면 먼저 옆으로 옮긴다(재시작 때 새로 만들게)
+sudo ls <대시보드 디렉터리>/backups/
+sudo mv <대시보드 디렉터리>/backups/dashboard-<오늘>.db <대시보드 디렉터리>/backups/dashboard-<오늘>.db.before-switch
+sudoedit <대시보드 server.env>      # DASHBOARD_STOCKS_URL=https://stocks.eno74.party
+                                    # DASHBOARD_STOCKS_SUMMARY_TOKEN=<stocks의 STOCKS_SUMMARY_TOKEN과 같은 값>
+                                    # DASHBOARD_STOCKS_EMAIL 은 그대로 둔다
+sudo systemctl restart dashboard
+curl -s -o /dev/null -w '%{http_code}\n' https://dash.eno74.party/api/stocks/watchlist    # 404 (401이면 아직 대시보드가 맡고 있다)
+# 2. 재시작 때 생긴 백업 가져오기
+sudo bash deploy/import-from-dashboard.sh --dry-run     # backup: 이 오늘 날짜인지 본다
+sudo bash deploy/import-from-dashboard.sh
+# 3. 키 옮기기: 대시보드 server.env의 위 표의 값을 같은 이름으로. 대시보드 쪽은 지우지 않는다
+sudoedit /home/stocks/stocks/server.env
+# 4.
+sudo systemctl restart stocks
+sudo journalctl -u stocks --since '-10 min'             # candles KR: N series, … 0 failed / grades: N accounts, …
+```
+
+되돌리기: `sudoedit /home/stocks/stocks/server.env`에서 키 값을 지우고 `sudo systemctl restart stocks`, **그다음** 대시보드 `server.env`에서 `DASHBOARD_STOCKS_URL`의 값을 지우고 `sudo systemctl restart dashboard`. `DASHBOARD_STOCKS_EMAIL`과 요약 토큰은 그대로 둔다.
