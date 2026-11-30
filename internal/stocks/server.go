@@ -72,7 +72,7 @@ func New(db *sql.DB) *Server {
 func (s *Server) Enabled() bool { return s.stocks != nil }
 
 // Allowed reports whether the account with email may sign in and use /api/stocks: the owner
-// (STOCKS_OWNER_EMAIL) or a member (STOCKS_MEMBER_EMAILS).
+// (STOCKS_OWNER_EMAIL) and nobody else.
 func (s *Server) Allowed(email string) bool { return s.stocks != nil && s.stocks.allowed(email) }
 
 // Start runs the background collectors New configured until ctx ends.
@@ -104,10 +104,10 @@ func (s *Server) Start(ctx context.Context) {
 }
 
 // Register adds the stocks routes to mux. authed resolves the signed-in user; the stocks
-// account check (owner or member) runs inside it.
+// account check (the owner) runs inside it.
 func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc) {
 	stocksAuthed := func(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
-		return authed(s.member(h))
+		return authed(s.ownerOnly(h))
 	}
 	mux.HandleFunc("GET /api/stocks/watchlist", stocksAuthed(s.getStockWatchlist))
 	mux.HandleFunc("PUT /api/stocks/watchlist", stocksAuthed(s.putStockWatchlist))

@@ -130,14 +130,11 @@ func TestThesisAnchor(t *testing.T) {
 	}
 }
 
-// thesesTestServer is a stocks server with fake Toss quotes, signed in as the owner a@example.com,
-// and a handler signed in as the member b@example.com.
-func thesesTestServer(t *testing.T) (*Server, http.Handler, http.Handler) {
+// thesesTestServer is a stocks server with fake Toss quotes, signed in as the owner a@example.com.
+func thesesTestServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
-	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	s, owner, _, _ := stocksTestServer(t, true, false)
-	member := testutil.AsUser(s.routes(), testutil.AddUser(t, s.db, "sub-b", "b@example.com"))
-	return s, owner, member
+	return s, owner
 }
 
 func writeThesis(t *testing.T, h http.Handler, body string, status int) StockThesis {
@@ -161,7 +158,7 @@ func listTheses(t *testing.T, h http.Handler, query string) []StockThesis {
 }
 
 func TestThesisWriteFixesTheQuote(t *testing.T) {
-	_, h, _ := thesesTestServer(t)
+	_, h := thesesTestServer(t)
 	// The fake quote of 005930 is 71,200 at 2026-11-18 10:00 Seoul; AAPL 189.50 at 11:00 on 11-17 in New York.
 	kr := writeThesis(t, h, `{"symbol":"005930","direction":"up","targetPrice":80000,"deadline":"2026-12-31","note":"메모리 업황 회복"}`, http.StatusCreated)
 	if kr.StartPrice != 71200 || kr.StartDate != "2026-11-18" || kr.StartAt != "2026-11-18T01:00:00Z" || kr.Name != "삼성전자" ||
@@ -207,7 +204,7 @@ func TestThesisWriteWithoutToss(t *testing.T) {
 }
 
 func TestThesisOnlyTheNoteChanges(t *testing.T) {
-	s, h, _ := thesesTestServer(t)
+	s, h := thesesTestServer(t)
 	th := writeThesis(t, h, `{"symbol":"005930","direction":"up","targetPrice":80000,"deadline":"2026-12-31","note":"a"}`, http.StatusCreated)
 	path := "/api/stocks/theses/" + itoa(th.ID)
 
@@ -243,22 +240,29 @@ func TestThesisOnlyTheNoteChanges(t *testing.T) {
 	}
 }
 
+// The owner moves to another Google account (a changed STOCKS_OWNER_EMAIL): the new account does not
+// see or touch the theses of the first.
 func TestThesesStayWithTheirAccount(t *testing.T) {
-	_, owner, member := thesesTestServer(t)
-	th := writeThesis(t, owner, `{"symbol":"005930","direction":"up","targetPrice":80000,"deadline":"2026-12-31","note":"owner"}`, http.StatusCreated)
-	mine := writeThesis(t, member, `{"symbol":"005930","direction":"down","targetPrice":60000,"deadline":"2026-12-31","note":"member"}`, http.StatusCreated)
+	s, first := thesesTestServer(t)
+	th := writeThesis(t, first, `{"symbol":"005930","direction":"up","targetPrice":80000,"deadline":"2026-12-31","note":"first"}`, http.StatusCreated)
 	path := "/api/stocks/theses/" + itoa(th.ID)
 
-	if got := listTheses(t, member, ""); len(got) != 1 || got[0].ID != mine.ID {
-		t.Fatalf("member sees %+v", got)
+	s.stocks.owner = "b@example.com"
+	second := testutil.AsUser(s.routes(), testutil.AddUser(t, s.db, "sub-b", "b@example.com"))
+	testutil.Expect(t, testutil.Do(first, http.MethodGet, "/api/stocks/theses", ""), http.StatusForbidden)
+	mine := writeThesis(t, second, `{"symbol":"005930","direction":"down","targetPrice":60000,"deadline":"2026-12-31","note":"second"}`, http.StatusCreated)
+	if got := listTheses(t, second, ""); len(got) != 1 || got[0].ID != mine.ID {
+		t.Fatalf("second account sees %+v", got)
 	}
-	if got := listTheses(t, member, "?symbol=005930"); len(got) != 1 || got[0].ID != mine.ID {
-		t.Fatalf("member sees %+v", got)
+	if got := listTheses(t, second, "?symbol=005930"); len(got) != 1 || got[0].ID != mine.ID {
+		t.Fatalf("second account sees %+v", got)
 	}
-	testutil.Expect(t, testutil.Do(member, http.MethodPatch, path, `{"note":"taken"}`), http.StatusNotFound)
-	testutil.Expect(t, testutil.Do(member, http.MethodPost, path+"/cancel", ""), http.StatusNotFound)
-	if got := listTheses(t, owner, ""); len(got) != 1 || got[0].Note != "owner" || got[0].Status != thesisOpen {
-		t.Fatalf("owner's thesis after the member's attempts: %+v", got)
+	testutil.Expect(t, testutil.Do(second, http.MethodPatch, path, `{"note":"taken"}`), http.StatusNotFound)
+	testutil.Expect(t, testutil.Do(second, http.MethodPost, path+"/cancel", ""), http.StatusNotFound)
+
+	s.stocks.owner = "a@example.com"
+	if got := listTheses(t, first, ""); len(got) != 1 || got[0].Note != "first" || got[0].Status != thesisOpen {
+		t.Fatalf("first account's thesis after the second's attempts: %+v", got)
 	}
 }
 
@@ -271,7 +275,7 @@ func storeCandles(t *testing.T, s *Server, symbol string, bars ...StockCandle) {
 }
 
 func TestThesesJudgedAfterCandles(t *testing.T) {
-	s, h, _ := thesesTestServer(t)
+	s, h := thesesTestServer(t)
 	th := writeThesis(t, h, `{"symbol":"005930","direction":"up","targetPrice":80000,"deadline":"2026-12-31","note":""}`, http.StatusCreated)
 	// 005930 is on no watchlist; its open thesis keeps its candles collected.
 	if got, err := s.candleSymbols(context.Background(), "KR"); err != nil || !slices.Contains(got, "005930") {

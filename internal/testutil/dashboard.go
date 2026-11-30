@@ -36,7 +36,7 @@ func DashboardBackup(t *testing.T, schema string, drop ...string) string {
 	mustExec(t, db, `INSERT INTO users (id, google_sub, email, name, created_at) VALUES
 		(3, 'sub-owner', 'a@example.com', 'Owner', 100),
 		(5, 'sub-other', 'c@example.com', 'Other', 200),
-		(7, 'sub-member', 'b@example.com', 'Member', 300)`)
+		(7, 'sub-second', 'b@example.com', 'Second', 300)`)
 	mustExec(t, db, `INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (x'01', 3, 9, 1)`)
 	mustExec(t, db, `INSERT INTO google_tokens VALUES (3, x'02')`)
 	mustExec(t, db, `INSERT INTO stock_accounts VALUES (1, 3, 'made-up account')`)

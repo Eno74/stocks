@@ -87,7 +87,7 @@ func TestImportCopiesTheChosenAccountsAndTheMarketData(t *testing.T) {
 		t.Fatalf("report = %+v", r)
 	}
 	// Ids and Google subjects are kept, so per-account rows and the next sign-in line up.
-	if n := count(t, db, `SELECT count(*) FROM users WHERE (id, google_sub, created_at) IN (VALUES (3, 'sub-owner', 100), (7, 'sub-member', 300))`); n != 2 {
+	if n := count(t, db, `SELECT count(*) FROM users WHERE (id, google_sub, created_at) IN (VALUES (3, 'sub-owner', 100), (7, 'sub-second', 300))`); n != 2 {
 		t.Fatalf("users kept = %d, want 2", n)
 	}
 	if n := count(t, db, `SELECT count(*) FROM users`); n != 2 {
@@ -99,7 +99,7 @@ func TestImportCopiesTheChosenAccountsAndTheMarketData(t *testing.T) {
 		}
 	}
 	if n := count(t, db, `SELECT count(*) FROM stock_watchlist WHERE user_id = 7`); n != 2 {
-		t.Fatalf("member watchlist = %d rows, want 2", n)
+		t.Fatalf("second account's watchlist = %d rows, want 2", n)
 	}
 	if n := count(t, db, `SELECT count(*) FROM sessions`); n != 0 {
 		t.Fatalf("sessions = %d, want 0: everyone signs in anew", n)

@@ -55,10 +55,9 @@ func TestWalkGradesNoLookAhead(t *testing.T) {
 // TestGradeBacktestAPI: twelve wiggling trends, steeper ones ahead. Momentum ranks them by slope and
 // slope decides the next months, so the grades rank the returns on every date.
 func TestGradeBacktestAPI(t *testing.T) {
-	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
 	enableStocks(t, s)
-	other := testutil.AsUser(s.routes(), testutil.AddUser(t, s.db, "sub-b", "b@example.com"))
+	other := testutil.AddUser(t, s.db, "sub-b", "b@example.com")
 	dates := gradeDays(time.Now().In(shared.Seoul).AddDate(0, 0, -1), 1000)
 	var symbols []string
 	for k := range 12 {
@@ -104,8 +103,9 @@ func TestGradeBacktestAPI(t *testing.T) {
 		t.Fatalf("domestic strong group %+v", bt.Strong)
 	}
 
-	// An account tracking nothing has nothing to test.
-	getStocksJSON(t, other, "/api/stocks/grades/backtest", &bt)
+	// An account tracking nothing has nothing to test: the owner moved to another Google account, say.
+	s.stocks.owner = "b@example.com"
+	getStocksJSON(t, testutil.AsUser(s.routes(), other), "/api/stocks/grades/backtest", &bt)
 	if bt.Rebalances != 0 || bt.Verdict != "insufficient" || len(bt.Grades) != 5 || bt.IC[0].Mean != nil {
 		t.Fatalf("empty backtest %+v", bt)
 	}

@@ -286,10 +286,9 @@ func TestGradedFactorsByMarket(t *testing.T) {
 }
 
 func TestUpdateGradesAndAPI(t *testing.T) {
-	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
 	enableStocks(t, s)
-	other := testutil.AsUser(s.routes(), testutil.AddUser(t, s.db, "sub-b", "b@example.com"))
+	other := testutil.AddUser(t, s.db, "sub-b", "b@example.com") // not the owner: never graded
 	ctx := context.Background()
 	now := time.Now()
 	dates := gradeDays(now.In(shared.Seoul).AddDate(0, 0, -1), 900)
@@ -397,12 +396,16 @@ func TestUpdateGradesAndAPI(t *testing.T) {
 	}
 	testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/grades/history?symbol=bad!", ""), http.StatusBadRequest)
 
-	// Another account tracks nothing: no grades, and no history of the first account's symbols.
-	getStocksJSON(t, other, "/api/stocks/grades", &list)
-	getStocksJSON(t, other, "/api/stocks/grades/history?symbol=AAPL", &hist)
-	if len(list.Grades) != 0 || len(hist.Points) != 0 || count(2) != 0 {
+	// Another account tracks nothing: once it is the owner (a changed STOCKS_OWNER_EMAIL) it has no
+	// grades and no history of the first account's symbols.
+	s.stocks.owner = "b@example.com"
+	asOther := testutil.AsUser(s.routes(), other)
+	getStocksJSON(t, asOther, "/api/stocks/grades", &list)
+	getStocksJSON(t, asOther, "/api/stocks/grades/history?symbol=AAPL", &hist)
+	if len(list.Grades) != 0 || len(hist.Points) != 0 || count(other) != 0 {
 		t.Fatalf("other account: %+v %+v", list, hist)
 	}
+	s.stocks.owner = "a@example.com"
 
 	// 000660 gains flows over the whole window: the account's rows are rebuilt once, from the flows as of
 	// each day, and the next run leaves them alone.

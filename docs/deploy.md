@@ -92,7 +92,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 ```
 
 - 원본은 읽기 전용·immutable로 연다(SQLite가 옆에 아무 파일도 만들지 않는다). 옆에 `-wal` 파일이 있으면 운영 중인 DB로 보고 멈춘다. 주식 표(`migration-plan.md` 2.1)와 고른 계정의 `users` 행 밖은 읽지 않는다.
-- `-accounts`의 계정(소유자와 구성원)은 `users.id`·`google_sub`를 그대로 가져온다. 계정별 표는 그 계정들의 행만, 시장 자료는 전부.
+- `-accounts`의 계정은 `users.id`·`google_sub`를 그대로 가져온다. 계정별 표는 그 계정들의 행만, 시장 자료는 전부. 이 서비스에 로그인하는 계정은 소유자 하나이므로 넘기는 것도 소유자 주소 하나다.
 - 다시 돌려도 된다: 기본 키로 합친다(원본 값이 이기고, 대상에만 있는 행은 남는다). 고른 계정의 관심 종목은 원본 것으로 바뀐다. 대상의 같은 `id`가 다른 Google 계정이면 아무것도 쓰지 않고 멈춘다.
 - 한 트랜잭션이다. 원본에서 고른 행이 대상에 하나라도 그대로 없으면, 또는 외래 키 검사에 걸리면 되돌리고 멈춘다.
 - 원본에 표나 열이 없으면 표·열 이름을 대며 멈춘다. 다만 다시 받으면 되는 캐시(`stock_event_fetches`, `stock_disclosure_fetches`, `market_series`)는 건너뛰고 그 표 줄에 `skipped (not in source)`를 적는다(옛 백업, `migration-plan.md` 2.1).
@@ -100,8 +100,8 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 
 ### 스크립트 (`deploy/import-from-dashboard.sh`)
 
-- root로만 돈다(`--dry-run`도. 대시보드 백업은 root만 읽는다). `--dry-run`은 고른 백업, 계정 수, 할 일을 출력하고 아무것도 하지 않는다. `--from <파일>`로 백업을 직접 고른다.
-- 계정은 `server.env`의 `STOCKS_OWNER_EMAIL`·`STOCKS_MEMBER_EMAILS` 두 줄만 읽는다(같은 이름이 여러 번이면 마지막 줄, systemd와 같다). 주소는 출력하지 않는다. 주소는 `import`의 `-accounts` 인자로 넘어가므로 실행되는 몇 초 동안 프로세스 목록에 보인다(손으로 할 때와 같다).
+- root로만 돈다(`--dry-run`도. 대시보드 백업은 root만 읽는다). `--dry-run`은 고른 백업과 할 일을 출력하고 아무것도 하지 않는다. `--from <파일>`로 백업을 직접 고른다.
+- 계정은 `server.env`의 `STOCKS_OWNER_EMAIL` 한 줄만 읽는다(같은 이름이 여러 번이면 마지막 줄, systemd와 같다). 대시보드의 다른 계정은 가져오지 않는다. 주소는 출력하지 않는다. 주소는 `import`의 `-accounts` 인자로 넘어가므로 실행되는 몇 초 동안 프로세스 목록에 보인다(손으로 할 때와 같다).
 - 매번 백업에서 새 DB를 만든다(합치지 않는다). 그래서 출력의 `source`와 `target`이 표마다 같아야 하고, 다시 돌려도 결과는 그 백업 하나로 정해진다. 바꿔 놓기 전의 DB는 `data/stocks-before-import-YYYYMMDD-HHMMSS.db`로 남기고 지우지 않는다.
 - 바꿔 놓은 뒤 30초 안에 `http://127.0.0.1:8092/api/stocks/watchlist`가 401로 답하지 않거나 서비스가 내려가면, 남겨 둔 DB를 제자리에 되돌리고 다시 시작한다. 중간에 끊겨도(Ctrl-C) 같다.
 - 테스트(`cmd/server/import_script_test.go`)는 `IMPORT_*` 환경변수로 경로·`systemctl`·주소를 임시 디렉터리의 가짜로 바꿔 root 없이 돌린다.
@@ -117,10 +117,10 @@ sudo cp /home/dashboard/<대시보드 디렉터리>/backups/dashboard-YYYYMMDD.d
 sudo /home/stocks/stocks/stocks-linux-amd64 import \
      -from /root/stocks-import/dashboard-YYYYMMDD.db \
      -db /root/stocks-import/stocks.db \
-     -accounts '<소유자 이메일>,<구성원 이메일>,<구성원 이메일>'
+     -accounts '<소유자 이메일>'
 ```
 
-- `accounts: 3 (user ids …)`가 넘긴 계정 수와 같다. 계정이 대시보드에 없으면 "account N of -accounts is not in the source"로 멈추고 아무것도 쓰지 않는다(그 구성원을 빼고 다시 돌린다. 처음 로그인할 때 새로 생긴다).
+- `accounts: 1 (user ids …)`. 소유자 계정이 대시보드에 없으면 "account 1 of -accounts is not in the source"로 멈추고 아무것도 쓰지 않는다.
 - 표마다 `source`와 `target`이 같다(`skipped (…)`인 캐시 표는 빼고). 마지막 두 줄이 `foreign_key_check: no rows`, `integrity_check: ok`.
 
 같은 계산을 양쪽에서 돌려 비교한다. 일봉만으로 정해지는 계산이라 글자 하나까지 같아야 한다:

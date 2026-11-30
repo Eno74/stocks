@@ -29,20 +29,22 @@ type demoListing struct {
 	symbol, name, market string
 }
 
-// demoListings are fictional companies: made-up prices and filings must not carry a real name.
+// demoListings are fictional companies: made-up prices and filings must not carry a real name or a
+// real code. A KRX short code never has a letter in its second place and a US listed ticker never has
+// a digit, so no code here can belong to a listed stock.
 var demoListings = []demoListing{
-	{"900110", "가람전자", "KOSPI"},
-	{"900120", "누리반도체", "KOSPI"},
-	{"900130", "다온바이오", "KOSDAQ"},
-	{"900140", "라온모빌리티", "KOSPI"},
-	{"900150", "마루에너지", "KOSPI"},
-	{"900160", "보람소프트", "KOSDAQ"},
-	{"ACMX", "Acme Robotics", "NASDAQ"},
-	{"BRZL", "Brazil Nut Foods", "NYSE"},
-	{"CYAN", "Cyan Cloud Systems", "NASDAQ"},
-	{"DLTA", "Delta Semiconductors", "NASDAQ"},
-	{"EVRG", "Evergreen Power", "NYSE"},
-	{"FLUX", "Flux Motors", "NASDAQ"},
+	{"0DEMO1", "가람전자", "KOSPI"},
+	{"0DEMO2", "누리반도체", "KOSPI"},
+	{"0DEMO3", "다온바이오", "KOSDAQ"},
+	{"0DEMO4", "라온모빌리티", "KOSPI"},
+	{"0DEMO5", "마루에너지", "KOSPI"},
+	{"0DEMO6", "보람소프트", "KOSDAQ"},
+	{"ACM1", "Acme Robotics", "NASDAQ"},
+	{"BRZ1", "Brazil Nut Foods", "NYSE"},
+	{"CYN1", "Cyan Cloud Systems", "NASDAQ"},
+	{"DLT1", "Delta Semiconductors", "NASDAQ"},
+	{"EVG1", "Evergreen Power", "NYSE"},
+	{"FLX1", "Flux Motors", "NASDAQ"},
 }
 
 func demoSymbols(market string) []string {

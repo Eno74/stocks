@@ -83,8 +83,7 @@ func newImportRig(t *testing.T, drop ...string) *importRig {
 	// The live database must not be opened; it is not a database either.
 	writeFile(t, filepath.Join(backups, "..", "dashboard.db"), "live", 0o600)
 
-	// d@example.com never used the dashboard's stocks.
-	r.serverEnv("a@example.com", `" b@example.com, d@example.com "`)
+	r.serverEnv("a@example.com")
 	// IMPORT_TEST_FAULT breaks one step: the new database's backtest or the import report's counts.
 	writeFile(t, filepath.Join(r.stocksDir, "stocks-linux-amd64"), `#!/bin/sh
 export `+runMainEnv+`=1
@@ -124,9 +123,11 @@ if [ "$1" = is-active ] && [ -e '`+filepath.Join(r.root, "inactive")+`' ]; then 
 	return r
 }
 
-func (r *importRig) serverEnv(owner, members string) {
+// serverEnv writes the stocks server.env with owner as the last STOCKS_OWNER_EMAIL. The line of the
+// account list the service no longer reads must not bring b@example.com over.
+func (r *importRig) serverEnv(owner string) {
 	writeFile(r.t, filepath.Join(r.stocksDir, "server.env"),
-		"GOOGLE_CLIENT_ID=made-up\nSTOCKS_OWNER_EMAIL=nobody@example.com\nSTOCKS_OWNER_EMAIL="+owner+"\nSTOCKS_MEMBER_EMAILS="+members+"\n", 0o600)
+		"GOOGLE_CLIENT_ID=made-up\nSTOCKS_OWNER_EMAIL=nobody@example.com\nSTOCKS_OWNER_EMAIL="+owner+"\nSTOCKS_MEMBER_EMAILS=b@example.com\n", 0o600)
 }
 
 // run runs the script and returns its output and whether it succeeded.
@@ -185,12 +186,10 @@ func TestImportScriptInstallsTheBackupAndRunsAgain(t *testing.T) {
 	}
 	for _, want := range []string{
 		"dashboard-20261128.db",
-		"accounts: 3 (the owner and 2 members",
-		"member account 2 is not in the backup",
-		"accounts: 2 (user ids 3, 7)",
+		"account: the owner",
+		"accounts: 1 (user ids 3)",
 		"backtest KR: same", "backtest US: same",
 		"stocks is active and answering",
-		"accounts: 2 brought over, 1 members left out",
 		"newest daily candle: 2026-11-27",
 	} {
 		if !strings.Contains(out, want) {
@@ -210,13 +209,15 @@ func TestImportScriptInstallsTheBackupAndRunsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var users, watchlist int
-	if err := db.QueryRow(`SELECT (SELECT count(*) FROM users WHERE id IN (3, 7)), (SELECT count(*) FROM stock_watchlist)`).Scan(&users, &watchlist); err != nil {
+	var users string
+	var watchlist int
+	if err := db.QueryRow(`SELECT (SELECT group_concat(id) FROM users), (SELECT count(*) FROM stock_watchlist)`).Scan(&users, &watchlist); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-	if users != 2 || watchlist != 4 {
-		t.Fatalf("users %d, watchlist rows %d", users, watchlist)
+	// The owner alone, with the two symbols of its watchlist.
+	if users != "3" || watchlist != 2 {
+		t.Fatalf("users %s, watchlist rows %d", users, watchlist)
 	}
 
 	// Again, as in step 9: the database just installed is kept beside the new one.
@@ -266,7 +267,7 @@ func TestImportScriptStopsBeforeInstalling(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newImportRig(t)
-			r.serverEnv(tc.owner, "b@example.com")
+			r.serverEnv(tc.owner)
 			before := r.seedDB()
 			out, ok := r.run([]string{"IMPORT_TEST_FAULT=" + tc.fault})
 			if ok || !strings.Contains(out, tc.want) || !strings.Contains(out, "nothing was installed") {

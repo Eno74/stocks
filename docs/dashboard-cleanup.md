@@ -59,7 +59,7 @@ dashboard #107이 더한 것(`internal/stockslink`, `web/src/stockslink`, `/api/
 **요약 카드.** 계약은 `design.md` 7절이다.
 
 - 대시보드 **서버**가 `GET https://stocks.eno74.party/api/summary`를 `Authorization: Bearer <DASHBOARD_STOCKS_SUMMARY_TOKEN>`으로 부른다. 그 값은 stocks의 `STOCKS_SUMMARY_TOKEN`과 같아야 한다(`openssl rand -base64 48`, 32자 미만이면 양쪽 다 꺼 둔다). 브라우저는 stocks를 직접 부르지 않는다(CORS 없음).
-- 대시보드의 `GET /api/stocks-summary`가 그 응답에서 계약의 필드만 넘긴다. **`DASHBOARD_STOCKS_EMAIL` 계정 세션에만** 답하고 다른 계정에는 403(구성원이라도 대시보드에서는 보여 주지 않는다. 시세 제3자 제공, `architecture.md` 5절). 스위치가 꺼져 있으면 404, 토큰이 없거나 32자 미만이면 503, stocks가 답하지 못하면 502.
+- 대시보드의 `GET /api/stocks-summary`가 그 응답에서 계약의 필드만 넘긴다. **`DASHBOARD_STOCKS_EMAIL` 계정 세션에만** 답하고 다른 계정에는 403(시세를 소유자 아닌 계정에 보여 주면 제3자 제공이다, `architecture.md` 5절). 스위치가 꺼져 있으면 404, 토큰이 없거나 32자 미만이면 503, stocks가 답하지 못하면 502.
 - 서버에서 성공 1분·실패 15초 캐시, 시간 초과 5초, 리디렉트를 따르지 않는다. stocks가 실패하면 카드는 "주식 요약을 가져오지 못했습니다"와 링크만 보인다. 응답 본문과 토큰은 로그에 남기지 않는다.
 - 카드 내용: 시장 날씨, 관심 종목 최대 20개의 현재가·등락률(`changeRate`, 퍼센트)·등급, 기준 시각(`asOf`). `price`·`changeRate`·`grade`·`asOf`·`weather`는 `null`일 수 있다(0이 아니라 "값 없음"으로 그린다). stocks에 시세 키가 없는 동안에는 저장된 마지막 종가이고 `name`은 종목 코드다.
 - stocks 쪽: `GET /api/summary`, `STOCKS_SUMMARY_TOKEN`(SHA-256 상수 시간 비교, 없거나 32자 미만이면 503), 분당 60회 제한, 토큰이 다른 경로를 열지 않는다는 테스트(`cmd/server/summary_test.go`). 토큰은 `owner-checklist.md` 9단계의 스크립트가 양쪽에 넣는다(손으로는 `deploy.md` '요약 토큰').

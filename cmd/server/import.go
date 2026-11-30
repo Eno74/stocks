@@ -19,7 +19,7 @@ func runImport(args []string, out io.Writer) error {
 	fs.SetOutput(out)
 	from := fs.String("from", "", "dashboard backup file (dashboard-YYYYMMDD.db), opened read-only")
 	path := fs.String("db", "", "stocks database file to write; created when missing")
-	accounts := fs.String("accounts", "", "comma-separated Google account emails to bring over: the owner and the members")
+	accounts := fs.String("accounts", "", "comma-separated Google account emails to bring over (the import script passes the owner's)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

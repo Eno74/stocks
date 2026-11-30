@@ -19,7 +19,6 @@ const (
 GOOGLE_CLIENT_ID=google-id-0a1b2c
 GOOGLE_CLIENT_SECRET=google-secret-3d4e5f
 STOCKS_OWNER_EMAIL=a@example.com
-STOCKS_MEMBER_EMAILS=b@example.com
 
 # summary card
 STOCKS_SUMMARY_TOKEN=
@@ -303,7 +302,7 @@ func (r *switchRig) forgetCalls() {
 	}
 }
 
-// importedUsers counts the two accounts of the dashboard backup in the stocks database.
+// importedUsers counts the accounts of the dashboard backup in the stocks database: 1, the owner.
 func (r *switchRig) importedUsers() int {
 	r.t.Helper()
 	db, err := sql.Open("sqlite", "file:"+r.db+"?mode=ro")
@@ -312,7 +311,7 @@ func (r *switchRig) importedUsers() int {
 	}
 	defer db.Close()
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM users WHERE id IN (3, 7)`).Scan(&n); err != nil {
+	if err := db.QueryRow(`SELECT count(*) FROM users WHERE id IN (3, 5, 7)`).Scan(&n); err != nil {
 		r.t.Fatal(err)
 	}
 	return n
@@ -394,7 +393,7 @@ func TestSwitchOverMovesStocksToTheServiceAndRunsAgain(t *testing.T) {
 	if got := r.restarts(); got != "restart dashboard, stop stocks, start stocks, restart stocks" {
 		t.Fatalf("service changes: %s", got)
 	}
-	if r.state("dashboard-stocks") != "off" || r.importedUsers() != 2 {
+	if r.state("dashboard-stocks") != "off" || r.importedUsers() != 1 {
 		t.Fatalf("dashboard stocks %q, imported users %d", r.state("dashboard-stocks"), r.importedUsers())
 	}
 
@@ -468,7 +467,7 @@ func TestSwitchOverLeavesKeysStocksAlreadyHas(t *testing.T) {
 		if envValue(t, r.stocksEnv, "FRED_API_KEY") != "own-fred-3d9a7c" || strings.Count(stocksEnv, "FRED_API_KEY=") != 1 {
 			t.Fatal("the key stocks had was not left alone")
 		}
-		if envValue(t, r.stocksEnv, "TOSS_CLIENT_ID") != "toss-id-9f3a1c" || r.importedUsers() != 2 {
+		if envValue(t, r.stocksEnv, "TOSS_CLIENT_ID") != "toss-id-9f3a1c" || r.importedUsers() != 1 {
 			t.Fatal("the other keys and the data did not come over")
 		}
 	})

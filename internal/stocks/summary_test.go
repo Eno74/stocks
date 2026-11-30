@@ -75,19 +75,19 @@ func getSummary(t *testing.T, s *Server) (Summary, string) {
 
 func TestSummaryFromStoredClosesIsTheOwnersOnly(t *testing.T) {
 	s, owner := summaryTestServer(t)
-	member := testutil.AddUser(t, s.db, "sub-b", "b@example.com")
+	other := testutil.AddUser(t, s.db, "sub-b", "b@example.com") // a former owner's account, say
 	setWatchlist(t, s.db, owner, "005930", "AAPL", "000660")
-	setWatchlist(t, s.db, member, "TSLA", "005930")
+	setWatchlist(t, s.db, other, "TSLA", "005930")
 	addClose(t, s.db, "005930", "2026-11-25", 90000)
 	addClose(t, s.db, "005930", "2026-11-26", 100000)
 	addClose(t, s.db, "005930", "2026-11-27", 101710)
 	addClose(t, s.db, "AAPL", "2026-11-25", 200)
 	addClose(t, s.db, "TSLA", "2026-11-27", 300)
-	// The same symbol graded for both accounts: the member's newer row must not show.
+	// The same symbol graded for both accounts: the other account's newer row must not show.
 	addGrade(t, s.db, owner, "005930", "2026-11-26", -1)
 	addGrade(t, s.db, owner, "005930", "2026-11-27", 2)
-	addGrade(t, s.db, member, "005930", "2026-11-28", -2)
-	addGrade(t, s.db, member, "AAPL", "2026-11-27", 1)
+	addGrade(t, s.db, other, "005930", "2026-11-28", -2)
+	addGrade(t, s.db, other, "AAPL", "2026-11-27", 1)
 
 	out, raw := getSummary(t, s)
 	// 15:30 in Seoul on the newest stored date; the older AAPL close does not move it.
@@ -215,9 +215,8 @@ func TestSummaryWithoutTheOwner(t *testing.T) {
 	s.GetSummary(rec, httptest.NewRequest(http.MethodGet, "/api/summary", nil))
 	testutil.Expect(t, rec, http.StatusServiceUnavailable)
 
-	// An owner who has not signed in yet has no list; a member's list does not stand in.
+	// An owner who has not signed in yet has no list; another account's list does not stand in.
 	t.Setenv("STOCKS_OWNER_EMAIL", "o@example.com")
-	t.Setenv("STOCKS_MEMBER_EMAILS", "a@example.com")
 	s.stocks = newStocksService()
 	setWatchlist(t, s.db, ownerUID(t, s), "AAPL")
 	if _, raw := getSummary(t, s); raw != `{"asOf":null,"weather":null,"items":[]}`+"\n" {

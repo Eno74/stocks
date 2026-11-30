@@ -184,7 +184,7 @@ func (s *Server) trackedSymbols(ctx context.Context, market string) ([]string, e
 	return out, nil
 }
 
-// stocksUsers lists the accounts that may use stocks now (owner and members), by id.
+// stocksUsers lists the accounts that may use stocks now (the owner, once signed in), by id.
 func (s *Server) stocksUsers(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, email FROM users ORDER BY id`)
 	if err != nil {

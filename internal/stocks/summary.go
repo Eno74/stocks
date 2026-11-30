@@ -15,7 +15,7 @@ import (
 // Summary: GET /api/summary is the one route another server reads, the dashboard's summary card
 // (docs/design.md 7). It answers the owner's watchlist only, in watchlist order, and takes no
 // argument that could pick another account. It writes nothing. The route is guarded by the
-// summary token (internal/auth), not by a session, so it does not go through member().
+// summary token (internal/auth), not by a session, so it does not go through ownerOnly().
 
 // summaryMaxItems bounds the answer to the head of the watchlist.
 const summaryMaxItems = 20
