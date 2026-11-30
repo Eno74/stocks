@@ -83,7 +83,7 @@
 | `GOOGLE_REDIRECT_URL` | `STOCKS_PUBLIC_URL` | origin만 적는다 |
 | `DASHBOARD_DB`, `DASHBOARD_BACKUP_DIR`, `DASHBOARD_WEB_DIR` | `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR` | |
 | (코드에 고정된 tailnet 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092` | 터널만 닿는 루프백 |
-| (대시보드 쪽 이름은 대시보드 문서) | `STOCKS_SUMMARY_TOKEN` | 요약 API의 Bearer 토큰, 양쪽에 같은 값(7절) |
+| `DASHBOARD_STOCKS_SUMMARY_TOKEN`(전환 스위치 `DASHBOARD_STOCKS_URL`과 함께, dashboard #107) | `STOCKS_SUMMARY_TOKEN` | 요약 API의 Bearer 토큰, 양쪽에 같은 값(7절) |
 | `DASHBOARD_TOKEN_KEY`, `DASHBOARD_ALLOWED_EMAILS`, `DASHBOARD_BROKER_KEY` | 없음 | 저장하는 토큰이 없고, 허용 목록은 소유자·구성원 변수 하나로 합쳤다 |
 
 토스 Open API는 허용 IP를 등록한 곳에서만 받는다. 같은 ser8에서 나가므로 IP는 그대로지만, 토스는 새 토큰을 발급하면 앞의 토큰을 폐기한다. **같은 키로 대시보드와 이 서비스를 동시에 돌리면 서로의 토큰을 계속 무효로 만든다.** 전환할 때 대시보드의 주식 수집을 먼저 끈다(`migration-plan.md` 3절).
