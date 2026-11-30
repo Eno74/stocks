@@ -13,10 +13,10 @@
 | ser8에서 `sudo bash deploy/install-ser8.sh`(계정, 디렉터리, 유닛, sudoers 한 줄, 빈 `server.env`) | sudo | ① |
 | `server.env` 채우기: Google 클라이언트 값, 소유자·구성원 이메일 | 비밀값은 소유자만 옮긴다. 에이전트는 어느 `server.env`도 읽지 않는다 | ① |
 | 대시보드 백업 파일을 가져오기 명령에 넘기기(2절) | 대시보드 DB에는 주식 밖의 개인 자료가 있다 | ② |
-| 대시보드 `server.env`에서 `DASHBOARD_STOCKS_EMAIL`을 비우고 재시작, 증권사·공공 API 키 값을 stocks `server.env`로 옮기기 | 운영 서비스의 비밀값과 재시작 | ③ |
+| 대시보드 `server.env`에 `DASHBOARD_STOCKS_URL`(전환 스위치)과 요약 토큰을 넣고 재시작, stocks `server.env`에 `STOCKS_SUMMARY_TOKEN`, 증권사·공공 API 키 값을 stocks `server.env`로 옮기기 | 운영 서비스의 비밀값과 재시작 | ③ |
 | 정할 것: 대시보드 DB의 주식 표와 거둬들인 표(봉인된 증권사 키 포함)를 언제 지울지, 저장소를 언제 공개할지 | 되돌리기 어렵거나 약관 판단이 드는 선택 | ④·⑤ 전 |
 
-정한 것(2026-11-29): 가족 계정도 로그인한다(`STOCKS_MEMBER_EMAILS`, 약관 위험은 `architecture.md` 5절 '구성원 계정'). 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 요약 API는 다음 작업).
+정한 것(2026-11-29): 가족 계정도 로그인한다(`STOCKS_MEMBER_EMAILS`, 약관 위험은 `architecture.md` 5절 '구성원 계정'). 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 요약 API는 `design.md` 7절).
 
 ## 1. ser8 배포
 
@@ -132,18 +132,18 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 토스 Open API는 클라이언트마다 유효한 토큰이 하나다. 새 토큰을 받으면 앞의 토큰이 폐기되므로, 같은 키를 두 서버가 쓰면 서로의 호출을 계속 401로 만든다. 한투는 키당 초당 호출 수를 나눠 쓴다. 그래서 **대시보드의 주식을 끈 다음** 이 서비스에 키를 넣는다.
 
 1. 장이 닫힌 주말에 한다.
-2. 대시보드 `server.env`에서 `DASHBOARD_STOCKS_EMAIL`을 비우고 `sudo systemctl restart dashboard`. 대시보드의 `/api/stocks/*`는 403이 되고 수집기는 시작하지 않는다. 대시보드의 다른 기능은 그대로다. 주식 위젯은 "쓸 수 없습니다"로 나온다(④에서 링크로 바꾼다).
+2. 대시보드 `server.env`에 `DASHBOARD_STOCKS_URL`(과 요약 토큰, `owner-checklist.md` 9단계)을 넣고 `sudo systemctl restart dashboard`. `DASHBOARD_STOCKS_EMAIL`은 그대로 둔다(요약 카드를 볼 계정). 스위치가 켜진 대시보드는 주식 수집·실시간·라우트를 만들지 않는다. 대시보드의 다른 기능은 그대로다. 주식 위젯 자리에는 링크와 요약 카드가 나온다.
 3. 그 뒤에 생긴 대시보드 백업으로 2절을 한 번 더 한다(①~② 사이에 쌓인 스냅샷을 놓치지 않게). 이번에는 서비스를 멈추고 지금 DB에 바로 합친다. 다시 돌려도 중복이 생기지 않고, 고른 계정의 관심 종목은 대시보드 것으로 바뀐다.
 4. 증권사·공공 API 키 값을 stocks `server.env`에 옮기고 `sudo systemctl start stocks`.
 5. 확인: `journalctl -u stocks`에 `candles KR: N series, … 0 failed`와 `grades: N accounts, …`. 화면에서 시세·지수·실시간 표시. 토스가 403이면 허용 IP 문제다(같은 ser8이라 그대로일 것이다).
 
-되돌리기: stocks `server.env`에서 키를 지우고 재시작, 대시보드 `server.env`에 `DASHBOARD_STOCKS_EMAIL`을 되돌리고 재시작. 대시보드 DB는 그동안 아무도 쓰지 않았으므로 그대로다. 전환 뒤 이 서비스에서 바꾼 관심 종목만 대시보드에 없다.
+되돌리기: stocks `server.env`에서 키를 지우고 재시작, 대시보드 `server.env`에서 `DASHBOARD_STOCKS_URL`의 값을 지우고 재시작. 대시보드 DB는 그동안 아무도 쓰지 않았으므로 그대로다. 전환 뒤 이 서비스에서 바꾼 관심 종목만 대시보드에 없다.
 
 며칠 써 본 뒤(등급이 매일 쌓이는지, 백업 파일이 생기는지) ④로 간다.
 
 ## 4. 대시보드에서 제거할 것 (④)
 
-`dashboard-cleanup.md`: 지울 것 목록, 링크 카드와 요약 카드, 순서(대시보드 PR ① 제거와 링크 → stocks 요약 API → 대시보드 PR ② 요약 카드 → 표 삭제 → 환경 파일 정리)와 각 단계의 되돌리기.
+`dashboard-cleanup.md`: 지울 것 목록, 링크 카드와 요약 카드, 순서(대시보드 PR ① 제거와 링크 → 대시보드 PR ② 요약 카드 → 표 삭제 → 환경 파일 정리)와 각 단계의 되돌리기.
 
 ## 5. 공개 전 점검 (⑤)
 

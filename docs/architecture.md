@@ -126,7 +126,7 @@
 
 ## 3. API
 
-모든 `/api/*` 응답은 `Cache-Control: no-store`다. `/api/auth/login`·`/api/auth/callback`·`/api/auth/logout`을 뺀 모든 경로는 유효한 세션이 없거나 계정이 허용 목록(`STOCKS_OWNER_EMAIL`·`STOCKS_MEMBER_EMAILS`)에서 빠졌으면 401 `login required`다. GET·HEAD가 아닌 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`의 origin과 같거나, `Origin`이 없으면 `Sec-Fetch-Site: same-origin`이어야 하고(아니면 403 `cross-origin request rejected`) ② 세션 경로에서는 `X-CSRF-Token`이 그 세션의 토큰이어야 한다(아니면 403). `STOCKS_OWNER_EMAIL`이 비어 있으면 아무도 로그인할 수 없다. 오류 본문은 고정 문구의 `text/plain`이다.
+모든 `/api/*` 응답은 `Cache-Control: no-store`다. `/api/auth/login`·`/api/auth/callback`·`/api/auth/logout`과 `/api/summary`(세션 대신 요약 토큰, 표의 마지막 줄)를 뺀 모든 경로는 유효한 세션이 없거나 계정이 허용 목록(`STOCKS_OWNER_EMAIL`·`STOCKS_MEMBER_EMAILS`)에서 빠졌으면 401 `login required`다. GET·HEAD가 아닌 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`의 origin과 같거나, `Origin`이 없으면 `Sec-Fetch-Site: same-origin`이어야 하고(아니면 403 `cross-origin request rejected`) ② 세션 경로에서는 `X-CSRF-Token`이 그 세션의 토큰이어야 한다(아니면 403). `STOCKS_OWNER_EMAIL`이 비어 있으면 아무도 로그인할 수 없다. 오류 본문은 고정 문구의 `text/plain`이다.
 
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
@@ -161,6 +161,7 @@
 | POST | `/api/stocks/theses/{id}/cancel` | 없음 | 200 `StockThesis`(`status: canceled`). 진행 중이 아니면 400, 세션 계정의 가설이 아니면 404 |
 | GET | `/api/economy/indicators` | 없음 | 200 `EconomyIndicator[]` ECOS 100대 통계지표 순서대로. 서버가 1시간(실패 2분) 캐시한다. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과 포함) 502 |
 | GET | `/api/economy/usdkrw` | 없음 | 200 `RatePoint[]` ECOS 731Y001(주요국 통화의 대원화환율, 일별) 원/미국달러 매매기준율의 최근 92일, 오래된 것부터. 값이 빈 날은 뺀다. 서버가 1시간(실패 2분) 캐시한다. 주식 홈 '원/달러' 지수 카드의 추이 선. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과·형식 오류 포함) 502 |
+| GET | `/api/summary` | `Authorization: Bearer <STOCKS_SUMMARY_TOKEN>`. 세션 쿠키·CSRF와 무관하고 인자가 없다 | 200 `Summary { asOf, weather, items }`(`design.md` 7절). 소유자 관심 종목 순서대로 최대 20개의 `symbol`·`name`·`currency`·`price`·`changeRate`(퍼센트)·`grade`. 토스 키가 있으면 현재가, 없거나 실패하면 저장된 마지막 종가이며 모르는 값은 `null`. 저장된 행만 읽고 쓰지 않는다. 토큰 없음·불일치 401, 클라이언트별 분당 60회 초과 429, `STOCKS_SUMMARY_TOKEN`이 없거나 32자 미만이면 503(꺼짐), 소유자 미설정 503. 이 토큰은 다른 경로에서 아무 권한이 없다 |
 
 `-tags dev` 빌드에만 `GET /dev`(테스트 로그인 버튼)와 `POST /api/dev/login`이 있다. 같은 기계의 브라우저가 서버에 직접 붙은 요청에만 답하고, 배포 빌드에는 코드가 들어가지 않는다(CI가 실행 파일에서 확인한다).
 
@@ -174,6 +175,7 @@
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 필수(배포 빌드). 이 서비스 전용 Google 웹 애플리케이션 OAuth 클라이언트. 대시보드의 클라이언트와 따로 만든다 |
 | `STOCKS_OWNER_EMAIL` | 소유자 계정 이메일. 앞뒤 공백·대소문자를 무시한다. 비우면 아무도 로그인할 수 없고 수집기도 돌지 않는다. SEC EDGAR 요청의 연락처(User-Agent)로도 쓴다. 대시보드의 `DASHBOARD_STOCKS_EMAIL` |
 | `STOCKS_MEMBER_EMAILS` | 선택. 소유자 외에 쓸 계정 이메일(쉼표 구분). 시장 자료는 함께 쓰고 관심 종목은 각자 것만 본다. 대시보드의 `DASHBOARD_STOCKS_MEMBERS` |
+| `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 서버의 환경 파일에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다. 서버는 SHA-256만 메모리에 둔다 |
 | `STOCKS_ADDR` | 선택. 대기 주소, 기본 `127.0.0.1:8092`. 같은 호스트의 터널이 이 주소로 연결한다 |
 | `STOCKS_DB` | 선택. SQLite 파일 경로, 기본 작업 디렉터리의 `stocks.db`. `backtest` 명령의 `-db` 기본값이기도 하다 |
 | `STOCKS_BACKUP_DIR` | 선택. 일일 백업 디렉터리, 기본 DB 옆 `backups`. `stocks-YYYYMMDD.db` 최근 5개를 둔다 |

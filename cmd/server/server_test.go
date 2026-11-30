@@ -26,6 +26,14 @@ const testOrigin = "https://stocks.test"
 // b@example.com as a member, on a fresh database. No upstream key is set, so nothing is fetched.
 func newTestServer(t *testing.T, webDir string) (*server, *sql.DB) {
 	t.Helper()
+	return newTestServerWithSummaryToken(t, webDir, testSummaryToken)
+}
+
+// testSummaryToken is the made-up summary token of the test servers.
+const testSummaryToken = "test-summary-token-0123456789-abcdefghij"
+
+func newTestServerWithSummaryToken(t *testing.T, webDir, summaryToken string) (*server, *sql.DB) {
+	t.Helper()
 	t.Setenv("STOCKS_OWNER_EMAIL", "a@example.com")
 	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	for _, key := range []string{"TOSS_CLIENT_ID", "KIS_APP_KEY", "DART_API_KEY", "FRED_API_KEY", "ECOS_API_KEY", "ALPHAVANTAGE_API_KEY", "DATA_GO_KR_API_KEY"} {
@@ -37,7 +45,7 @@ func newTestServer(t *testing.T, webDir string) (*server, *sql.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	market := stocks.New(db)
-	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: market.Allowed})
+	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: market.Allowed, SummaryToken: summaryToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,24 +94,27 @@ func expect(t *testing.T, rec *httptest.ResponseRecorder, status int) {
 	}
 }
 
+// sessionRoutes is every API route that needs a session.
+var sessionRoutes = []struct{ method, path string }{
+	{"GET", "/api/auth/me"},
+	{"GET", "/api/stocks/watchlist"}, {"PUT", "/api/stocks/watchlist"}, {"GET", "/api/stocks/search?q=a"},
+	{"GET", "/api/stocks/quotes?symbols=005930"}, {"GET", "/api/stocks/candles?symbol=005930"},
+	{"GET", "/api/stocks/live?symbols=005930"}, {"GET", "/api/stocks/indices"}, {"GET", "/api/stocks/fx"},
+	{"GET", "/api/stocks/events"}, {"GET", "/api/stocks/consensus?symbol=005930"}, {"GET", "/api/stocks/grades"},
+	{"GET", "/api/stocks/grades/history?symbol=005930"}, {"GET", "/api/stocks/grades/symbol?symbol=005930"},
+	{"GET", "/api/stocks/grades/backtest"}, {"GET", "/api/stocks/returns"},
+	{"GET", "/api/stocks/fundamentals?symbol=005930"}, {"GET", "/api/stocks/flows?symbol=005930"},
+	{"GET", "/api/stocks/market-weather"}, {"GET", "/api/stocks/sentiment"}, {"GET", "/api/stocks/news"},
+	{"GET", "/api/stocks/disclosures?symbol=005930"},
+	{"GET", "/api/stocks/theses"}, {"POST", "/api/stocks/theses"}, {"PATCH", "/api/stocks/theses/1"},
+	{"POST", "/api/stocks/theses/1/cancel"},
+	{"GET", "/api/economy/indicators"}, {"GET", "/api/economy/usdkrw"},
+}
+
 func TestEveryAPIRouteNeedsASession(t *testing.T) {
 	s, _ := newTestServer(t, "")
 	h := s.routes()
-	for _, tc := range []struct{ method, path string }{
-		{"GET", "/api/auth/me"},
-		{"GET", "/api/stocks/watchlist"}, {"PUT", "/api/stocks/watchlist"}, {"GET", "/api/stocks/search?q=a"},
-		{"GET", "/api/stocks/quotes?symbols=005930"}, {"GET", "/api/stocks/candles?symbol=005930"},
-		{"GET", "/api/stocks/live?symbols=005930"}, {"GET", "/api/stocks/indices"}, {"GET", "/api/stocks/fx"},
-		{"GET", "/api/stocks/events"}, {"GET", "/api/stocks/consensus?symbol=005930"}, {"GET", "/api/stocks/grades"},
-		{"GET", "/api/stocks/grades/history?symbol=005930"}, {"GET", "/api/stocks/grades/symbol?symbol=005930"},
-		{"GET", "/api/stocks/grades/backtest"}, {"GET", "/api/stocks/returns"},
-		{"GET", "/api/stocks/fundamentals?symbol=005930"}, {"GET", "/api/stocks/flows?symbol=005930"},
-		{"GET", "/api/stocks/market-weather"}, {"GET", "/api/stocks/sentiment"}, {"GET", "/api/stocks/news"},
-		{"GET", "/api/stocks/disclosures?symbol=005930"},
-		{"GET", "/api/stocks/theses"}, {"POST", "/api/stocks/theses"}, {"PATCH", "/api/stocks/theses/1"},
-		{"POST", "/api/stocks/theses/1/cancel"},
-		{"GET", "/api/economy/indicators"}, {"GET", "/api/economy/usdkrw"},
-	} {
+	for _, tc := range sessionRoutes {
 		rec := do(h, tc.method, tc.path, `[]`, "", "")
 		if rec.Code != http.StatusUnauthorized || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s %s without a session = %d (Cache-Control %q), want 401 no-store", tc.method, tc.path, rec.Code, rec.Header().Get("Cache-Control"))

@@ -10,7 +10,7 @@
 ## 0. 이미 정한 것
 
 - 가족 계정도 쓴다(`STOCKS_MEMBER_EMAILS`). 구성원에게 소유자 키로 받은 시세가 보이는 것은 증권사 약관상 문제가 될 수 있다: `architecture.md` 5절 '구성원 계정'을 먼저 읽는다. 줄이는 방법 중 하나를 고를 때까지는 그 위험을 알고 쓰는 것이다.
-- 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`). 요약 API는 다음 작업이다.
+- 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`). 요약 API(`GET /api/summary`, `design.md` 7절)는 `STOCKS_SUMMARY_TOKEN`을 넣어야 켜진다(9단계의 0).
 - 남은 결정: 대시보드 DB의 주식 표와 거둬들인 표를 언제 지울지(`dashboard-cleanup.md` 순서 4), 저장소를 언제 공개할지(`migration-plan.md` 5절).
 
 ## 1. Google OAuth 클라이언트 (브라우저)
@@ -61,6 +61,7 @@ STOCKS_MEMBER_EMAILS=<구성원 이메일>,<구성원 이메일>
 ```
 
 - **증권사·공용 API 키(`TOSS_*`, `KIS_*`, `DART_API_KEY` 등)는 9단계까지 비워 둔다.** 같은 토스 키를 대시보드와 이 서비스가 같이 쓰면 새 토큰이 앞의 토큰을 폐기해서 두 서버가 서로 401을 만든다.
+- `STOCKS_SUMMARY_TOKEN`(대시보드 요약 카드용)은 비워 둬도 된다. 비어 있으면 `GET /api/summary`만 503으로 꺼져 있다. 넣는 법은 9단계의 0.
 - `STOCKS_PUBLIC_URL`·`STOCKS_DB` 같은 경로·주소는 유닛에 있다. 이 파일에 넣지 않는다(빈 값으로 넣으면 유닛의 값을 덮어쓴다).
 
 확인: `sudo stat -c '%A %U' /home/stocks/stocks/server.env` → `-rw------- stocks`. `sudoedit`가 권한을 그대로 둔다.
@@ -145,10 +146,23 @@ sudo bash deploy/import-from-dashboard.sh
 
 ## 9. 키 전환 (ser8, sudo, 장이 닫힌 시간)
 
-국내·미국 장이 모두 닫힌 주말에 한다(예: 토요일에 1, 일요일에 2~4). 순서가 중요하다: **대시보드 주식을 끄고 → 그 뒤의 백업으로 마지막 자료를 가져오고 → 키를 옮긴다.** 1과 4 사이에는 어느 쪽도 시세를 모으지 않는다.
+국내·미국 장이 모두 닫힌 주말에 한다(예: 토요일에 1, 일요일에 2~4). 순서가 중요하다: **(요약 토큰을 넣고 →) 대시보드 주식을 끄고 → 그 뒤의 백업으로 마지막 자료를 가져오고 → 키를 옮긴다.** 1과 4 사이에는 어느 쪽도 시세를 모으지 않는다(요약 카드는 그동안 저장된 마지막 종가를 보여 준다).
 
-1. 대시보드 주식 끄기: `sudoedit <대시보드 server.env>`에서 `DASHBOARD_STOCKS_EMAIL=`의 값을 지우고(값은 메모해 두지 않아도 된다, `STOCKS_OWNER_EMAIL`과 같다) `sudo systemctl restart dashboard`.
-   확인: `https://dash.eno74.party`의 다른 위젯은 그대로, 주식 위젯은 "쓸 수 없습니다".
+0. 요약 토큰(한 번, 아무 때나 해도 된다. `GET /api/summary`가 들어간 버전이 배포돼 있어야 한다):
+   ```sh
+   openssl rand -base64 48                        # 64자 한 줄. 화면의 값을 복사한다
+   sudoedit /home/stocks/stocks/server.env        # STOCKS_SUMMARY_TOKEN=<붙여넣기>  (따옴표·공백 없이)
+   sudo systemctl restart stocks
+   ```
+   같은 값을 1에서 대시보드 환경 파일에도 넣는다. 값은 두 환경 파일에만 둔다(메모·채팅·스크린샷에 남기지 않는다. 잃어버리면 새로 만들어 양쪽에 다시 넣으면 된다).
+   확인(값이 화면에 나오지 않는다): 토큰 없이는 `401`, 토큰으로는 `200`.
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8092/api/summary                 # 401 (503이면 값이 없거나 32자 미만)
+   sudo sed -n 's/^STOCKS_SUMMARY_TOKEN=/Authorization: Bearer /p' /home/stocks/stocks/server.env \
+     | curl -s -o /dev/null -w '%{http_code}\n' -H @- http://127.0.0.1:8092/api/summary       # 200
+   ```
+1. 대시보드 주식 끄기(대시보드에 전환 스위치가 들어간 버전이 배포돼 있어야 한다): `sudoedit <대시보드 server.env>`에서 `DASHBOARD_STOCKS_URL`에 `https://stocks.eno74.party`를, 요약 토큰 변수에 0의 값을 넣고 `sudo systemctl restart dashboard`. **`DASHBOARD_STOCKS_EMAIL`은 그대로 둔다**(요약 카드를 볼 계정을 정하는 데 계속 쓴다). 스위치가 켜지면 대시보드는 주식 수집·실시간 연결·주식 라우트를 아예 만들지 않는다. 변수의 정확한 이름과 값 형식: [대시보드 문서 참조].
+   확인: `https://dash.eno74.party`의 다른 위젯은 그대로, 주식 위젯 자리에는 stocks로 가는 링크와 요약 카드(소유자 계정에만). 대시보드 로그에 주식 수집 줄이 더 나오지 않는다.
 2. 1을 하고 나서 생긴 대시보드 백업으로 마지막 가져오기(7단계 이후 쌓인 스냅샷). 대시보드는 시작할 때와 그 뒤 24시간마다 백업하고 그날 백업이 이미 있으면 건너뛰므로, 1의 재시작으로는 새 백업이 생기지 않을 수 있다. 1에서 24시간쯤 지나 다음 날짜의 `dashboard-YYYYMMDD.db`가 생긴 뒤에 7단계와 같은 명령을 다시 돌린다:
    ```sh
    sudo bash deploy/import-from-dashboard.sh --dry-run    # backup: 의 날짜가 1을 한 날보다 뒤인지 본다
@@ -156,20 +170,20 @@ sudo bash deploy/import-from-dashboard.sh
    ```
    그 백업으로 DB를 새로 만들어 바꿔 놓는다(7단계의 DB는 `stocks-before-import-…`로 옆에 남는다). 다시 로그인해야 한다. 7단계 뒤 stocks에서만 생긴 것(대시보드에 없던 구성원의 계정 행 등)은 새 DB에 없고 다음 로그인 때 다시 생긴다.
    확인: `stocks is active and answering`, `newest daily candle`이 마지막 거래일.
-3. 키 옮기기: 대시보드 `server.env`의 `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `KIS_APP_KEY`, `KIS_APP_SECRET`, `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY`, `FRED_API_KEY`, `ECOS_API_KEY` 값을 `sudoedit /home/stocks/stocks/server.env`의 같은 이름에 옮긴다. 대시보드 쪽 값은 아직 지우지 않는다(되돌리기용, 대시보드는 1에서 주식을 껐으므로 쓰지 않는다). `ECOS_API_KEY`는 대시보드 경제 위젯도 쓰므로 양쪽에 둔다.
+3. 키 옮기기: 대시보드 `server.env`의 `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `KIS_APP_KEY`, `KIS_APP_SECRET`, `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY`, `FRED_API_KEY`, `ECOS_API_KEY` 값을 `sudoedit /home/stocks/stocks/server.env`의 같은 이름에 옮긴다. 대시보드 쪽 값은 아직 지우지 않는다(되돌리기용, 대시보드는 1에서 스위치를 켰으므로 쓰지 않는다). `ECOS_API_KEY`는 대시보드 경제 위젯도 쓰므로 양쪽에 둔다.
 4. `sudo systemctl restart stocks`.
 
 확인:
 
-- `sudo journalctl -u stocks --since '-10 min'`에 `candles KR: N series, … 0 failed`와 `grades: N accounts, …`(수집이 한 바퀴 돈 뒤). 토스 403이면 허용 IP 문제다(같은 ser8이라 그대로일 것이다). 401이 계속되면 대시보드가 아직 같은 키를 쓰고 있다: 1을 다시 본다.
+- `sudo journalctl -u stocks --since '-10 min'`에 `candles KR: N series, … 0 failed`와 `grades: N accounts, …`(수집이 한 바퀴 돈 뒤). 토스 403이면 허용 IP 문제다(같은 ser8이라 그대로일 것이다). 401이 계속되면 대시보드가 아직 같은 키를 쓰고 있다: 1을 다시 본다(`DASHBOARD_STOCKS_URL`이 비어 있지 않은지, 재시작했는지).
 - 화면에서 시세·지수·실시간 표시, 종목 화면의 컨센서스·수급·뉴스.
 - 다음 날 `sudo ls /home/stocks/stocks/data/backups/`에 `stocks-YYYYMMDD.db`가 생긴다.
 
-되돌리기(9단계 전체): `sudoedit /home/stocks/stocks/server.env`에서 키 값을 지우고 `sudo systemctl restart stocks`, 대시보드 `server.env`에 `DASHBOARD_STOCKS_EMAIL`을 되돌리고 `sudo systemctl restart dashboard`. 대시보드 DB는 그동안 아무도 쓰지 않았으므로 그대로다. 전환 뒤 stocks에서 바꾼 관심 종목만 대시보드에 없다.
+되돌리기(9단계 전체): `sudoedit /home/stocks/stocks/server.env`에서 키 값을 지우고 `sudo systemctl restart stocks`, 대시보드 `server.env`에서 `DASHBOARD_STOCKS_URL`의 값을 지우고 `sudo systemctl restart dashboard`(`DASHBOARD_STOCKS_EMAIL`은 건드린 적이 없으므로 그대로다. 대시보드가 다시 주식을 모은다. 요약 토큰은 남겨 둬도 된다). **stocks의 키를 먼저 지운 뒤에** 한다(같은 토스 키를 둘이 쓰지 않게). 대시보드 DB는 그동안 아무도 쓰지 않았으므로 그대로다. 전환 뒤 stocks에서 바꾼 관심 종목만 대시보드에 없다.
 
 ## 10. 대시보드 정리
 
-며칠 써 보고(등급이 매일 쌓이는지, 백업 파일이 생기는지) `dashboard-cleanup.md`의 순서로 한다: 대시보드 PR ①(주식 코드 제거 + 링크 카드) → stocks 요약 API → 대시보드 PR ②(요약 카드) → 표 삭제(선택) → 대시보드 `server.env`의 주식 키 지우기(`ECOS_API_KEY`는 남김).
+며칠 써 보고(등급이 매일 쌓이는지, 백업 파일이 생기는지) `dashboard-cleanup.md`의 순서로 한다: 대시보드 PR ①(주식 코드 제거 + 링크 카드) → 대시보드 PR ②(요약 카드, stocks 요약 API는 9단계의 0에서 켰다) → 표 삭제(선택) → 대시보드 `server.env`의 주식 키 지우기(`ECOS_API_KEY`는 남김).
 
 ## 되돌리기 한눈에
 

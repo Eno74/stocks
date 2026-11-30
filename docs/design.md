@@ -83,6 +83,7 @@
 | `GOOGLE_REDIRECT_URL` | `STOCKS_PUBLIC_URL` | origin만 적는다 |
 | `DASHBOARD_DB`, `DASHBOARD_BACKUP_DIR`, `DASHBOARD_WEB_DIR` | `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR` | |
 | (코드에 고정된 tailnet 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092` | 터널만 닿는 루프백 |
+| (대시보드 쪽 이름은 대시보드 문서) | `STOCKS_SUMMARY_TOKEN` | 요약 API의 Bearer 토큰, 양쪽에 같은 값(7절) |
 | `DASHBOARD_TOKEN_KEY`, `DASHBOARD_ALLOWED_EMAILS`, `DASHBOARD_BROKER_KEY` | 없음 | 저장하는 토큰이 없고, 허용 목록은 소유자·구성원 변수 하나로 합쳤다 |
 
 토스 Open API는 허용 IP를 등록한 곳에서만 받는다. 같은 ser8에서 나가므로 IP는 그대로지만, 토스는 새 토큰을 발급하면 앞의 토큰을 폐기한다. **같은 키로 대시보드와 이 서비스를 동시에 돌리면 서로의 토큰을 계속 무효로 만든다.** 전환할 때 대시보드의 주식 수집을 먼저 끈다(`migration-plan.md` 3절).
@@ -93,20 +94,26 @@
 - 실행: 다른 OS 계정, 다른 systemd 유닛, 다른 환경 파일, 다른 DB, 다른 Google 클라이언트, 다른 쿠키 이름.
 - 브라우저: 출처가 다르다(`dash.eno74.party` 대 `stocks.eno74.party`). 쿠키와 `localStorage`를 같이 쓰지 않는다. 이 서비스는 CORS 헤더를 내지 않으므로 대시보드 페이지의 스크립트가 이 API를 읽을 수 없다.
 - 대시보드에 남길 것(2026-11-29 소유자 결정): 주식 위젯 자리에 `https://stocks.eno74.party`로 가는 링크와 요약 카드. 요약은 아래 API로 받는다. 정리 순서는 `dashboard-cleanup.md`.
-- 요약 API(이 단계에서는 만들지 않음, 다음 작업): 대시보드 **서버**가 이 서비스의 읽기 전용 엔드포인트 하나를 부른다. 브라우저끼리는 연결하지 않는다.
+- 요약 API(`internal/auth/summary.go`, `internal/stocks/summary.go`): 대시보드 **서버**가 이 서비스의 읽기 전용 엔드포인트 하나를 부른다. 브라우저끼리는 연결하지 않는다.
 
   ```
   GET /api/summary
   Authorization: Bearer <STOCKS_SUMMARY_TOKEN>   (양쪽 환경 파일에 같은 값, 서버는 SHA-256만 비교)
 
-  200 { "asOf": "2026-11-27T06:30:00Z",
+  200 { "asOf": "2026-11-27T06:30:00Z" | null,
         "weather": "clear" | "partly" | "rain" | null,
         "items": [ { "symbol": "…", "name": "…", "currency": "KRW" | "USD",
-                     "price": 0, "changeRate": 0, "grade": -2..2 | null } ] }
-  401 토큰 없음·불일치   429 분당 60회 초과
+                     "price": 0 | null, "changeRate": 0 | null, "grade": -2..2 | null } ] }
+  401 토큰 없음·불일치   429 분당 60회 초과   503 꺼짐(토큰 미설정·32자 미만, 또는 소유자 미설정)
   ```
 
-  소유자의 관심 종목 순서대로 최대 20개. 계정을 고르는 인자는 없다(소유자 것만). 쓰기 없음, 세션 쿠키와 무관, 이 경로 하나만 여는 토큰. 대시보드는 지금처럼 소유자 계정에만 보여 줘야 한다(시세를 다른 계정에 보여 주면 `architecture.md` 5절의 약관 문제가 그대로 생긴다).
+  소유자의 관심 종목 순서대로 최대 20개. 계정을 고르는 인자는 없다(소유자 것만, 구성원의 관심 종목·등급은 섞이지 않는다). 쓰기 없음, 세션 쿠키와 무관, 이 경로 하나만 여는 토큰. 대시보드는 지금처럼 소유자 계정에만 보여 줘야 한다(시세를 다른 계정에 보여 주면 `architecture.md` 5절의 약관 문제가 그대로 생긴다).
+
+  - **꺼진 상태가 기본이다.** `STOCKS_SUMMARY_TOKEN`이 없거나 앞뒤 공백을 뺀 길이가 32자 미만이면 어떤 `Authorization`에도 503 `summary not configured`로 답한다(이 저장소의 '미설정은 503' 규칙). 서버는 시작할 때 변수 이름만 적은 한 줄을 로그에 남긴다. 토큰은 `openssl rand -base64 48`(64자)로 만든다.
+  - **인증.** `Authorization: Bearer <토큰>`만 본다(스킴은 대소문자 무시). 서버는 시작할 때 토큰의 SHA-256만 남기고, 받은 값의 SHA-256과 상수 시간으로 비교한다. 쿠키·`X-CSRF-Token`·쿼리 인자는 보지 않으므로 소유자의 세션으로도 열리지 않고, 다른 어느 경로도 이 토큰을 받지 않는다(Bearer를 보내도 401). 토큰과 `Authorization` 헤더는 로그에 남기지 않는다.
+  - **제한.** 클라이언트 주소별 분당 60회, 넘으면 `Retry-After`와 함께 429. 토큰이 틀린 요청도 같은 창에서 센다(추측 횟수 제한). 모든 응답(401·429·503 포함)은 `Cache-Control: no-store`다.
+  - **값.** `changeRate`는 **퍼센트**다(1.71 = +1.71%, `/api/stocks/quotes`와 같은 단위). 토스 키가 있으면 `price`·`changeRate`·`name`은 토스 현재가(직전 종가 대비)이고 `asOf`는 그 체결 시각이다. 키가 없거나 토스가 실패했거나 토스가 답하지 않은 종목은 저장된 일봉의 마지막 종가와 그 앞 종가 대비 등락률로 채우고, 그 종가의 시각은 그 날짜의 정규장 마감(국내 15:30 서울, 미국 16:00 뉴욕)으로 본다. `asOf`는 종목들의 시각 중 가장 늦은 것(UTC)이고 지금보다 뒤로는 적지 않는다(장중에 저장된 그날 봉). **모르는 값은 `null`이고 0으로 채우지 않는다**: 저장된 종가가 없으면 `price`·`changeRate`, 종가가 하루치뿐이면 `changeRate`, 소유자의 등급 행이 없으면 `grade`, 가격이 하나도 없으면 `asOf`. `name`은 토스가 알려 준 이름이고, 키가 없는 동안에는 저장된 종목 이름이 없어 `symbol`과 같다.
+  - `weather`는 시장 날씨(`/api/stocks/market-weather`)의 `clear`·`partly-cloudy`·`rain`을 `clear`·`partly`·`rain`으로 옮긴 것이고, 신호가 다 모이지 않았으면 `null`이다. `grade`는 소유자 계정에 저장된 최신 등급이다.
 
 ## 8. 보수적으로 정한 것
 
@@ -114,7 +121,6 @@
 - **거둬들인 기능의 테이블은 옮기지 않는다.** 보유 수량과 봉인된 증권사 키는 공개될 서비스의 DB에 둘 이유가 없다.
 - **실시간 화면·예시 화면에 실제 시세를 쓰지 않는다.** 저장소의 스크린샷과 테스트 자료는 `-tags dev` 빌드의 예시 데이터(가상의 회사와 지어낸 수치)로만 만든다. 시세 재배포 금지 조항 때문이다.
 - **서비스 워커(오프라인 캐시)는 뺐다.** 시세 화면은 서버 없이 쓸모가 없고, 캐시된 옛 화면이 배포를 가리는 문제만 생긴다.
-- **요약 API는 만들지 않았다.** 소유자가 링크와 요약 카드를 남기기로 했고(7절), API는 다음 작업이다.
 
 ## 9. 예시 데이터(dev 빌드)
 

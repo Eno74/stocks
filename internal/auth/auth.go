@@ -60,6 +60,9 @@ type Config struct {
 	ClientID, ClientSecret string
 	// Allowed reports whether the account with this (lowercase) email may use the service.
 	Allowed func(email string) bool
+	// SummaryToken is the bearer token of GET /api/summary, shared with the dashboard server.
+	// Empty or shorter than summaryTokenMin: that route is off.
+	SummaryToken string
 }
 
 // Server signs accounts in and resolves sessions.
@@ -68,6 +71,8 @@ type Server struct {
 	cfg    Config
 	origin string // scheme://host[:port] of PublicURL
 	google *http.Client
+	// summary is the SHA-256 of the summary token; nil: the summary route is off (summary.go).
+	summary []byte
 }
 
 // devRoutes is set by dev.go, which only a build with the "dev" tag contains. In every other
@@ -86,10 +91,14 @@ func New(db *sql.DB, cfg Config) (*Server, error) {
 	if cfg.Allowed == nil {
 		return nil, errors.New("no allowlist")
 	}
+	// Only the hash of the summary token is kept.
+	summary := summaryHash(cfg.SummaryToken)
+	cfg.SummaryToken = ""
 	return &Server{
-		db:     db,
-		cfg:    cfg,
-		origin: u.Scheme + "://" + u.Host,
+		db:      db,
+		cfg:     cfg,
+		summary: summary,
+		origin:  u.Scheme + "://" + u.Host,
 		// No redirects: the token request carries the client secret.
 		google: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil

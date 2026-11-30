@@ -48,6 +48,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))
 	mux.HandleFunc("GET /api/economy/usdkrw", authed(economy.GetUsdKrwHistory))
 
+	// The dashboard server's summary card: the owner's watchlist, read-only, behind the summary
+	// token instead of a session. No other route accepts that token.
+	mux.HandleFunc("GET /api/summary", s.auth.Summary(ratelimit.New(60, time.Minute), s.stocks.GetSummary))
+
 	// An unknown API path is a 404, never the page.
 	mux.HandleFunc("/api/", http.NotFound)
 
@@ -104,6 +108,7 @@ func run() error {
 		ClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		Allowed:      market.Allowed,
+		SummaryToken: os.Getenv("STOCKS_SUMMARY_TOKEN"),
 	})
 	if err != nil {
 		return fmt.Errorf("STOCKS_PUBLIC_URL: %w", err)
@@ -113,6 +118,9 @@ func run() error {
 	}
 	if !market.Enabled() {
 		log.Print("STOCKS_OWNER_EMAIL is empty: nobody can sign in")
+	}
+	if !signIn.SummaryEnabled() {
+		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
