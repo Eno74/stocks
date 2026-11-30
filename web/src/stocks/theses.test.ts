@@ -7,7 +7,7 @@ import {
 function thesis(id: number, over: Partial<StockThesis> = {}): StockThesis {
   return {
     id,
-    symbol: '900110',
+    symbol: '0DEMO1',
     name: '가람전자',
     currency: 'KRW',
     direction: 'up',
@@ -48,10 +48,10 @@ describe('thesis measures', () => {
   });
 
   it('counts days to the deadline on the market date of the symbol', () => {
-    expect(marketToday('900110', NOW)).toBe('2026-11-29');
-    expect(marketToday('ACMX', NOW)).toBe('2026-11-28');
+    expect(marketToday('0DEMO1', NOW)).toBe('2026-11-29');
+    expect(marketToday('ACM1', NOW)).toBe('2026-11-28');
     expect(thesisDaysLeft(thesis(1, { deadline: '2026-11-30' }), NOW)).toBe(1);
-    expect(thesisDaysLeft(thesis(1, { symbol: 'ACMX', deadline: '2026-11-30' }), NOW)).toBe(2);
+    expect(thesisDaysLeft(thesis(1, { symbol: 'ACM1', deadline: '2026-11-30' }), NOW)).toBe(2);
     expect(daysLeftText(0)).toBe('오늘');
     expect(daysLeftText(-1)).toBe('판정 대기');
   });

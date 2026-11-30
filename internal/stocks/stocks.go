@@ -140,13 +140,11 @@ type universeEntry struct {
 	list []StockSearchResult
 }
 
-// stocksService serves /api/stocks to the STOCKS_OWNER_EMAIL owner and the STOCKS_MEMBER_EMAILS
-// accounts. It is market data only, shared by all of them and fetched with the server's keys: neither
-// client calls an account, balance, order or fill endpoint.
+// stocksService serves /api/stocks to the STOCKS_OWNER_EMAIL owner alone. It is market data only,
+// fetched with the server's keys: neither client calls an account, balance, order or fill endpoint.
 // Cached slices are shared between responses and never modified after they are stored.
 type stocksService struct {
 	owner     string                    // lowercase owner email
-	members   map[string]bool           // lowercase emails that may use stocks besides the owner
 	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
 	live      *liveHub                  // Toss trade stream relay (stock_live.go); set with toss
 	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
@@ -167,13 +165,17 @@ type stocksService struct {
 
 // newStocksService returns nil when STOCKS_OWNER_EMAIL is empty, which disables /api/stocks.
 func newStocksService() *stocksService {
+	// Member accounts are gone: the owner's market data is for the owner alone (docs/architecture.md 5).
+	// An environment file that still sets the old key starts the server with a warning.
+	if os.Getenv("STOCKS_MEMBER_EMAILS") != "" {
+		log.Print("stocks: STOCKS_MEMBER_EMAILS is no longer read; only STOCKS_OWNER_EMAIL can sign in")
+	}
 	owner := strings.ToLower(strings.TrimSpace(os.Getenv("STOCKS_OWNER_EMAIL")))
 	if owner == "" {
 		return nil
 	}
 	st := &stocksService{
 		owner:    owner,
-		members:  map[string]bool{},
 		infos:    map[string]stockInfoEntry{},
 		prices:   map[string]priceEntry{},
 		prevs:    map[string]prevEntry{},
@@ -181,11 +183,6 @@ func newStocksService() *stocksService {
 		minutes:  map[string]*minuteSeries{},
 		universe: map[string]universeEntry{},
 		dart:     newDartSource(),
-	}
-	for _, email := range strings.Split(os.Getenv("STOCKS_MEMBER_EMAILS"), ",") {
-		if email = strings.ToLower(strings.TrimSpace(email)); email != "" {
-			st.members[email] = true
-		}
 	}
 	if id, secret := os.Getenv("TOSS_CLIENT_ID"), os.Getenv("TOSS_CLIENT_SECRET"); id != "" && secret != "" {
 		st.toss = newTossClient(id, secret, shared.EnvOr("TOSS_BASE_URL", "https://openapi.tossinvest.com"))
@@ -203,10 +200,9 @@ func newStocksService() *stocksService {
 	return st
 }
 
-// allowed reports whether the account with email may use /api/stocks.
+// allowed reports whether the account with email may use /api/stocks: the owner only.
 func (st *stocksService) allowed(email string) bool {
-	email = strings.ToLower(email)
-	return email == st.owner || st.members[email]
+	return strings.ToLower(email) == st.owner
 }
 
 // stockSymbolRe matches Toss symbols: 6-character domestic codes and upper-case US tickers.
@@ -331,8 +327,8 @@ func readStockResponse(req *http.Request) ([]byte, int, http.Header, error) {
 	return data, resp.StatusCode, resp.Header, nil
 }
 
-// member wraps h with the stocks account check (owner or member) for the signed-in uid.
-func (s *Server) member(h func(http.ResponseWriter, *http.Request, int64)) func(http.ResponseWriter, *http.Request, int64) {
+// ownerOnly wraps h with the stocks account check (the owner) for the signed-in uid.
+func (s *Server) ownerOnly(h func(http.ResponseWriter, *http.Request, int64)) func(http.ResponseWriter, *http.Request, int64) {
 	return func(w http.ResponseWriter, r *http.Request, uid int64) {
 		if s.stocks == nil {
 			http.Error(w, "stocks not enabled", http.StatusForbidden)

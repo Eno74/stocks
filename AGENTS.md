@@ -1,6 +1,6 @@
 # stocks
 
-소유자와 허용 목록의 몇 계정만 쓰는 비공개 주식 리서치 서비스. Go 서버(`cmd/server`, `internal/`)와 Vite + React + TypeScript 화면(`web/`). 요구사항과 구조는 `README.md`, 분리 설계와 로그인은 `docs/design.md`, 모듈·수집기·API·환경변수는 `docs/architecture.md`, 테이블과 타입은 `docs/data-model.md`, 배포·이전 계획은 `docs/migration-plan.md`(설치·배포 스크립트는 `docs/deploy.md`, 소유자 단계는 `docs/owner-checklist.md`, 대시보드 정리는 `docs/dashboard-cleanup.md`)가 기준이다. 필요한 절만 읽는다.
+소유자 한 사람만 쓰는 개인용 주식 리서치 서비스(시세를 공개·재배포하지 않는다). Go 서버(`cmd/server`, `internal/`)와 Vite + React + TypeScript 화면(`web/`). 요구사항과 구조는 `README.md`, 분리 설계와 로그인은 `docs/design.md`, 모듈·수집기·API·환경변수는 `docs/architecture.md`, 테이블과 타입은 `docs/data-model.md`, 배포·이전 계획은 `docs/migration-plan.md`(설치·배포 스크립트는 `docs/deploy.md`, 소유자 단계는 `docs/owner-checklist.md`, 대시보드 정리는 `docs/dashboard-cleanup.md`)가 기준이다. 필요한 절만 읽는다.
 
 ## 필수 규칙
 

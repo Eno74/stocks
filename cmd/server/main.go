@@ -42,7 +42,7 @@ func (s *server) routes() http.Handler {
 	s.auth.Register(mux, ratelimit.New(20, time.Minute))
 	authed := s.auth.Authed
 
-	// Watchlists are per account; market data is shared by the owner and the members.
+	// Watchlists are per account; the only account that signs in is the owner.
 	s.stocks.Register(mux, authed)
 	// Bank of Korea ECOS figures of the home tab.
 	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))

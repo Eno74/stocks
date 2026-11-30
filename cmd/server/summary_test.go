@@ -162,7 +162,7 @@ func TestSummaryIsTheOwnersListOnly(t *testing.T) {
 		VALUES ('stock', '005930', '2026-11-27', 1, 1, 1, 100, 1), ('stock', 'TSLA', '2026-11-27', 1, 1, 1, 300, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing in the request picks an account: a query, a header and the member's session change nothing.
+	// Nothing in the request picks an account: a query, a header and another account's session change nothing.
 	req := httptest.NewRequest(http.MethodGet, "/api/summary?user=2&email=b@example.com&uid=1", nil)
 	req.Header.Set("Authorization", "Bearer "+testSummaryToken)
 	req.Header.Set("X-User", "b@example.com")
@@ -179,7 +179,7 @@ func TestSummaryIsTheOwnersListOnly(t *testing.T) {
 		t.Fatalf("summary = %s", rec.Body.String())
 	}
 	if body := rec.Body.String(); strings.Contains(body, "TSLA") || strings.Contains(body, "000660") || strings.Contains(body, "@") {
-		t.Fatalf("summary carries a member's data: %s", body)
+		t.Fatalf("summary carries another account's data: %s", body)
 	}
 	// Reading the summary stored nothing.
 	var sessions, watch int

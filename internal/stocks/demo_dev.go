@@ -33,8 +33,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	}
 	// Keys only switch the sources on; the demo upstream checks none of them.
 	for key, value := range map[string]string{
-		"STOCKS_OWNER_EMAIL": DemoAccount, "STOCKS_MEMBER_EMAILS": "",
-		"TOSS_CLIENT_ID": "demo", "TOSS_CLIENT_SECRET": "demo", "TOSS_BASE_URL": up.url + "/toss",
+		"STOCKS_OWNER_EMAIL": DemoAccount, "TOSS_CLIENT_ID": "demo", "TOSS_CLIENT_SECRET": "demo", "TOSS_BASE_URL": up.url + "/toss",
 		"KIS_APP_KEY": "demo", "KIS_APP_SECRET": "demo", "KIS_BASE_URL": up.url + "/kis",
 		"ECOS_API_KEY": "demo", "ECOS_BASE_URL": up.url + "/ecos",
 		"FRED_API_KEY": "demo", "FRED_BASE_URL": up.url + "/none",

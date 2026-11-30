@@ -9,9 +9,9 @@
 #   1. picks the newest /home/dashboard/*/backups/dashboard-YYYYMMDD.db (or --from FILE) and copies
 #      it into a root-only temporary directory. The live dashboard.db and the dashboard's
 #      server.env are not opened.
-#   2. reads STOCKS_OWNER_EMAIL and STOCKS_MEMBER_EMAILS (those two keys only) from the stocks
-#      server.env as the accounts to bring over. A member who is not in the backup is left out
-#      and counted; a missing owner stops the run. Addresses are never printed.
+#   2. reads STOCKS_OWNER_EMAIL (that key only) from the stocks server.env as the one account to
+#      bring over; an owner missing from the backup stops the run. The address is never printed.
+#      Every other account of the backup stays behind.
 #   3. runs `stocks-linux-amd64 import` into a new database in the temporary directory and checks
 #      its report: source equals target in every copied table (an optional fetch cache the backup
 #      predates is reported as skipped), foreign_key_check, integrity_check. Then
@@ -101,9 +101,9 @@ if [ -e "$from-wal" ]; then
 fi
 echo "backup: $from"
 
-echo "--- 2. accounts"
+echo "--- 2. account"
 # env_value prints the last value of key in server.env (systemd's EnvironmentFile: the last one wins)
-# without its quotes. Only the two account keys are read; their values are never printed.
+# without its quotes. Only STOCKS_OWNER_EMAIL is read; its value is never printed.
 env_value() {
 	local line v
 	line=$(grep -E "^[[:space:]]*$1[[:space:]]*=" "$env_file" | tail -n 1) || true
@@ -118,21 +118,14 @@ env_value() {
 }
 owner=$(env_value STOCKS_OWNER_EMAIL)
 [ -n "$owner" ] || die "STOCKS_OWNER_EMAIL is empty in $env_file (docs/owner-checklist.md 3)"
-accounts=("$owner")
-IFS=, read -r -a members <<<"$(env_value STOCKS_MEMBER_EMAILS)"
-for m in "${members[@]}"; do
-	m=${m#"${m%%[![:space:]]*}"}
-	m=${m%"${m##*[![:space:]]}"}
-	[ -n "$m" ] && accounts+=("$m")
-done
-echo "accounts: ${#accounts[@]} (the owner and $((${#accounts[@]} - 1)) members from $env_file)"
+echo "account: the owner (STOCKS_OWNER_EMAIL from $env_file)"
 
 if [ "$dry" = 1 ]; then
 	cat <<EOF
 --- plan (dry run: nothing below is done)
 + copy $from into a new $tmp_parent/stocks-import.XXXXXX (mode 700)
-+ $bin import -from <copy> -db <tmp>/stocks.db -accounts <${#accounts[@]} accounts>
-  (a member not in the backup is left out and the import runs again; a missing owner stops)
++ $bin import -from <copy> -db <tmp>/stocks.db -accounts <the owner>
+  (the owner not in the backup stops the run)
 + check: source = target in every table, foreign_key_check: no rows, integrity_check: ok
 + $bin backtest -market KR|US -json on the copy and on the new database; the bytes must match
 + $systemctl stop stocks
@@ -189,26 +182,14 @@ new=$tmp/stocks.db
 out=$tmp/import.txt
 
 echo "--- 3. import"
-left_out=0
-while :; do
-	rm -f "$new" "$new-wal" "$new-shm"
-	list=$(IFS=,; printf '%s' "${accounts[*]}")
-	if "$bin" import -from "$src" -db "$new" -accounts "$list" >"$out" 2>&1; then
-		break
-	fi
-	n=$(sed -n 's/.*account \([0-9][0-9]*\) of -accounts is not in the source.*/\1/p' "$out" | head -n 1)
-	if [ -z "$n" ]; then
-		cat "$out" >&2
-		die "the import failed (above); nothing was installed"
-	fi
-	if [ "$n" = 1 ]; then
+rm -f "$new" "$new-wal" "$new-shm"
+if ! "$bin" import -from "$src" -db "$new" -accounts "$owner" >"$out" 2>&1; then
+	if grep -q 'account 1 of -accounts is not in the source' "$out"; then
 		die "the owner account (STOCKS_OWNER_EMAIL) is not in the backup; nothing was installed"
 	fi
-	echo "member account $((n - 1)) is not in the backup: leaving it out (it is created at its first sign-in)"
-	unset "accounts[$((n - 1))]"
-	accounts=("${accounts[@]}")
-	left_out=$((left_out + 1))
-done
+	cat "$out" >&2
+	die "the import failed (above); nothing was installed"
+fi
 cat "$out"
 
 echo "--- 4. checks"
@@ -265,7 +246,6 @@ echo "stocks is active and answering"
 
 echo "--- result"
 echo "backup: $(basename "$from")"
-echo "accounts: ${#accounts[@]} brought over, $left_out members left out"
 grep -m 1 '^accounts: .*user ids' "$out" || true
 awk '
 	/^ *table +source +target +added +newest/ { t = 1; next }
@@ -277,4 +257,4 @@ awk '
 if [ -n "$archive" ]; then
 	echo "previous database kept: $archive (delete it once the new one is checked)"
 fi
-echo "next: sign in again at the stocks site and check that /api/auth/me shows the owner's user id (the first one above) (docs/owner-checklist.md 7)"
+echo "next: sign in again at the stocks site and check that /api/auth/me shows the owner's user id (above) (docs/owner-checklist.md 7)"

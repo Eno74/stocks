@@ -22,8 +22,8 @@ import (
 
 const testOrigin = "https://stocks.test"
 
-// newTestServer assembles the server as run does, with a@example.com as the stocks owner and
-// b@example.com as a member, on a fresh database. No upstream key is set, so nothing is fetched.
+// newTestServer assembles the server as run does, with a@example.com as the stocks owner, on a
+// fresh database. No upstream key is set, so nothing is fetched.
 func newTestServer(t *testing.T, webDir string) (*server, *sql.DB) {
 	t.Helper()
 	return newTestServerWithSummaryToken(t, webDir, testSummaryToken)
@@ -35,7 +35,6 @@ const testSummaryToken = "test-summary-token-0123456789-abcdefghij"
 func newTestServerWithSummaryToken(t *testing.T, webDir, summaryToken string) (*server, *sql.DB) {
 	t.Helper()
 	t.Setenv("STOCKS_OWNER_EMAIL", "a@example.com")
-	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	for _, key := range []string{"TOSS_CLIENT_ID", "KIS_APP_KEY", "DART_API_KEY", "FRED_API_KEY", "ECOS_API_KEY", "ALPHAVANTAGE_API_KEY", "DATA_GO_KR_API_KEY"} {
 		t.Setenv(key, "")
 	}
@@ -67,6 +66,31 @@ func session(t *testing.T, db *sql.DB, sub, email string) string {
 		t.Fatal(err)
 	}
 	return token
+}
+
+// secondSession stores another session of the account sub, as a sign-in from a second browser does.
+func secondSession(t *testing.T, db *sql.DB, sub string) string {
+	t.Helper()
+	token := "second-session-of-" + sub
+	hash := sha256.Sum256([]byte(token))
+	now := shared.NowMillis()
+	if _, err := db.Exec(`INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+		SELECT ?, id, ?, ? FROM users WHERE google_sub = ?`, hash[:], now+time.Hour.Milliseconds(), now, sub); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// csrfOf returns the CSRF token /api/auth/me hands the session token.
+func csrfOf(t *testing.T, h http.Handler, token string) string {
+	t.Helper()
+	rec := do(h, "GET", "/api/auth/me", "", token, "")
+	expect(t, rec, http.StatusOK)
+	var me struct{ CSRF string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me.CSRF == "" {
+		t.Fatalf("me = %s", rec.Body.String())
+	}
+	return me.CSRF
 }
 
 // do sends one request as the service's own page would: its Origin on writes, and the session
@@ -123,33 +147,23 @@ func TestEveryAPIRouteNeedsASession(t *testing.T) {
 	expect(t, do(h, "GET", "/api/nothing", "", "", ""), http.StatusNotFound)
 }
 
-func TestOwnerAndMemberKeepSeparateWatchlists(t *testing.T) {
+func TestWatchlistWritesNeedTheTokenOfTheirOwnSession(t *testing.T) {
 	s, db := newTestServer(t, "")
 	h := s.routes()
-	owner, member := session(t, db, "sub-a", "a@example.com"), session(t, db, "sub-b", "b@example.com")
+	phone := session(t, db, "sub-a", "a@example.com")
+	laptop := secondSession(t, db, "sub-a")
+	phoneCSRF := csrfOf(t, h, phone)
 
-	csrfOf := func(token string) string {
-		rec := do(h, "GET", "/api/auth/me", "", token, "")
-		expect(t, rec, http.StatusOK)
-		var me struct{ CSRF string }
-		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me.CSRF == "" {
-			t.Fatalf("me = %s", rec.Body.String())
-		}
-		return me.CSRF
-	}
-	ownerCSRF := csrfOf(owner)
+	// A write needs the CSRF token of its own session, not that of another session of the same account.
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, phone, ""), http.StatusForbidden)
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, laptop, phoneCSRF), http.StatusForbidden)
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930","AAPL"]`, phone, phoneCSRF), http.StatusNoContent)
 
-	// A write needs the CSRF token of its own session.
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, owner, ""), http.StatusForbidden)
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, member, ownerCSRF), http.StatusForbidden)
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930","AAPL"]`, owner, ownerCSRF), http.StatusNoContent)
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["TSLA"]`, member, csrfOf(member)), http.StatusNoContent)
-
-	for token, want := range map[string]string{owner: `["005930","AAPL"]`, member: `["TSLA"]`} {
+	for _, token := range []string{phone, laptop} {
 		rec := do(h, "GET", "/api/stocks/watchlist", "", token, "")
 		expect(t, rec, http.StatusOK)
-		if got := strings.TrimSpace(rec.Body.String()); got != want {
-			t.Errorf("watchlist = %s, want %s", got, want)
+		if got := strings.TrimSpace(rec.Body.String()); got != `["005930","AAPL"]` {
+			t.Errorf("watchlist = %s", got)
 		}
 	}
 }
@@ -157,36 +171,31 @@ func TestOwnerAndMemberKeepSeparateWatchlists(t *testing.T) {
 func TestThesisWritesNeedTheirOwnSessionAndAccount(t *testing.T) {
 	s, db := newTestServer(t, "")
 	h := s.routes()
-	owner, member := session(t, db, "sub-a", "a@example.com"), session(t, db, "sub-b", "b@example.com")
-	csrfOf := func(token string) string {
-		var me struct{ CSRF string }
-		rec := do(h, "GET", "/api/auth/me", "", token, "")
-		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me.CSRF == "" {
-			t.Fatalf("me = %s", rec.Body.String())
+	owner, laptop := session(t, db, "sub-a", "a@example.com"), secondSession(t, db, "sub-a")
+	ownerCSRF, laptopCSRF := csrfOf(t, h, owner), csrfOf(t, h, laptop)
+	// An account that is not the owner (a former owner's, say) is still in the database.
+	session(t, db, "sub-z", "z@example.com")
+	// Theses stored as a write would (writing one needs a Toss quote, which this server lacks).
+	addThesis := func(sub, note string) string {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(`INSERT INTO stock_theses (user_id, symbol, name, currency, direction, start_price, start_date, start_at,
+			target_price, deadline, note, created_at, updated_at, status)
+			SELECT id, '005930', 'Example', 'KRW', 'up', 100, '2026-11-18', 0, 120, '2026-12-31', ?, 0, 0, 'open'
+			FROM users WHERE google_sub = ? RETURNING id`, note, sub).Scan(&id); err != nil {
+			t.Fatal(err)
 		}
-		return me.CSRF
+		return "/api/stocks/theses/" + strconv.FormatInt(id, 10)
 	}
-	ownerCSRF, memberCSRF := csrfOf(owner), csrfOf(member)
-	// The owner's thesis, stored as a write would (writing one needs a Toss quote, which this server lacks).
-	var id int64
-	if err := db.QueryRow(`INSERT INTO stock_theses (user_id, symbol, name, currency, direction, start_price, start_date, start_at,
-		target_price, deadline, note, created_at, updated_at, status)
-		SELECT id, '005930', 'Example', 'KRW', 'up', 100, '2026-11-18', 0, 120, '2026-12-31', 'mine', 0, 0, 'open'
-		FROM users WHERE google_sub = 'sub-a' RETURNING id`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	path := "/api/stocks/theses/" + strconv.FormatInt(id, 10)
+	path, theirs := addThesis("sub-a", "mine"), addThesis("sub-z", "theirs")
 
 	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, ""), http.StatusForbidden)
-	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, memberCSRF), http.StatusForbidden)
+	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, laptopCSRF), http.StatusForbidden)
 	expect(t, do(h, "POST", path+"/cancel", "", owner, ""), http.StatusForbidden)
 	expect(t, do(h, "POST", "/api/stocks/theses", `{}`, owner, ""), http.StatusForbidden)
-	// Another account's thesis does not exist for the member, with its own valid token.
-	expect(t, do(h, "PATCH", path, `{"note":"x"}`, member, memberCSRF), http.StatusNotFound)
-	expect(t, do(h, "POST", path+"/cancel", "", member, memberCSRF), http.StatusNotFound)
-	if rec := do(h, "GET", "/api/stocks/theses", "", member, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
-		t.Fatalf("member's theses = %d %s", rec.Code, rec.Body.String())
-	}
+	// Another account's thesis does not exist for the owner, with a valid token.
+	expect(t, do(h, "PATCH", theirs, `{"note":"x"}`, owner, ownerCSRF), http.StatusNotFound)
+	expect(t, do(h, "POST", theirs+"/cancel", "", owner, ownerCSRF), http.StatusNotFound)
 
 	expect(t, do(h, "PATCH", path, `{"note":"edited"}`, owner, ownerCSRF), http.StatusOK)
 	rec := do(h, "GET", "/api/stocks/theses", "", owner, "")
@@ -196,12 +205,20 @@ func TestThesisWritesNeedTheirOwnSessionAndAccount(t *testing.T) {
 	}
 }
 
-func TestAccountOutsideTheOwnerAndMembersIsRefused(t *testing.T) {
+// Only the owner signs in, also when the environment file still lists accounts in the key the
+// server read before.
+func TestAccountOtherThanTheOwnerIsRefused(t *testing.T) {
+	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
 	s, db := newTestServer(t, "")
-	stranger := session(t, db, "sub-z", "z@example.com")
-	for _, path := range []string{"/api/auth/me", "/api/stocks/watchlist", "/api/economy/indicators"} {
-		expect(t, do(s.routes(), "GET", path, "", stranger, ""), http.StatusUnauthorized)
+	if s.stocks.Allowed("b@example.com") || !s.stocks.Allowed("a@example.com") {
+		t.Fatal("allowlist is not the owner alone")
 	}
+	for _, token := range []string{session(t, db, "sub-b", "b@example.com"), session(t, db, "sub-z", "z@example.com")} {
+		for _, path := range []string{"/api/auth/me", "/api/stocks/watchlist", "/api/economy/indicators"} {
+			expect(t, do(s.routes(), "GET", path, "", token, ""), http.StatusUnauthorized)
+		}
+	}
+	expect(t, do(s.routes(), "GET", "/api/stocks/watchlist", "", session(t, db, "sub-a", "A@example.com"), ""), http.StatusOK)
 }
 
 // newWebDir builds a directory with the layout of a Vite build plus a secret file beside it.

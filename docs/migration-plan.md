@@ -13,12 +13,12 @@
 | Google OAuth 클라이언트 만들기: "웹 애플리케이션", 승인된 리디렉션 URI `https://stocks.eno74.party/api/auth/callback` 하나, 범위 `openid`·`email`. 대시보드 클라이언트와 **따로** | Google Cloud 콘솔 계정 | ① 전 |
 | DNS·터널: 공개 호스트 이름 `stocks.eno74.party` → `http://127.0.0.1:8092`(대시보드 터널에 경로 추가, 1.4) | Cloudflare 계정 | ① |
 | ser8에서 `sudo bash deploy/install-ser8.sh`(계정, 디렉터리, 유닛, sudoers 한 줄, 빈 `server.env`) | sudo | ① |
-| `server.env` 채우기: Google 클라이언트 값, 소유자·구성원 이메일 | 비밀값은 소유자만 옮긴다. 에이전트는 어느 `server.env`도 읽지 않는다 | ① |
+| `server.env` 채우기: Google 클라이언트 값, 소유자 이메일 | 비밀값은 소유자만 옮긴다. 에이전트는 어느 `server.env`도 읽지 않는다 | ① |
 | 대시보드 백업 파일을 가져오기 명령에 넘기기(2절) | 대시보드 DB에는 주식 밖의 개인 자료가 있다 | ② |
 | `sudo bash deploy/switch-over.sh`: 대시보드 `server.env`에 `DASHBOARD_STOCKS_URL`(전환 스위치)과 `DASHBOARD_STOCKS_SUMMARY_TOKEN`을 넣고 재시작, stocks `server.env`에 `STOCKS_SUMMARY_TOKEN`과 증권사·공공 API 키를 옮기고 재시작(3절) | 운영 서비스의 비밀값과 재시작. 에이전트는 어느 `server.env`도 읽지 않으므로 스크립트를 소유자가 돌린다 | ③ |
 | 정할 것: 대시보드 DB의 주식 표와 거둬들인 표(봉인된 증권사 키 포함)를 언제 지울지, 저장소를 언제 공개할지 | 되돌리기 어렵거나 약관 판단이 드는 선택 | ④·⑤ 전 |
 
-정한 것(2026-11-29): 구성원 계정도 로그인한다(`STOCKS_MEMBER_EMAILS`, 약관 위험은 `architecture.md` 5절 '구성원 계정'). 대시보드에는 링크와 요약 카드를 남긴다(`dashboard-cleanup.md`, 요약 API는 `design.md` 7절).
+정한 것: 로그인하는 계정은 소유자 하나다(2026-11-30, 이유는 `architecture.md` 5절 '계정: 소유자 한 사람'). 대시보드에는 링크와 요약 카드를 남긴다(2026-11-29, `dashboard-cleanup.md`, 요약 API는 `design.md` 7절).
 
 ## 1. ser8 배포
 
@@ -36,7 +36,7 @@ stocks ALL=(root) NOPASSWD: /usr/bin/systemctl restart stocks
 
 ### 1.2 환경 파일
 
-비밀이 아닌 설정(`STOCKS_PUBLIC_URL`, `STOCKS_ADDR`, DB·백업·화면 경로)은 유닛의 `Environment=`에 있다. `server.env`(`deploy/server.env.example`이 틀)에는 비밀값과 계정만 둔다. ① 단계에서는 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STOCKS_OWNER_EMAIL`, `STOCKS_MEMBER_EMAILS`만 채운다. **증권사·공공 API 키는 ③까지 비워 둔다**(3절의 토큰 충돌 때문). 키가 없으면 수집기는 돌지 않고 카드는 "설정되지 않음"으로 나온다.
+비밀이 아닌 설정(`STOCKS_PUBLIC_URL`, `STOCKS_ADDR`, DB·백업·화면 경로)은 유닛의 `Environment=`에 있다. `server.env`(`deploy/server.env.example`이 틀)에는 비밀값과 계정만 둔다. ① 단계에서는 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STOCKS_OWNER_EMAIL`만 채운다. **증권사·공공 API 키는 ③까지 비워 둔다**(3절의 토큰 충돌 때문). 키가 없으면 수집기는 돌지 않고 카드는 "설정되지 않음"으로 나온다.
 
 ### 1.3 유닛
 
@@ -71,7 +71,7 @@ ser8에서 배포 계정으로 돌린다(sudo 없음, `stocks@localhost`로 ssh)
 
 | 표 | 처리 |
 |---|---|
-| `users` | `-accounts`로 고른 소유자와 구성원 행만, `id`·`google_sub`·`email`·`created_at`. `id`·`google_sub`를 그대로 둔다: 계정별 표의 `user_id`가 맞고, 전용 클라이언트로 처음 로그인할 때 같은 `google_sub`로 이어진다 |
+| `users` | `-accounts`로 고른 계정(소유자) 행만, `id`·`google_sub`·`email`·`created_at`. `id`·`google_sub`를 그대로 둔다: 계정별 표의 `user_id`가 맞고, 전용 클라이언트로 처음 로그인할 때 같은 `google_sub`로 이어진다 |
 | `stock_watchlist`, `stock_grades`, `stock_grade_builds`, `stock_grade_archive` | 위 계정의 행만 |
 | `stock_daily_candles`, `stock_event_fetches`, `stock_disclosure_fetches`, `market_series`, `market_sentiment`, `stock_consensus`, `stock_consensus_brokers`, `stock_consensus_changes`, `stock_fundamentals`, `stock_flows`, `stock_short_volume`, `stock_news` | 전부(계정과 무관한 시장 자료) |
 | `sessions`, `google_tokens`, 메일·캘린더·할 일 등 대시보드의 다른 표 | 옮기지 않는다(읽지도 않는다). 세션은 새로 로그인한다 |
@@ -125,7 +125,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
    cmp a.json b.json     # US도 같은 방법
    ```
 4. 서비스를 다시 띄운 뒤 화면에서: 관심 종목 순서, 종목 하나의 등급 이력(6개월), 증권사 리포트 변화 기록, 수급 20일 합이 대시보드의 같은 화면과 같은지 눈으로 본다. 이때 키가 아직 없으므로 시세 칸은 "설정되지 않음"이고 저장된 자료만 보인다.
-5. 로그인한 계정의 `id`가 가져온 `users.id`와 같은지(`/api/auth/me`). 다르면 `google_sub`가 이어지지 않은 것이므로 ③으로 가지 않는다. 구성원도 각자 확인한다.
+5. 로그인한 계정의 `id`가 가져온 `users.id`와 같은지(`/api/auth/me`). 다르면 `google_sub`가 이어지지 않은 것이므로 ③으로 가지 않는다.
 
 되돌리기: 새 DB 파일을 지우고 서비스를 다시 시작하면 빈 상태다. 대시보드 쪽은 아무것도 바뀌지 않았다.
 
@@ -158,10 +158,10 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
   - 손으로 찾는 것: 이메일(예시 주소와 라이선스 고지의 저작자 주소만 있어야 한다), 계좌번호 모양, IP와 호스트 이름(사설·CGNAT 주소가 없어야 한다), `/home/…` 같은 운영 경로(무작위 접미사가 붙은 실제 디렉터리 이름이 없어야 한다), 키·토큰 모양의 긴 문자열, 커밋 작성자·커미터 메일(GitHub noreply 주소뿐이어야 한다)과 커밋 메시지.
 - `docs/images/`의 모든 화면(기록에 있던 판 포함)이 예시 데이터인지: 가상의 회사 이름, 지어낸 수치, 실제 계정·실제 시세 없음. 화면을 고쳤으면 `STOCKS_DEMO=1` dev 빌드로 다시 찍는다.
 - GitHub에 있는 글: PR·이슈의 본문과 댓글, 첨부 그림. 공개하면 같이 공개된다. Actions 실행 기록과 로그도 공개된다(시크릿을 쓰지 않으므로 로그에 값이 없어야 한다).
-- 문서에 운영 경로·사설망 주소·개인 메일·다른 비공개 저장소 이름이 없는지. 지금 문서에 있는 운영 정보는 공개 주소(`stocks.eno74.party`, `dash.eno74.party`), 호스트 별명(`ser8`), 이 서비스의 루프백 포트, 계정 이름(`stocks`, `dashboard`), 설치 경로(`/home/stocks/stocks`)뿐이다. 같은 기계의 다른 서비스 이름·포트, 터널 이름, 구성원이 누구인지는 적지 않는다.
+- 문서에 운영 경로·사설망 주소·개인 메일·다른 비공개 저장소 이름이 없는지. 지금 문서에 있는 운영 정보는 공개 주소(`stocks.eno74.party`, `dash.eno74.party`), 호스트 별명(`ser8`), 이 서비스의 루프백 포트, 계정 이름(`stocks`, `dashboard`), 설치 경로(`/home/stocks/stocks`)뿐이다. 같은 기계의 다른 서비스 이름·포트, 터널 이름, 개인사는 적지 않는다.
 - 의존성: `govulncheck ./...`(Go 표준 라이브러리 포함)와 `npm --prefix web audit`가 0건.
 - GitHub 설정: secret scanning과 push protection, Dependabot 알림, 비공개 취약점 제보 켜기. `main` 보호(PR·CI 통과 필수, 강제 푸시 금지). Actions는 읽기 전용 토큰(지금 그렇다), 포크 PR의 워크플로는 승인 뒤 실행.
-- 운영 서비스가 허용 목록의 계정 전용인지 다시 확인한다(허용 목록, `architecture.md` 5절의 약관 검토). 저장소 공개는 코드 공개이고 서비스 공개가 아니다.
+- 운영 서비스가 소유자 계정 전용인지 다시 확인한다(`STOCKS_OWNER_EMAIL` 하나, `architecture.md` 5절의 약관 검토). 저장소 공개는 코드 공개이고 서비스 공개가 아니다.
 
 ## 6. 확인한 것과 못 한 것
 
@@ -173,7 +173,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 배포 준비 단계(2026-11-29):
 
 - 가져오기 명령: 대시보드 모양의 지어낸 DB로 테스트(2.2). 실제 대시보드 백업으로는 돌려 보지 않았다(소유자가 7단계에서 처음 돌린다). 대시보드 스키마는 이 저장소에 옮긴 정의와 같다는 전제이고, 다르면 명령이 표·열 이름을 대며 멈춘다.
-- `deploy/import-from-dashboard.sh`(2026-11-30): shellcheck. 같은 지어낸 대시보드 DB를 가짜 `/home/dashboard/*/backups`에 두고 가짜 `systemctl`·응답으로 임시 디렉터리에서 돌린다(`cmd/server/import_script_test.go`): 성공(대시보드에 없는 구성원 하나 빠짐), 다시 돌리기(앞 DB를 옆에 남김), 소유자 없음·백테스트 다름·행 수 다름(서비스를 건드리지 않음), 시작 뒤 응답 없음(앞 DB 복귀), `--dry-run`, 대시보드 디렉터리 여럿, `--from`. root로, 실제 ser8에서는 돌리지 않았다.
+- `deploy/import-from-dashboard.sh`(2026-11-30): shellcheck. 같은 지어낸 대시보드 DB를 가짜 `/home/dashboard/*/backups`에 두고 가짜 `systemctl`·응답으로 임시 디렉터리에서 돌린다(`cmd/server/import_script_test.go`): 성공(소유자 계정만 옮기고, `server.env`에 남은 `STOCKS_MEMBER_EMAILS` 줄은 읽지 않음), 다시 돌리기(앞 DB를 옆에 남김), 소유자 없음·백테스트 다름·행 수 다름(서비스를 건드리지 않음), 시작 뒤 응답 없음(앞 DB 복귀), `--dry-run`, 대시보드 디렉터리 여럿, `--from`. root로, 실제 ser8에서는 돌리지 않았다.
 - 옛 백업(2026-11-30, ser8의 첫 실행이 `stock_disclosure_fetches`가 없는 11-29자 백업에서 멈춘 뒤): 그 표를 뺀 지어낸 DB로 가져오기 성공과 `skipped (not in source)` 표시, 스크립트 설치까지(`TestImportSkipsFetchCachesAnOlderBackupLacks`, `TestImportScriptInstallsABackupOlderThanAFetchCache`). 캐시의 열이 없는 경우는 건너뛰고, '멈춤' 표나 그 열이 없으면 멈추는지(`TestImportRefusesABackupWithoutData`). 실제 백업으로는 다시 돌려 보지 않았다.
 - `deploy/install-ser8.sh`: shellcheck, `--dry-run`, `--undo --dry-run`, root 아닌 실행 거부, sudoers 줄의 `visudo -c`. root로 실행하지 않았다.
 - `scripts/deploy.sh`·`deploy-remote.sh`: shellcheck. 교체·재시작·확인·되돌리기를 가짜 `systemctl`·`sudo`·`curl`로 임시 디렉터리에서 돌려 봤다(성공, 실패 후 이전 버전 복귀). 실제 ser8의 `stocks` 계정으로는 돌리지 않았다.

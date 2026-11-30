@@ -1,4 +1,4 @@
-// Data model of the stocks screen (DASHBOARD_STOCKS_EMAIL and DASHBOARD_STOCKS_MEMBERS accounts only).
+// Data model of the stocks screen (the STOCKS_OWNER_EMAIL account only).
 // Spec: docs/data-model.md. Timestamps are RFC 3339 strings unless noted.
 
 /** Currency used for a stock's prices, amounts and fees. */
