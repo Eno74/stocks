@@ -68,7 +68,7 @@ scripts/deploy.sh --rollback     # 직전 배포 이전 버전으로
 
 ## 데이터 가져오기
 
-대시보드 백업에서 주식 자료를 옮기는 하위 명령이다. 절차는 `migration-plan.md` 2절과 `owner-checklist.md` 7단계.
+대시보드 백업에서 주식 자료를 옮기는 하위 명령이다. 절차는 `migration-plan.md` 2절과 `owner-checklist.md` 7단계. ser8에서는 `sudo bash deploy/import-from-dashboard.sh`가 백업 고르기, 가져오기, 검증, 설치, 실패 시 되돌리기를 한 번에 한다(아래 '손으로 가져오기'와 같은 순서와 검사).
 
 ```
 stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -accounts <이메일,이메일,...>
@@ -79,3 +79,48 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 - 다시 돌려도 된다: 기본 키로 합친다(원본 값이 이기고, 대상에만 있는 행은 남는다). 고른 계정의 관심 종목은 원본 것으로 바뀐다. 대상의 같은 `id`가 다른 Google 계정이면 아무것도 쓰지 않고 멈춘다.
 - 한 트랜잭션이다. 원본에서 고른 행이 대상에 하나라도 그대로 없으면, 또는 외래 키 검사에 걸리면 되돌리고 멈춘다.
 - 출력: 계정 수와 `users.id`, 표별 원본 행 수·대상 행 수·늘어난 수·최신 날짜, `integrity_check`. 이메일은 출력하지 않는다.
+
+### 스크립트 (`deploy/import-from-dashboard.sh`)
+
+- root로만 돈다(`--dry-run`도. 대시보드 백업은 root만 읽는다). `--dry-run`은 고른 백업, 계정 수, 할 일을 출력하고 아무것도 하지 않는다. `--from <파일>`로 백업을 직접 고른다.
+- 계정은 `server.env`의 `STOCKS_OWNER_EMAIL`·`STOCKS_MEMBER_EMAILS` 두 줄만 읽는다(같은 이름이 여러 번이면 마지막 줄, systemd와 같다). 주소는 출력하지 않는다. 주소는 `import`의 `-accounts` 인자로 넘어가므로 실행되는 몇 초 동안 프로세스 목록에 보인다(손으로 할 때와 같다).
+- 매번 백업에서 새 DB를 만든다(합치지 않는다). 그래서 출력의 `source`와 `target`이 표마다 같아야 하고, 다시 돌려도 결과는 그 백업 하나로 정해진다. 바꿔 놓기 전의 DB는 `data/stocks-before-import-YYYYMMDD-HHMMSS.db`로 남기고 지우지 않는다.
+- 바꿔 놓은 뒤 30초 안에 `http://127.0.0.1:8092/api/stocks/watchlist`가 401로 답하지 않거나 서비스가 내려가면, 남겨 둔 DB를 제자리에 되돌리고 다시 시작한다. 중간에 끊겨도(Ctrl-C) 같다.
+- 테스트(`cmd/server/import_script_test.go`)는 `IMPORT_*` 환경변수로 경로·`systemctl`·주소를 임시 디렉터리의 가짜로 바꿔 root 없이 돌린다.
+
+### 손으로 가져오기
+
+스크립트가 하는 일을 손으로 하는 순서다. 스크립트를 쓸 수 없을 때(다른 기계, 스크립트가 모르는 배치) 쓴다:
+
+```sh
+sudo ls /home/dashboard/*/backups/                        # 가장 최근 dashboard-YYYYMMDD.db 를 고른다
+sudo install -d -m 700 /root/stocks-import
+sudo cp /home/dashboard/<대시보드 디렉터리>/backups/dashboard-YYYYMMDD.db /root/stocks-import/
+sudo /home/stocks/stocks/stocks-linux-amd64 import \
+     -from /root/stocks-import/dashboard-YYYYMMDD.db \
+     -db /root/stocks-import/stocks.db \
+     -accounts '<소유자 이메일>,<구성원 이메일>,<구성원 이메일>'
+```
+
+- `accounts: 3 (user ids …)`가 넘긴 계정 수와 같다. 계정이 대시보드에 없으면 "account N of -accounts is not in the source"로 멈추고 아무것도 쓰지 않는다(그 구성원을 빼고 다시 돌린다. 처음 로그인할 때 새로 생긴다).
+- 표마다 `source`와 `target`이 같다. 마지막 두 줄이 `foreign_key_check: no rows`, `integrity_check: ok`.
+
+같은 계산을 양쪽에서 돌려 비교한다. 일봉만으로 정해지는 계산이라 글자 하나까지 같아야 한다:
+
+```sh
+cd /root/stocks-import
+sudo /home/stocks/stocks/stocks-linux-amd64 backtest -db dashboard-YYYYMMDD.db -market KR -json | sudo tee a.json >/dev/null
+sudo /home/stocks/stocks/stocks-linux-amd64 backtest -db stocks.db -market KR -json | sudo tee b.json >/dev/null
+sudo cmp a.json b.json && echo same       # US도 같은 방법
+```
+
+맞으면 새 DB를 서비스 자리에 놓는다:
+
+```sh
+sudo systemctl stop stocks
+sudo mv /home/stocks/stocks/data/stocks.db /home/stocks/stocks/data/stocks-before-import-YYYYMMDD.db   # 있으면
+sudo install -o stocks -g stocks -m 600 /root/stocks-import/stocks.db /home/stocks/stocks/data/stocks.db
+sudo rm -f /home/stocks/stocks/data/stocks.db-wal /home/stocks/stocks/data/stocks.db-shm
+sudo systemctl start stocks
+sudo rm -rf /root/stocks-import        # 사본 삭제. 대시보드의 원본 백업과 운영 DB는 그대로
+```

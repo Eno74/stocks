@@ -90,7 +90,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 - 끝나기 전에 원본에서 고른 행이 모두 대상에 그대로 있는지(`EXCEPT`)와 `foreign_key_check`를 보고, 아니면 되돌린다. 끝나면 표별 행 수(원본에서 고른 수, 대상의 수, 늘어난 수), 표별 최신 날짜, `integrity_check`를 출력한다. 이메일은 출력하지 않는다.
 - 테스트(`internal/store/import_test.go`): 대시보드 모양의 임시 DB(다른 표, 거둬들인 표, 고르지 않은 계정의 행, 대시보드에만 있는 열 포함)를 `VACUUM INTO` 백업으로 만들어 가져온다. 고른 계정의 행만 오는지, 다른 표가 생기지 않는지, 원본 파일의 해시가 같고 옆에 파일이 생기지 않는지, 두 번째 실행이 아무것도 늘리지 않는지, 거부될 때 아무것도 쓰지 않는지 본다.
 
-파일 권한 문제: 백업 파일은 `dashboard` 계정의 것이고 주식 밖의 자료(봉인된 Google·메일 토큰, 세션 해시)도 들어 있다. `stocks` 계정에 그 파일을 주지 않는다. 소유자가 sudo로 `/root/stocks-import`에 복사해 새 파일로 가져오고, 검증한 뒤 서비스 자리에 놓는다(명령은 `owner-checklist.md` 7단계). ①에서 로그인해 생긴 계정 행은 이때 새 DB로 바뀌며 사라진다.
+파일 권한 문제: 백업 파일은 `dashboard` 계정의 것이고 주식 밖의 자료(봉인된 Google·메일 토큰, 세션 해시)도 들어 있다. `stocks` 계정에 그 파일을 주지 않는다. 소유자가 `sudo bash deploy/import-from-dashboard.sh`로 root 전용 임시 디렉터리에 복사해 새 파일로 가져오고, 2.3의 1~3을 스크립트가 검사한 뒤 서비스 자리에 놓는다(`owner-checklist.md` 7단계, 손으로 하는 절차는 `deploy.md` '손으로 가져오기'). ①에서 로그인해 생긴 계정 행은 이때 새 DB로 바뀌며 사라진다.
 
 ### 2.3 검증
 
@@ -143,6 +143,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 배포 준비 단계(2026-11-29):
 
 - 가져오기 명령: 대시보드 모양의 지어낸 DB로 테스트(2.2). 실제 대시보드 백업으로는 돌려 보지 않았다(소유자가 7단계에서 처음 돌린다). 대시보드 스키마는 이 저장소에 옮긴 정의와 같다는 전제이고, 다르면 명령이 표·열 이름을 대며 멈춘다.
+- `deploy/import-from-dashboard.sh`(2026-11-30): shellcheck. 같은 지어낸 대시보드 DB를 가짜 `/home/dashboard/*/backups`에 두고 가짜 `systemctl`·응답으로 임시 디렉터리에서 돌린다(`cmd/server/import_script_test.go`): 성공(대시보드에 없는 구성원 하나 빠짐), 다시 돌리기(앞 DB를 옆에 남김), 소유자 없음·백테스트 다름·행 수 다름(서비스를 건드리지 않음), 시작 뒤 응답 없음(앞 DB 복귀), `--dry-run`, 대시보드 디렉터리 여럿, `--from`. root로, 실제 ser8에서는 돌리지 않았다.
 - `deploy/install-ser8.sh`: shellcheck, `--dry-run`, `--undo --dry-run`, root 아닌 실행 거부, sudoers 줄의 `visudo -c`. root로 실행하지 않았다.
 - `scripts/deploy.sh`·`deploy-remote.sh`: shellcheck. 교체·재시작·확인·되돌리기를 가짜 `systemctl`·`sudo`·`curl`로 임시 디렉터리에서 돌려 봤다(성공, 실패 후 이전 버전 복귀). 실제 ser8의 `stocks` 계정으로는 돌리지 않았다.
 - 두 유닛: `systemd-analyze verify`(실행 파일이 아직 없다는 경고뿐).

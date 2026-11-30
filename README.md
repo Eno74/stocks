@@ -42,7 +42,7 @@
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
-| `deploy/`, `scripts/deploy*.sh` | ser8 설치 스크립트(root, 한 번), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
+| `deploy/`, `scripts/deploy*.sh` | ser8 설치 스크립트(root, 한 번), 대시보드 자료 가져오기 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
 | `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리) |
 
 기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome. 의존성은 이것뿐이다.
