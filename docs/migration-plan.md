@@ -77,6 +77,26 @@ ser8에서 배포 계정으로 돌린다(sudo 없음, `stocks@localhost`로 ssh)
 
 다시 받을 수 없는 것은 컨센서스·재무·수급의 날짜별 스냅샷과 등급 기록이다(상위 API가 과거 값을 주지 않는다). 일봉·일정·공시·날씨는 새 서버가 다시 받을 수 있지만 같이 옮기는 편이 빠르고 등급이 끊기지 않는다.
 
+#### 원본(옛 백업)에 표나 열이 없을 때
+
+대시보드 백업은 하루 한 번(서버를 띄울 때와 그 뒤 24시간마다, 같은 날짜는 건너뛴다) 만들어지므로, 그 뒤에 배포된 표는 가장 최근 백업에도 없을 수 있다(2026-11-30: 11-29자 백업에 그날 저녁 dashboard#106의 `stock_disclosure_fetches`가 없어 가져오기가 멈췄다). 그래서 표를 두 가지로 나눈다(`internal/store/import.go`의 `optional`).
+
+- **건너뜀**: 상위 API의 마지막 응답을 담아 두는 캐시뿐인 표. 원본에 표가 없거나 대상의 열 하나가 원본에 없으면 복사하지 않고 출력의 그 표 줄에 `skipped (not in source)`(열이면 `skipped (column … not in source)`)를 적는다. 대상에 있던 행은 그대로 둔다. 서비스가 처음 필요할 때 다시 받는다.
+- **멈춤**: 그 밖의 모든 표. 원본에 표나 열이 없으면 지금처럼 표·열 이름을 대며 멈추고 아무것도 쓰지 않는다. 이 저장소에 남은 `internal/stocks` 이력(11-24 #66부터)에서는 가져오는 표에 열이 더해진 적이 없고 새 표만 생겼다(`stock_short_volume`·`stock_grade_archive` 11-25, `stock_disclosure_fetches` 11-29). 그보다 옛 백업은 대시보드 스키마를 이 저장소에서 볼 수 없어 확인하지 않았다.
+
+| 표 | 없으면 | 근거 |
+|---|---|---|
+| `stock_event_fetches` | 건너뜀 | 출처·키마다 마지막 응답(`stock_events.go`). 수집기가 시작할 때와 매일 06:30, 요청이 오래된 자료를 볼 때 오래된 키를 다시 받는다. 없으면 그날 Alpha Vantage 호출 수를 적게 세는 것뿐이다 |
+| `stock_disclosure_fetches` | 건너뜀 | 심볼마다 마지막 공시 목록(`stock_disclosures.go`). 1시간 지나면 다시 받고 60일 안 받으면 지운다. DART·EDGAR가 3년치를 매번 다시 주며, 복사본이 없는 심볼은 종목 화면을 열 때 받는다 |
+| `market_series` | 건너뜀 | FRED 시계열의 마지막 응답(`market_weather.go`). 받을 때마다 약 400일 창 전체를 다시 받으며 시작할 때 받는다 |
+| `users`, `stock_watchlist` | 멈춤 | 사용자 자료 |
+| `stock_grades`, `stock_grade_builds`, `stock_grade_archive` | 멈춤 | 등급 기록. 그날의 입력으로 계산했고 `stock_grade_archive`는 옛 모형의 기록이라 다시 만들 수 없다 |
+| `stock_daily_candles` | 멈춤 | 등급과 백테스트의 입력이고, 2.3의 백테스트 바이트 비교가 이 표로 옮긴 결과를 확인한다 |
+| `stock_consensus`, `stock_consensus_brokers`, `stock_consensus_changes`, `stock_fundamentals` | 멈춤 | 날짜별 스냅샷. 상위 API가 과거 값을 주지 않는다 |
+| `stock_flows`, `stock_short_volume` | 멈춤 | 등급의 수급 입력. 상위(한투, FINRA 파일)에서 다시 받을 수는 있지만 받는 동안 등급이 달라지고 늦게 정정된 값이 옮긴 값과 다를 수 있어 캐시로 보지 않는다 |
+| `market_sentiment` | 멈춤 | 한투 ATM 내재 변동성 등은 그날 값만 준다 |
+| `stock_news` | 멈춤 | 한투는 최근 제목 몇십 건만 준다 |
+
 ### 2.2 방법 (`import` 하위 명령)
 
 두 스키마의 주식 표 정의는 같다(열 이름·순서·제약을 바꾸지 않았다). ser8에 `sqlite3` 명령이 없으므로 가져오기는 서버 실행 파일의 하위 명령이다(`internal/store/import.go`, 동작은 `deploy.md` '데이터 가져오기'):
@@ -94,7 +114,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 
 ### 2.3 검증
 
-1. 가져오기 명령이 출력한 표별 `source`와 `target`이 같다.
+1. 가져오기 명령이 출력한 표별 `source`와 `target`이 같다. `skipped (…)`인 표는 2.1의 '건너뜀' 캐시뿐이고 비교하지 않는다.
 2. `integrity_check: ok`, `foreign_key_check: no rows`(명령이 끝에 출력).
 3. 같은 계산을 양쪽에서 돌려 비교한다. 일봉만으로 정해지는 계산이라 결과가 글자 하나까지 같아야 한다:
    ```sh
@@ -144,6 +164,7 @@ stocks-linux-amd64 import -from <대시보드 백업 파일> -db <stocks.db> -ac
 
 - 가져오기 명령: 대시보드 모양의 지어낸 DB로 테스트(2.2). 실제 대시보드 백업으로는 돌려 보지 않았다(소유자가 7단계에서 처음 돌린다). 대시보드 스키마는 이 저장소에 옮긴 정의와 같다는 전제이고, 다르면 명령이 표·열 이름을 대며 멈춘다.
 - `deploy/import-from-dashboard.sh`(2026-11-30): shellcheck. 같은 지어낸 대시보드 DB를 가짜 `/home/dashboard/*/backups`에 두고 가짜 `systemctl`·응답으로 임시 디렉터리에서 돌린다(`cmd/server/import_script_test.go`): 성공(대시보드에 없는 구성원 하나 빠짐), 다시 돌리기(앞 DB를 옆에 남김), 소유자 없음·백테스트 다름·행 수 다름(서비스를 건드리지 않음), 시작 뒤 응답 없음(앞 DB 복귀), `--dry-run`, 대시보드 디렉터리 여럿, `--from`. root로, 실제 ser8에서는 돌리지 않았다.
+- 옛 백업(2026-11-30, ser8의 첫 실행이 `stock_disclosure_fetches`가 없는 11-29자 백업에서 멈춘 뒤): 그 표를 뺀 지어낸 DB로 가져오기 성공과 `skipped (not in source)` 표시, 스크립트 설치까지(`TestImportSkipsFetchCachesAnOlderBackupLacks`, `TestImportScriptInstallsABackupOlderThanAFetchCache`). 캐시의 열이 없는 경우는 건너뛰고, '멈춤' 표나 그 열이 없으면 멈추는지(`TestImportRefusesABackupWithoutData`). 실제 백업으로는 다시 돌려 보지 않았다.
 - `deploy/install-ser8.sh`: shellcheck, `--dry-run`, `--undo --dry-run`, root 아닌 실행 거부, sudoers 줄의 `visudo -c`. root로 실행하지 않았다.
 - `scripts/deploy.sh`·`deploy-remote.sh`: shellcheck. 교체·재시작·확인·되돌리기를 가짜 `systemctl`·`sudo`·`curl`로 임시 디렉터리에서 돌려 봤다(성공, 실패 후 이전 버전 복귀). 실제 ser8의 `stocks` 계정으로는 돌리지 않았다.
 - 두 유닛: `systemd-analyze verify`(실행 파일이 아직 없다는 경고뿐).

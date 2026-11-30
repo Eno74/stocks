@@ -62,6 +62,10 @@ func writeImportReport(out io.Writer, r *store.ImportReport) {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprintln(tw, "table\tsource\ttarget\tadded\tnewest\t")
 	for _, t := range r.Tables {
+		if t.Skipped != "" {
+			fmt.Fprintf(tw, "%s\t-\t-\t-\tskipped (%s)\t\n", t.Name, t.Skipped)
+			continue
+		}
 		newest := t.Newest
 		if newest == "" {
 			newest = "-"
@@ -72,6 +76,12 @@ func writeImportReport(out io.Writer, r *store.ImportReport) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "source: rows selected in the backup (per-account tables: the accounts above only)")
 	fmt.Fprintln(out, "target: rows in the stocks database in the same scope; every selected source row is there unchanged")
+	for _, t := range r.Tables {
+		if t.Skipped != "" {
+			fmt.Fprintln(out, "skipped: fetch caches the backup predates (the table or a column); the service fetches them again (docs/migration-plan.md 2.1)")
+			break
+		}
+	}
 	if len(r.IgnoredColumns) > 0 {
 		fmt.Fprintf(out, "source columns not in the stocks schema, not copied: %s\n", strings.Join(r.IgnoredColumns, ", "))
 	}
