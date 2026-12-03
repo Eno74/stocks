@@ -41,6 +41,7 @@
 - **투자 가설**: 종목에 방향·목표가·기한·근거를 적으면 그때 가격을 고정하고, 이후 종가로 진행 중·달성·기한 만료를 판정한다(장중 고가·저가는 보지 않음, 분할 뒤에도 작성 시점 가격 기준으로 비교). 목표가와 기한은 고칠 수 없고 메모만 고친다.
 - **수급, 증권사 리포트, 재무 지표, 뉴스 제목, 종목 일정**(실적·배당·보호예수)과 **시장 일정**(FOMC, CPI, 옵션 만기).
 - **시장 날씨와 보조 심리 지표**: 금리차·하이일드 스프레드·VIX·10년물로 위험 신호를 세고, 풋/콜 비율·VKOSPI 같은 참고 지표를 따로 보여 준다.
+- **디스코드 아침 요약**: KRX 거래일 08:30에 관심 종목의 전일 등락·등급, 새 공시, 판정된 가설을 소유자의 디스코드 채널로 한 번 보낸다(봇 토큰으로 보내기만, `docs/discord-summary.md`).
 
 설계 원칙 몇 가지: 미수집·빈 결과·실패를 서로 다른 상태로 보여 준다. 값이 없으면 이유를 적는다. 추정치에는 "예상"을 붙인다. 화면의 모든 숫자에 출처와 기준 시각을 단다.
 
@@ -58,6 +59,7 @@ flowchart LR
   end
   db[("SQLite<br/>stocks.db와 일일 백업")]
   providers["토스증권, 한국투자증권, OpenDART, SEC EDGAR,<br/>공공데이터포털, Alpha Vantage, FRED, ECOS, FINRA"]
+  discordch["디스코드 채널<br/>(아침 요약)"]
 
   browser -- "HTTPS (터널)" --> auth
   dash -- "GET /api/summary, Bearer 토큰" --> auth
@@ -68,18 +70,20 @@ flowchart LR
   api -- "조회만" --> providers
   collect -- "조회만" --> providers
   live -- "조회만" --> providers
+  api -- "보내기만, 봇 토큰" --> discordch
 ```
 
 | 경로 | 맡은 일 |
 |---|---|
 | `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트만 돌리고, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
 | `internal/auth` | Google 로그인, 서버 세션, 허용 목록, CSRF·응답 보안 헤더, 요약 API의 토큰 검사 |
-| `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산 |
+| `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산, 디스코드 아침 요약의 내용과 일정 |
+| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST) |
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
 | `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
-| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리) |
+| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트) |
 
 기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome. 의존성은 이것뿐이다.
 

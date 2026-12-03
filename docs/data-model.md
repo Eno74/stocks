@@ -6,7 +6,7 @@
 
 - 시각은 Unix 밀리초(UTC) 정수이고, 수집 시각 열(`fetched_at`, `statements_at`)만 Unix 초다. API의 시각은 RFC 3339, 날짜는 `YYYY-MM-DD`다.
 - 주식 금액·수량은 JSON number이며 `changeRate`는 퍼센트 값이다(`1.25 = 1.25%`, 토스 소수 비율은 ×100). 상위 숫자 문자열 파싱 실패는 해당 연동 실패다. 국내 거래일은 서울 날짜, 미국 거래일은 시각에 4시간을 더한 뉴욕 날짜다. 일봉 날짜는 원본 시각의 시장 현지 날짜를 쓴다.
-- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설뿐이다. 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
+- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설뿐이다. 디스코드 아침 요약의 전송 기록(`discord_summaries`, `discord_summary_theses`)을 빼면 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
 - 계좌, 잔고, 보유 수량, 매매 기록, 증권사 자격 증명은 이 데이터베이스에 없다. 대시보드에 있던 `stock_accounts`·`stock_trades`·`stock_rules`·`stock_broker_links`는 기능을 거둬들인 뒤 보관만 하던 표라 옮기지 않았다(`migration-plan.md`).
 
 ## 2. 서버 SQLite
@@ -32,8 +32,10 @@
 | 재무 지표 / `stock_fundamentals` | `symbol: string`, `date: string`, `currency: 'KRW' \| 'USD'`, `price`·`shares`·`eps`·`bps`·`dps`·`foreign_rate: number \| null`, `period: string \| null`, `quote_source: string`, `statement_source: string \| null`, `statements_at: integer \| null`, `missing: string` | PK `(symbol, date)`, `STRICT`, `WITHOUT ROWID`. 계정과 무관한 서버의 수집 기록이며 주식 계정 전체의 추적 종목과 등급 비교군을 하루 한 번 저장한다. API는 세션 계정이 추적하는 종목의 행만 보여 준다. `date`는 서울 날짜(07:00 전 수집은 전날 몫)다. 출처 값만 저장하며 금액은 종목 통화, `foreign_rate`는 상장주식 중 외국인 보유 퍼센트다. `period`는 `eps`·`bps`·`dps`를 낸 DART 사업보고서의 회계연도(미국은 null, EDGAR 행은 사업보고서 회계연도 끝 해), `statement_source`는 그 값들의 출처(`dart` 국내, `kis` 미국, `edgar`), `statements_at`은 그 값을 받은 Unix 초(7일 동안 다음 행이 다시 쓴다)다. `missing`은 null인 값마다 이유(`FundamentalReason`)를 담은 JSON 객체다. 같은 날짜를 다시 받으면(`upstream`이 있던 행) 덮어쓴다. `quote_source: 'edgar'` 행은 미국 종목의 첫 수집 행 전 거래일을 SEC EDGAR 공시로 채운 것이다(그날 전에 공시된 직전 사업보고서 EPS, BPS = 자본 × EPS ÷ 순이익, 가격은 전 거래일 종가, 상장주식수·DPS 없음). 등급(`stock_grades`)이 각 거래일 이전의 가장 최근 행을 밸류·퀄리티 요인으로 읽는다. 어느 계정도 추적하지 않고 비교군에도 없는 종목의 행과 213일(등급 183일 + 지난달 비교 30일)보다 오래된 행은 수집 때 지운다. |
 | 수급 / `stock_flows` | `symbol: string`, `date: string`, `individual_net`·`foreign_net`·`institution_net`·`traded_value`·`volume`·`short_volume`·`lending_balance`·`lending_value: number \| null` | PK `(symbol, date)`, `STRICT`, `WITHOUT ROWID`. 계정과 무관한 서버의 수집 기록이며 주식 계정 전체의 추적 국내 종목을 KRX 거래일마다 한 행 저장한다. API는 세션 계정이 추적하는 종목의 행만 보여 준다. 한투 세 시세가 자기 열만 채우고 아직 받지 않은 열은 null이다: 개인·외국인·기관 순매수 거래대금과 거래대금(원, 투자자매매동향), 거래량과 공매도 체결 수량(주, 공매도 일별추이), 대차잔고(주)와 그 금액(원, 대차거래추이). 매 수집은 각 출처의 마지막 저장일 7일 전부터 다시 받아 덮어쓴다. 223일(등급 183일 + 20거래일을 담는 40일)보다 오래된 행과 어느 계정도 추적하지 않는 종목의 행은 지운다. 등급은 등급일 전날까지의 행만 읽는다. 응답 모양은 `StockFlows`. |
 | 미국 공매도 / `stock_short_volume` | `symbol: string`, `date: string`, `short_volume: number`, `total_volume: number` | PK `(symbol, date)`, `STRICT`, `WITHOUT ROWID`. 계정과 무관한 서버의 수집 기록이며 추적·비교군 미국 종목의 FINRA 일별 공매도 파일(CNMS) 값을 미국 거래일마다 한 행 저장한다: FINRA 시설(장외 거래)에 보고된 공매도 거래량과 전체 거래량(주). 미국 일봉 수집 때 채우고, 223일보다 오래된 행과 수집 대상이 아닌 종목의 행은 지운다. 등급의 미국 수급 요인('공매도 비중')이 등급일 전날까지의 행을 읽는다. |
+| 디스코드 아침 요약 / `discord_summaries` | `date: string`, `sent_at: integer` | PK `date`, `STRICT`, `WITHOUT ROWID`. 디스코드 아침 요약(`morning_summary.go`, `discord-summary.md`)을 보낸 서울 날짜마다 한 행이다. 행이 있는 날은 다시 보내지 않는다(재시작해도). 보낸 뒤에 쓰고, 보내지 못한 날은 행이 없다. `sent_at`(Unix 밀리초)은 다음 요약의 '새 공시'가 시작하는 시각이다. 지우지 않는다. |
+| 알린 가설 판정 / `discord_summary_theses` | `thesis_id: integer` | PK `thesis_id`, FK `thesis_id → stock_theses.id`, 가설(계정)이 지워지면 함께 삭제, `STRICT`. 보낸 아침 요약이 알린 달성·기한 만료 가설이다. 첫 요약 때 이미 판정돼 있던 가설도 보여 주지 않고 여기에 넣는다. 각 판정은 한 번만 알린다. `discord_summaries` 행과 같은 트랜잭션에서 쓴다. |
 
-Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰고 버린다). 서버가 보관하는 비밀은 없고, 증권사·공공 API 키는 환경변수로만 읽는다.
+Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰고 버린다). 서버가 보관하는 비밀은 없고, 증권사·공공 API 키와 디스코드 봇 토큰은 환경변수로만 읽는다.
 
 ## 3. 브라우저 저장소
 

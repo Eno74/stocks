@@ -122,11 +122,15 @@ func run() error {
 	if !signIn.SummaryEnabled() {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
+	morning := morningSummary(market, os.Getenv("STOCKS_PUBLIC_URL"))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	startCollectors(ctx)
 	go runDailyBackups(db, envOr("STOCKS_BACKUP_DIR", filepath.Join(filepath.Dir(path), "backups")))
+	if morning != nil {
+		go morning(ctx)
+	}
 
 	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market}
 	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,

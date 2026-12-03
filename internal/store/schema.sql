@@ -1,7 +1,8 @@
 -- SQLite schema of the stocks service, embedded and applied at startup (CREATE IF NOT EXISTS).
 -- Spec: docs/data-model.md. Timestamps are Unix milliseconds (UTC) unless a column says otherwise.
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
--- stock_grade_archive, stock_theses); every other table is market data shared by all accounts.
+-- stock_grade_archive, stock_theses); discord_summaries and discord_summary_theses record the owner's
+-- Discord morning summary; every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -300,3 +301,16 @@ CREATE TABLE IF NOT EXISTS stock_news (
   press  TEXT NOT NULL,
   PRIMARY KEY (symbol, id)
 ) STRICT, WITHOUT ROWID;
+
+-- Discord morning summaries (morning_summary.go): one row per Seoul date a summary was sent, so a
+-- restart never sends a day twice. sent_at (Unix ms) is where the next summary's new filings start.
+CREATE TABLE IF NOT EXISTS discord_summaries (
+  date    TEXT    NOT NULL PRIMARY KEY,
+  sent_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Achieved and expired theses a sent morning summary has reported (or found already decided before
+-- the first summary), so each verdict is posted once.
+CREATE TABLE IF NOT EXISTS discord_summary_theses (
+  thesis_id INTEGER NOT NULL PRIMARY KEY REFERENCES stock_theses (id) ON DELETE CASCADE
+) STRICT;

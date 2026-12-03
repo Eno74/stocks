@@ -187,6 +187,10 @@ stocks `server.env`에서 스크립트가 넣은 구역을 지우고 stocks를 �
 
 며칠 써 보고(등급이 매일 쌓이는지, 백업 파일이 생기는지) `dashboard-cleanup.md`의 순서로 한다. 링크와 요약 카드는 dashboard #107로 이미 들어갔으므로 남은 것은: 대시보드 PR(주식 코드 제거) → 표 삭제(선택) → 대시보드 `server.env`의 주식 키 지우기. `ECOS_API_KEY`, `DASHBOARD_STOCKS_EMAIL`, `DASHBOARD_STOCKS_URL`, `DASHBOARD_STOCKS_SUMMARY_TOKEN`은 남긴다. 9단계가 남긴 `server.env.before-switch-…` 사본과 옆으로 옮긴 백업도 이때까지는 지운다.
 
+## 11. 디스코드 아침 요약 (선택)
+
+KRX 거래일 아침 08:30에 디스코드 채널로 관심 종목·새 공시·가설 판정 요약을 받으려면 `discord-summary.md`의 '소유자 체크리스트'를 따른다(봇 만들기, 서버에 초대, 채널 ID, `/home/apps/stocks/server.env`에 `STOCKS_DISCORD_BOT_TOKEN`·`STOCKS_DISCORD_CHANNEL_ID`). 언제 해도 되고 넣지 않으면 꺼진 채로 나머지는 그대로다.
+
 ## 되돌리기 한눈에
 
 | 어디까지 했나 | 되돌리는 법 |
