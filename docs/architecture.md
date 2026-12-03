@@ -8,9 +8,10 @@
 
 | 경로 | 맡은 일 |
 |---|---|
-| `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
+| `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약 켜기(`morning.go`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
 | `internal/auth` | Google 로그인(`/api/auth/*`), 서버 세션, 요청마다의 허용 목록 확인(`Authed`), 교차 출처 쓰기 차단과 응답 보안 헤더(`Guard`), 세션에 묶인 CSRF 토큰. `dev.go`는 `-tags dev` 빌드의 테스트 로그인 |
-| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
+| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`)과 KRX 휴장일(`krx_calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
+| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도). 보내기만 한다(`discord-summary.md`) |
 | `internal/economy` | 한국은행 ECOS 조회(`/api/economy/indicators`, `/api/economy/usdkrw`) |
 | `internal/store` | SQLite(`modernc.org/sqlite`) 열기와 embed한 스키마 `schema.sql` 적용 |
 | `internal/shared` | 공용 도우미(`WriteJSON`, `InternalError`, `EnvOr`, `Seoul`, `DateLayout`, `NowMillis`) |
@@ -21,7 +22,7 @@
 | `web/src/layout`, `web/src/ui` | 페이지 틀·격자·탭(`PageShell`, `PageLayout`, `PageTabs`)과 공용 카드·상태 표시·로그인 카드 |
 | `web/src/bootstrap.ts` | 캐시 갱신 함수 등록과 주기 갱신. 자료를 가져오는 방법을 아는 유일한 곳이다 |
 
-의존 방향은 `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy` → `internal/store`·`internal/shared`다. `stocks`는 `economy`의 ECOS 기본 주소와 오류 값만 쓴다. `auth`와 `stocks`는 서로 import하지 않고 `cmd/server`가 `stocks.Server.Allowed`를 `auth.Config.Allowed`로 넘겨 잇는다. 웹은 `stocks` → `ui`·`layout` → `lib` 방향이고 `lib`은 캐시 등록 지점(`lib/cache.ts`의 형식 검사와 타입)에서만 `stocks`를 import한다.
+의존 방향은 `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy`·`internal/discord` → `internal/store`·`internal/shared`다. `stocks`는 `economy`의 ECOS 기본 주소와 오류 값만 쓴다. `auth`와 `stocks`는 서로 import하지 않고 `cmd/server`가 `stocks.Server.Allowed`를 `auth.Config.Allowed`로 넘겨 잇는다. `stocks`와 `discord`도 서로 import하지 않고 `cmd/server`가 `discord.Client.Send`를 `stocks.Server.RunMorningSummary`에 넘겨 잇는다. 웹은 `stocks` → `ui`·`layout` → `lib` 방향이고 `lib`은 캐시 등록 지점(`lib/cache.ts`의 형식 검사와 타입)에서만 `stocks`를 import한다.
 
 `backtest -study`와 `backtest -range`의 요인·범위 연구(`stock_factor_study.go`, `stock_range_study.go`, `stock_range_fan.go`)는 `RunBacktestCommand`에서만 부르고 어떤 라우트도 닿지 않는다.
 
@@ -176,6 +177,8 @@
 | `STOCKS_OWNER_EMAIL` | 소유자 계정 이메일. 로그인할 수 있는 계정은 이것 하나다(5절). 앞뒤 공백·대소문자를 무시한다. 비우면 아무도 로그인할 수 없고 수집기도 돌지 않는다. SEC EDGAR 요청의 연락처(User-Agent)로도 쓴다. 대시보드의 `DASHBOARD_STOCKS_EMAIL` |
 | `STOCKS_MEMBER_EMAILS` | 읽지 않는다. 구성원 계정을 없앤 뒤(5절) 남은 이름이다. 값이 있으면 서버는 그대로 시작하고 경고 한 줄을 남기며, 그 계정들은 로그인하지 못한다. 환경 파일에서 지워도 된다 |
 | `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다(`deploy/switch-over.sh`가 양쪽에 넣는다). 서버는 SHA-256만 메모리에 둔다 |
+| `STOCKS_DISCORD_BOT_TOKEN`, `STOCKS_DISCORD_CHANNEL_ID` | 선택. 디스코드 아침 요약(`discord-summary.md`)의 봇 토큰과 받을 채널 ID(숫자). 둘 다 있어야 켜지고, 둘 다 비면 꺼진 채로 나머지는 그대로 돈다. 하나만 있거나 채널 ID가 숫자가 아니면 꺼지고 변수 이름만 로그에 남긴다. 애플리케이션 ID·퍼블릭 키는 쓰지 않는다(슬래시 명령 없음) |
+| `STOCKS_DISCORD_SUMMARY_TIME` | 선택. 아침 요약을 보내는 서울 시각 `HH:MM`, 기본 `08:30`. 형식이 틀리면 요약이 꺼진다 |
 | `STOCKS_ADDR` | 선택. 대기 주소, 기본 `127.0.0.1:8092`. 같은 호스트의 터널이 이 주소로 연결한다 |
 | `STOCKS_DB` | 선택. SQLite 파일 경로, 기본 작업 디렉터리의 `stocks.db`. `backtest` 명령의 `-db` 기본값이기도 하다 |
 | `STOCKS_BACKUP_DIR` | 선택. 일일 백업 디렉터리, 기본 DB 옆 `backups`. `stocks-YYYYMMDD.db` 최근 5개를 둔다 |
@@ -184,7 +187,7 @@
 | `KIS_APP_KEY`, `KIS_APP_SECRET` | 선택. 한국투자증권 Open API 앱 키·시크릿. 미국 지수, 국내 컨센서스, 재무 지표, 수급, 뉴스 제목, 코스피200 ATM 내재변동성 |
 | `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY` | 선택. 공시·종목 일정·국내 재무(OpenDART), 배당·보호예수·옵션·VKOSPI(공공데이터포털), 미국 실적일·EPS 추정치(Alpha Vantage) |
 | `FRED_API_KEY`, `ECOS_API_KEY` | 선택. 시장 날씨·Cboe 변동성 지수(FRED), 경제 지표·원/달러·반도체 생산자물가(ECOS) |
-| `TOSS_BASE_URL`, `TOSS_WS_URL`, `KIS_BASE_URL`, `DART_BASE_URL`, `DATA_GO_KR_BASE_URL`, `ALPHAVANTAGE_BASE_URL`, `SEC_BASE_URL`, `SEC_DATA_BASE_URL`, `FINRA_SHORT_VOLUME_BASE_URL`, `FRED_BASE_URL`, `ECOS_BASE_URL`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL` | 테스트용 상위 주소 재정의. HTTPS 또는 루프백 HTTP만 받고 그 밖의 값은 무시한다(키가 다른 호스트로 가지 않게) |
+| `TOSS_BASE_URL`, `TOSS_WS_URL`, `KIS_BASE_URL`, `DART_BASE_URL`, `DATA_GO_KR_BASE_URL`, `ALPHAVANTAGE_BASE_URL`, `SEC_BASE_URL`, `SEC_DATA_BASE_URL`, `FINRA_SHORT_VOLUME_BASE_URL`, `FRED_BASE_URL`, `ECOS_BASE_URL`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`, `DISCORD_BASE_URL` | 테스트용 상위 주소 재정의. HTTPS 또는 루프백 HTTP만 받고 그 밖의 값은 무시한다(키가 다른 호스트로 가지 않게) |
 | `STOCKS_DEMO` | `-tags dev` 빌드 전용. 값이 있으면 예시 데이터로 뜬다(README '로컬에서 돌리기') |
 
 ## 5. 시세 약관과 남은 위험
