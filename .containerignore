@@ -1,0 +1,22 @@
+# Build context of deploy/podman/Containerfile (the repository root). Secrets, data and local
+# build output never enter an image.
+.git/
+.github/
+.idea/
+.env
+**/*.env
+**/server.env
+**/tunnel.env
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+data/
+/server
+/stocks-linux-*
+web/node_modules/
+web/dist/
+web/.env
+web/.env.*

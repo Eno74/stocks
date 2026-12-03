@@ -1,0 +1,59 @@
+# ~apps/.config/containers/systemd/stocks.container (Quadlet; podman 4.9+)
+#
+# The stocks service as a rootless container of the apps account. Quadlet turns this file into
+# the user unit stocks.service (`systemctl --user` as apps); deploy/podman/deploy.sh installs it.
+# It replaces the system unit deploy/stocks.service (account stocks). docs/container-cutover.md.
+#
+# Host files, owned by apps and readable by nobody else:
+#   %h/stocks/server.env   secrets and the owner account (podman --env-file: KEY=VALUE, no quotes)
+#   %h/stocks/data/        stocks.db and backups/, the only writable path
+
+[Unit]
+Description=stocks: personal stock research service (rootless container)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=stocks
+# Moved to the apps account by deploy.sh; never pulled from a registry.
+Image=localhost/stocks:current
+Pull=never
+
+# Loopback only, the same port as the system unit, so the tunnel and the dashboard's summary card
+# stay as they are. pasta, not podman 4.9's default slirp4netns: through pasta a connection from
+# the tunnel arrives from 127.0.0.1, and the server trusts CF-Connecting-IP (the sign-in and
+# summary rate-limit key) only from loopback. pasta leaves the host's loopback out of reach; the
+# LAN and the tailnet are closed by the apps-egress rule of the harness repository.
+Network=pasta
+PublishPort=127.0.0.1:8092:8092
+
+# apps (uid 1008 on the host) is the image's nonroot user 65532 inside, so the files under
+# %h/stocks/data belong to apps on the host and to the server inside.
+UserNS=keep-id:uid=65532,gid=65532
+Volume=%h/stocks/data:/data
+
+EnvironmentFile=%h/stocks/server.env
+# Set after server.env and taking precedence over it: the settings the system unit had in
+# Environment=, with the container's own paths. TZ: the system unit ran in the host's zone
+# (Asia/Seoul); the names of the daily backups and the log times are in local time.
+Environment=STOCKS_PUBLIC_URL=https://stocks.eno74.party STOCKS_ADDR=0.0.0.0:8092 STOCKS_DB=/data/stocks.db STOCKS_BACKUP_DIR=/data/backups STOCKS_WEB_DIR=/app/web/dist TZ=Asia/Seoul
+
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# The limits of the system unit: TasksMax=128, MemoryHigh=1536M, MemoryMax=2G, MemorySwapMax=512M
+# (--memory-swap is memory plus swap), CPUWeight=50. The grade backtest reads every stored daily
+# candle into memory. The apps user manager delegates cpu, memory and pids, so they hold.
+PidsLimit=128
+# On SIGTERM open price streams are closed after five seconds; podman's default of 10 s before
+# SIGKILL is close to that. --umask: new files private to the server, as UMask=0077 before.
+PodmanArgs=--memory=2g --memory-swap=2560m --cgroup-conf=memory.high=1536M --cgroup-conf=cpu.weight=50 --stop-timeout=20 --umask=0077
+
+[Service]
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=40
+
+[Install]
+# Started when the apps user manager starts, at boot (apps has linger).
+WantedBy=default.target

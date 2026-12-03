@@ -102,7 +102,7 @@ flowchart LR
 - 모든 응답에 CSP(`default-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS.
 - 다른 서버가 읽는 경로는 `GET /api/summary` 하나다. 세션 대신 32자 이상의 Bearer 토큰으로 열리고(없으면 꺼져 있다), 그 토큰은 다른 경로를 열지 못한다.
 - 증권사 키는 서버 환경변수로만 읽고 시세 조회에만 쓴다. 키·토큰·상위 응답 본문은 로그에 남기지 않는다.
-- 운영 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고, 자기 디렉터리는 읽기 전용에 `data/`만 쓰며, 사설 대역으로 나가는 연결을 커널에서 막는다.
+- 운영은 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돈다(옮기는 절차: `docs/container-cutover.md`): 실행 파일과 화면만 든 distroless 이미지, 읽기 전용 루트에 `data/`만 쓰고, 권한 없이 메모리·프로세스 한도 안에서, 루프백 포트 하나로만 열린다. 사설 대역으로 나가는 연결은 apps 계정 전체에 거는 nftables 규칙이 막는다. 옮기기 전의 system 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고 같은 대역을 커널에서 막았다.
 
 이유와 대시보드와의 차이는 `docs/design.md` 4절에 있다.
 

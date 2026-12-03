@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Builds the stocks server and page and puts them in place on ser8. Run from the repository on ser8
-# (or any Linux machine that can ssh to the stocks user). Steps and checks: docs/deploy.md.
+# Builds the stocks server and page and puts them in place for the system unit stocks.service (account
+# stocks). Run from the repository on ser8 (or any Linux machine that can ssh to the stocks user).
+# Steps and checks: docs/deploy.md.
+#
+# Since the container cutover (docs/container-cutover.md) stocks runs as a rootless container of the
+# apps account and is deployed with deploy/podman/deploy.sh. This script is for the system unit only
+# (before the cutover, or after deploy/podman/cutover.sh --rollback) and stops when that unit is not
+# active.
 #
 #   scripts/deploy.sh               verify, build, upload, swap, restart, check; go back on failure
 #   scripts/deploy.sh --skip-checks the same without the verification (the build still runs)
@@ -21,16 +27,27 @@ binary=stocks-linux-amd64
 unit=stocks
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
+# system_unit_only stops unless the system unit runs: after the cutover a restart of it would fight
+# the container for 127.0.0.1:8092.
+system_unit_only() {
+	# shellcheck disable=SC2029 # the unit name is this script's setting
+	if ! ssh "$host" systemctl is-active --quiet "$unit"; then
+		echo "$unit.service is not active on $host: since the container cutover, deploy with deploy/podman/deploy.sh (docs/container-cutover.md)" >&2
+		exit 1
+	fi
+}
+
 checks=1
 case "${1:-}" in
 "") ;;
 --skip-checks) checks=0 ;;
 --rollback)
+	system_unit_only
 	ssh "$host" bash -s -- rollback "$remote" "$binary" "$unit" "$addr" <"$root/scripts/deploy-remote.sh"
 	exit
 	;;
 -h | --help)
-	sed -n '2,15p' "$0"
+	sed -n '2,20p' "$0"
 	exit 0
 	;;
 *)
@@ -38,6 +55,7 @@ case "${1:-}" in
 	exit 2
 	;;
 esac
+system_unit_only
 
 # g runs a build or test step under guard when it is there.
 g() {

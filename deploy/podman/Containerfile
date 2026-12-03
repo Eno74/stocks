@@ -1,0 +1,47 @@
+# Image of the stocks server: the binary and the built page, nothing else.
+# Built from the repository root (the build context; see /.containerignore):
+#
+#   podman build -f deploy/podman/Containerfile -t localhost/stocks .
+#
+# deploy/podman/deploy.sh builds it, moves it to the apps account and restarts the Quadlet unit
+# deploy/podman/stocks.container. docs/container-cutover.md.
+
+ARG NODE_IMAGE=docker.io/library/node:24-bookworm-slim
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-bookworm
+# Static base: CA certificates, tzdata, /etc/passwd with nonroot (65532), no shell.
+ARG RUN_IMAGE=gcr.io/distroless/static-debian12:nonroot
+
+FROM ${NODE_IMAGE} AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM ${GO_IMAGE} AS server
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+# Without the dev tag, like scripts/deploy.sh; a binary that holds dev-only code (the markers CI
+# looks for) fails the build.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/stocks ./cmd/server \
+ && for marker in "api/dev/login" "STOCKS_DEMO" "demo@example.com"; do \
+      if grep -a -q "$marker" /out/stocks; then echo "dev build ($marker): refusing to package it" >&2; exit 1; fi; \
+    done
+
+FROM ${RUN_IMAGE}
+WORKDIR /app
+COPY --from=server /out/stocks /app/stocks
+COPY --from=web /src/web/dist /app/web/dist
+# Paths inside the container. The Quadlet unit sets the same values after server.env, so a host
+# path left in that file cannot point the server elsewhere.
+ENV STOCKS_ADDR=0.0.0.0:8092 \
+    STOCKS_DB=/data/stocks.db \
+    STOCKS_BACKUP_DIR=/data/backups \
+    STOCKS_WEB_DIR=/app/web/dist \
+    TZ=Asia/Seoul
+USER 65532:65532
+EXPOSE 8092
+ENTRYPOINT ["/app/stocks"]
