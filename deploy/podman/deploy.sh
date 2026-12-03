@@ -148,9 +148,10 @@ step "${build[*]}" || "${build[@]}"
 step "podman save $tag | (in $target) podman load" || podman save "$tag" | remote "podman load -q"
 step "in $target: $IMAGE:current becomes :previous, $tag becomes :current; other versions of $IMAGE removed" || remote "
 	set -e
+	# Every version of $IMAGE, read before the old :previous loses its name to the retag.
+	ids=\$(podman images -q --filter reference=$IMAGE | sort -u)
 	if podman image exists $IMAGE:current; then podman tag $IMAGE:current $IMAGE:previous; fi
 	podman tag $tag $IMAGE:current
-	ids=\$(podman images -q --filter reference=$IMAGE | sort -u)
 	# The list holds every name of each matching image; untag IMAGE NAME removes
 	# that one name (untag IMAGE alone would remove all of them).
 	for t in \$(podman images --format '{{.Repository}}:{{.Tag}}' --filter reference=$IMAGE); do
