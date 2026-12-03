@@ -167,7 +167,7 @@
 
 ## 4. 환경변수
 
-값을 채운 파일은 서버에만 둔다(`deploy/server.env.example`, 비밀값과 계정만). 비밀이 아닌 설정(`STOCKS_PUBLIC_URL`, `STOCKS_ADDR`, `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR`)은 ser8에서는 유닛(`deploy/stocks.service`)의 `Environment=`에 있다. 오류와 로그에는 변수 이름만 나온다. 증권사·공공 API 키 이름은 대시보드와 같아서 값만 옮기면 된다.
+값을 채운 파일은 서버에만 둔다(`deploy/server.env.example`, 비밀값과 계정만). 비밀이 아닌 설정(`STOCKS_PUBLIC_URL`, `STOCKS_ADDR`, `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR`)은 ser8에서는 유닛의 `Environment=`에 있다: 컨테이너로 옮긴 뒤에는 Quadlet 유닛(`deploy/podman/stocks.container`, 컨테이너 안의 경로와 `TZ=Asia/Seoul`. 이 값이 `server.env`의 같은 이름을 이긴다), 그 전에는 system 유닛(`deploy/stocks.service`). 오류와 로그에는 변수 이름만 나온다. 증권사·공공 API 키 이름은 대시보드와 같아서 값만 옮기면 된다.
 
 | 환경변수 | 상태·역할 |
 |---|---|
