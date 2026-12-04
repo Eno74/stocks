@@ -57,6 +57,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.yahoo = nil
 	s.events.autoKick = false
 	s.disclosures.autoRefresh = false
+	s.insiders.autoRefresh = false
 	s.news.autoKick = false
 
 	var seeded bool
@@ -122,7 +123,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	}
 	seoul := now.In(shared.Seoul)
 	for _, seed := range []func(context.Context, time.Time) error{
-		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests,
+		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
 	} {
 		if err := seed(ctx, seoul); err != nil {
@@ -420,6 +421,65 @@ func (s *Server) seedDemoDigests(ctx context.Context, now time.Time) error {
 		}
 		lines = append(lines, "제목만 보고 쓴 요약이라 세부 내용은 원문에서 확인해야 합니다.")
 		if err := s.saveDigest(ctx, l.symbol, at, "demo", lines, filings); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// demoInsiders are made-up officers and holders, with the role their filings would give.
+var demoInsiders = map[string][]struct{ name, role string }{
+	"KR": {{"한가람", "대표이사"}, {"서누리", "사내이사"}, {"오다온", "전무"}, {"가람홀딩스", "5% 이상 보유"}},
+	"US": {{"Alex Sample", "Chief Executive Officer · 이사"}, {"Jordan Demo", "Chief Financial Officer"},
+		{"Casey Example", "이사"}, {"Sample Capital LP", "10% 주주"}},
+}
+
+// seedDemoInsiders stores a year of made-up insider trades per company: open-market buys and sales
+// around the walk's starting price, with grants, exercises and tax sales between them.
+func (s *Server) seedDemoInsiders(ctx context.Context, now time.Time) error {
+	for _, l := range demoListings {
+		kr := stockMarketOf(l.symbol) == "KR"
+		r := demoSeed("insiders:" + l.symbol)
+		people := demoInsiders[stockMarketOf(l.symbol)]
+		price, _, _ := demoStart(l.symbol, false)
+		today := marketToday(l.symbol, now)
+		codes := []string{"P", "S", "S", "A", "M", "F"}
+		if kr {
+			codes = []string{"장내매수", "장내매도", "장내매도", "주식매수선택권행사", "수증", "장내매수"}
+		}
+		var filings []insiderFiling
+		var trades [][]StockInsiderTrade
+		for n := range 10 + r.IntN(8) {
+			who := people[r.IntN(len(people))]
+			code := codes[r.IntN(len(codes))]
+			date := addDate(today, -(n*20 + r.IntN(18)))
+			f := insiderFiling{id: fmt.Sprintf("demo-%s-%02d", l.symbol, n), form: "4", filed: min(addDate(date, 2), today)}
+			if kr {
+				f.form = "elestock"
+				if who.role == "5% 이상 보유" {
+					f.form = "majorstock"
+				}
+			}
+			side := "buy"
+			if code == "S" || code == "F" || code == "장내매도" {
+				side = "sell"
+			}
+			shares := float64(100 * (1 + r.IntN(80)))
+			t := StockInsiderTrade{
+				FilingID: f.id, Form: f.form, Filed: f.filed, Date: date, Name: who.name, Role: who.role, Side: side, Code: code,
+				OpenMarket: code == "P" || code == "S" || code == "장내매수" || code == "장내매도", Shares: shares,
+				Price: new(roundPrice(price*(0.85+r.Float64()*0.3), kr)), OwnedAfter: new(shares * float64(5+r.IntN(40))),
+				Plan: !kr && code == "S" && r.IntN(2) == 0,
+			}
+			if code == "A" || code == "수증" {
+				t.Price = new(0.0)
+			}
+			filings, trades = append(filings, f), append(trades, []StockInsiderTrade{t})
+		}
+		if err := s.insiders.saveFetch(ctx, l.symbol, true, 0, now); err != nil {
+			return err
+		}
+		if err := s.insiders.saveBatch(ctx, l.symbol, filings, trades, 0, now); err != nil {
 			return err
 		}
 	}

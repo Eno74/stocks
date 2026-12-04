@@ -50,14 +50,7 @@ func (e *edgarSource) id() string       { return "edgar" }
 func (e *edgarSource) configured() bool { return true }
 
 func (e *edgarSource) get(ctx context.Context, target string, out any) error {
-	secSpacer.mu.Lock()
-	err := sleepCtx(ctx, time.Until(secSpacer.last.Add(e.gap)))
-	secSpacer.last = time.Now()
-	secSpacer.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	data, err := fetchStockEventBody(ctx, stockEventsClient, target, http.Header{"User-Agent": {e.agent}})
+	data, err := e.body(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -65,6 +58,18 @@ func (e *edgarSource) get(ctx context.Context, target string, out any) error {
 		return fmt.Errorf("%w: malformed response", errStockEventUpstream)
 	}
 	return nil
+}
+
+// body fetches target once secSpacer allows, with the User-Agent SEC asks for.
+func (e *edgarSource) body(ctx context.Context, target string) ([]byte, error) {
+	secSpacer.mu.Lock()
+	err := sleepCtx(ctx, time.Until(secSpacer.last.Add(e.gap)))
+	secSpacer.last = time.Now()
+	secSpacer.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return fetchStockEventBody(ctx, stockEventsClient, target, http.Header{"User-Agent": {e.agent}})
 }
 
 func (e *edgarSource) loadTickers(ctx context.Context, now time.Time) error {

@@ -1,7 +1,8 @@
 // Package stocks serves /api/stocks/*: watchlists per account, and the shared market data (quotes,
-// live prices, candles, events, consensus, fundamentals, flows, news, grades, market weather and sentiment) its
-// background collectors store. The backtest command and the factor and range studies behind
-// `backtest -study` and `backtest -range` also live here; no route reaches the studies.
+// live prices, candles, events, consensus, fundamentals, flows, news, filings, insider trades, grades,
+// market weather and sentiment) its background collectors store. The backtest command and the factor
+// and range studies behind `backtest -study` and `backtest -range` also live here; no route reaches
+// the studies.
 package stocks
 
 import (
@@ -27,6 +28,8 @@ type Server struct {
 	disclosures *disclosureService
 	// digests is set with stocks when STOCKS_DEEPSEEK_API_KEY is: the daily AI filing summaries.
 	digests *filingDigester
+	// insiders is set with stocks: Form 4 and DART insider and major-holder trades of watchlist symbols.
+	insiders *insiderService
 	// fundamentals and flows are set with stocks when KIS is configured; nil: no collector (tests run them themselves).
 	fundamentals *fundamentalsCollector
 	flows        *flowCollector
@@ -60,6 +63,7 @@ func New(db *sql.DB) *Server {
 		s.events = newEventCollector(s)
 		s.disclosures = newDisclosureService(s)
 		s.digests = newFilingDigester(s)
+		s.insiders = newInsiderService(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 		s.yahoo = newYahooCollector(s)
@@ -145,6 +149,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/disclosures", stocksAuthed(s.getStockDisclosures))
 	mux.HandleFunc("GET /api/stocks/filing-digests", stocksAuthed(s.getFilingDigests))
 	mux.HandleFunc("GET /api/stocks/earnings-reaction", stocksAuthed(s.getStockEarningsReaction))
+	mux.HandleFunc("GET /api/stocks/insiders", stocksAuthed(s.getStockInsiders))
 	mux.HandleFunc("GET /api/stocks/theses", stocksAuthed(s.getStockTheses))
 	mux.HandleFunc("GET /api/stocks/theses/scorecard", stocksAuthed(s.getThesisScorecard))
 	mux.HandleFunc("POST /api/stocks/theses", stocksAuthed(s.postStockThesis))

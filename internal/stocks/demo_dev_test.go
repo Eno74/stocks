@@ -135,6 +135,11 @@ func TestDemoFillsEveryCard(t *testing.T) {
 		if get("/api/stocks/disclosures?symbol="+symbol, &disclosures); disclosures.Status != "ok" || len(disclosures.Items) < 40 {
 			t.Errorf("%s disclosures: status %q, %d items", symbol, disclosures.Status, len(disclosures.Items))
 		}
+		var insiders StockInsiderTrades
+		if get("/api/stocks/insiders?symbol="+symbol, &insiders); insiders.Status != "ok" || !insiders.Tracked || len(insiders.Trades) < 10 ||
+			len(insiders.Summaries) != 2 || insiders.Summaries[1].Buys+insiders.Summaries[1].Sells == 0 {
+			t.Errorf("%s insiders: %+v", symbol, insiders)
+		}
 		var fundamentals StockFundamentals
 		if get("/api/stocks/fundamentals?symbol="+symbol, &fundamentals); fundamentals.Latest == nil || fundamentals.Latest.PER == nil {
 			t.Errorf("%s fundamentals = %+v", symbol, fundamentals)
