@@ -25,6 +25,8 @@ type Server struct {
 	events *eventCollector // set with stocks
 	// disclosures is set with stocks: the per-symbol DART and EDGAR filing timeline.
 	disclosures *disclosureService
+	// digests is set with stocks when STOCKS_DEEPSEEK_API_KEY is: the daily AI filing summaries.
+	digests *filingDigester
 	// fundamentals and flows are set with stocks when KIS is configured; nil: no collector (tests run them themselves).
 	fundamentals *fundamentalsCollector
 	flows        *flowCollector
@@ -57,6 +59,7 @@ func New(db *sql.DB) *Server {
 	if s.stocks != nil {
 		s.events = newEventCollector(s)
 		s.disclosures = newDisclosureService(s)
+		s.digests = newFilingDigester(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 		s.yahoo = newYahooCollector(s)
@@ -85,6 +88,9 @@ func (s *Server) Allowed(email string) bool { return s.stocks != nil && s.stocks
 func (s *Server) Start(ctx context.Context) {
 	if s.events != nil {
 		go s.events.run(ctx)
+	}
+	if s.digests != nil {
+		go s.digests.run(ctx)
 	}
 	if s.stocks != nil && (s.stocks.toss != nil || s.stocks.kis != nil) {
 		go newCandleCollector(s).run(ctx)
@@ -137,6 +143,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/sentiment", stocksAuthed(s.getMarketSentiment))
 	mux.HandleFunc("GET /api/stocks/news", stocksAuthed(s.getStockNews))
 	mux.HandleFunc("GET /api/stocks/disclosures", stocksAuthed(s.getStockDisclosures))
+	mux.HandleFunc("GET /api/stocks/filing-digests", stocksAuthed(s.getFilingDigests))
 	mux.HandleFunc("GET /api/stocks/earnings-reaction", stocksAuthed(s.getStockEarningsReaction))
 	mux.HandleFunc("GET /api/stocks/theses", stocksAuthed(s.getStockTheses))
 	mux.HandleFunc("GET /api/stocks/theses/scorecard", stocksAuthed(s.getThesisScorecard))

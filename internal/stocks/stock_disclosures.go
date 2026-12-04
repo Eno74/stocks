@@ -126,6 +126,21 @@ func (d *disclosureService) load(ctx context.Context, symbol string) (*storedDis
 	return st, nil
 }
 
+// loadFresh is the stored copy of symbol, fetched again first when it is missing or older than
+// disclosureTTL, while budget lasts and the symbol's last fetch did not just fail.
+func (d *disclosureService) loadFresh(ctx, budget context.Context, symbol string, now time.Time) (*storedDisclosures, error) {
+	st, err := d.load(ctx, symbol)
+	if err != nil {
+		return nil, err
+	}
+	if d.autoRefresh && budget.Err() == nil && (st == nil || now.Sub(st.fetchedAt) >= disclosureTTL) && !d.recentlyFailed(symbol, now) {
+		if d.fetch(budget, symbol, now) == nil {
+			return d.load(ctx, symbol)
+		}
+	}
+	return st, nil
+}
+
 func (d *disclosureService) recentlyFailed(symbol string, now time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

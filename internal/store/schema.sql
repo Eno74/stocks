@@ -402,3 +402,28 @@ CREATE TABLE IF NOT EXISTS discord_filing_alerts (
   sent_at   INTEGER NOT NULL,
   PRIMARY KEY (symbol, filing_id)
 ) STRICT, WITHOUT ROWID;
+
+-- AI summaries of the watchlist's filings (filing_digest.go): one row per symbol and daily run that
+-- found filings no earlier summary covered. lines: at most three lines DeepSeek (model) wrote from the
+-- filings' titles, joined by '\n'. filings: JSON array of the covered filings ({id, date, title, form,
+-- url}), the originals the page links. created_at: Unix ms of the run. Rows older than 90 days are pruned.
+CREATE TABLE IF NOT EXISTS filing_digests (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol     TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  model      TEXT    NOT NULL,
+  lines      TEXT    NOT NULL,
+  filings    TEXT    NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS filing_digests_symbol ON filing_digests (symbol, created_at);
+
+-- Daily runs of the AI filing summaries (filing_digest.go): one row per Seoul date, written when the
+-- run starts so a day runs once. calls: DeepSeek requests; tokens: the tokens they reported (the
+-- estimate when a call reported none), counted against the daily caps. Rows older than 90 days are pruned.
+CREATE TABLE IF NOT EXISTS filing_digest_runs (
+  date       TEXT    NOT NULL PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  calls      INTEGER NOT NULL,
+  tokens     INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;

@@ -42,6 +42,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		"ALPHAVANTAGE_API_KEY": "demo", "ALPHAVANTAGE_BASE_URL": up.url + "/none",
 		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
 		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none",
+		"STOCKS_DEEPSEEK_API_KEY": "demo", "DEEPSEEK_BASE_URL": up.url + "/none",
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			return nil, err
@@ -121,7 +122,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	}
 	seoul := now.In(shared.Seoul)
 	for _, seed := range []func(context.Context, time.Time) error{
-		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures,
+		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
 	} {
 		if err := seed(ctx, seoul); err != nil {
@@ -372,6 +373,53 @@ func (s *Server) seedDemoDisclosures(ctx context.Context, now time.Time) error {
 		next := addDate(today, 91-(20+i*3))
 		items = append(items, StockDisclosure{ID: source + ":" + next, Date: next, Kind: disclosureEarnings, Title: "실적 발표 예상", Estimated: true, Source: source})
 		if err := s.disclosures.save(ctx, l.symbol, true, items, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// demoDigestLines are made-up AI summary lines for the demo filing titles.
+var demoDigestLines = map[string]string{
+	"연결재무제표 기준 영업(잠정)실적(공정공시)": "분기 연결 기준 잠정 실적을 공정공시로 냈습니다.",
+	"분기보고서":                                         "분기보고서를 제출했습니다.",
+	"반기보고서":                                         "반기보고서를 제출했습니다.",
+	"사업보고서":                                         "연간 사업보고서를 제출했습니다.",
+	"단일판매ㆍ공급계약체결":                                   "단일 판매·공급 계약 체결을 알렸습니다. 금액은 제목에 없습니다.",
+	"현금ㆍ현물배당결정":                                     "현금·현물 배당을 결정했다고 공시했습니다.",
+	"주요사항보고서(자기주식취득결정)":                             "자기주식 취득을 결정한 주요사항보고서를 냈습니다.",
+	"기업설명회(IR)개최":                                   "기업설명회(IR) 개최를 안내했습니다.",
+	"임원ㆍ주요주주특정증권등소유상황보고서":                           "임원·주요주주의 주식 보유 변동 보고가 있었습니다.",
+	"Results of Operations and Financial Condition": "8-K로 분기 실적을 발표했습니다.",
+	"Quarterly report":                              "분기 보고서(10-Q)를 제출했습니다.",
+	"Annual report":                                 "연간 보고서(10-K)를 제출했습니다.",
+	"Current report":                                "8-K 수시 보고서를 냈습니다. 제목만으로는 내용을 알 수 없습니다.",
+	"Statement of changes in beneficial ownership":  "내부자 지분 변동 보고(Form 4)가 있었습니다.",
+}
+
+// seedDemoDigests stores a made-up AI summary of the two newest filings of the first four companies,
+// written yesterday morning.
+func (s *Server) seedDemoDigests(ctx context.Context, now time.Time) error {
+	at := time.Date(now.Year(), now.Month(), now.Day()-1, digestHour, 0, 0, 0, shared.Seoul)
+	for _, l := range demoListings[:4] {
+		st, err := s.disclosures.load(ctx, l.symbol)
+		if err != nil || st == nil {
+			return err
+		}
+		var filings []StockDisclosure
+		for _, x := range st.items {
+			if !x.Estimated {
+				filings = append(filings, x)
+			}
+		}
+		sortDisclosures(filings)
+		filings = filings[:2]
+		var lines []string
+		for _, x := range filings {
+			lines = append(lines, nameOr(demoDigestLines[x.Title], x.Title+" 공시를 냈습니다."))
+		}
+		lines = append(lines, "제목만 보고 쓴 요약이라 세부 내용은 원문에서 확인해야 합니다.")
+		if err := s.saveDigest(ctx, l.symbol, at, "demo", lines, filings); err != nil {
 			return err
 		}
 	}
