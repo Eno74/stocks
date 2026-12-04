@@ -91,6 +91,11 @@ func TestDemoFillsEveryCard(t *testing.T) {
 	if statuses[thesisAchieved] != 2 || statuses[thesisExpired] != 1 || statuses[thesisOpen] != 2 || statuses[thesisCanceled] != 1 {
 		t.Errorf("thesis statuses = %v", statuses)
 	}
+	var scorecard ThesisScorecard
+	if get("/api/stocks/theses/scorecard", &scorecard); scorecard.Total.Judged != 3 || scorecard.Total.Achieved != 2 ||
+		scorecard.Total.Measured != 3 || scorecard.Total.Indexed != 3 || scorecard.Open != 2 || scorecard.Canceled != 1 {
+		t.Errorf("thesis scorecard = %+v", scorecard)
+	}
 	var backtest struct{ Rebalances int }
 	if get("/api/stocks/grades/backtest", &backtest); backtest.Rebalances < 12 {
 		t.Errorf("backtest rebalances = %d", backtest.Rebalances)

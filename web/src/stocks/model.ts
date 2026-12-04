@@ -693,6 +693,49 @@ export interface NewStockThesis {
   note: string;
 }
 
+/**
+ * The sum of a set of judged (achieved or expired) theses. `hitRate` is achieved / judged. Returns are
+ * ratios in each thesis' direction (a down thesis that fell 5% returned +0.05): `meanReturn` from the
+ * start price to the deciding close over the `measured` ones (an expiry without a trading day has
+ * none), `meanIndex` the compared index (KOSPI, KOSDAQ or S&P 500) over the same span and
+ * `meanExcess` return minus index over the `indexed` ones, `beat` of which had a positive excess.
+ * Means are null when nothing was measured.
+ */
+export interface ThesisScore {
+  judged: number;
+  achieved: number;
+  hitRate: number | null;
+  measured: number;
+  meanReturn: number | null;
+  indexed: number;
+  meanIndex: number | null;
+  meanExcess: number | null;
+  beat: number;
+}
+
+/** Term groups of the scorecard: calendar days from the start date to the deadline. */
+export type ThesisTerm = '1m' | '3m' | '6m' | '1y' | 'long';
+
+/** One group of the scorecard: `key` is a direction, a term or a month (`YYYY-MM`). */
+export interface ThesisScoreGroup<K extends string = string> extends ThesisScore {
+  key: K;
+}
+
+/**
+ * GET /api/stocks/theses/scorecard: the account's judged theses summed up in total, over the newest
+ * ten decisions (`recent`), by direction, by term and by the month of the decision (the last six
+ * months in Seoul, oldest first). `open` and `canceled` are only counted.
+ */
+export interface ThesisScorecard {
+  total: ThesisScore;
+  recent: ThesisScore;
+  directions: ThesisScoreGroup<ThesisDirection>[];
+  terms: ThesisScoreGroup<ThesisTerm>[];
+  months: ThesisScoreGroup[];
+  open: number;
+  canceled: number;
+}
+
 /** Which side of the quote at writing a price alert's level was: `above` fires on a rise to it, `below` on a fall. */
 export type PriceAlertDirection = 'above' | 'below';
 

@@ -247,6 +247,10 @@ func TestMorningSummaryReportsNewFilingsAndVerdictsOnce(t *testing.T) {
 	if verdicts.Title != "가설 판정 1건" || verdicts.Description != "**삼성전자** 상승 목표 120,000원 — ✅ 12/02 종가 121,000원에 달성" {
 		t.Fatalf("verdicts = %q %q", verdicts.Title, verdicts.Description)
 	}
+	// The scorecard counts every judged thesis of the owner, the unshown one too; no index closes are stored.
+	if verdicts.Footer == nil || verdicts.Footer.Text != "누적 적중 1/2건 (50%) · 평균 +60515.0%" {
+		t.Fatalf("verdicts footer = %+v", verdicts.Footer)
+	}
 	if strings.Contains(fmt.Sprint(p.sent[0]), other) {
 		t.Fatal("another account's thesis was reported")
 	}
@@ -263,6 +267,9 @@ func TestMorningSummaryReportsNewFilingsAndVerdictsOnce(t *testing.T) {
 	}
 	if verdicts.Description != "**Apple** 상승 목표 $260.00 — ⌛ 기한 2026-12-03까지 거래일 없이 만료" {
 		t.Fatalf("second verdicts = %q", verdicts.Description)
+	}
+	if verdicts.Footer == nil || verdicts.Footer.Text != "누적 적중 1/3건 (33%) · 평균 +60515.0%" {
+		t.Fatalf("second verdicts footer = %+v", verdicts.Footer)
 	}
 }
 
