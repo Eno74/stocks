@@ -41,7 +41,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		"DATA_GO_KR_API_KEY": "demo", "DATA_GO_KR_BASE_URL": up.url + "/none",
 		"ALPHAVANTAGE_API_KEY": "demo", "ALPHAVANTAGE_BASE_URL": up.url + "/none",
 		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
-		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none",
+		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none",
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			return nil, err
@@ -53,6 +53,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.stocks.toss.universeGap = 0
 	s.stocks.live = nil // no trade stream; the page polls instead
 	s.shortVolume = nil
+	s.yahoo = nil
 	s.events.autoKick = false
 	s.disclosures.autoRefresh = false
 	s.news.autoKick = false

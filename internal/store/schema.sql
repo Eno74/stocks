@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS stock_watchlist (
 -- 'open' to 'achieved' or 'expired' (judged on the stored daily closes after start_date up to deadline;
 -- resolved_date and resolved_price are the deciding close on the start price's basis, both NULL for an
 -- expiry without a trading day in the window) or to 'canceled' (canceled_at). anchor_date and anchor_close
--- are the stored close the first judgement saw, which brings later re-adjusted closes back to that basis.
+-- are the stored close the first judgement recorded (the newest it saw; before the splits came in, the newest
+-- on or before start_date); with the stored splits (stock_splits) between start_date and anchor_date they
+-- bring later re-adjusted closes back to the start price's basis.
 -- Rows are never deleted but with their account.
 CREATE TABLE IF NOT EXISTS stock_theses (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,6 +96,43 @@ CREATE TABLE IF NOT EXISTS stock_daily_candles (
   close  REAL NOT NULL,
   volume REAL NOT NULL,
   PRIMARY KEY (kind, symbol, date)
+) STRICT, WITHOUT ROWID;
+
+-- Daily history from Yahoo Finance (stock_history_yahoo.go), a secondary source: Toss stays the source of
+-- current prices and of stock_daily_candles. Symbols: every stocks account's watchlist and the symbols of
+-- open theses, in our (Toss) form. date: market-local 'YYYY-MM-DD', back to 20 years. close is adjusted for
+-- splits, adj_close for splits and dividends; a symbol whose newest stored bar stops matching Yahoo is
+-- replaced whole, with its splits and dividends. Rows of symbols no longer collected are pruned.
+CREATE TABLE IF NOT EXISTS stock_yahoo_candles (
+  symbol    TEXT NOT NULL,
+  date      TEXT NOT NULL,
+  open      REAL NOT NULL,
+  high      REAL NOT NULL,
+  low       REAL NOT NULL,
+  close     REAL NOT NULL,
+  adj_close REAL NOT NULL,
+  volume    REAL NOT NULL,
+  PRIMARY KEY (symbol, date)
+) STRICT, WITHOUT ROWID;
+
+-- Splits and reverse splits Yahoo reports for the symbols of stock_yahoo_candles: date is the market-local
+-- ex-date, the first trading day on the new shares, when denominator shares became numerator shares. The
+-- theses read them to keep a first judgement on the start price's basis (stock_theses.go).
+CREATE TABLE IF NOT EXISTS stock_splits (
+  symbol      TEXT NOT NULL,
+  date        TEXT NOT NULL,
+  numerator   REAL NOT NULL CHECK (numerator > 0),
+  denominator REAL NOT NULL CHECK (denominator > 0),
+  PRIMARY KEY (symbol, date)
+) STRICT, WITHOUT ROWID;
+
+-- Cash dividends Yahoo reports for the symbols of stock_yahoo_candles: amount per share in the symbol's
+-- currency on its ex-date (market-local), adjusted by Yahoo for later splits.
+CREATE TABLE IF NOT EXISTS stock_dividends (
+  symbol TEXT NOT NULL,
+  date   TEXT NOT NULL,
+  amount REAL NOT NULL CHECK (amount > 0),
+  PRIMARY KEY (symbol, date)
 ) STRICT, WITHOUT ROWID;
 
 -- Last successful fetch of one stock-event source (stock_events.go) for one key: a tracked symbol, or

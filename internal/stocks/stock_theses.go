@@ -35,10 +35,14 @@ import (
 //   - The resolved date and price are the close that decided it: the achieving close, or for an
 //     expiry the last counted close (none when no trading day fell in the window).
 //   - Adjusted prices: stored candles are the upstream's adjusted prices, and a split replaces the
-//     whole stored series. The first judgement records an anchor (the newest stored close on or
-//     before the start date, else the oldest one). Every later close is divided by
-//     stored close of the anchor date now / anchor close as recorded, which brings it back to the
-//     basis of the start price and target. Without the anchor date's candle nothing is judged.
+//     whole stored series. The first judgement records an anchor: the newest stored close, as stored
+//     then. Every later close is divided by
+//     stored close of the anchor date now / (anchor close as recorded × split ratio)
+//     which brings it back to the basis of the start price and target. The split ratio comes from
+//     the stored splits (Yahoo, stock_history_yahoo.go) dated between the start date and the anchor
+//     date: a split the series took in before the first judgement, or one on the start date that it
+//     had not taken in yet. A split Yahoo reports late still corrects the open theses from then on.
+//     Without the anchor date's candle nothing is judged.
 //   - A resolution is final; later rewrites of the series do not reopen it.
 
 const (
@@ -97,26 +101,10 @@ type thesisVerdict struct {
 	price  *float64
 }
 
-// thesisAnchor picks the close a first judgement records: the newest on or before startDate, else
-// the oldest of closes (oldest first). ok is false without closes.
-func thesisAnchor(startDate string, closes []dailyClose) (dailyClose, bool) {
-	if len(closes) == 0 {
-		return dailyClose{}, false
-	}
-	i, found := slices.BinarySearchFunc(closes, startDate, func(c dailyClose, d string) int { return strings.Compare(c.date, d) })
-	if !found {
-		i--
-	}
-	if i < 0 {
-		return closes[0], true
-	}
-	return closes[i], true
-}
-
 // thesisBasis is the factor that turns a stored close into the thesis' price basis (stored / factor):
-// the anchor date's stored close over the anchor close as recorded. ok is false without the anchor or
-// its candle.
-func thesisBasis(t thesisTerms, closes []dailyClose) (float64, bool) {
+// the anchor date's stored close over the anchor close as recorded, brought to the start date's share
+// basis by the splits between the two dates. ok is false without the anchor or its candle.
+func thesisBasis(t thesisTerms, closes []dailyClose, splits []stockSplit) (float64, bool) {
 	if t.anchorDate == "" || t.anchorClose <= 0 {
 		return 0, false
 	}
@@ -124,13 +112,14 @@ func thesisBasis(t thesisTerms, closes []dailyClose) (float64, bool) {
 	if !found || closes[i].close <= 0 {
 		return 0, false
 	}
-	return closes[i].close / t.anchorClose, true
+	return closes[i].close / (t.anchorClose * splitRatio(splits, t.startDate, t.anchorDate)), true
 }
 
-// judgeThesis judges t over closes (oldest first, one per date). ok is false when it cannot be judged
-// (no anchor or no candle of the anchor date); an open verdict means no close decided it yet.
-func judgeThesis(t thesisTerms, closes []dailyClose) (thesisVerdict, bool) {
-	factor, ok := thesisBasis(t, closes)
+// judgeThesis judges t over closes (oldest first, one per date) and the symbol's splits. ok is false
+// when it cannot be judged (no anchor or no candle of the anchor date); an open verdict means no close
+// decided it yet.
+func judgeThesis(t thesisTerms, closes []dailyClose, splits []stockSplit) (thesisVerdict, bool) {
+	factor, ok := thesisBasis(t, closes, splits)
 	if !ok {
 		return thesisVerdict{}, false
 	}
@@ -250,16 +239,21 @@ func (s *Server) judgeTheses(ctx context.Context) {
 			failed += len(list)
 			continue
 		}
+		splits, err := loadSplits(ctx, s.db, symbol)
+		if err != nil {
+			failed += len(list)
+			continue
+		}
 		for _, t := range list {
 			newAnchor := t.terms.anchorDate == ""
 			if newAnchor {
-				a, ok := thesisAnchor(t.terms.startDate, closes)
-				if !ok {
+				if len(closes) == 0 {
 					continue
 				}
+				a := closes[len(closes)-1]
 				t.terms.anchorDate, t.terms.anchorClose = a.date, a.close
 			}
-			v, ok := judgeThesis(t.terms, closes)
+			v, ok := judgeThesis(t.terms, closes, splits)
 			if !ok || (v.status == thesisOpen && !newAnchor) {
 				continue
 			}
@@ -357,7 +351,8 @@ func (s *Server) scanTheses(ctx context.Context, rows *sql.Rows) ([]StockThesis,
 }
 
 // thesisLatest is the newest stored close of symbol on the thesis' basis; before the first judgement
-// (no anchor yet) the stored close as it is. Nil without candles or without the anchor's candle.
+// (no anchor yet) the stored close brought to the start date's share basis by the stored splits. Nil
+// without candles or without the anchor's candle.
 func (s *Server) thesisLatest(ctx context.Context, symbol string, terms thesisTerms) (*ThesisClose, error) {
 	var c ThesisClose
 	err := s.db.QueryRowContext(ctx, `SELECT date, close FROM stock_daily_candles WHERE kind = 'stock' AND symbol = ?
@@ -368,19 +363,32 @@ func (s *Server) thesisLatest(ctx context.Context, symbol string, terms thesisTe
 	if err != nil {
 		return nil, err
 	}
-	if terms.anchorDate == "" {
-		return &c, nil
-	}
-	var anchor float64
-	err = s.db.QueryRowContext(ctx, `SELECT close FROM stock_daily_candles WHERE kind = 'stock' AND symbol = ? AND date = ?`,
-		symbol, terms.anchorDate).Scan(&anchor)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && anchor <= 0) {
-		return nil, nil
-	}
+	splits, err := loadSplits(ctx, s.db, symbol)
 	if err != nil {
 		return nil, err
 	}
-	c.Close /= anchor / terms.anchorClose
+	if terms.anchorDate == "" {
+		c.Close *= splitRatio(splits, terms.startDate, c.Date)
+		return &c, nil
+	}
+	closes := []dailyClose{{date: c.Date, close: c.Close}}
+	if terms.anchorDate != c.Date {
+		var anchor float64
+		err = s.db.QueryRowContext(ctx, `SELECT close FROM stock_daily_candles WHERE kind = 'stock' AND symbol = ? AND date = ?`,
+			symbol, terms.anchorDate).Scan(&anchor)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		closes = []dailyClose{{date: terms.anchorDate, close: anchor}}
+	}
+	factor, ok := thesisBasis(terms, closes, splits)
+	if !ok {
+		return nil, nil
+	}
+	c.Close /= factor
 	return &c, nil
 }
 

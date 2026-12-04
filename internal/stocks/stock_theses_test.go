@@ -72,7 +72,7 @@ func TestJudgeThesis(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 2 { // the same data gives the same verdict
-				got, ok := judgeThesis(tc.terms, tc.closes)
+				got, ok := judgeThesis(tc.terms, tc.closes, nil)
 				if !ok || got.status != tc.want.status || got.date != tc.want.date ||
 					(got.price == nil) != (tc.want.price == nil) || (got.price != nil && !near(got.price, *tc.want.price)) {
 					t.Fatalf("verdict = %+v (price %v), ok %v; want %+v (price %v)", got, deref(got.price), ok, tc.want, deref(tc.want.price))
@@ -93,40 +93,74 @@ func TestJudgeThesisClosedDays(t *testing.T) {
 	// A deadline on a Saturday: open until the next trading day's candle, then expired on Friday's close.
 	terms := thesisTerms{direction: "up", target: 110, startDate: "2026-11-16", deadline: "2026-11-21", anchorDate: "2026-11-16", anchorClose: 100}
 	week := closesOf("2026-11-16", 100, "2026-11-19", 104, "2026-11-20", 105)
-	if got, ok := judgeThesis(terms, week); !ok || got.status != thesisOpen {
+	if got, ok := judgeThesis(terms, week, nil); !ok || got.status != thesisOpen {
 		t.Fatalf("before Monday's candle: %+v, %v", got, ok)
 	}
-	got, ok := judgeThesis(terms, append(week, dailyClose{"2026-11-23", 120}))
+	got, ok := judgeThesis(terms, append(week, dailyClose{"2026-11-23", 120}), nil)
 	if !ok || got.status != thesisExpired || got.date != "2026-11-20" || !near(got.price, 105) {
 		t.Fatalf("after Monday's candle: %+v, %v", got, ok)
 	}
 
 	// No trading day between the start and the deadline: expired without a deciding close.
 	terms.startDate, terms.deadline, terms.anchorDate = "2026-11-20", "2026-11-22", "2026-11-20"
-	got, ok = judgeThesis(terms, closesOf("2026-11-20", 100, "2026-11-23", 120))
+	got, ok = judgeThesis(terms, closesOf("2026-11-20", 100, "2026-11-23", 120), nil)
 	if !ok || got.status != thesisExpired || got.date != "" || got.price != nil {
 		t.Fatalf("empty window: %+v, %v", got, ok)
 	}
 
 	// Without the anchor's candle (or an anchor) a thesis is not judged at all.
-	if _, ok := judgeThesis(terms, closesOf("2026-11-23", 120)); ok {
+	if _, ok := judgeThesis(terms, closesOf("2026-11-23", 120), nil); ok {
 		t.Fatal("judged without the anchor's candle")
 	}
 	terms.anchorDate = ""
-	if _, ok := judgeThesis(terms, closesOf("2026-11-20", 100, "2026-11-23", 120)); ok {
+	if _, ok := judgeThesis(terms, closesOf("2026-11-20", 100, "2026-11-23", 120), nil); ok {
 		t.Fatal("judged without an anchor")
 	}
 }
 
-func TestThesisAnchor(t *testing.T) {
-	closes := closesOf("2026-11-13", 98, "2026-11-16", 100, "2026-11-17", 101)
-	for start, want := range map[string]string{"2026-11-16": "2026-11-16", "2026-11-15": "2026-11-13", "2026-11-20": "2026-11-17", "2026-11-01": "2026-11-13"} {
-		if got, ok := thesisAnchor(start, closes); !ok || got.date != want {
-			t.Errorf("anchor of %s = %+v, want %s", start, got, want)
-		}
-	}
-	if _, ok := thesisAnchor("2026-11-16", nil); ok {
-		t.Error("anchor without closes")
+// A split between the start date and the anchor date was already in the anchor close (or, on the start
+// date, not yet): the stored splits bring it to the start price's basis.
+func TestJudgeThesisSplitsAroundTheAnchor(t *testing.T) {
+	split := []stockSplit{{date: "2026-11-17", numerator: 2, denominator: 1}}
+	price := func(v float64) *float64 { return &v }
+	for _, tc := range []struct {
+		name   string
+		terms  thesisTerms
+		closes []dailyClose
+		splits []stockSplit
+		want   thesisVerdict
+	}{
+		// Written at 110 on 11-16; the series took the 2:1 split of 11-17 in before the first judgement.
+		{"a split after the start date is taken out of the anchor",
+			thesisTerms{direction: "down", target: 100, startDate: "2026-11-16", deadline: "2026-11-30", anchorDate: "2026-11-17", anchorClose: 56},
+			closesOf("2026-11-16", 55, "2026-11-17", 56, "2026-11-18", 52), split,
+			thesisVerdict{status: thesisOpen}},
+		{"the split-corrected close achieves on the start price's basis",
+			thesisTerms{direction: "down", target: 100, startDate: "2026-11-16", deadline: "2026-11-30", anchorDate: "2026-11-17", anchorClose: 56},
+			closesOf("2026-11-16", 55, "2026-11-17", 56, "2026-11-18", 52, "2026-11-19", 49), split,
+			thesisVerdict{thesisAchieved, "2026-11-19", price(98)}},
+		// Written at 55 on the split date 11-17, judged first while 11-16 (110 before the split) was the
+		// newest close; the re-adjusted series later stores 11-16 at 55.
+		{"a split on the start date the anchor had not taken in",
+			thesisTerms{direction: "up", target: 60, startDate: "2026-11-17", deadline: "2026-11-30", anchorDate: "2026-11-16", anchorClose: 110},
+			closesOf("2026-11-16", 55, "2026-11-17", 56, "2026-11-18", 60), split,
+			thesisVerdict{thesisAchieved, "2026-11-18", price(60)}},
+		{"a split before the start date changes nothing",
+			thesisTerms{direction: "up", target: 60, startDate: "2026-11-18", deadline: "2026-11-30", anchorDate: "2026-11-18", anchorClose: 56},
+			closesOf("2026-11-18", 56, "2026-11-19", 60), split,
+			thesisVerdict{thesisAchieved, "2026-11-19", price(60)}},
+		{"a split after the anchor is left to the re-adjusted series",
+			thesisTerms{direction: "up", target: 120, startDate: "2026-11-13", deadline: "2026-11-30", anchorDate: "2026-11-16", anchorClose: 110},
+			closesOf("2026-11-16", 55, "2026-11-17", 56, "2026-11-18", 60), split,
+			thesisVerdict{thesisAchieved, "2026-11-18", price(120)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := judgeThesis(tc.terms, tc.closes, tc.splits)
+			if !ok || got.status != tc.want.status || got.date != tc.want.date ||
+				(got.price == nil) != (tc.want.price == nil) || (got.price != nil && !near(got.price, *tc.want.price)) {
+				t.Fatalf("verdict = %+v (price %v), ok %v; want %+v (price %v)", got, deref(got.price), ok, tc.want, deref(tc.want.price))
+			}
+		})
 	}
 }
 
