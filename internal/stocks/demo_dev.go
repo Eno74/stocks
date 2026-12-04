@@ -128,7 +128,43 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 			return err
 		}
 	}
-	return s.seedDemoTheses(ctx, uid, up, now)
+	if err := s.seedDemoTheses(ctx, uid, up, now); err != nil {
+		return err
+	}
+	return s.seedDemoAlerts(ctx, uid, up, now)
+}
+
+// seedDemoAlerts sets price alerts around the newest demo bars of three companies: one waiting for a
+// rise, one for a fall, and one that fired two days ago and waits for the price to move back.
+func (s *Server) seedDemoAlerts(ctx context.Context, uid int64, up *demoUpstream, now time.Time) error {
+	for i, a := range []struct {
+		listing   int
+		direction string
+		move      float64
+		fired     bool
+	}{{0, "above", 0.05, false}, {1, "below", -0.04, false}, {6, "above", -0.02, true}} {
+		l := demoListings[a.listing]
+		bars := up.bars(l.symbol, false, stockLocation(l.symbol), now)
+		if len(bars) == 0 {
+			return fmt.Errorf("no demo bars of listing %d", a.listing)
+		}
+		last := bars[len(bars)-1].close
+		krw := krSymbolRe.MatchString(l.symbol)
+		level := roundPrice(last*(1+a.move), krw)
+		armed, firedAt, firedPrice := 1, sql.NullInt64{}, sql.NullFloat64{}
+		if a.fired {
+			armed = 0
+			firedAt = sql.NullInt64{Int64: now.Add(-48 * time.Hour).UnixMilli(), Valid: true}
+			firedPrice = sql.NullFloat64{Float64: level, Valid: true}
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO stock_price_alerts (user_id, symbol, name, currency, direction, price,
+			created_at, armed, fired_at, fired_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			uid, l.symbol, l.name, stockCurrencyOf(l.symbol), a.direction, level,
+			now.Add(-time.Duration(10-i)*24*time.Hour).UnixMilli(), armed, firedAt, firedPrice); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // demoTheses are the account's theses: two that the stored closes achieve, one that expired, two still

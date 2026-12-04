@@ -49,6 +49,7 @@ import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { ThesesCard } from './Theses.tsx';
+import { PriceAlertsCard } from './Alerts.tsx';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
   { id: '1m', label: '1분' },
@@ -381,6 +382,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
             </Card>
           ),
           theses: <ThesesCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+          alerts: <PriceAlertsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
           flow: <FlowCard symbol={symbol} />,
           reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
           news: <NewsCard symbol={symbol} title="뉴스" />,

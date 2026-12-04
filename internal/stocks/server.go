@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 // queryer is a *sql.DB or *sql.Tx for the readers that run in and out of a transaction.
@@ -43,6 +44,8 @@ type Server struct {
 	// with the tracked symbols and the comparison set of accounts with fewer than gradeMinPeers.
 	universe map[string][]string
 	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
+	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
+	alertsOn atomic.Bool
 }
 
 // New builds the stocks server over db. Stocks stay disabled (every route answers 403) unless
@@ -137,4 +140,8 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("POST /api/stocks/theses", stocksAuthed(s.postStockThesis))
 	mux.HandleFunc("PATCH /api/stocks/theses/{id}", stocksAuthed(s.patchStockThesis))
 	mux.HandleFunc("POST /api/stocks/theses/{id}/cancel", stocksAuthed(s.cancelStockThesis))
+	mux.HandleFunc("GET /api/stocks/alerts", stocksAuthed(s.getStockAlerts))
+	mux.HandleFunc("PUT /api/stocks/alerts/settings", stocksAuthed(s.putAlertSettings))
+	mux.HandleFunc("POST /api/stocks/alerts", stocksAuthed(s.postPriceAlert))
+	mux.HandleFunc("DELETE /api/stocks/alerts/{id}", stocksAuthed(s.deletePriceAlert))
 }

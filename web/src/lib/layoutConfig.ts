@@ -30,8 +30,8 @@ export interface GridPage<K extends string> {
  * (TypeScript checks it); the layouts below decide where they go.
  */
 export const PAGE_CARDS = {
-  stocksHome: ['weather', 'indices', 'ranking', 'returns', 'theses', 'backtest', 'economy', 'upcoming', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksHome: ['weather', 'indices', 'ranking', 'returns', 'theses', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
+  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -43,7 +43,7 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
     columns: [
       { span: 12, slots: ['weather', 'indices'] },
       { span: 9, slots: ['ranking', 'returns', 'theses', 'backtest'] },
-      { span: 3, slots: ['economy', 'upcoming', 'news', 'sentiment'] },
+      { span: 3, slots: ['economy', 'upcoming', 'alerts', 'news', 'sentiment'] },
     ],
   },
   stocksDetail: {
@@ -55,24 +55,26 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
           { card: 'quote', order: 1 },
           { card: 'chart', order: 3 },
           // Under the chart it marks; last on one column, after the news.
-          { card: 'disclosures', order: 11 },
+          { card: 'disclosures', order: 12 },
           {
             row: [
-              { card: 'flow', order: 7 },
-              { card: 'reports', order: 8 },
+              { card: 'flow', order: 8 },
+              { card: 'reports', order: 9 },
             ],
           },
           // The theses this symbol's closes are judged against; right after the chart on one column.
           { card: 'theses', order: 4 },
-          { card: 'news', order: 10 },
+          { card: 'news', order: 11 },
         ],
       },
       {
         span: 3,
         slots: [
-          { card: 'grade', order: 5 },
-          { card: 'range', order: 6 },
-          { card: 'events', order: 9 },
+          { card: 'grade', order: 6 },
+          // Next to the theses on one column: the levels the quote is watched for.
+          { card: 'alerts', order: 5 },
+          { card: 'range', order: 7 },
+          { card: 'events', order: 10 },
         ],
       },
     ],

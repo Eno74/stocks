@@ -684,6 +684,30 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   .stocks-thesis-form .stocks-segment, .stocks-thesis-form button[type='submit'] { grid-column: 1 / -1; }
 }
 
+/* Discord price alerts: the stock tab's card and the home settings */
+.stocks-alert-settings { display: flex; flex-direction: column; gap: 8px; }
+.stocks-alert-settings p { margin: 0; }
+.stocks-alert-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #e4ecff14;
+}
+.stocks-alert-settings .stocks-alert-form { margin-bottom: 0; }
+.stocks-alert-form label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.stocks-alert-form .pill { min-height: 36px; }
+.stocks-alert-form .is-wide { grid-column: 1 / -1; }
+.stocks-alert-form p { margin: 0; }
+.stocks-alerts { display: flex; flex-direction: column; margin: 0 0 10px; padding: 0; list-style: none; }
+.stocks-alert { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-top: 1px solid #e4ecff14; font-size: 13px; }
+.stocks-alert:first-child { border-top: 0; padding-top: 0; }
+.stocks-alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.stocks-alert-head .pill { min-height: 26px; margin-left: auto; padding: 0 10px; font-size: 12px; }
+.stocks-alert.is-fired strong { color: var(--thesis-achieved); }
+
 /* Narrower than a four-tile row: the weather tiles go two by two. */
 @media (max-width: 1000px) {
   .stocks-weather-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }

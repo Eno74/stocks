@@ -1,8 +1,9 @@
 -- SQLite schema of the stocks service, embedded and applied at startup (CREATE IF NOT EXISTS).
 -- Spec: docs/data-model.md. Timestamps are Unix milliseconds (UTC) unless a column says otherwise.
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
--- stock_grade_archive, stock_theses); discord_summaries and discord_summary_theses record the owner's
--- Discord morning summary; every other table is market data shared by all accounts.
+-- stock_grade_archive, stock_theses, stock_price_alerts, stock_alert_settings); discord_summaries,
+-- discord_summary_theses and discord_thesis_alerts record what the owner's Discord messages said;
+-- every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -352,4 +353,41 @@ CREATE TABLE IF NOT EXISTS discord_summaries (
 -- the first summary), so each verdict is posted once.
 CREATE TABLE IF NOT EXISTS discord_summary_theses (
   thesis_id INTEGER NOT NULL PRIMARY KEY REFERENCES stock_theses (id) ON DELETE CASCADE
+) STRICT;
+
+-- Price alerts of an account (stock_alerts.go): a Discord message when the symbol's live quote reaches
+-- price during its market's regular session. direction is fixed when written from the quote then:
+-- 'above' for a price over it, 'below' for one under it. armed 0: alerted at fired_at (Unix ms) at
+-- fired_price, and silent until the quote moves back past price by the reset band, which arms it again.
+-- Rows are deleted by the account (or with it).
+CREATE TABLE IF NOT EXISTS stock_price_alerts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  symbol      TEXT    NOT NULL,
+  name        TEXT    NOT NULL,
+  currency    TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  direction   TEXT    NOT NULL CHECK (direction IN ('above', 'below')),
+  price       REAL    NOT NULL CHECK (price > 0),
+  created_at  INTEGER NOT NULL,
+  armed       INTEGER NOT NULL CHECK (armed IN (0, 1)),
+  fired_at    INTEGER,
+  fired_price REAL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS stock_price_alerts_user ON stock_price_alerts (user_id, symbol);
+
+-- Alert settings of an account (stock_alerts.go). thesis_near: the distance to an open thesis' target,
+-- in percent of the price, at which a Discord message goes out; 0 turns those alerts off. Without a row
+-- the default applies.
+CREATE TABLE IF NOT EXISTS stock_alert_settings (
+  user_id     INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  thesis_near REAL    NOT NULL CHECK (thesis_near BETWEEN 0 AND 20)
+) STRICT;
+
+-- Open theses whose target a Discord alert reported near (stock_alerts.go): armed 0 since fired_at
+-- (Unix ms), until the price moves back out of the near band by the reset band. No row: armed.
+CREATE TABLE IF NOT EXISTS discord_thesis_alerts (
+  thesis_id INTEGER NOT NULL PRIMARY KEY REFERENCES stock_theses (id) ON DELETE CASCADE,
+  armed     INTEGER NOT NULL CHECK (armed IN (0, 1)),
+  fired_at  INTEGER NOT NULL
 ) STRICT;

@@ -6,7 +6,7 @@
 
 - 시각은 Unix 밀리초(UTC) 정수이고, 수집 시각 열(`fetched_at`, `statements_at`)만 Unix 초다. API의 시각은 RFC 3339, 날짜는 `YYYY-MM-DD`다.
 - 주식 금액·수량은 JSON number이며 `changeRate`는 퍼센트 값이다(`1.25 = 1.25%`, 토스 소수 비율은 ×100). 상위 숫자 문자열 파싱 실패는 해당 연동 실패다. 국내 거래일은 서울 날짜, 미국 거래일은 시각에 4시간을 더한 뉴욕 날짜다. 일봉 날짜는 원본 시각의 시장 현지 날짜를 쓴다.
-- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설뿐이다. 디스코드 아침 요약의 전송 기록(`discord_summaries`, `discord_summary_theses`)을 빼면 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
+- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설, 가격 알림과 알림 설정뿐이다. 디스코드 메시지의 전송 기록(`discord_summaries`, `discord_summary_theses`, `discord_thesis_alerts`)을 빼면 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
 - 계좌, 잔고, 보유 수량, 매매 기록, 증권사 자격 증명은 이 데이터베이스에 없다. 대시보드에 있던 `stock_accounts`·`stock_trades`·`stock_rules`·`stock_broker_links`는 기능을 거둬들인 뒤 보관만 하던 표라 옮기지 않았다(`migration-plan.md`).
 
 ## 2. 서버 SQLite
@@ -37,6 +37,9 @@
 | 미국 공매도 / `stock_short_volume` | `symbol: string`, `date: string`, `short_volume: number`, `total_volume: number` | PK `(symbol, date)`, `STRICT`, `WITHOUT ROWID`. 계정과 무관한 서버의 수집 기록이며 추적·비교군 미국 종목의 FINRA 일별 공매도 파일(CNMS) 값을 미국 거래일마다 한 행 저장한다: FINRA 시설(장외 거래)에 보고된 공매도 거래량과 전체 거래량(주). 미국 일봉 수집 때 채우고, 223일보다 오래된 행과 수집 대상이 아닌 종목의 행은 지운다. 등급의 미국 수급 요인('공매도 비중')이 등급일 전날까지의 행을 읽는다. |
 | 디스코드 아침 요약 / `discord_summaries` | `date: string`, `sent_at: integer` | PK `date`, `STRICT`, `WITHOUT ROWID`. 디스코드 아침 요약(`morning_summary.go`, `discord-summary.md`)을 보낸 서울 날짜마다 한 행이다. 행이 있는 날은 다시 보내지 않는다(재시작해도). 보낸 뒤에 쓰고, 보내지 못한 날은 행이 없다. `sent_at`(Unix 밀리초)은 다음 요약의 '새 공시'가 시작하는 시각이다. 지우지 않는다. |
 | 알린 가설 판정 / `discord_summary_theses` | `thesis_id: integer` | PK `thesis_id`, FK `thesis_id → stock_theses.id`, 가설(계정)이 지워지면 함께 삭제, `STRICT`. 보낸 아침 요약이 알린 달성·기한 만료 가설이다. 첫 요약 때 이미 판정돼 있던 가설도 보여 주지 않고 여기에 넣는다. 각 판정은 한 번만 알린다. `discord_summaries` 행과 같은 트랜잭션에서 쓴다. |
+| 가격 알림 / `stock_price_alerts` | `id: integer`, `user_id: integer`, `symbol`·`name: string`, `currency: 'KRW' \| 'USD'`, `direction: 'above' \| 'below'`, `price: number`, `created_at: integer`, `armed: 0 \| 1`, `fired_at: integer \| null`, `fired_price: number \| null` | PK `id`(자동 증가), FK `user_id → users.id`, 계정 삭제 시 함께 삭제, `STRICT`. 계정별 기록이고 모든 읽기·쓰기가 세션의 `user_id`로 한정한다(다른 계정의 알림은 404). `name`·`currency`는 쓸 때 받은 토스 시세의 것, `direction`은 그 현재가보다 `price`가 높으면 `above`, 낮으면 `below`다. 정규장에서 시세가 `price`에 닿으면 디스코드로 한 번 알리고 `armed`를 0, `fired_at`(Unix 밀리초)·`fired_price`(닿은 시세)를 쓴다. 시세가 `price`에서 1% 넘게 되돌아가면 `armed`를 다시 1로 한다. 계정당 50개까지이며 계정이 지울 때만 지운다. |
+| 알림 설정 / `stock_alert_settings` | `user_id: integer`, `thesis_near: number` | PK `user_id`, FK `user_id → users.id`, 계정 삭제 시 함께 삭제, `STRICT`. `thesis_near`는 진행 중인 가설의 목표가까지 남은 폭(지금 가격 대비 퍼센트, 0~20)이 이 안이면 알린다는 거리이고 0이면 가설 근접 알림을 끈다. 행이 없으면 3이다. |
+| 알린 가설 근접 / `discord_thesis_alerts` | `thesis_id: integer`, `armed: 0 \| 1`, `fired_at: integer` | PK `thesis_id`, FK `thesis_id → stock_theses.id`, 가설(계정)이 지워지면 함께 삭제, `STRICT`. 목표 근접 알림을 보낸 진행 중인 가설이다. 행이 없으면 알릴 수 있는 상태(`armed` 1)다. 보낸 뒤 `armed` 0·`fired_at`(Unix 밀리초)을 쓰고, 목표까지 남은 폭이 `thesis_near` + 1%p 밖으로 나가면 `armed`를 1로 한다. |
 
 Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰고 버린다). 서버가 보관하는 비밀은 없고, 증권사·공공 API 키와 디스코드 봇 토큰은 환경변수로만 읽는다.
 
@@ -134,3 +137,6 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `NewStockThesis` | `symbol: string`, `direction: ThesisDirection`, `targetPrice: number`, `deadline: string`, `note: string` | `POST /api/stocks/theses` 본문. 시작 가격은 서버가 정하므로 받지 않는다. |
 | `EconomyIndicator` | `category: string`, `name: string`, `value: number \| null`, `unit: string`, `period: string` | ECOS `KeyStatisticList` 한 행. 이름으로 식별한다. 값이 비었거나 숫자가 아니면 `null`, `period`는 ECOS 주기 그대로(`YYYY`·`YYYYQn`·`YYYYMM`·`YYYYMMDD`)다. |
 | `RatePoint` | `date: string`, `value: number` | ECOS 원/미국달러 매매기준율 하루치(`GET /api/economy/usdkrw`). `date`는 `YYYY-MM-DD`, `value`는 1달러당 원. |
+| `PriceAlertDirection` | `'above' \| 'below'` | 가격 알림의 방향. 쓸 때의 현재가보다 기준이 높으면 `above`(올라서 닿으면 알림), 낮으면 `below`(내려서 닿으면). |
+| `PriceAlert` | `id: number`, `symbol: string`, `name: string`, `currency: StockCurrency`, `direction: PriceAlertDirection`, `price: number`, `createdAt: string`, `armed: boolean`, `firedAt: string \| null`, `firedPrice: number \| null` | 가격 알림 하나(`stock_price_alerts`). `armed`가 false면 알린 뒤(`firedAt` RFC 3339 UTC, `firedPrice` 그때 시세) 시세가 1% 넘게 되돌아가기를 기다리는 중이다. |
+| `StockAlerts` | `delivery: boolean`, `thesisNear: number`, `alerts: PriceAlert[]` | `GET /api/stocks/alerts`. `delivery`는 이 서버가 알림을 보내는지(디스코드 봇·채널과 토스 키가 있는지), `thesisNear`는 가설 근접 거리(퍼센트, 0이면 끔), `alerts`는 심볼·가격 순이다. |
