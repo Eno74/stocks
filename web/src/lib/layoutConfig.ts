@@ -31,7 +31,7 @@ export interface GridPage<K extends string> {
  */
 export const PAGE_CARDS = {
   stocksHome: ['weather', 'indices', 'ranking', 'returns', 'theses', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -54,8 +54,10 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
         slots: [
           { card: 'quote', order: 1 },
           { card: 'chart', order: 3 },
-          // Under the chart it marks; last on one column, after the news.
+          // Under the chart it marks; on one column after the news, before the reaction card.
           { card: 'disclosures', order: 12 },
+          // The price moves after the releases the timeline lists; last on one column.
+          { card: 'reaction', order: 13 },
           {
             row: [
               { card: 'flow', order: 8 },

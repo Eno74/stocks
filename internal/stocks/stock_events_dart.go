@@ -224,10 +224,10 @@ func dartQuarter(date string) string {
 	return end.Format(shared.DateLayout)
 }
 
-// dartEarnings projects one earnings date per fiscal quarter. A quarter's date is its earliest
-// preliminary results filing (first publication; companies like Samsung file one again with the
-// final results), or its periodic report when the company filed no preliminary results for it.
-func dartEarnings(symbol string, exchange, periodic []dartFiling, today string) []StockEvent {
+// dartReleaseDates picks one earnings date per fiscal quarter (keyed by quarter end). A quarter's date
+// is its earliest preliminary results filing (first publication; companies like Samsung file one again
+// with the final results), or its periodic report when the company filed no preliminary results for it.
+func dartReleaseDates(exchange, periodic []dartFiling) map[string]string {
 	first := map[string]string{}    // quarter end -> earliest preliminary results date
 	fallback := map[string]string{} // quarter end -> periodic report date
 	keep := func(m map[string]string, date string) {
@@ -252,6 +252,12 @@ func dartEarnings(symbol string, exchange, periodic []dartFiling, today string) 
 			first[q] = date
 		}
 	}
+	return first
+}
+
+// dartEarnings projects one earnings date per fiscal quarter of dartReleaseDates.
+func dartEarnings(symbol string, exchange, periodic []dartFiling, today string) []StockEvent {
+	first := dartReleaseDates(exchange, periodic)
 	dates := make([]string, 0, len(first))
 	for _, date := range first {
 		dates = append(dates, date)

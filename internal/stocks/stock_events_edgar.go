@@ -118,14 +118,7 @@ func edgarEarnings(symbol string, sub edgarSubmissions, today string) []StockEve
 		var timing *string
 		if i < len(r.Accepted) {
 			if t, err := time.Parse(time.RFC3339, r.Accepted[i]); err == nil {
-				ny := t.In(newYork)
-				minutes := ny.Hour()*60 + ny.Minute()
-				switch {
-				case minutes < 9*60+30:
-					timing = new("pre")
-				case minutes >= 16*60:
-					timing = new("post")
-				}
+				timing = edgarTiming(t)
 			}
 		}
 		timings = append(timings, timing)
@@ -136,6 +129,19 @@ func edgarEarnings(symbol string, sub edgarSubmissions, today string) []StockEve
 		out[k] = StockEvent{Symbol: symbol, Kind: "earnings", Date: next[k], Estimated: true, Timing: timings[i], Source: "edgar"}
 	}
 	return out
+}
+
+// edgarTiming is "pre" for a filing accepted before the New York open (9:30), "post" for one at or
+// after the close (16:00), and nil during the session.
+func edgarTiming(accepted time.Time) *string {
+	ny := accepted.In(newYork)
+	switch minutes := ny.Hour()*60 + ny.Minute(); {
+	case minutes < 9*60+30:
+		return new("pre")
+	case minutes >= 16*60:
+		return new("post")
+	}
+	return nil
 }
 
 func (e *edgarSource) refresh(ctx context.Context, c *eventCollector, _, us []string, now time.Time) error {

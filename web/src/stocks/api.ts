@@ -7,6 +7,7 @@ import type {
   BrokerConsensus,
   ConsensusChange,
   ConsensusSnapshot,
+  EarningsReaction,
   FundamentalField,
   FundamentalReason,
   FundamentalsSnapshot,
@@ -30,6 +31,8 @@ import type {
   NewStockThesis,
   PerHorizon,
   PriceAlert,
+  ReactionMove,
+  ReactionStat,
   SentimentIndicator,
   SentimentIndicatorId,
   SentimentSource,
@@ -42,6 +45,7 @@ import type {
   StockDisclosure,
   StockDisclosureKind,
   StockDisclosureList,
+  StockEarningsReactions,
   StockEvent,
   StockEventList,
   StockEventSource,
@@ -350,6 +354,48 @@ export async function getStockDisclosures(symbol: string): Promise<StockDisclosu
     fetchedAt: body.fetchedAt,
     items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source }) =>
       ({ id, date, at, kind, title, form, url, estimated, timing, source })),
+  };
+}
+
+function isReactionMove(v: unknown): v is ReactionMove {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.change) && isNumOrNull(v.index) && isNumOrNull(v.excess);
+}
+
+function isEarningsReaction(v: unknown): v is EarningsReaction {
+  return isRecord(v) && typeof v.date === 'string' && (v.timing === null || v.timing === 'pre' || v.timing === 'post') &&
+    (v.source === 'dart' || v.source === 'edgar' || v.source === 'alphavantage') && isStrOrNull(v.base) &&
+    (v.prices === null || v.prices === 'yahoo' || v.prices === 'toss') &&
+    Array.isArray(v.moves) && v.moves.every((m) => m === null || isReactionMove(m));
+}
+
+function isReactionStat(v: unknown): v is ReactionStat {
+  return isRecord(v) && isNum(v.days) && isNum(v.count) && isNum(v.up) && isNumOrNull(v.mean) && isNumOrNull(v.median) &&
+    isNumOrNull(v.meanAbs) && isNum(v.excessCount) && isNum(v.beat) && isNumOrNull(v.meanExcess);
+}
+
+/** GET /api/stocks/earnings-reaction: the price reaction after each past earnings release of one symbol. */
+export async function getStockEarningsReactions(symbol: string): Promise<StockEarningsReactions> {
+  const body = await readStocks(`/earnings-reaction?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || (body.source !== 'dart' && body.source !== 'edgar') ||
+    (body.status !== 'ok' && body.status !== 'failed' && body.status !== 'unconfigured' && body.status !== 'nofiler') ||
+    (body.index !== 'KOSPI' && body.index !== 'KOSDAQ' && body.index !== 'SPX') ||
+    !Array.isArray(body.horizons) || !body.horizons.every(isNum) ||
+    !Array.isArray(body.releases) || !body.releases.every(isEarningsReaction) ||
+    !Array.isArray(body.stats) || !body.stats.every(isReactionStat)) throw new Error(BAD_SHAPE);
+  const horizons = body.horizons;
+  if (body.stats.length !== horizons.length || !body.releases.every((r) => r.moves.length === horizons.length)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    source: body.source,
+    status: body.status,
+    index: body.index,
+    horizons: body.horizons,
+    releases: body.releases.map(({ date, timing, source, base, prices, moves }) => ({
+      date, timing, source, base, prices,
+      moves: moves.map((m) => (m === null ? null : { date: m.date, change: m.change, index: m.index, excess: m.excess })),
+    })),
+    stats: body.stats.map(({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess }) =>
+      ({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess })),
   };
 }
 
