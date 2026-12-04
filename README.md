@@ -58,7 +58,7 @@ flowchart LR
     live["실시간 허브<br/>웹소켓 하나를 SSE로 중계"]
   end
   db[("SQLite<br/>stocks.db와 일일 백업")]
-  providers["토스증권, 한국투자증권, OpenDART, SEC EDGAR,<br/>공공데이터포털, Alpha Vantage, FRED, ECOS, FINRA"]
+  providers["토스증권, 한국투자증권, OpenDART, SEC EDGAR,<br/>공공데이터포털, Alpha Vantage, FRED, ECOS, FINRA, 야후(보조)"]
   discordch["디스코드 채널<br/>(아침 요약)"]
 
   browser -- "HTTPS (터널)" --> auth
@@ -169,10 +169,11 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 | FRED(세인트루이스 연준) | 금리차, 하이일드 스프레드, VIX, 10년물, Cboe 변동성 지수 | `FRED_API_KEY` |
 | 한국은행 ECOS | 기준금리·환율·물가·국고채, 원/달러 추이, 반도체 생산자물가 | `ECOS_API_KEY` |
 | FINRA | 미국 일별 공매도 거래량 | 없음 |
+| 야후 파이낸스(비공식 차트 API, 보조 출처) | 액면분할·병합과 배당 기록, 수정 종가를 담은 20년 일봉. 현재가·차트는 계속 토스이고, 막히면 건너뛴다 | 없음 |
 
 - This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.
 - 토스증권과 한국투자증권의 Open API 약관은 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 그래서 이 저장소의 화면과 테스트 자료에는 실제 시세가 없고, 서비스는 소유자 한 사람만 쓴다. 약관 문언과 출처별 검토는 `docs/architecture.md` 5절(법률 자문 아님).
-- 토스·한투 밖의 출처(OpenDART, EDGAR, 공공데이터포털, Alpha Vantage, FRED, FINRA, ECOS)의 이용 조건은 따로 확인하지 않았다. 쓰려는 사람이 각 출처의 조건을 확인해야 한다.
+- 토스·한투 밖의 출처(OpenDART, EDGAR, 공공데이터포털, Alpha Vantage, FRED, FINRA, ECOS, 야후 파이낸스)의 이용 조건은 따로 확인하지 않았다. 쓰려는 사람이 각 출처의 조건을 확인해야 한다. 야후 차트 API는 공개 문서도 계약도 없는 비공식 경로라 소유자 혼자의 조사에만 쓴다.
 - 화면의 등급, 예상 범위, 백테스트는 공개 자료로 만든 참고용 계산이며 투자 권유가 아니다.
 
 ## 라이선스

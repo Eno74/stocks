@@ -161,6 +161,10 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 		c.s.shortVolume.syncAndLog(ctx, now)
 	}
 	c.s.updateGrades(ctx, now)
+	if c.s.yahoo != nil {
+		// The theses below read Yahoo's splits.
+		c.s.yahoo.collect(ctx, market, now)
+	}
 	c.s.judgeTheses(ctx)
 }
 

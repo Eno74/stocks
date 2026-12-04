@@ -31,6 +31,8 @@ type Server struct {
 	news *newsCollector
 	// shortVolume is set with stocks: FINRA short volume, synced by the US candle collection.
 	shortVolume *shortVolumeCollector
+	// yahoo is set with stocks: Yahoo daily history, splits and dividends, synced by each candle collection.
+	yahoo *yahooCollector
 	// sentiment is set with stocks; nil (tests): the handler reads the stored rows with a fresh collector.
 	sentiment *sentimentCollector
 
@@ -54,6 +56,7 @@ func New(db *sql.DB) *Server {
 		s.disclosures = newDisclosureService(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
+		s.yahoo = newYahooCollector(s)
 	}
 	if s.stocks != nil && s.stocks.kis != nil {
 		s.fundamentals = newFundamentalsCollector(s)

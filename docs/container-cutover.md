@@ -26,7 +26,7 @@ system 유닛 `stocks`(계정 `stocks`, `/home/stocks/stocks`, `deploy/stocks.se
 
 옛 유닛은 `IPAddressDeny=`로 사설·CGNAT·링크 로컬 대역을 막았다. 컨테이너에서는 harness의 `apps-egress` 규칙(nftables, uid 1008이 사설 대역으로 여는 새 연결을 버림)이 그 일을 한다. 이미 study 때 설치되어 있고 `cutover.sh`는 `apps-egress.service`가 active인지 본다.
 
-stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: Google 로그인(`accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com`), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 위 주소 전부에 TCP 연결이 열리는 것을 확인했다. 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
+stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: Google 로그인(`accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com`), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`), 야후 파이낸스(`query1.finance.yahoo.com`, #20에서 더함). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 야후를 뺀 위 주소 전부에 TCP 연결이 열리는 것을 확인했다(야후는 그 뒤에 더해 apps 계정에서는 확인하지 않았다. 닿지 않으면 야후 수집만 한 번 로그를 남기고 건너뛴다). 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
 
 ## 한 번에: `deploy/podman/cutover.sh` (eno74)
 
