@@ -68,6 +68,11 @@ import type {
   StockSearchResult,
   StockThesis,
   ThesisClose,
+  ThesisDirection,
+  ThesisScore,
+  ThesisScoreGroup,
+  ThesisScorecard,
+  ThesisTerm,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -751,6 +756,31 @@ export function editStockThesisNote(id: number, note: string): Promise<StockThes
 /** POST /api/stocks/theses/{id}/cancel: ends an open thesis as canceled; it stays listed. */
 export function cancelStockThesis(id: number): Promise<StockThesis> {
   return thesisRequest(`/theses/${id}/cancel`, { method: 'POST' });
+}
+
+function isThesisScore(v: unknown): v is ThesisScore {
+  return isRecord(v) && isNum(v.judged) && isNum(v.achieved) && isNumOrNull(v.hitRate) && isNum(v.measured) &&
+    isNumOrNull(v.meanReturn) && isNum(v.indexed) && isNumOrNull(v.meanIndex) && isNumOrNull(v.meanExcess) && isNum(v.beat);
+}
+
+function isThesisScoreGroups<K extends string>(v: unknown, keys?: readonly K[]): v is ThesisScoreGroup<K>[] {
+  return Array.isArray(v) && v.every((g) => isRecord(g) && typeof g.key === 'string' &&
+    (keys === undefined || (keys as readonly string[]).includes(g.key)) && isThesisScore(g));
+}
+
+const THESIS_TERMS: readonly ThesisTerm[] = ['1m', '3m', '6m', '1y', 'long'];
+
+function isThesisScorecard(v: unknown): v is ThesisScorecard {
+  return isRecord(v) && isThesisScore(v.total) && isThesisScore(v.recent) &&
+    isThesisScoreGroups<ThesisDirection>(v.directions, ['up', 'down']) && isThesisScoreGroups(v.terms, THESIS_TERMS) &&
+    isThesisScoreGroups(v.months) && isNum(v.open) && isNum(v.canceled);
+}
+
+/** GET /api/stocks/theses/scorecard: the account's judged theses summed up. */
+export async function getThesisScorecard(): Promise<ThesisScorecard> {
+  const body = await readStocks('/theses/scorecard');
+  if (!isThesisScorecard(body)) throw new Error(BAD_SHAPE);
+  return body;
 }
 
 function isPriceAlert(v: unknown): v is PriceAlert {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { StockThesis } from './model.ts';
+import type { StockThesis, ThesisScore, ThesisScorecard } from './model.ts';
 import {
-  daysLeftText, marketToday, NEWEST_FIRST, nextThesisSort, sortTheses, thesisDaysLeft, thesisGap, thesisOutcomeText, thesisReturn,
+  daysLeftText, marketToday, NEWEST_FIRST, nextThesisSort, scoreRows, sortTheses, thesisDaysLeft, thesisGap, thesisOutcomeText,
+  thesisReturn,
 } from './theses.ts';
 
 function thesis(id: number, over: Partial<StockThesis> = {}): StockThesis {
@@ -97,5 +98,29 @@ describe('thesis sort', () => {
   it('puts the thesis closest to its target first, and the fewest days left first', () => {
     expect(ids(sortTheses(list, { key: 'gap', reversed: false }, NOW))).toEqual([5, 1, 4, 3, 2]);
     expect(ids(sortTheses(list, { key: 'days', reversed: false }, NOW))).toEqual([3, 1, 5, 4, 2]);
+  });
+});
+
+describe('thesis scorecard rows', () => {
+  const score = (judged: number): ThesisScore => ({
+    judged, achieved: 0, hitRate: null, measured: 0, meanReturn: null, indexed: 0, meanIndex: null, meanExcess: null, beat: 0,
+  });
+  const card = (total: number, recent: number): ThesisScorecard => ({
+    total: score(total),
+    recent: score(recent),
+    directions: [{ key: 'up', ...score(0) }, { key: 'down', ...score(total) }],
+    terms: [{ key: '1m', ...score(1) }, { key: '3m', ...score(0) }, { key: '6m', ...score(total - 1) }, { key: '1y', ...score(0) }, { key: 'long', ...score(0) }],
+    months: [],
+    open: 0,
+    canceled: 0,
+  });
+  const labels = (c: ThesisScorecard) => scoreRows(c).map((r) => r.label);
+
+  it('lists the groups with a judged thesis', () => {
+    expect(labels(card(3, 3))).toEqual(['전체', '하락 가설', '기한 1개월 이내', '기한 3~6개월']);
+  });
+
+  it('adds the newest decisions when they are fewer than all', () => {
+    expect(labels(card(12, 10)).slice(0, 3)).toEqual(['전체', '최근 10건', '하락 가설']);
   });
 });

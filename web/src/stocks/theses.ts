@@ -1,6 +1,6 @@
-// Investment theses: labels, the measures of the list and its sort order.
+// Investment theses: labels, the measures of the list and its sort order, and the scorecard's rows.
 import { daysUntil, kstToday } from './marketSchedule.ts';
-import type { StockThesis, ThesisDirection, ThesisStatus } from './model.ts';
+import type { StockThesis, ThesisDirection, ThesisScore, ThesisScorecard, ThesisStatus, ThesisTerm } from './model.ts';
 import { formatPrice, marketOf } from './stocks.ts';
 
 export const THESIS_STATUS_LABELS: Readonly<Record<ThesisStatus, string>> = {
@@ -115,4 +115,39 @@ export function sortTheses(list: readonly StockThesis[], sort: ThesisSort, now: 
       return sign * (a.v - b.v) || a.i - b.i;
     })
     .map(({ t }) => t);
+}
+
+export const THESIS_TERM_LABELS: Readonly<Record<ThesisTerm, string>> = {
+  '1m': '기한 1개월 이내',
+  '3m': '기한 1~3개월',
+  '6m': '기한 3~6개월',
+  '1y': '기한 6개월~1년',
+  long: '기한 1년 넘게',
+};
+
+/** "58%" of a hit rate (ratio); "—" without one. */
+export function hitRateText(rate: number | null): string {
+  return rate === null ? '—' : `${Math.round(rate * 100)}%`;
+}
+
+export interface ScoreRow {
+  key: string;
+  label: string;
+  score: ThesisScore;
+}
+
+/**
+ * The scorecard table: the total, the newest decisions when they are fewer than all, then each
+ * direction and each term that has a judged thesis.
+ */
+export function scoreRows(card: ThesisScorecard): ScoreRow[] {
+  const rows: ScoreRow[] = [{ key: 'total', label: '전체', score: card.total }];
+  if (card.recent.judged < card.total.judged) {
+    rows.push({ key: 'recent', label: `최근 ${card.recent.judged}건`, score: card.recent });
+  }
+  const groups = [
+    ...card.directions.map((g) => ({ key: g.key, label: `${THESIS_DIRECTION_LABELS[g.key]} 가설`, score: g })),
+    ...card.terms.map((g) => ({ key: g.key, label: THESIS_TERM_LABELS[g.key], score: g })),
+  ];
+  return rows.concat(groups.filter((r) => r.score.judged > 0));
 }

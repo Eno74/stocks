@@ -22,9 +22,10 @@ import (
 // STOCKS_DISCORD_SUMMARY_TIME says otherwise) one message goes to the owner's channel, built only
 // from what the service already has: the owner's summary (summaryOf: watchlist prices with the
 // change against the close before, grades, market weather), the watchlist's filings since the
-// previous summary and the theses judged since it. A summary that cannot go out within morningLate
-// of its time is skipped that day. The Seoul date of each sent summary is stored
-// (discord_summaries), so a restart never sends a day twice; a failed send is logged and not
+// previous summary and the theses judged since it, with the owner's thesis scorecard under them
+// (stock_thesis_scorecard.go). A summary that cannot go out within morningLate of its time is
+// skipped that day. The Seoul date of each sent summary is stored (discord_summaries), so a
+// restart never sends a day twice; a failed send is logged and not
 // tried again by the same process. Symbols and message text stay out of the log.
 
 const (
@@ -141,6 +142,8 @@ type morning struct {
 	summary     Summary
 	disclosures []morningDisclosure
 	theses      []morningThesis
+	// score is the owner's thesis scorecard, read when there are judged theses to show.
+	score *ThesisScore
 	// seen are the judged theses to record as reported once the summary is sent.
 	seen []int64
 }
@@ -176,7 +179,15 @@ func (s *Server) morningOf(ctx context.Context, now, start time.Time) (morning, 
 		return m, err
 	}
 	m.theses, m.seen, err = s.morningTheses(ctx, uid, first, from.In(shared.Seoul).Format(shared.DateLayout))
-	return m, err
+	if err != nil || len(m.theses) == 0 {
+		return m, err
+	}
+	card, err := s.thesisScorecard(ctx, uid, now)
+	if err != nil {
+		return m, err
+	}
+	m.score = &card.Total
+	return m, nil
 }
 
 // morningFrom is the start of what this summary reports: the previous summary's send time, or for
@@ -380,11 +391,15 @@ func morningMessage(m morning, link string) discordMessage {
 		for _, t := range m.theses {
 			lines = append(lines, thesisLine(t))
 		}
-		out.Embeds = append(out.Embeds, discordEmbed{
+		theses := discordEmbed{
 			Title:       fmt.Sprintf("가설 판정 %d건", len(m.theses)),
 			Description: fitLines(nil, lines, morningThesesBudget, "건"),
 			Color:       0x10b981,
-		})
+		}
+		if m.score != nil {
+			theses.Footer = &discordFooter{Text: scoreLine(*m.score)}
+		}
+		out.Embeds = append(out.Embeds, theses)
 	}
 	return out
 }
@@ -456,6 +471,18 @@ func thesisLine(t morningThesis) string {
 		outcome = fmt.Sprintf("⌛ 기한 %s까지 거래일 없이 만료", t.deadline)
 	}
 	return fmt.Sprintf("**%s** %s 목표 %s — %s", discordText(t.name, morningNameMax), direction, priceText(&t.target, t.currency), outcome)
+}
+
+// scoreLine is the scorecard's one line: "누적 적중 7/12건 (58%) · 평균 +4.2% · 지수 대비 +1.3%p (9건)".
+func scoreLine(sc ThesisScore) string {
+	line := fmt.Sprintf("누적 적중 %d/%d건 (%.0f%%)", sc.Achieved, sc.Judged, *sc.HitRate*100)
+	if sc.MeanReturn != nil {
+		line += fmt.Sprintf(" · 평균 %+.1f%%", *sc.MeanReturn*100)
+	}
+	if sc.MeanExcess != nil {
+		line += fmt.Sprintf(" · 지수 대비 %+.1f%%p (%d건)", *sc.MeanExcess*100, sc.Indexed)
+	}
+	return line
 }
 
 // gradeText is the grade as the page writes it: +2, 0, −1.

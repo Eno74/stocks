@@ -21,6 +21,7 @@ import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
 import { ReturnsCard } from './ReturnsCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
+import { ThesisScorecardCard } from './ThesisScorecard.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
@@ -61,6 +62,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         ranking: <RankingCard selected={selected} onOpen={onOpen} />,
         returns: <ReturnsCard selected={selected} onOpen={onOpen} />,
         theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
+        scorecard: <ThesisScorecardCard />,
         backtest: <GradeBacktestCard />,
         economy: (
           <Card title="경제 지표 · 한국은행 ECOS">
