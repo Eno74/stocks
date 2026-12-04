@@ -363,33 +363,36 @@ func (s *Server) thesisLatest(ctx context.Context, symbol string, terms thesisTe
 	if err != nil {
 		return nil, err
 	}
-	splits, err := loadSplits(ctx, s.db, symbol)
-	if err != nil {
+	factor, ok, err := s.thesisFactor(ctx, symbol, terms, c.Date)
+	if err != nil || !ok {
 		return nil, err
-	}
-	if terms.anchorDate == "" {
-		c.Close *= splitRatio(splits, terms.startDate, c.Date)
-		return &c, nil
-	}
-	closes := []dailyClose{{date: c.Date, close: c.Close}}
-	if terms.anchorDate != c.Date {
-		var anchor float64
-		err = s.db.QueryRowContext(ctx, `SELECT close FROM stock_daily_candles WHERE kind = 'stock' AND symbol = ? AND date = ?`,
-			symbol, terms.anchorDate).Scan(&anchor)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		closes = []dailyClose{{date: terms.anchorDate, close: anchor}}
-	}
-	factor, ok := thesisBasis(terms, closes, splits)
-	if !ok {
-		return nil, nil
 	}
 	c.Close /= factor
 	return &c, nil
+}
+
+// thesisFactor is what a price of symbol on market date date is divided by to be on the thesis' basis:
+// thesisBasis over the anchor date's stored close, or before the first judgement the inverse of the
+// stored splits between the start date and date. ok is false when the anchor date's candle is gone.
+func (s *Server) thesisFactor(ctx context.Context, symbol string, terms thesisTerms, date string) (float64, bool, error) {
+	splits, err := loadSplits(ctx, s.db, symbol)
+	if err != nil {
+		return 0, false, err
+	}
+	if terms.anchorDate == "" {
+		return 1 / splitRatio(splits, terms.startDate, date), true, nil
+	}
+	var anchor float64
+	err = s.db.QueryRowContext(ctx, `SELECT close FROM stock_daily_candles WHERE kind = 'stock' AND symbol = ? AND date = ?`,
+		symbol, terms.anchorDate).Scan(&anchor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	factor, ok := thesisBasis(terms, []dailyClose{{date: terms.anchorDate, close: anchor}}, splits)
+	return factor, ok, nil
 }
 
 // thesisOf is one thesis of the account; ok is false when the account has no thesis with id.

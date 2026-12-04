@@ -29,12 +29,14 @@ import type {
   MarketWeatherSignal,
   NewStockThesis,
   PerHorizon,
+  PriceAlert,
   SentimentIndicator,
   SentimentIndicatorId,
   SentimentSource,
   SentimentSourceId,
   SentimentStatus,
   ShortSaleWindow,
+  StockAlerts,
   StockCandle,
   StockConsensus,
   StockDisclosure,
@@ -703,4 +705,55 @@ export function editStockThesisNote(id: number, note: string): Promise<StockThes
 /** POST /api/stocks/theses/{id}/cancel: ends an open thesis as canceled; it stays listed. */
 export function cancelStockThesis(id: number): Promise<StockThesis> {
   return thesisRequest(`/theses/${id}/cancel`, { method: 'POST' });
+}
+
+function isPriceAlert(v: unknown): v is PriceAlert {
+  return isRecord(v) && isNum(v.id) && typeof v.symbol === 'string' && typeof v.name === 'string' && isCurrency(v.currency) &&
+    (v.direction === 'above' || v.direction === 'below') && isNum(v.price) && typeof v.createdAt === 'string' &&
+    typeof v.armed === 'boolean' && isStrOrNull(v.firedAt) && isNumOrNull(v.firedPrice);
+}
+
+function isStockAlerts(v: unknown): v is StockAlerts {
+  return isRecord(v) && typeof v.delivery === 'boolean' && isNum(v.thesisNear) && Array.isArray(v.alerts) &&
+    v.alerts.every(isPriceAlert);
+}
+
+/** GET /api/stocks/alerts: the alert settings and price alerts; `symbol` narrows the alerts to one symbol. */
+export async function getStockAlerts(symbol?: string): Promise<StockAlerts> {
+  const body = await readStocks(symbol === undefined ? '/alerts' : `/alerts?symbol=${encodeURIComponent(symbol)}`);
+  if (!isStockAlerts(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** Fixed messages of a refused alert write; the server's text is never read. */
+export const ALERT_WRITE_ERRORS: Readonly<Record<number, string>> = {
+  400: '입력을 확인하세요. 알림 가격은 0보다 크고 지금 가격과 달라야 하며, 가격 알림은 50개까지입니다. 가설 근접 거리는 0~20%입니다.',
+  404: '알림이나 종목을 찾지 못했습니다.',
+  502: '지금 가격을 가져오지 못해 알림을 저장하지 않았습니다.',
+};
+
+async function alertRequest(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await stocksRequest(path, { ...init, headers: JSON_BODY_HEADERS });
+  } catch (error) {
+    const message = error instanceof ServerError ? ALERT_WRITE_ERRORS[error.status] : undefined;
+    throw message === undefined ? error : new Error(message);
+  }
+}
+
+/** POST /api/stocks/alerts: an alert at `price`; the server picks its direction from its current quote. */
+export async function createPriceAlert(symbol: string, price: number): Promise<PriceAlert> {
+  const body = await readJson(await alertRequest('/alerts', { method: 'POST', body: JSON.stringify({ symbol, price }) }));
+  if (!isPriceAlert(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** DELETE /api/stocks/alerts/{id}. */
+export async function deletePriceAlert(id: number): Promise<void> {
+  await alertRequest(`/alerts/${id}`, { method: 'DELETE' });
+}
+
+/** PUT /api/stocks/alerts/settings: how near an open thesis' target sends an alert, in percent (0 is off). */
+export async function setThesisNear(thesisNear: number): Promise<void> {
+  await alertRequest('/alerts/settings', { method: 'PUT', body: JSON.stringify({ thesisNear }) });
 }

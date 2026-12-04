@@ -1,0 +1,76 @@
+package main
+
+import (
+	"bytes"
+	"log"
+	"os"
+	"strings"
+	"testing"
+
+	"stocks/internal/stocks"
+)
+
+func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	s, db := newTestServer(t, "")
+	// Made-up values.
+	const token, channel = "test-bot-token.not-real", "100000000000000001"
+	for _, tc := range []struct{ name, token, channel, want string }{
+		{"nothing set", "", "", "STOCKS_DISCORD_BOT_TOKEN and STOCKS_DISCORD_CHANNEL_ID are empty"},
+		{"no channel", token, "", "STOCKS_DISCORD_CHANNEL_ID is empty"},
+		{"no token", "", channel, "STOCKS_DISCORD_BOT_TOKEN is empty"},
+		{"bad channel", token, "general", "STOCKS_DISCORD_CHANNEL_ID is not a channel ID"},
+	} {
+		logged.Reset()
+		t.Setenv("STOCKS_DISCORD_BOT_TOKEN", tc.token)
+		t.Setenv("STOCKS_DISCORD_CHANNEL_ID", tc.channel)
+		t.Setenv("STOCKS_DISCORD_SUMMARY_TIME", "")
+		if jobs := discordJobs(s.stocks, testOrigin); len(jobs) != 0 {
+			t.Errorf("%s: %d jobs on", tc.name, len(jobs))
+		}
+		out := logged.String()
+		if !strings.Contains(out, tc.want) || !strings.Contains(out, "the Discord morning summary and alerts are off") {
+			t.Errorf("%s logged %q, want %q", tc.name, out, tc.want)
+		}
+		if strings.Contains(out, token) || strings.Contains(out, channel) {
+			t.Errorf("%s logged a value: %q", tc.name, out)
+		}
+	}
+
+	// A bad time turns the summary off; without Toss quotes the alerts are off too.
+	logged.Reset()
+	t.Setenv("STOCKS_DISCORD_BOT_TOKEN", token)
+	t.Setenv("STOCKS_DISCORD_CHANNEL_ID", channel)
+	t.Setenv("STOCKS_DISCORD_SUMMARY_TIME", "8 am")
+	if jobs := discordJobs(s.stocks, testOrigin); len(jobs) != 0 {
+		t.Fatalf("%d jobs on: %q", len(jobs), logged.String())
+	}
+	out := logged.String()
+	if !strings.Contains(out, "STOCKS_DISCORD_SUMMARY_TIME is not HH:MM: the Discord morning summary is off") ||
+		!strings.Contains(out, "TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: the Discord alerts are off") ||
+		strings.Contains(out, "8 am") || strings.Contains(out, token) || strings.Contains(out, channel) {
+		t.Fatalf("logged %q", out)
+	}
+
+	// The summary needs no quotes; the alerts start with them.
+	logged.Reset()
+	t.Setenv("STOCKS_DISCORD_SUMMARY_TIME", "")
+	if jobs := discordJobs(s.stocks, testOrigin); len(jobs) != 1 {
+		t.Fatalf("%d jobs without Toss, want the summary: %q", len(jobs), logged.String())
+	}
+	if out := logged.String(); !strings.Contains(out, "at 08:30 (Seoul)") || strings.Contains(out, token) || strings.Contains(out, channel) {
+		t.Fatalf("logged %q", out)
+	}
+	t.Setenv("TOSS_CLIENT_ID", "test-id")
+	t.Setenv("TOSS_CLIENT_SECRET", "test-secret")
+	market := stocks.New(db)
+	logged.Reset()
+	if jobs := discordJobs(market, testOrigin); len(jobs) != 2 {
+		t.Fatalf("%d jobs with Toss, want 2: %q", len(jobs), logged.String())
+	}
+	if out := logged.String(); !strings.Contains(out, "Discord price and thesis alerts during the KRX and US regular sessions") {
+		t.Fatalf("logged %q", out)
+	}
+}

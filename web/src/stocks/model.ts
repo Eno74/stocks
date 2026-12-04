@@ -632,3 +632,33 @@ export interface NewStockThesis {
   deadline: string;
   note: string;
 }
+
+/** Which side of the quote at writing a price alert's level was: `above` fires on a rise to it, `below` on a fall. */
+export type PriceAlertDirection = 'above' | 'below';
+
+/**
+ * One price level the server watches during the market's regular session. `armed` is false after it
+ * fired (`firedAt`, `firedPrice`) until the quote moves back past the level by the reset band.
+ */
+export interface PriceAlert {
+  id: number;
+  symbol: string;
+  name: string;
+  currency: StockCurrency;
+  direction: PriceAlertDirection;
+  price: number;
+  createdAt: string;
+  armed: boolean;
+  firedAt: string | null;
+  firedPrice: number | null;
+}
+
+/**
+ * GET /api/stocks/alerts. `delivery`: the server sends alerts (Discord and Toss set up). `thesisNear`:
+ * how near an open thesis' target (percent of the price) sends an alert, 0 for off.
+ */
+export interface StockAlerts {
+  delivery: boolean;
+  thesisNear: number;
+  alerts: PriceAlert[];
+}

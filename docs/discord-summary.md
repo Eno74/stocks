@@ -1,6 +1,6 @@
-# 디스코드 아침 요약
+# 디스코드 아침 요약과 알림
 
-한국 장이 열리는 날(KRX 거래일) 아침에 소유자의 디스코드 채널 하나로 요약 메시지 한 개를 보낸다. 서버 프로세스 안에서 돌고(새 서비스·크론 없음) 디스코드 REST API(`POST /channels/{id}/messages`, 봇 토큰)로 보내기만 한다. 게이트웨이 상시 접속과 슬래시 명령은 없다. 코드는 `internal/stocks/morning_summary.go`(내용·일정·전송 기록), `internal/stocks/krx_calendar.go`(휴장일), `internal/discord`(전송), 연결은 `cmd/server/morning.go`.
+한국 장이 열리는 날(KRX 거래일) 아침에 소유자의 디스코드 채널 하나로 요약 메시지 한 개를 보내고, 정규장 동안에는 소유자가 정한 가격 알림과 가설 목표 근접 알림을 같은 채널로 보낸다. 서버 프로세스 안에서 돌고(새 서비스·크론 없음) 디스코드 REST API(`POST /channels/{id}/messages`, 봇 토큰)로 보내기만 한다. 게이트웨이 상시 접속과 슬래시 명령은 없다. 코드는 `internal/stocks/morning_summary.go`(요약의 내용·일정·전송 기록), `internal/stocks/stock_alerts.go`(알림 설정 API·확인·전송 기록), `internal/stocks/market_calendar.go`(KRX·NYSE 휴장일과 정규장 시간), `internal/discord`(전송), 연결은 `cmd/server/discord.go`.
 
 ## 하는 일
 
@@ -12,7 +12,19 @@
   - 새 공시: 관심 종목의 공시 중 지난 요약을 보낸 뒤 나온 것(첫 요약은 전 거래일 요약 시각부터, 길어도 7일). 국내(DART)는 날짜만 있어 오늘 날짜의 공시는 다음 요약에 나온다. 저장본이 1시간보다 오래된 종목은 보내기 전에 다시 받는다(모두 합쳐 3분까지). 추정한 실적 발표일은 공시가 아니라 넣지 않는다.
   - 가설 판정: 달성·기한 만료로 판정된 가설 중 아직 알리지 않은 것(`discord_summary_theses`). 첫 요약 전에 이미 판정된 오래된 가설은 알린 것으로 치고 보여 주지 않는다.
   - 관심 종목이 없으면 "관심 종목이 없습니다."만 보낸다. 새 공시·판정이 없으면 그 부분을 뺀다. 길면 디스코드 한도(embed 4096자, 메시지 6000자) 안에서 자르고 "외 N건"을 붙인다. 멘션은 막혀 있다(누구도 호출하지 않는다).
-- **휴장일 표**: `internal/stocks/krx_calendar.go`에 해마다의 KRX 휴장일을 적어 둔다(지금 2026·2027년). 표에 없는 해는 평일을 모두 거래일로 보고 로그에 한 줄 남긴다(`no KRX holiday list for 2028 …`). KRX가 12월에 다음 해 휴장일을 내면, 또는 임시공휴일이 생기면 한 줄 더한다.
+- **휴장일 표**: `internal/stocks/market_calendar.go`에 해마다의 KRX 휴장일과 NYSE 휴장일을 적어 둔다(지금 2026·2027년). 표에 없는 해는 평일을 모두 거래일로 보고 로그에 한 줄 남긴다(`no KRX holiday list for 2028 …`, `no NYSE holiday list for 2028 …`). 거래소가 다음 해 휴장일을 내면(KRX는 12월), 또는 임시공휴일이 생기면 한 줄 더한다. 웹의 시장 일정(`web/src/stocks/marketSchedule.ts`)에도 같은 표가 있다.
+
+## 가격·가설 알림
+
+아침 요약과 같은 봇·채널로 보낸다. 새 환경변수는 없다. 설정은 웹에서 소유자만 한다: 종목 탭 '가격 알림' 카드에서 가격을 더하고 지우며, 홈 '디스코드 알림' 카드에서 모든 가격 알림과 가설 근접 거리를 본다(`/api/stocks/alerts`, `architecture.md` 3절).
+
+- **언제 보나**: 시장마다 정규장에만 1분마다 본다. 국내 종목은 KRX 거래일 09:00~15:30(서울), 미국 종목은 NYSE 거래일 09:30~16:00(뉴욕, 서머타임은 시간대가 맞춘다). 장 전·장 후·NXT 거래 시간에는 보지 않는다. NYSE의 13:00 조기 폐장일도 16:00까지 보지만 그 뒤에는 가격이 움직이지 않는다.
+- **시세**: 화면과 같은 토스 현재가 경로(`stocksService.quotes`, 15초 캐시)로 그 시장의 알림 종목과 진행 중인 가설 종목을 한 번에 묻는다. 토스 키가 없으면 알림은 꺼진다(설정은 저장된다).
+- **가격 알림**: 종목과 가격 하나. 방향은 저장할 때 서버가 받은 현재가로 정한다. 현재가보다 높으면 '이상'(올라서 닿으면), 낮으면 '이하'(내려서 닿으면)이고 현재가와 같으면 받지 않는다. 계정마다 50개까지다.
+- **가설 목표 근접**: 진행 중인 가설마다, 지금 가격에서 목표가까지 남은 폭(지금 가격 대비)이 정한 거리(기본 3%, 0~20%, 0이면 끔) 안에 들거나 목표를 넘으면 알린다. 분할 뒤의 가격은 판정과 같은 방법(기준 종가 `anchor_date`·`anchor_close`와 저장된 분할 `stock_splits`)으로 작성 시점 기준으로 되돌린다. 장중 시세라 알림이 가도 판정은 그대로 종가로 한다.
+- **한 번만**: 알림은 닿을 때 한 번 간다. 간 알림은 가격이 기준에서 1% 넘게 되돌아가야(이상 알림이면 기준의 99% 아래, 이하 알림이면 101% 위, 가설은 정한 거리 + 1%p 밖) 다시 켜지고, 그 뒤 다시 닿으면 또 간다. 기준 근처에서 오르내려도 메시지가 쌓이지 않는다. 상태는 DB(`stock_price_alerts.armed`, `discord_thesis_alerts`)에 있어 다시 시작해도 같은 알림을 되풀이하지 않는다.
+- **메시지**: 한 번 볼 때 간 알림을 모두 한 메시지에 담는다('가격 알림 N건', '가설 목표 근접 N건'). 멘션은 막혀 있고 길면 아침 요약처럼 "외 N건"으로 자른다.
+- **실패**: 전송이 실패하면(재시도 뒤) 로그 한 줄(`alerts not sent: discord: status 403 (code 50013)`처럼 상태와 오류 번호만)을 남기고 아무것도 기록하지 않은 채 15분 쉬었다가 다시 본다. 그때 아직 조건이 맞으면 그때 보낸다. 보낸 뒤 기록이 실패하면(`alerts sent, not recorded`) 똑같이 15분 쉬고, 그 뒤 같은 알림이 한 번 더 갈 수 있다. 성공하면 `alerts sent: 1 price, 0 thesis`처럼 건수만 남긴다. 종목·가격·메시지 내용은 로그에 남기지 않는다.
 
 ## 소유자 체크리스트
 
@@ -79,15 +91,16 @@ ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -i discor
 
 나가는 곳은 `discord.com`(공인 주소의 HTTPS) 하나다. apps의 egress 규칙은 사설 대역만 막으므로 바꾸지 않아도 된다 [추측: apps 계정에서 `discord.com`으로 연결해 보지는 않았다].
 
-확인: `Discord morning summary at 08:30 (Seoul) on KRX trading days`. 대신 아래가 나오면 고친 뒤 다시 시작한다(값은 로그에 나오지 않는다).
+확인: `Discord morning summary at 08:30 (Seoul) on KRX trading days`와 `Discord price and thesis alerts during the KRX and US regular sessions`. 대신 아래가 나오면 고친 뒤 다시 시작한다(값은 로그에 나오지 않는다).
 
 | 로그 | 뜻 |
 |---|---|
 | `STOCKS_DISCORD_BOT_TOKEN and STOCKS_DISCORD_CHANNEL_ID are empty` | 둘 다 비어 있다(꺼짐) |
 | `STOCKS_DISCORD_… is empty` | 하나만 넣었다 |
 | `STOCKS_DISCORD_CHANNEL_ID is not a channel ID` | 숫자 ID가 아니다(채널 이름이나 링크를 넣었다) |
-| `STOCKS_DISCORD_SUMMARY_TIME is not HH:MM` | 시각 형식이 틀렸다(`08:30`처럼) |
-| `STOCKS_OWNER_EMAIL is empty` | 소유자가 없어 요약할 것이 없다 |
+| `STOCKS_DISCORD_SUMMARY_TIME is not HH:MM` | 시각 형식이 틀렸다(`08:30`처럼). 요약만 꺼지고 알림은 돈다 |
+| `STOCKS_OWNER_EMAIL is empty` | 소유자가 없어 요약하고 알릴 것이 없다 |
+| `TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: the Discord alerts are off` | 토스 시세가 없어 알림만 꺼진다. 요약은 돈다 |
 
 ### 5. 첫 요약 확인
 
@@ -98,9 +111,11 @@ ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -i discor
 | `morning summary not sent: discord: status 401 (code 0)` | 토큰이 틀렸거나 재발급됐다. 1의 Reset Token으로 새 토큰을 넣는다 |
 | `… status 403 (code 50001)` 또는 `(code 50013)` | 봇이 그 채널을 못 보거나 권한이 없다. 2의 권한·비공개 채널 설정을 본다 |
 | `… status 404 (code 10003)` | 채널 ID가 틀렸다(다른 서버의 채널이거나 지워진 채널) |
-| `… status 429` / `5xx` | 디스코드 쪽 문제. 세 번 해 보고 그날은 건너뛴다. 다음 날 다시 보낸다 |
+| `… status 429` / `5xx` | 디스코드 쪽 문제. 세 번 해 보고 그날은 건너뛴다. 다음 날 다시 보낸다. 알림이면 15분 뒤 다시 본다 |
+
+알림의 오류도 같은 뜻이다(`alerts not sent: …`). 첫 알림을 보고 싶으면 정규장 중에 종목 탭 '가격 알림'에서 지금 가격에 아주 가까운 가격을 넣고 1~2분 기다린 뒤 지운다.
 
 ### 끄기와 토큰 바꾸기
 
-- 끄기: 두 줄의 값을 비우고 4의 명령으로 다시 시작한다. 봇을 서버에서 빼려면 서버 멤버 목록에서 봇을 추방한다.
+- 끄기: 두 줄의 값을 비우고 4의 명령으로 다시 시작한다(요약과 알림이 함께 꺼진다). 봇을 서버에서 빼려면 서버 멤버 목록에서 봇을 추방한다. 알림만 끄려면 웹에서 가격 알림을 지우고 가설 근접 거리를 0으로 한다.
 - 토큰 유출이 의심되면: 개발자 포털 Bot 탭 **Reset Token**(옛 토큰은 바로 무효) → 새 값을 `/home/apps/stocks/server.env`에 넣고 다시 시작한다.

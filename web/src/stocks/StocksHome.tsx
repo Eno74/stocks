@@ -11,6 +11,7 @@ import { PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
+import { AlertSettingsCard } from './Alerts.tsx';
 import { ArrowChange } from './ArrowChange.tsx';
 import { GradeBacktestCard } from './GradeBacktest.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
@@ -87,6 +88,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
             <MarketSchedule days={30} limit={6} label="다가오는 일정" />
           </Card>
         ),
+        alerts: <AlertSettingsCard onOpen={onOpen} />,
         news: <NewsCard title="내 종목 뉴스" />,
         sentiment: <SentimentCard />,
       }}
