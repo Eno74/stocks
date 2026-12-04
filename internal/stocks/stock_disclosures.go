@@ -135,6 +135,25 @@ func (d *disclosureService) recentlyFailed(symbol string, now time.Time) bool {
 func (d *disclosureService) fetch(ctx context.Context, symbol string, now time.Time) error {
 	d.fetchMu.Lock()
 	defer d.fetchMu.Unlock()
+	return d.fetchLocked(ctx, symbol, now)
+}
+
+// fetchFirst fetches a symbol without a stored copy unless a fetch that ran meanwhile stored one: the
+// timeline and the earnings reaction card of one stock tab ask at the same time.
+func (d *disclosureService) fetchFirst(ctx context.Context, symbol string, now time.Time) error {
+	d.fetchMu.Lock()
+	defer d.fetchMu.Unlock()
+	if st, err := d.load(ctx, symbol); err != nil || st != nil {
+		return err
+	}
+	if d.recentlyFailed(symbol, now) {
+		return errDisclosuresUnavailable
+	}
+	return d.fetchLocked(ctx, symbol, now)
+}
+
+// fetchLocked is fetch with fetchMu held.
+func (d *disclosureService) fetchLocked(ctx context.Context, symbol string, now time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, disclosureFetchTimeout)
 	defer cancel()
 	var items []StockDisclosure
@@ -222,7 +241,7 @@ func (d *disclosureService) list(ctx context.Context, symbol string, now time.Ti
 	}
 	switch {
 	case st == nil:
-		if d.recentlyFailed(symbol, now) || d.fetch(ctx, symbol, now) != nil {
+		if d.recentlyFailed(symbol, now) || d.fetchFirst(ctx, symbol, now) != nil {
 			return out, errDisclosuresUnavailable
 		}
 		if st, err = d.load(ctx, symbol); err != nil || st == nil {

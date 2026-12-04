@@ -271,6 +271,66 @@ export interface StockDisclosureList {
   items: StockDisclosure[];
 }
 
+/** The index a symbol's post-earnings moves are compared with: KOSPI, KOSDAQ (a KOSDAQ listing) or the S&P 500 (US). */
+export type ReactionIndex = 'KOSPI' | 'KOSDAQ' | 'SPX';
+
+/**
+ * The move from a release's base close to the close of one horizon's session on `date`, as ratios
+ * (0.012 = 1.2%). `index` is the compared index over the same two dates, `excess` = `change` − `index`;
+ * both null without the two index closes.
+ */
+export interface ReactionMove {
+  date: string;
+  change: number;
+  index: number | null;
+  excess: number | null;
+}
+
+/**
+ * One past earnings release. A release before the open, during the session or at an unknown time (DART)
+ * is first traded on `date`, one after the close (`timing: 'post'`) on the next session; `base` is the
+ * close before that session (null: no stored close near the release). `prices`: Yahoo adjusted closes
+ * or the stored Toss closes. `moves` has one entry per horizon, null until that session's close is stored.
+ */
+export interface EarningsReaction {
+  date: string;
+  timing: 'pre' | 'post' | null;
+  source: 'dart' | 'edgar' | 'alphavantage';
+  base: string | null;
+  prices: 'yahoo' | 'toss' | null;
+  moves: (ReactionMove | null)[];
+}
+
+/**
+ * One horizon over the measured releases: `count` measured, `up` of them higher; mean, median and mean
+ * absolute move (ratios, null when `count` is 0); `excessCount` with the index move, `beat` of them above it.
+ */
+export interface ReactionStat {
+  days: number;
+  count: number;
+  up: number;
+  mean: number | null;
+  median: number | null;
+  meanAbs: number | null;
+  excessCount: number;
+  beat: number;
+  meanExcess: number | null;
+}
+
+/**
+ * GET /api/stocks/earnings-reaction: the price reaction after each past release of the disclosure
+ * timeline (`source`, `status` as there), newest first, and per-horizon stats. `horizons` are trading days.
+ */
+export interface StockEarningsReactions {
+  symbol: string;
+  source: 'dart' | 'edgar';
+  status: StockDisclosureList['status'];
+  index: ReactionIndex;
+  horizons: number[];
+  releases: EarningsReaction[];
+  stats: ReactionStat[];
+}
+
 /** Normalized broker investment opinion, most negative first. */
 export type StockOpinion = 'strong-sell' | 'sell' | 'hold' | 'buy' | 'strong-buy';
 

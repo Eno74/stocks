@@ -45,6 +45,7 @@ import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
+import { EarningsReactionCard } from './EarningsReactionCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
@@ -397,6 +398,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               today={today}
             />
           ),
+          reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
           grade: <GradeCard symbol={symbol} state={gradeState} />,
           range: (
             <Card
