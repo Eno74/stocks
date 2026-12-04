@@ -237,7 +237,7 @@
 .stocks-table.stocks-insiders-table tbody tr { cursor: default; }
 .stocks-table.stocks-insiders-table tbody tr:hover { background: none; }
 .stocks-table.stocks-insiders-table tbody th { font-weight: 400; white-space: nowrap; }
-.stocks-table.stocks-insiders-table tbody th a { color: inherit; text-decoration: underline dotted #a7b4cc66; text-underline-offset: 3px; }
+.stocks-insiders-filing { color: inherit; text-decoration: underline dotted #a7b4cc66; text-underline-offset: 3px; }
 .stocks-table.stocks-insiders-trades :is(td, thead th):is(:nth-child(2), :nth-child(3)) { text-align: left; }
 .stocks-insiders-body { display: grid; gap: 10px; justify-items: stretch; }
 .stocks-insiders-body > .pill { justify-self: start; }

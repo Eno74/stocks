@@ -172,7 +172,9 @@ function TradeRow({ trade, currency }: { trade: StockInsiderTrade; currency: Sto
     <tr>
       <th scope="row">
         {trade.url === '' ? trade.date : (
-          <a href={trade.url} target="_blank" rel="noopener noreferrer" title={`${trade.filed} 공시 보기`}>{trade.date}</a>
+          <a className="stocks-insiders-filing" href={trade.url} target="_blank" rel="noopener noreferrer" title={`${trade.filed} 공시 보기`}>
+            {trade.date}
+          </a>
         )}
       </th>
       <td>
