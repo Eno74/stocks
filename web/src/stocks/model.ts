@@ -647,6 +647,42 @@ export interface StockReturns {
   returns: Record<StockReturnPeriod, StockPeriodReturn | null>;
 }
 
+/** A correlation window: the months before the watchlist's newest stored close. */
+export type CorrelationWindow = '3m' | '6m' | '1y';
+
+/**
+ * One watchlist symbol of the correlation matrix: the closes it was measured on (`yahoo` adjusted, or
+ * `toss` when Yahoo lacks the window; null without closes in it) and its daily returns in the window.
+ */
+export interface CorrelationSymbol {
+  symbol: string;
+  prices: 'yahoo' | 'toss' | null;
+  returns: number;
+}
+
+/**
+ * The watchlist's daily log-return correlations over `window` (`from` to `to`, null without closes).
+ * `matrix[i][j]` correlates `symbols[i]` and `symbols[j]` on the `counts[i][j]` returns between dates
+ * both traded (null under `minReturns`). Over the `included` symbols, weighted equally:
+ * `meanCorrelation` is the mean pairwise correlation, `effectiveCount` = n / (1 + (n − 1) × mean) the
+ * number of uncorrelated symbols with the same variance, `effectiveBets` the exponential of the entropy
+ * of the eigenvalue shares and `firstFactor` the largest share; null with fewer than two included.
+ */
+export interface StockCorrelation {
+  window: CorrelationWindow;
+  from: string | null;
+  to: string | null;
+  minReturns: number;
+  symbols: CorrelationSymbol[];
+  matrix: (number | null)[][];
+  counts: number[][];
+  included: string[];
+  meanCorrelation: number | null;
+  effectiveCount: number | null;
+  effectiveBets: number | null;
+  firstFactor: number | null;
+}
+
 /** Which way a thesis expects the price to go: `up` aims above the start price, `down` below it. */
 export type ThesisDirection = 'up' | 'down';
 

@@ -7,6 +7,8 @@ import type {
   BrokerConsensus,
   ConsensusChange,
   ConsensusSnapshot,
+  CorrelationSymbol,
+  CorrelationWindow,
   EarningsReaction,
   FundamentalField,
   FundamentalReason,
@@ -42,6 +44,7 @@ import type {
   StockAlerts,
   StockCandle,
   StockConsensus,
+  StockCorrelation,
   StockDisclosure,
   StockDisclosureKind,
   StockDisclosureList,
@@ -702,6 +705,36 @@ export async function getStockReturns(): Promise<StockReturns[]> {
   if (!Array.isArray(body) || !body.every(isStockReturns)) throw new Error(BAD_SHAPE);
   return body;
 }
+
+/** The selectable correlation windows, in display order. */
+export const CORRELATION_WINDOWS: readonly CorrelationWindow[] = ['3m', '6m', '1y'];
+
+function isCorrelationSymbol(v: unknown): v is CorrelationSymbol {
+  return isRecord(v) && typeof v.symbol === 'string' && (v.prices === null || v.prices === 'yahoo' || v.prices === 'toss') &&
+    isCount(v.returns);
+}
+
+function isSquare<T>(v: unknown, size: number, is: (x: unknown) => x is T): v is T[][] {
+  return Array.isArray(v) && v.length === size && v.every((row) => Array.isArray(row) && row.length === size && row.every(is));
+}
+
+function isStockCorrelation(v: unknown): v is StockCorrelation {
+  if (!isRecord(v) || !CORRELATION_WINDOWS.includes(v.window as CorrelationWindow) || !isStrOrNull(v.from) || !isStrOrNull(v.to) ||
+    !isCount(v.minReturns) || !Array.isArray(v.symbols) || !v.symbols.every(isCorrelationSymbol) || !isStringArray(v.included)) {
+    return false;
+  }
+  const size = v.symbols.length;
+  return isSquare(v.matrix, size, isNumOrNull) && isSquare(v.counts, size, isCount) && isNumOrNull(v.meanCorrelation) &&
+    isNumOrNull(v.effectiveCount) && isNumOrNull(v.effectiveBets) && isNumOrNull(v.firstFactor);
+}
+
+/** GET /api/stocks/correlation: the watchlist's return correlations and equal-weight diversification over window. */
+export async function getStockCorrelation(window: CorrelationWindow): Promise<StockCorrelation> {
+  const body = await readStocks(`/correlation?window=${window}`);
+  if (!isStockCorrelation(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
 function isThesisClose(v: unknown): v is ThesisClose {
   return isRecord(v) && typeof v.date === 'string' && isNum(v.close);
 }

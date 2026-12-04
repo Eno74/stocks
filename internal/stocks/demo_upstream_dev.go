@@ -93,6 +93,19 @@ func demoStart(key string, index bool) (price, drift, vol float64) {
 	}
 }
 
+// demoMarketLoading is the market of key's walk and how much of its daily shock is that market's
+// common factor, so that the walks of one market move together as listed stocks do.
+func demoMarketLoading(key string, index bool) (market string, loading float64) {
+	market = "US"
+	if krSymbolRe.MatchString(key) || (index && (key == "KOSPI" || key == "KOSDAQ")) {
+		market = "KR"
+	}
+	if index {
+		return market, 0.95
+	}
+	return market, 0.3 + demoSeed("loading:"+key).Float64()*0.5
+}
+
 func roundPrice(v float64, krw bool) float64 {
 	if krw {
 		return math.Round(v/100) * 100
@@ -112,13 +125,17 @@ func (u *demoUpstream) bars(key string, index bool, loc *time.Location, now time
 		price, drift, vol := demoStart(key, index)
 		krw := !index && krSymbolRe.MatchString(key)
 		r := demoSeed("walk:" + key)
+		// Every walk of a market draws the same factor on the same weekday.
+		market, loading := demoMarketLoading(key, index)
+		factor, own := demoSeed("factor:"+market), math.Sqrt(1-loading*loading)
 		var out []demoBar
 		for d := time.Date(demoEpoch.Year(), demoEpoch.Month(), demoEpoch.Day(), 0, 0, 0, 0, loc); !d.After(today); d = d.AddDate(0, 0, 1) {
 			if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
 				continue
 			}
 			open := price * (1 + r.NormFloat64()*vol*0.3)
-			closing := open * math.Exp(drift/252+r.NormFloat64()*vol)
+			shock := loading*factor.NormFloat64() + own*r.NormFloat64()
+			closing := open * math.Exp(drift/252+shock*vol)
 			high := math.Max(open, closing) * (1 + math.Abs(r.NormFloat64())*vol*0.4)
 			low := math.Min(open, closing) * (1 - math.Abs(r.NormFloat64())*vol*0.4)
 			volume := math.Round(200000 + r.Float64()*1800000)
