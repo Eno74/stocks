@@ -603,6 +603,14 @@ a.stocks-disclosure-title:hover { text-decoration: underline; }
   color: var(--stocks-warning-fg);
   font-size: 12px;
 }
+.stocks-digest-list { margin: 0; padding: 0; list-style: none; max-height: 420px; overflow-y: auto; font-size: 13px; }
+.stocks-digest-item { padding: 8px 2px; border-top: 1px solid #e4ecff14; }
+.stocks-digest-item:first-child { padding-top: 0; border-top: 0; }
+.stocks-digest-when { margin: 0 0 4px; color: #a7b4cc; font-size: 12px; font-variant-numeric: tabular-nums; }
+.stocks-digest-lines { margin: 0; padding-left: 1.1em; color: #e6ecf5; line-height: 1.5; }
+.stocks-digest-sources { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.stocks-digest-sources a { color: #a7b4cc; }
+.stocks-digest-sources a:hover { color: #e6ecf5; }
 @media (max-width: 560px) {
   .stocks-disclosure { grid-template-columns: auto minmax(0, 1fr); }
   .stocks-disclosure-title, .stocks-disclosure > .stocks-sub { grid-column: 1 / -1; }

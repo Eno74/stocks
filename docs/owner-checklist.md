@@ -191,6 +191,27 @@ stocks `server.env`에서 스크립트가 넣은 구역을 지우고 stocks를 �
 
 KRX 거래일 아침 08:30에 디스코드 채널로 관심 종목·새 공시·가설 판정 요약을 받고, 정규장 동안 가격·가설 근접 알림을, 관심 종목의 중요한 공시가 나오면 바로 그 알림을 받으려면 `discord-summary.md`의 '소유자 체크리스트'를 따른다(봇 만들기, 서버에 초대, 채널 ID, `/home/apps/stocks/server.env`에 `STOCKS_DISCORD_BOT_TOKEN`·`STOCKS_DISCORD_CHANNEL_ID`). 알림에 새 환경변수는 없고, 가격과 가설 근접 거리는 웹(종목 탭 '가격 알림', 홈 '디스코드 알림')에서 정한다. 중요 공시 알림은 설정 없이 관심 종목에 대해 돌고, 국내 공시는 공시 타임라인과 같은 `DART_API_KEY`가 있어야 온다. 언제 해도 되고 넣지 않으면 꺼진 채로 나머지는 그대로다.
 
+## 12. 공시 AI 요약 (선택)
+
+관심 종목(앞의 20개)에 새 공시가 나오면 다음 날 아침 08:00(서울)에 DeepSeek이 종목마다 세 줄 이하로 요약해 종목 탭 'AI 요약' 카드에 원문 링크와 함께 보여 주고, 디스코드가 켜져 있으면 아침 요약에도 붙인다(`architecture.md` 2절 '공시 AI 요약'). DeepSeek에는 공시의 날짜·유형·제목과 회사 이름·종목 코드만 가고, 계정·키·보유·가격은 가지 않는다. 언제 해도 되고 넣지 않으면 꺼진 채로 나머지는 그대로다.
+
+1. 브라우저에서 <https://platform.deepseek.com> 로그인 → **API keys** → **Create new API key**(이름 예: `stocks-filings`). 이 기능 전용 키를 새로 만든다. 키는 그 화면에서 한 번만 보인다. 채팅·커밋·스크린샷에 붙이지 않는다.
+2. 같은 곳 **Top up**에서 잔액을 넣는다(선불). 기본 한도(하루 20번, 100,000토큰)를 다 써도 `deepseek-flash` 가격표(2026-12)로 하루 0.1달러 안팎이다.
+3. ser8에서 `sudoedit /home/apps/stocks/server.env` 끝에 더한다(**따옴표 없이**):
+
+   ```
+   STOCKS_DEEPSEEK_API_KEY=<1의 키>
+   # 선택. 비우면 deepseek-flash, 하루 20번, 100000토큰
+   STOCKS_DEEPSEEK_MODEL=
+   STOCKS_DEEPSEEK_DAILY_CALLS=
+   STOCKS_DEEPSEEK_DAILY_TOKENS=
+   ```
+
+4. `ssh apps@localhost systemctl --user restart stocks` 뒤 `ssh apps@localhost journalctl --user -u stocks -n 50 --no-pager | grep -i 'filing summaries'`. 확인: `stocks: AI filing summaries with DeepSeek deepseek-flash, at most 20 calls and 100000 tokens a day`. `… is not a positive whole number: AI filing summaries are off`가 나오면 한도 값을 고친다.
+5. 그날 아직 돌지 않았으면 08:00이 지난 뒤(08:00 뒤에 다시 시작했으면 1분 안에) 하루 요약이 돈다. 지난 7일의 공시가 처음 한 번 요약되어 새 공시가 있던 종목의 종목 탭에 'AI 요약'이 생기고, 로그에 `filing digests: 2 written, 0 failed, 0 over the daily cap (2 calls, 1830 tokens)`처럼 남는다. `filing digests: deepseek: status 401`은 키가 틀렸거나 지워졌다는 뜻, `status 402`는 잔액이 없다는 뜻이다. 실패한 종목은 다음 날 다시 시도한다.
+
+나가는 곳은 `api.deepseek.com`(공인 주소의 HTTPS) 하나다 [추측: apps 계정에서 연결해 보지는 않았다]. 끄려면 키 줄을 비우고 다시 시작한다(이미 쓴 요약은 카드에 남는다). 키 유출이 의심되면 플랫폼의 API keys에서 그 키를 지우고 새로 만든다.
+
 ## 되돌리기 한눈에
 
 | 어디까지 했나 | 되돌리는 법 |

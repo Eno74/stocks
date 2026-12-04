@@ -10,7 +10,7 @@
 |---|---|
 | `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약과 알림 켜기(`discord.go`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
 | `internal/auth` | Google 로그인(`/api/auth/*`), 서버 세션, 요청마다의 허용 목록 확인(`Authed`), 교차 출처 쓰기 차단과 응답 보안 헤더(`Guard`), 세션에 묶인 CSRF 토큰. `dev.go`는 `-tags dev` 빌드의 테스트 로그인 |
-| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), KRX·NYSE 휴장일과 정규장 시간(`market_calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
+| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), 공시 AI 요약(`filing_digest.go`, DeepSeek 클라이언트 `filing_digest_deepseek.go`), KRX·NYSE 휴장일과 정규장 시간(`market_calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도). 보내기만 한다(`discord-summary.md`) |
 | `internal/economy` | 한국은행 ECOS 조회(`/api/economy/indicators`, `/api/economy/usdkrw`) |
 | `internal/store` | SQLite(`modernc.org/sqlite`) 열기와 embed한 스키마 `schema.sql` 적용 |
@@ -76,6 +76,15 @@
   - 웹은 홈 '가설 성적표' 카드(`ThesisScorecard.tsx`, 행 고르기는 `theses.ts`의 `scoreRows`)가 요약 네 칸(적중률·평균 수익률·지수 대비·지수보다 나음), 묶음별 표(판정이 있는 묶음만), 달마다 적중·적중률·지수 대비를 보여 준다. 디스코드 아침 요약은 가설 판정 칸 아래에 전체 성적 한 줄을 붙인다(`discord-summary.md`).
 - 가격·가설 알림(`stock_alerts.go`, #13)은 소유자가 정한 가격과 진행 중인 가설의 목표 근접을 정규장 동안 디스코드로 알린다(`discord-summary.md` '가격·가설 알림'). 시장마다 정규장(KRX 거래일 09:00~15:30 서울, NYSE 거래일 09:30~16:00 뉴욕, `market_calendar.go`)에만 1분마다 그 시장의 알림·가설 종목을 토스 현재가(`stocksService.quotes`)로 한 번에 묻는다. 가격 알림의 방향은 쓸 때 서버가 받은 현재가로 정하고(높으면 이상, 낮으면 이하), 가설 근접은 지금 가격(판정과 같은 기준 종가 비율로 되돌린 값)에서 목표가까지 남은 폭이 정한 퍼센트(기본 3, 0이면 끔) 안이면 알린다. 간 알림은 기준에서 1% 넘게 되돌아가야 다시 켜져서 한 번 닿을 때 한 번만 가고, 상태는 DB에 있어 다시 시작해도 되풀이하지 않는다. 한 번 볼 때 간 알림은 메시지 하나로 보내고, 전송이 실패하면 기록하지 않고 15분 쉰다. 디스코드나 토스가 설정되지 않았으면 돌지 않고 설정만 저장된다(응답 `delivery: false`). 웹은 종목 탭 '가격 알림' 카드(`Alerts.tsx`: 가격 더하기·지우기, 상태)와 홈 '디스코드 알림' 카드(가설 근접 거리, 모든 가격 알림)에 보여 준다.
 - 중요 공시 알림(`stock_filing_alerts.go`, #15)은 관심 종목(앞의 20개)의 중요한 공시를 아침 요약을 기다리지 않고 디스코드로 알린다(`discord-summary.md` '중요 공시 알림'). 중요한지는 공시 타임라인이 받을 때 정한다(`StockDisclosure.important`: DART 정기공시·주요사항보고서·실적과 자본·계약·배당·상장 관련 거래소 공시, EDGAR 10-K·10-Q·20-F·40-F·13D와 주요 항목의 8-K). 10분마다 공시 타임라인 저장본(`stock_disclosure_fetches`)을 읽어 공개된 지 24시간 안의 중요한 공시 중 보내지 않은 것(`discord_filing_alerts`)을 메시지 하나로 보낸다. 출처가 공시를 받는 시간(평일 DART 07:00~19:00 서울, EDGAR 06:00~22:00 뉴욕)에는 그 전에 `disclosureService.fetch`로 저장본을 새로 받는다: 미국은 제출 색인을 다시 받고, 국내는 DART 공시 목록을 유형 없이 어제·오늘로 한 번 물어 저장본에 없는 접수번호가 있을 때만 유형별로 다시 받는다. 전송이 실패하면 기록하지 않고 15분 쉰다.
+- 공시 AI 요약(`filing_digest.go`, #19)은 하루 한 번 관심 종목(앞의 20개)마다 아직 요약하지 않은 공시를 DeepSeek API(`filing_digest_deepseek.go`, OpenAI 형식 `POST /chat/completions`, 생각 모드 끔, 답 최대 400토큰)로 세 줄 이하의 한국어로 요약한다. `STOCKS_DEEPSEEK_API_KEY`가 없으면 돌지 않는다.
+  - 언제: 서울 08:00(`digestHour`)부터 1분마다 보고 그날 아직 돌지 않았으면 돈다. 아침 요약이 그보다 먼저면(`STOCKS_DISCORD_SUMMARY_TIME`이 08:00 전) 요약을 만들기 전에 아침 요약이 돌린다. 서울 날짜를 시작할 때 `filing_digest_runs`에 적어 하루 한 번만 돈다(다시 시작해도). 주말에도 돌지만 새 공시가 없으면 부르지 않는다.
+  - 무엇을: 공시 타임라인 저장본(`stock_disclosure_fetches`, 1시간보다 오래됐으면 아침 요약처럼 먼저 다시 받는다. 모두 합쳐 3분까지)에서 그 시장 날짜로 7일 안에 공개된 공시 중 지난 요약(`filing_digests.filings`)에 없는 것. 추정 실적일은 빼고, 국내 종목은 `DART_API_KEY`가 있어야 한다. 새 공시가 있는 종목만 부른다.
+  - 보내는 것: 회사 이름·심볼·출처(DART·EDGAR)와 공시마다 날짜·유형(실적·정기·수시·지분·기타)·EDGAR 양식·제목(최신 20건, 제목 200자까지, 나머지는 건수만). 공시 본문은 받지도 보내지도 않는다. 키는 `Authorization` 헤더에만 있고, 계정·이메일·관심 종목 순서·가설·가격은 보내지 않는다.
+  - 지시: 목록에 있는 것만 근거로 한 줄 한 문장 세 줄 이하, 숫자·사실·전망을 지어내지 말고 투자 권유를 쓰지 말 것. 답에서 빈 줄·번호·글머리표·`**`를 떼고 앞의 세 줄을 줄마다 150자까지 쓴다. 남은 줄이 없으면 실패로 본다.
+  - 한도: 하루 호출 수(`STOCKS_DEEPSEEK_DAILY_CALLS`, 기본 20)와 토큰(`STOCKS_DEEPSEEK_DAILY_TOKENS`, 기본 100,000). 부르기 전에 프롬프트 글자 수 + 400(글자 하나가 토큰 하나 이하라 위로 잡은 추정)을 더해 한도를 넘으면 부르지 않는다. 부른 뒤에는 API가 알린 `usage.total_tokens`(없으면 추정)를 센다. 한 번에 모두 합쳐 5분까지 쓴다.
+  - 실패: 상위 오류(상태 코드만), 빈 답, 시간 초과는 로그 한 줄(`filing digests: deepseek: status 500`)을 남기고 그 종목을 건너뛴다. 그 공시는 덮이지 않은 채로 남아 7일 안이면 다음 날 다시 시도한다. 끝나면 `filing digests: 2 written, 1 failed, 0 over the daily cap (3 calls, 2140 tokens)`처럼 건수만 남긴다. 종목·제목·답은 로그에 남기지 않는다.
+  - 틀린 요약: 요약은 고치거나 지우는 길 없이 그대로 두고, 화면과 디스코드에 'AI 요약'·'DeepSeek이 제목만 보고 쓴 요약이라 틀릴 수 있음'을 적고 요약한 공시의 원문 링크를 같이 보여 준다. 판단의 근거는 원문이다.
+  - 저장: `filing_digests`(종목·시각·모델·줄·덮은 공시의 id·날짜·제목·양식·원문 주소)와 `filing_digest_runs`(날짜별 호출·토큰)를 90일 둔다. 웹은 종목 탭 'AI 요약' 카드(`FilingDigestCard.tsx`, `GET /api/stocks/filing-digests`)가 최근 10개를 원문 링크(요약마다 5개, 나머지는 건수)와 함께 보여 준다. 디스코드 아침 요약은 지난 요약 뒤에 쓴 요약을 'AI 공시 요약' 칸으로 붙인다(`discord-summary.md`).
 - 등급 백테스트(`stock_backtest.go`, dashboard#15)는 `GET /api/stocks/grades/backtest` 요청마다 세션 계정 추적 종목의 저장된 일봉 전체로 워크포워드 검증을 계산한다. 외부 API를 부르지 않고 결과를 저장하지 않는다.
   - 매 거래일을 그날까지의 일봉만으로 등급 계산과 같은 `scoreDay`·히스테리시스로 매긴다(미래 정보 없음). 21거래일마다 등급이 있는 종목을 다음 거래일 종가에 사서 21·42·63거래일(약 1·2·3개월) 보유한 수익률을 등급별로 모은다. '그냥 보유'는 같은 날 등급이 있는 종목 전부를 같은 비중으로 보유한 수익률이고, 초과 수익은 그 차이다.
   - 판정은 통계로 한다(엄격한 순서 판정은 참값이 직선이어도 12~37%만 통과해 버렸다). 매수일마다 등급과 선행 수익률의 순위 상관(IC, 종목 10개 이상인 날)과 +2 평균 − −2 평균(상하위 차)을 구해 매수일 평균, Newey-West t(보유 기간이 겹치는 만큼 시차 0·1·2), 블록 부트스트랩 95% 구간(연속 3개 매수일 블록, 2,000번, 고정 시드)을 낸다. 등급별 초과에도 날짜별 t를 붙이고, 등급과 등급별 초과의 순위 상관(`order`)을 함께 낸다. 매수일 20번 미만이면 t와 구간이 없다. `verdict`: 세 기간 중 둘 이상에서 IC의 t가 2 이상이면 `ranked`, 아니면 상하위 차의 t가 그러면 `ends`, 둘 다 아니면 `none`, t가 하나도 없으면 `insufficient`.
@@ -180,6 +189,7 @@
 | GET | `/api/stocks/news?symbol=` | `symbol` 생략 가능, 있으면 심볼 형식 | 200 `StockNewsList`. 저장된 한투 뉴스 제목만 읽는다. `symbol`이 없으면 세션 계정 추적 종목 전체의 최신 30건, 있으면 그 종목 최신 20건(추적하지 않으면 `tracked: false`와 빈 목록). 30분보다 오래된 종목이 있으면 백그라운드 수집을 시작한다. 한투 키가 없으면 `configured: false`. 형식 오류 400 |
 | GET | `/api/stocks/disclosures?symbol=` | 심볼 형식 | 200 `StockDisclosureList`. 추적 여부와 관계없이 그 종목의 최근 3년 공시와 지난·앞으로의 실적 발표(국내 DART, 미국 EDGAR). 저장본이 없으면 받아서 답하고, 1시간보다 오래됐으면 저장본으로 답하며 백그라운드로 다시 받는다. DART 키가 없으면 `status: unconfigured`. 저장본 없이 출처가 실패하면 502, 저장본이 있으면 `status: failed`. 형식 오류 400 |
 | GET | `/api/stocks/earnings-reaction?symbol=` | 심볼 형식 | 200 `StockEarningsReactions`. 공시 타임라인(같은 저장본, 저장본이 없으면 같은 수집)의 지난 실적 발표마다 발표 뒤 1·5·20거래일 수익률과 지수(국내 코스피·코스닥, 미국 S&P 500) 대비 차이, 기간별 요약. 저장된 일봉(야후 수정 종가, 모자라면 토스 종가)만 읽고 결과는 저장하지 않는다. `source`·`status`는 타임라인의 것이다. 저장본 없이 출처가 실패하면 502, 형식 오류 400 |
+| GET | `/api/stocks/filing-digests?symbol=` | 심볼 형식 | 200 `StockFilingDigests`. 그 종목의 저장된 공시 AI 요약 최근 10개(최신순)와 요약한 공시의 원문 링크. 상위를 부르지 않는다. DeepSeek 키가 없으면 `status: unconfigured`(저장된 요약은 그대로 준다), `covered`는 하루 요약이 그 종목을 다루는지(관심 종목 앞 20개, 국내는 DART 키도). 형식 오류 400 |
 | GET | `/api/stocks/theses?symbol=` | `symbol` 생략 가능, 있으면 심볼 형식 | 200 `StockThesis[]` 세션 계정의 가설, 최근에 쓴 것부터. 형식 오류 400 |
 | POST | `/api/stocks/theses` | `NewStockThesis`(다른 필드는 거부), 본문 16KiB | 201 `StockThesis`. 시작 가격은 서버의 토스 현재가. 형식·방향·기한(시작일 뒤 5년 안)·메모(2,000자) 오류 400, 토스에 없는 종목 404, 토스 미설정 503, 상위 실패 502 |
 | PATCH | `/api/stocks/theses/{id}` | `{ note }`만(다른 필드는 거부) | 200 `StockThesis`. 상태와 관계없이 메모만 바꾼다. 형식 오류 400, 세션 계정의 가설이 아니면 404 |
@@ -208,6 +218,9 @@
 | `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다(`deploy/switch-over.sh`가 양쪽에 넣는다). 서버는 SHA-256만 메모리에 둔다 |
 | `STOCKS_DISCORD_BOT_TOKEN`, `STOCKS_DISCORD_CHANNEL_ID` | 선택. 디스코드 아침 요약과 가격·가설 알림, 중요 공시 알림(`discord-summary.md`)의 봇 토큰과 받을 채널 ID(숫자). 둘 다 있어야 켜지고, 둘 다 비면 꺼진 채로 나머지는 그대로 돈다. 하나만 있거나 채널 ID가 숫자가 아니면 꺼지고 변수 이름만 로그에 남긴다. 가격·가설 알림은 토스 키(`TOSS_CLIENT_ID`·`TOSS_CLIENT_SECRET`)도 있어야 돌고, 국내 공시 알림은 `DART_API_KEY`가 있어야 한다. 애플리케이션 ID·퍼블릭 키는 쓰지 않는다(슬래시 명령 없음) |
 | `STOCKS_DISCORD_SUMMARY_TIME` | 선택. 아침 요약을 보내는 서울 시각 `HH:MM`, 기본 `08:30`. 형식이 틀리면 요약만 꺼지고 알림은 그대로 돈다 |
+| `STOCKS_DEEPSEEK_API_KEY` | 선택. 공시 AI 요약(2절)의 DeepSeek API 키. 이 기능 전용으로 따로 만든다. 비우면 요약이 꺼지고(저장된 요약은 그대로 보인다) 나머지는 그대로 돈다 |
+| `STOCKS_DEEPSEEK_MODEL` | 선택. 요약에 쓸 DeepSeek 모델 이름, 기본 `deepseek-flash`. 생각 모드는 늘 끈다 |
+| `STOCKS_DEEPSEEK_DAILY_CALLS`, `STOCKS_DEEPSEEK_DAILY_TOKENS` | 선택. 공시 AI 요약의 하루 한도: DeepSeek 호출 수(기본 20)와 프롬프트·답을 합친 토큰(기본 100,000). 양의 정수가 아니면 요약이 꺼지고 변수 이름만 로그에 남는다 |
 | `STOCKS_ADDR` | 선택. 대기 주소, 기본 `127.0.0.1:8092`. 같은 호스트의 터널이 이 주소로 연결한다 |
 | `STOCKS_DB` | 선택. SQLite 파일 경로, 기본 작업 디렉터리의 `stocks.db`. `backtest` 명령의 `-db` 기본값이기도 하다 |
 | `STOCKS_BACKUP_DIR` | 선택. 일일 백업 디렉터리, 기본 DB 옆 `backups`. `stocks-YYYYMMDD.db` 최근 5개를 둔다 |
@@ -216,7 +229,7 @@
 | `KIS_APP_KEY`, `KIS_APP_SECRET` | 선택. 한국투자증권 Open API 앱 키·시크릿. 미국 지수, 국내 컨센서스, 재무 지표, 수급, 뉴스 제목, 코스피200 ATM 내재변동성 |
 | `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY` | 선택. 공시·종목 일정·국내 재무(OpenDART), 배당·보호예수·옵션·VKOSPI(공공데이터포털), 미국 실적일·EPS 추정치(Alpha Vantage) |
 | `FRED_API_KEY`, `ECOS_API_KEY` | 선택. 시장 날씨·Cboe 변동성 지수(FRED), 경제 지표·원/달러·반도체 생산자물가(ECOS) |
-| `TOSS_BASE_URL`, `TOSS_WS_URL`, `KIS_BASE_URL`, `DART_BASE_URL`, `DATA_GO_KR_BASE_URL`, `ALPHAVANTAGE_BASE_URL`, `SEC_BASE_URL`, `SEC_DATA_BASE_URL`, `FINRA_SHORT_VOLUME_BASE_URL`, `YAHOO_BASE_URL`, `FRED_BASE_URL`, `ECOS_BASE_URL`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`, `DISCORD_BASE_URL` | 테스트용 상위 주소 재정의. HTTPS 또는 루프백 HTTP만 받고 그 밖의 값은 무시한다(키가 다른 호스트로 가지 않게) |
+| `TOSS_BASE_URL`, `TOSS_WS_URL`, `KIS_BASE_URL`, `DART_BASE_URL`, `DATA_GO_KR_BASE_URL`, `ALPHAVANTAGE_BASE_URL`, `SEC_BASE_URL`, `SEC_DATA_BASE_URL`, `FINRA_SHORT_VOLUME_BASE_URL`, `YAHOO_BASE_URL`, `FRED_BASE_URL`, `ECOS_BASE_URL`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`, `DISCORD_BASE_URL`, `DEEPSEEK_BASE_URL` | 테스트용 상위 주소 재정의. HTTPS 또는 루프백 HTTP만 받고 그 밖의 값은 무시한다(키가 다른 호스트로 가지 않게) |
 | `STOCKS_DEMO` | `-tags dev` 빌드 전용. 값이 있으면 예시 데이터로 뜬다(README '로컬에서 돌리기') |
 
 ## 5. 시세 약관과 남은 위험

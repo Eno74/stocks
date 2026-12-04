@@ -9,6 +9,7 @@ import type {
   ConsensusSnapshot,
   CorrelationSymbol,
   CorrelationWindow,
+  DigestFiling,
   EarningsReaction,
   FundamentalField,
   FundamentalReason,
@@ -52,6 +53,8 @@ import type {
   StockEvent,
   StockEventList,
   StockEventSource,
+  StockFilingDigest,
+  StockFilingDigests,
   StockFlows,
   StockFx,
   StockFundamentals,
@@ -362,6 +365,32 @@ export async function getStockDisclosures(symbol: string): Promise<StockDisclosu
     fetchedAt: body.fetchedAt,
     items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source, important }) =>
       ({ id, date, at, kind, title, form, url, estimated, timing, source, important })),
+  };
+}
+
+function isDigestFiling(v: unknown): v is DigestFiling {
+  return isRecord(v) && typeof v.id === 'string' && typeof v.date === 'string' && typeof v.title === 'string' &&
+    typeof v.form === 'string' && isStrOrNull(v.url);
+}
+
+function isStockFilingDigest(v: unknown): v is StockFilingDigest {
+  return isRecord(v) && typeof v.date === 'string' && typeof v.createdAt === 'string' && typeof v.model === 'string' &&
+    isStringArray(v.lines) && Array.isArray(v.filings) && v.filings.every(isDigestFiling);
+}
+
+/** GET /api/stocks/filing-digests: the stored AI summaries of one symbol's filings, newest first. */
+export async function getStockFilingDigests(symbol: string): Promise<StockFilingDigests> {
+  const body = await readStocks(`/filing-digests?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || (body.status !== 'ok' && body.status !== 'unconfigured') ||
+    typeof body.covered !== 'boolean' || !Array.isArray(body.items) || !body.items.every(isStockFilingDigest)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    status: body.status,
+    covered: body.covered,
+    items: body.items.map(({ date, createdAt, model, lines, filings }) => ({
+      date, createdAt, model, lines: [...lines],
+      filings: filings.map(({ id, date, title, form, url }) => ({ id, date, title, form, url })),
+    })),
   };
 }
 

@@ -273,6 +273,39 @@ export interface StockDisclosureList {
   items: StockDisclosure[];
 }
 
+/** A filing an AI summary covers, as the timeline listed it then; `url` opens the original. */
+export interface DigestFiling {
+  id: string;
+  date: string;
+  title: string;
+  form: string;
+  url: string | null;
+}
+
+/**
+ * One AI summary: at most three lines `model` (DeepSeek) wrote from the titles of `filings` on the
+ * daily run of `date` (Seoul); `createdAt` is its RFC 3339 time.
+ */
+export interface StockFilingDigest {
+  date: string;
+  createdAt: string;
+  model: string;
+  lines: string[];
+  filings: DigestFiling[];
+}
+
+/**
+ * GET /api/stocks/filing-digests, newest first. `status`: 'unconfigured' when the server has no DeepSeek
+ * key (no new summaries; stored ones still come). `covered`: the daily run summarizes this symbol (the
+ * head of the watchlist; a domestic one also needs the DART key).
+ */
+export interface StockFilingDigests {
+  symbol: string;
+  status: 'ok' | 'unconfigured';
+  covered: boolean;
+  items: StockFilingDigest[];
+}
+
 /** The index a symbol's post-earnings moves are compared with: KOSPI, KOSDAQ (a KOSDAQ listing) or the S&P 500 (US). */
 export type ReactionIndex = 'KOSPI' | 'KOSDAQ' | 'SPX';
 

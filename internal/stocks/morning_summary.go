@@ -23,9 +23,10 @@ import (
 // from what the service already has: the owner's summary (summaryOf: watchlist prices with the
 // change against the close before, grades, market weather), the watchlist's filings since the
 // previous summary and the theses judged since it, with the owner's thesis scorecard under them
-// (stock_thesis_scorecard.go). A summary that cannot go out within morningLate of its time is
-// skipped that day. The Seoul date of each sent summary is stored (discord_summaries), so a
-// restart never sends a day twice; a failed send is logged and not
+// (stock_thesis_scorecard.go), and the AI filing summaries written since it (filing_digest.go),
+// whose day's run goes first when STOCKS_DEEPSEEK_API_KEY is set. A summary that cannot go out
+// within morningLate of its time is skipped that day. The Seoul date of each sent summary is stored
+// (discord_summaries), so a restart never sends a day twice; a failed send is logged and not
 // tried again by the same process. Symbols and message text stay out of the log.
 
 const (
@@ -38,10 +39,13 @@ const (
 	// morningFetchBudget bounds the refresh of stale disclosure copies before the summary.
 	morningFetchBudget = 3 * time.Minute
 
-	// Discord allows 4096 characters in one embed's description and 6000 in all of a message's embeds.
+	// Discord allows 4096 characters in one embed's description and 6000 in all of a message's
+	// embeds; the AI summaries take what the other embeds leave, up to their budget.
 	morningItemsBudget       = 2000
 	morningDisclosuresBudget = 2500
 	morningThesesBudget      = 1200
+	morningDigestsBudget     = 1500
+	discordMessageMax        = 6000
 	morningNameMax           = 40
 	morningTitleMax          = 120
 )
@@ -141,7 +145,9 @@ type morning struct {
 	now         time.Time
 	summary     Summary
 	disclosures []morningDisclosure
-	theses      []morningThesis
+	// digests are the AI filing summaries written since the previous summary.
+	digests []morningDigest
+	theses  []morningThesis
 	// score is the owner's thesis scorecard, read when there are judged theses to show.
 	score *ThesisScore
 	// seen are the judged theses to record as reported once the summary is sent.
@@ -173,6 +179,12 @@ func (s *Server) morningOf(ctx context.Context, now, start time.Time) (morning, 
 	}
 	if m.disclosures, err = s.morningDisclosures(ctx, m.summary.Items, from, now); err != nil {
 		return m, err
+	}
+	if s.digests != nil {
+		s.digests.daily(ctx, now)
+		if m.digests, err = s.morningDigests(ctx, m.summary.Items, from); err != nil {
+			return m, err
+		}
 	}
 	uid, found, err := s.ownerID(ctx)
 	if err != nil || !found {
@@ -227,16 +239,9 @@ func (s *Server) morningDisclosures(ctx context.Context, items []SummaryItem, fr
 		if stockMarketOf(it.Symbol) == "KR" && !d.dart.configured() {
 			continue
 		}
-		st, err := d.load(ctx, it.Symbol)
+		st, err := d.loadFresh(ctx, budget, it.Symbol, now)
 		if err != nil {
 			return nil, err
-		}
-		if d.autoRefresh && budget.Err() == nil && (st == nil || now.Sub(st.fetchedAt) >= disclosureTTL) && !d.recentlyFailed(it.Symbol, now) {
-			if d.fetch(budget, it.Symbol, now) == nil {
-				if st, err = d.load(ctx, it.Symbol); err != nil {
-					return nil, err
-				}
-			}
 		}
 		if st == nil {
 			continue
@@ -401,7 +406,40 @@ func morningMessage(m morning, link string) discordMessage {
 		}
 		out.Embeds = append(out.Embeds, theses)
 	}
+	if len(m.digests) > 0 {
+		lines := make([]string, 0, len(m.digests))
+		for _, d := range m.digests {
+			lines = append(lines, morningDigestLine(d))
+		}
+		digests := discordEmbed{
+			Title:  fmt.Sprintf("AI 공시 요약 %d건", len(m.digests)),
+			Color:  0x64748b,
+			Footer: &discordFooter{Text: "DeepSeek이 공시 제목만 보고 쓴 요약이라 틀릴 수 있습니다. 원문은 새 공시와 종목 탭에서 확인하세요."},
+		}
+		// What the other embeds leave of the message limit, with room for the "외 N건" line.
+		left := discordMessageMax - embedChars(out.Embeds) - embedChars([]discordEmbed{digests}) - 50
+		if budget := min(morningDigestsBudget, left); budget > 100 {
+			digests.Description = fitLines(nil, lines, budget, "건")
+			at := 1
+			if len(m.disclosures) > 0 {
+				at = 2
+			}
+			out.Embeds = slices.Insert(out.Embeds, at, digests)
+		}
+	}
 	return out
+}
+
+// embedChars counts what Discord counts against a message's limit: titles, descriptions, footers.
+func embedChars(embeds []discordEmbed) int {
+	n := 0
+	for _, e := range embeds {
+		n += utf8.RuneCountInString(e.Title) + utf8.RuneCountInString(e.Description)
+		if e.Footer != nil {
+			n += utf8.RuneCountInString(e.Footer.Text)
+		}
+	}
+	return n
 }
 
 // fitLines joins head and as many of lines as fit in budget characters, then "외 N<unit>" for the rest.
