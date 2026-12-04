@@ -31,6 +31,9 @@
   --stocks-range-fg: #dccbff;
   --stocks-cloud: #8fe3b0;
   --widget-accent: #c3a6ff;
+  /* Correlation heat: its own hues, never a price direction or grade color. */
+  --corr-pos: #e59bff;
+  --corr-neg: #8fe8d0;
 
   font-variant-numeric: tabular-nums;
 }
@@ -255,6 +258,22 @@
 }
 .stocks-sort:hover { color: #e4ecff; }
 .stocks-returns-table th[aria-sort='ascending'], .stocks-returns-table th[aria-sort='descending'] { color: #e4ecff; }
+.stocks-corr-body { display: grid; gap: 10px; }
+.stocks-corr-body > p { margin: 0; }
+.stocks-corr-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
+.stocks-corr-stats > div { padding: 8px 10px; border: 1px solid #e4ecff14; border-radius: 8px; }
+.stocks-corr-stats dt { color: #a7b4cc; font-size: .8rem; }
+.stocks-corr-stats dd { margin: 2px 0 0; }
+.stocks-corr-stats strong { font-size: 1.25rem; }
+.stocks-table.stocks-corr-table tbody td { text-align: center; min-width: 3.4em; }
+.stocks-table.stocks-corr-table td.is-self { color: #a7b4cc; }
+.stocks-table.stocks-corr-table tbody tr { cursor: default; }
+.stocks-table.stocks-corr-table tbody tr:hover { background: none; }
+.stocks-table.stocks-corr-table tbody th { font-weight: 400; }
+.stocks-corr-table .stocks-row-pick { max-width: 12rem; cursor: pointer; }
+.stocks-corr-pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.stocks-corr-pairs h3 { margin: 0; font-weight: 500; }
+.stocks-corr-pairs ol { margin: 4px 0 0; padding-left: 1.2em; }
 .stocks-bar-search { position: relative; flex: 0 1 260px; min-width: 0; user-select: text; }
 .stocks-bar-search .stocks-search input { width: 100%; min-height: 40px; border-radius: 999px; background: #14141f; border-color: #3a3a52; }
 .stocks-bar-search .stocks-search-out {

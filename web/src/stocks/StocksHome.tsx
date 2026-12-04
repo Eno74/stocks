@@ -20,6 +20,7 @@ import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
 import { ReturnsCard } from './ReturnsCard.tsx';
+import { CorrelationCard } from './CorrelationCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
 import { ThesisScorecardCard } from './ThesisScorecard.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
@@ -61,6 +62,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         indices: <IndexCards closingRate={closingRate} />,
         ranking: <RankingCard selected={selected} onOpen={onOpen} />,
         returns: <ReturnsCard selected={selected} onOpen={onOpen} />,
+        correlation: <CorrelationCard selected={selected} onOpen={onOpen} />,
         theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
         scorecard: <ThesisScorecardCard />,
         backtest: <GradeBacktestCard />,

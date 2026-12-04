@@ -79,6 +79,11 @@ func TestDemoFillsEveryCard(t *testing.T) {
 	if get("/api/stocks/returns", &returns); len(returns) != len(demoListings) || returns[0]["returns"] == nil {
 		t.Fatalf("returns = %v", returns)
 	}
+	var correlation StockCorrelation
+	if get("/api/stocks/correlation?window=6m", &correlation); len(correlation.Included) != len(demoListings) ||
+		correlation.EffectiveBets == nil || correlation.MeanCorrelation == nil || *correlation.MeanCorrelation <= 0 {
+		t.Errorf("correlation: included %v, bets %v, mean %v", correlation.Included, correlation.EffectiveBets, correlation.MeanCorrelation)
+	}
 	var theses []StockThesis
 	get("/api/stocks/theses", &theses)
 	statuses := map[string]int{}
