@@ -138,6 +138,9 @@ func disclosureLine(d StockDisclosure) string {
 	if d.Timing != nil {
 		s += " " + *d.Timing
 	}
+	if d.Important {
+		s += " important"
+	}
 	if d.URL != nil {
 		s += " " + *d.URL
 	}
@@ -172,9 +175,9 @@ func TestStockDisclosuresDart(t *testing.T) {
 		day(34) + " earnings dart 실적 발표 예상 (지난해 같은 분기 기준) est",
 		day(-4) + " ownership dart 임원ㆍ주요주주특정증권등소유상황보고서 " + viewer + "20261125000500",
 		day(-9) + " current dart 기업설명회(IR)개최(안내공시) " + viewer + "20261120000200",
-		day(-15) + " periodic dart 분기보고서 (2026.09) " + viewer + "20261114000100",
-		day(-30) + " earnings dart 연결재무제표기준영업(잠정)실적(공정공시) " + viewer + "20261030000300",
-		day(-330) + " earnings dart 연결재무제표기준영업(잠정)실적(공정공시) " + viewer + "20260108000400",
+		day(-15) + " periodic dart 분기보고서 (2026.09) important " + viewer + "20261114000100",
+		day(-30) + " earnings dart 연결재무제표기준영업(잠정)실적(공정공시) important " + viewer + "20261030000300",
+		day(-330) + " earnings dart 연결재무제표기준영업(잠정)실적(공정공시) important " + viewer + "20260108000400",
 	}, "\n")
 	if got := disclosureLines(list); got != want {
 		t.Fatalf("items:\n%s\nwant:\n%s", got, want)
@@ -227,11 +230,11 @@ func TestStockDisclosuresEdgar(t *testing.T) {
 		day(30) + " earnings alphavantage 실적 발표 예정 post",
 		nyDate(-1, "01:30") + " ownership edgar 내부자 거래 보고 (4) at=" + day(-1) + "T01:30:00Z " +
 			archive + "000114036126000001/xslF345X06/form4.xml",
-		nyDate(-40, "20:05") + " periodic edgar 분기 보고서 (10-Q) · 2026-06-27 기준 at=" + day(-40) + "T20:05:00Z " +
+		nyDate(-40, "20:05") + " periodic edgar 분기 보고서 (10-Q) · 2026-06-27 기준 at=" + day(-40) + "T20:05:00Z important " +
 			archive + "000032019326000002/aapl-q3.htm",
 		nyDate(-60, "12:00") + " current edgar 수시 보고 (8-K): 기타 중요 사항 at=" + day(-60) + "T12:00:00Z " +
 			archive + "000032019326000003/aapl-8k.htm",
-		nyDate(-340, "21:30") + " earnings edgar 수시 보고 (8-K): 실적 발표 at=" + day(-340) + "T21:30:00Z " +
+		nyDate(-340, "21:30") + " earnings edgar 수시 보고 (8-K): 실적 발표 at=" + day(-340) + "T21:30:00Z important " +
 			archive + "000032019326000004/aapl-er.htm",
 	}, "\n")
 	if got := disclosureLines(list); got != want {

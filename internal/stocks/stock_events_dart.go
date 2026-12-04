@@ -178,14 +178,19 @@ type dartList struct {
 // number (rcept_no, the key of its viewer page).
 type dartFiling struct{ name, date, receipt string }
 
-// reports lists the disclosures of one disclosure type since from, newest first.
+// reports lists the disclosures of one disclosure type since from, newest first; kind "" lists
+// every type.
 func (d *dartSource) reports(ctx context.Context, corp, kind string, from, to time.Time) ([]dartFiling, error) {
 	var out []dartFiling
 	for page := 1; page <= dartMaxPages; page++ {
-		data, err := d.get(ctx, "/api/list.json", url.Values{
+		q := url.Values{
 			"corp_code": {corp}, "bgn_de": {from.Format("20060102")}, "end_de": {to.Format("20060102")},
-			"pblntf_ty": {kind}, "page_no": {fmt.Sprint(page)}, "page_count": {"100"},
-		})
+			"page_no": {fmt.Sprint(page)}, "page_count": {"100"},
+		}
+		if kind != "" {
+			q.Set("pblntf_ty", kind)
+		}
+		data, err := d.get(ctx, "/api/list.json", q)
 		if err != nil {
 			return nil, err
 		}

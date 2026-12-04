@@ -243,7 +243,8 @@ export type StockDisclosureKind = 'earnings' | 'periodic' | 'current' | 'ownersh
  * One filing or earnings release of the disclosure timeline. `date` is the market-local date it became
  * public; `at` is the RFC 3339 acceptance time when the source gives one (EDGAR), null for DART and for
  * upcoming releases. `url` is the original filing. `estimated`: an upcoming release projected from last
- * year's, not announced. `timing`: before the open or after the close, when known.
+ * year's, not announced. `timing`: before the open or after the close, when known. `important`: a filing
+ * of the types that a watchlist symbol's Discord alert reports right away (docs/discord-summary.md).
  */
 export interface StockDisclosure {
   id: string;
@@ -256,6 +257,7 @@ export interface StockDisclosure {
   estimated: boolean;
   timing: 'pre' | 'post' | null;
   source: 'dart' | 'edgar' | 'alphavantage';
+  important: boolean;
 }
 
 /**
