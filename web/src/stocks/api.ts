@@ -21,6 +21,7 @@ import type {
   GradeMetric,
   GradePoint,
   IndexClose,
+  InsiderSummary,
   InvestorFlowWindow,
   LendingBalance,
   LiveStatus,
@@ -63,6 +64,8 @@ import type {
   StockGradeList,
   StockGradeOne,
   StockGradeValue,
+  StockInsiderTrade,
+  StockInsiderTrades,
   StockInterval,
   StockNewsItem,
   StockNewsList,
@@ -433,6 +436,43 @@ export async function getStockEarningsReactions(symbol: string): Promise<StockEa
     })),
     stats: body.stats.map(({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess }) =>
       ({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess })),
+  };
+}
+
+function isInsiderTrade(v: unknown): v is StockInsiderTrade {
+  return isRecord(v) && typeof v.filingId === 'string' && (v.form === '4' || v.form === 'elestock' || v.form === 'majorstock') &&
+    typeof v.filed === 'string' && typeof v.date === 'string' && typeof v.name === 'string' && typeof v.role === 'string' &&
+    (v.side === 'buy' || v.side === 'sell') && typeof v.code === 'string' && typeof v.openMarket === 'boolean' && isNum(v.shares) &&
+    isNumOrNull(v.price) && isNumOrNull(v.ownedAfter) && typeof v.plan === 'boolean' && typeof v.url === 'string';
+}
+
+function isInsiderSummary(v: unknown): v is InsiderSummary {
+  return isRecord(v) && isNum(v.days) && isNum(v.buys) && isNum(v.sells) && isNum(v.buyers) && isNum(v.sellers) &&
+    isNum(v.boughtShares) && isNum(v.soldShares) && isNum(v.boughtValue) && isNum(v.soldValue) && isNum(v.unpriced);
+}
+
+const INSIDER_STATUSES: readonly StockInsiderTrades['status'][] = ['ok', 'pending', 'failed', 'unconfigured', 'nofiler'];
+
+/** GET /api/stocks/insiders: the Form 4 or DART insider and major-holder trades of a watchlist symbol. */
+export async function getStockInsiders(symbol: string): Promise<StockInsiderTrades> {
+  const body = await readStocks(`/insiders?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || (body.source !== 'dart' && body.source !== 'edgar') ||
+    !isCurrency(body.currency) || typeof body.tracked !== 'boolean' ||
+    !INSIDER_STATUSES.includes(body.status as StockInsiderTrades['status']) || !isStrOrNull(body.fetchedAt) || !isNum(body.pending) ||
+    !Array.isArray(body.summaries) || !body.summaries.every(isInsiderSummary) ||
+    !Array.isArray(body.trades) || !body.trades.every(isInsiderTrade)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    source: body.source,
+    currency: body.currency,
+    tracked: body.tracked,
+    status: body.status as StockInsiderTrades['status'],
+    fetchedAt: body.fetchedAt,
+    pending: body.pending,
+    summaries: body.summaries.map(({ days, buys, sells, buyers, sellers, boughtShares, soldShares, boughtValue, soldValue, unpriced }) =>
+      ({ days, buys, sells, buyers, sellers, boughtShares, soldShares, boughtValue, soldValue, unpriced })),
+    trades: body.trades.map(({ filingId, form, filed, date, name, role, side, code, openMarket, shares, price, ownedAfter, plan, url }) =>
+      ({ filingId, form, filed, date, name, role, side, code, openMarket, shares, price, ownedAfter, plan, url })),
   };
 }
 

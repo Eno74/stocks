@@ -159,6 +159,54 @@ CREATE TABLE IF NOT EXISTS stock_disclosure_fetches (
   items      TEXT    NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- Insider and major-holder trades of watchlist symbols (stock_insiders.go): SEC Form 4 for US symbols,
+-- DART 임원ㆍ주요주주 소유상황보고서 (elestock) and 대량보유상황보고서 (majorstock) for domestic ones.
+-- One fetch row per symbol: fetched_at Unix seconds of the last listing, filer 0 when the source lists no
+-- company under the symbol, pending the filings of the window not read yet. Rows not fetched for 60 days
+-- are pruned with their filings and trades.
+CREATE TABLE IF NOT EXISTS stock_insider_fetches (
+  symbol     TEXT    NOT NULL PRIMARY KEY,
+  fetched_at INTEGER NOT NULL,
+  filer      INTEGER NOT NULL,
+  pending    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Every filing read, so that it is not read again. id: EDGAR accession number or DART rcept_no. form: '4',
+-- 'elestock' or 'majorstock'. filed: YYYY-MM-DD; filings filed more than 400 days ago are pruned.
+-- url: the filing's page on sec.gov or the DART viewer. read_at: Unix seconds.
+CREATE TABLE IF NOT EXISTS stock_insider_filings (
+  symbol  TEXT    NOT NULL REFERENCES stock_insider_fetches (symbol) ON DELETE CASCADE,
+  id      TEXT    NOT NULL,
+  form    TEXT    NOT NULL CHECK (form IN ('4', 'elestock', 'majorstock')),
+  filed   TEXT    NOT NULL,
+  url     TEXT    NOT NULL,
+  read_at INTEGER NOT NULL,
+  PRIMARY KEY (symbol, id)
+) STRICT, WITHOUT ROWID;
+
+-- The trades of a filing, in its order (seq). date: trade date YYYY-MM-DD. side: 'buy' (acquired) or
+-- 'sell' (disposed). code: Form 4 transaction code or DART 보고사유 without its sign; '' for a DART filing
+-- without a detail table (the list's net change on the filing date). open_market: 1 for Form 4 P/S and DART
+-- 장내매수/장내매도. shares > 0; price per share in the stock's currency and owned_after (holdings after the
+-- trade) are NULL when the filing gives none. plan: 1 when the Form 4 marks a Rule 10b5-1 plan.
+CREATE TABLE IF NOT EXISTS stock_insider_trades (
+  symbol      TEXT    NOT NULL,
+  filing_id   TEXT    NOT NULL,
+  seq         INTEGER NOT NULL,
+  date        TEXT    NOT NULL,
+  name        TEXT    NOT NULL,
+  role        TEXT    NOT NULL,
+  side        TEXT    NOT NULL CHECK (side IN ('buy', 'sell')),
+  code        TEXT    NOT NULL,
+  open_market INTEGER NOT NULL,
+  shares      REAL    NOT NULL,
+  price       REAL,
+  owned_after REAL,
+  plan        INTEGER NOT NULL,
+  PRIMARY KEY (symbol, filing_id, seq),
+  FOREIGN KEY (symbol, filing_id) REFERENCES stock_insider_filings (symbol, id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
 -- Last successful fetch of one FRED series for the market weather (market_weather.go), shared by every
 -- account. series: 'T10Y2Y', 'BAMLH0A0HYM2', 'VIXCLS' or 'DGS10'. observations: JSON MarketPoint[] of the
 -- fetched window (about 400 days), oldest first. fetched_at: Unix seconds.

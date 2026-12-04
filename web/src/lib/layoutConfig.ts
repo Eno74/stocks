@@ -31,7 +31,7 @@ export interface GridPage<K extends string> {
  */
 export const PAGE_CARDS = {
   stocksHome: ['weather', 'indices', 'ranking', 'returns', 'correlation', 'theses', 'scorecard', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'digest', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'digest', 'insiders', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -56,8 +56,10 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
           { card: 'chart', order: 3 },
           // Under the chart it marks; on one column after the AI summary, before the reaction card.
           { card: 'disclosures', order: 13 },
-          // The price moves after the releases the timeline lists; last on one column.
+          // The price moves after the releases the timeline lists; right after it on one column.
           { card: 'reaction', order: 14 },
+          // Who inside the company traded, after the filings that report it; last on one column.
+          { card: 'insiders', order: 15 },
           {
             row: [
               { card: 'flow', order: 8 },

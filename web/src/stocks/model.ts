@@ -366,6 +366,69 @@ export interface StockEarningsReactions {
   stats: ReactionStat[];
 }
 
+/** The filing an insider trade comes from: SEC Form 4, DART 임원ㆍ주요주주 소유상황보고서 or 대량보유상황보고서. */
+export type InsiderForm = '4' | 'elestock' | 'majorstock';
+
+/**
+ * One trade of an insider or major holder. `date` is the trade date, `filed` the filing date. `code` is the
+ * Form 4 transaction code (P, S, A, M, F, G …) or DART's 보고사유 without its sign (장내매수 …); '' when the
+ * DART filing had no detail table and the trade is its net change on the filing date. `openMarket`: an
+ * open-market purchase or sale, the trades the summaries count. `shares` is positive; `price` (per share, the
+ * stock's currency) and `ownedAfter` are null when the filing gives none. `plan`: a Rule 10b5-1 plan trade
+ * (Form 4). `url` is the filing, '' when there is none (demo).
+ */
+export interface StockInsiderTrade {
+  filingId: string;
+  form: InsiderForm;
+  filed: string;
+  date: string;
+  name: string;
+  role: string;
+  side: 'buy' | 'sell';
+  code: string;
+  openMarket: boolean;
+  shares: number;
+  price: number | null;
+  ownedAfter: number | null;
+  plan: boolean;
+  url: string;
+}
+
+/**
+ * The open-market trades of the last `days` days: counts, distinct people, shares, and values (shares × price
+ * over the priced trades; `unpriced` trades have no price).
+ */
+export interface InsiderSummary {
+  days: number;
+  buys: number;
+  sells: number;
+  buyers: number;
+  sellers: number;
+  boughtShares: number;
+  soldShares: number;
+  boughtValue: number;
+  soldValue: number;
+  unpriced: number;
+}
+
+/**
+ * GET /api/stocks/insiders. `tracked` false: not on the watchlist, nothing fetched. `status`: 'pending' (the
+ * first fetch has not finished), 'failed' (the last fetch failed; trades are the stored ones), 'unconfigured'
+ * (no DART key), 'nofiler' (the source lists no company under the symbol). `pending` filings of the last year
+ * are not read yet. `summaries` are 90 and 365 days; `trades` newest first, at most 200.
+ */
+export interface StockInsiderTrades {
+  symbol: string;
+  source: 'dart' | 'edgar';
+  currency: StockCurrency;
+  tracked: boolean;
+  status: 'ok' | 'pending' | 'failed' | 'unconfigured' | 'nofiler';
+  fetchedAt: string | null;
+  pending: number;
+  summaries: InsiderSummary[];
+  trades: StockInsiderTrade[];
+}
+
 /** Normalized broker investment opinion, most negative first. */
 export type StockOpinion = 'strong-sell' | 'sell' | 'hold' | 'buy' | 'strong-buy';
 
