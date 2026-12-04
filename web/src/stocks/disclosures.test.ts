@@ -5,7 +5,7 @@ import { barIndexOf, chartMarks, DEFAULT_DISCLOSURE_KINDS, disclosureWhen, perio
 function item(over: Partial<StockDisclosure>): StockDisclosure {
   return {
     id: '1', date: '2026-11-20', at: null, kind: 'earnings', title: '실적', form: '', url: null, estimated: false,
-    timing: null, source: 'dart', ...over,
+    timing: null, source: 'dart', important: false, ...over,
   };
 }
 

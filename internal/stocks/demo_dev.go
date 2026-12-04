@@ -346,6 +346,8 @@ func (s *Server) seedDemoDisclosures(ctx context.Context, now time.Time) error {
 		add := func(back int, kind, title, form string) {
 			date := addDate(today, -back)
 			it := StockDisclosure{ID: fmt.Sprintf("%s-%s-%04d", source, l.symbol, back), Date: date, Kind: kind, Title: title, Form: form, Source: source}
+			// As the sources mark them: results, periodic reports and the domestic capital and contract notices.
+			it.Important = kind == disclosureEarnings || kind == disclosurePeriodic || (kr && kind == disclosureCurrent && dartImportant("I", title))
 			if !kr {
 				at := date + "T21:" + strconv.Itoa(10+r.IntN(49)) + ":00Z"
 				it.At = &at

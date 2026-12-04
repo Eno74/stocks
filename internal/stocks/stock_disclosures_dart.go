@@ -36,6 +36,37 @@ func dartDisclosureKind(ty, name string) string {
 	return disclosureOther
 }
 
+// dartAlertWords mark the exchange disclosures (type I) that send an immediate alert: results,
+// capital changes, large contracts, dividends and buybacks, control changes and trading or listing
+// trouble. Other exchange notices (IR events, fair disclosures of plans, corrections of minor
+// items) wait for the morning summary.
+var dartAlertWords = []string{
+	"실적", "손익구조", "공급계약", "유상증자", "무상증자", "감자", "합병", "분할", "자기주식", "소각", "배당",
+	"전환사채", "신주인수권부사채", "교환사채", "최대주주변경", "공개매수", "조회공시", "매매거래정지",
+	"관리종목", "상장폐지", "불성실공시", "횡령", "배임", "소송", "부도", "회생", "영업정지",
+}
+
+// dartImportant reports whether a report DART lists under type ty sends an immediate alert: every
+// periodic report (A: 사업·반기·분기보고서) and 주요사항보고서 (B: 유상증자, 감자, 합병·분할,
+// 자기주식, 사채 발행, 소송, 부도, 회생 …), and the exchange disclosures (I) dartAlertWords name.
+// A filing that only adds or corrects attachments ("[첨부추가]", "[첨부정정]") does not.
+func dartImportant(ty, name string) bool {
+	if strings.HasPrefix(name, "[첨부") {
+		return false
+	}
+	switch ty {
+	case "A", "B":
+		return true
+	case "I":
+		for _, w := range dartAlertWords {
+			if strings.Contains(name, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // dartDisclosures turns the lists by type into timeline entries, plus the projected releases of
 // dartEarnings from the exchange (I) and periodic (A) lists.
 func dartDisclosures(symbol string, byType map[string][]dartFiling, today string) []StockDisclosure {
@@ -50,7 +81,7 @@ func dartDisclosures(symbol string, byType map[string][]dartFiling, today string
 			name := strings.Join(strings.Fields(f.name), " ")
 			out = append(out, StockDisclosure{
 				ID: f.receipt, Date: f.date, Kind: dartDisclosureKind(ty, name), Title: name,
-				URL: new(dartViewerURL + f.receipt), Source: "dart",
+				URL: new(dartViewerURL + f.receipt), Source: "dart", Important: dartImportant(ty, name),
 			})
 		}
 	}

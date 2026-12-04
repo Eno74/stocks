@@ -338,7 +338,7 @@ function isStockDisclosure(v: unknown): v is StockDisclosure {
   return isRecord(v) && typeof v.id === 'string' && typeof v.date === 'string' && isStrOrNull(v.at) &&
     DISCLOSURE_KINDS.includes(v.kind as StockDisclosureKind) && typeof v.title === 'string' && typeof v.form === 'string' &&
     isStrOrNull(v.url) && typeof v.estimated === 'boolean' && (v.timing === null || v.timing === 'pre' || v.timing === 'post') &&
-    (v.source === 'dart' || v.source === 'edgar' || v.source === 'alphavantage');
+    (v.source === 'dart' || v.source === 'edgar' || v.source === 'alphavantage') && typeof v.important === 'boolean';
 }
 
 /** GET /api/stocks/disclosures: the DART or EDGAR filing timeline of one symbol, fetched on demand by the server. */
@@ -352,8 +352,8 @@ export async function getStockDisclosures(symbol: string): Promise<StockDisclosu
     source: body.source,
     status: body.status,
     fetchedAt: body.fetchedAt,
-    items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source }) =>
-      ({ id, date, at, kind, title, form, url, estimated, timing, source })),
+    items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source, important }) =>
+      ({ id, date, at, kind, title, form, url, estimated, timing, source, important })),
   };
 }
 

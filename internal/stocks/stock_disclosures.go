@@ -59,6 +59,9 @@ type StockDisclosure struct {
 	Timing *string `json:"timing"`
 	// Source: "dart", "edgar" or "alphavantage" (an announced US release date).
 	Source string `json:"source"`
+	// Important: a filing of the types that send an immediate Discord alert for a watchlist symbol
+	// (dartImportant, edgarImportant); false for releases.
+	Important bool `json:"important"`
 }
 
 // StockDisclosureList answers GET /api/stocks/disclosures. Status: "ok"; "failed" (the last fetch

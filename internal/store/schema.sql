@@ -2,8 +2,8 @@
 -- Spec: docs/data-model.md. Timestamps are Unix milliseconds (UTC) unless a column says otherwise.
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
 -- stock_grade_archive, stock_theses, stock_price_alerts, stock_alert_settings); discord_summaries,
--- discord_summary_theses and discord_thesis_alerts record what the owner's Discord messages said;
--- every other table is market data shared by all accounts.
+-- discord_summary_theses, discord_thesis_alerts and discord_filing_alerts record what the owner's
+-- Discord messages said; every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,9 +148,10 @@ CREATE TABLE IF NOT EXISTS stock_event_fetches (
 ) STRICT, WITHOUT ROWID;
 
 -- Last successful fetch of one symbol's disclosure timeline (stock_disclosures.go): DART for domestic
--- symbols, EDGAR for US ones, asked by any session that opens the symbol. items: JSON StockDisclosure[]
--- (filings of the last three years and projected releases). filer: 0 when the source lists no company
--- under the symbol. fetched_at: Unix seconds; rows not fetched for 60 days are pruned.
+-- symbols, EDGAR for US ones, asked by any session that opens the symbol and by the filing alerts for the
+-- watchlist. items: JSON StockDisclosure[] (filings of the last three years and projected releases).
+-- filer: 0 when the source lists no company under the symbol. fetched_at: Unix seconds; rows not fetched
+-- for 60 days are pruned.
 CREATE TABLE IF NOT EXISTS stock_disclosure_fetches (
   symbol     TEXT    NOT NULL PRIMARY KEY,
   fetched_at INTEGER NOT NULL,
@@ -391,3 +392,13 @@ CREATE TABLE IF NOT EXISTS discord_thesis_alerts (
   armed     INTEGER NOT NULL CHECK (armed IN (0, 1)),
   fired_at  INTEGER NOT NULL
 ) STRICT;
+
+-- Important filings a Discord alert reported (stock_filing_alerts.go), so each one is posted once.
+-- filing_id: the StockDisclosure id (DART rcept_no, EDGAR accession number). sent_at: Unix ms; rows
+-- older than 7 days are pruned (only filings of the last day alert).
+CREATE TABLE IF NOT EXISTS discord_filing_alerts (
+  symbol    TEXT    NOT NULL,
+  filing_id TEXT    NOT NULL,
+  sent_at   INTEGER NOT NULL,
+  PRIMARY KEY (symbol, filing_id)
+) STRICT, WITHOUT ROWID;

@@ -3,6 +3,7 @@ package stocks
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,22 +48,51 @@ var edgarFormTitles = map[string]string{
 var edgar8KItems = map[string]string{
 	"1.01": "중요 계약 체결",
 	"1.02": "중요 계약 해지",
+	"1.03": "파산·회생 절차",
 	"1.05": "사이버 보안 사고",
 	"2.01": "인수·처분 완료",
 	"2.02": "실적 발표",
 	"2.03": "채무 발생",
+	"2.04": "채무 조기 상환 사유",
 	"2.05": "구조조정 비용",
 	"2.06": "자산 손상",
 	"3.01": "상장 요건 미달·이전",
 	"3.02": "비공개 증권 발행",
 	"3.03": "주주 권리 변경",
 	"4.01": "감사인 변경",
+	"4.02": "과거 재무제표 신뢰 불가",
+	"5.01": "경영권 변동",
 	"5.02": "임원 변동",
 	"5.03": "정관 변경",
 	"5.07": "주주총회 결과",
 	"7.01": "공정 공시 (Reg FD)",
 	"8.01": "기타 중요 사항",
 	"9.01": "재무제표·첨부",
+}
+
+// edgarAlertItems are the 8-K items that send an immediate alert: results, material agreements,
+// bankruptcy, cyber incidents, deals, accelerated debt, restructuring and impairments, delisting,
+// changes to shareholder rights, auditors, restatements, control and officers. Routine items
+// (new debt, unregistered sales, bylaws, vote results, Reg FD, other events) wait for the morning
+// summary.
+var edgarAlertItems = []string{"1.01", "1.02", "1.03", "1.05", "2.01", "2.02", "2.04", "2.05", "2.06", "3.01", "3.03", "4.01", "4.02", "5.01", "5.02"}
+
+// edgarImportant reports whether a filing sends an immediate alert: an annual or quarterly report
+// (10-K, 10-Q, 20-F, 40-F and their transition forms), an 8-K with one of edgarAlertItems, or a
+// Schedule 13D (5% with intent to influence control). Amendments (/A) and foreign issuers' 6-K,
+// which some file several times a week, do not.
+func edgarImportant(form, items string) bool {
+	switch form {
+	case "10-K", "10-KT", "10-Q", "10-QT", "20-F", "40-F", "SC 13D", "SCHEDULE 13D":
+		return true
+	case "8-K":
+		for _, item := range strings.Split(items, ",") {
+			if slices.Contains(edgarAlertItems, strings.TrimSpace(item)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func edgarDisclosureKind(form, items string) string {
@@ -151,6 +181,7 @@ func edgarDisclosures(symbol string, cik int, sub edgarSubmissions, since, today
 		out = append(out, StockDisclosure{
 			ID: accession, Date: date, At: accepted, Kind: edgarDisclosureKind(form, items),
 			Title: edgarDisclosureTitle(form, items, at(r.ReportDate, i)), Form: form, URL: &link, Source: "edgar",
+			Important: edgarImportant(form, items),
 		})
 	}
 	for _, e := range edgarEarnings(symbol, sub, today) {
