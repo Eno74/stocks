@@ -154,12 +154,12 @@ func (a *alphaVantageSource) refresh(ctx context.Context, c *eventCollector, _, 
 	if len(us) == 0 {
 		return nil
 	}
-	// The estimates (stock_estimates_alphavantage.go) spend the same daily calls.
-	used, _, err := c.alphaVantageUsed(ctx, now)
+	// The estimates and the earnings surprises spend the same daily calls.
+	used, err := alphaVantageCalls(ctx, c.s.db, now)
 	if err != nil {
 		return err
 	}
-	budget := alphaVantageDailyCalls - used
+	budget := alphaVantageDailyCalls - used[""]
 	calls, failed := 0, 0
 	defer func() {
 		if calls > 0 {

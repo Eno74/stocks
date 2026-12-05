@@ -366,6 +366,52 @@ export interface StockEarningsReactions {
   stats: ReactionStat[];
 }
 
+/**
+ * One reported quarter of a US stock: `quarter` is the fiscal quarter end, `date` the report date. `estimate`
+ * is Alpha Vantage's mean analyst EPS estimate, `reported` its record of the EPS as announced (usually
+ * adjusted); `actual` is the GAAP EPS filed with SEC (on today's share basis), `actualDerived` for a fourth
+ * quarter taken as the year less nine months. Surprises are (EPS − estimate) / |estimate| (0.05 = 5% above).
+ */
+export interface EarningsSurprise {
+  quarter: string;
+  date: string | null;
+  timing: 'pre' | 'post' | null;
+  estimate: number | null;
+  reported: number | null;
+  reportedSurprise: number | null;
+  actual: number | null;
+  actualDerived: boolean;
+  actualFiled: string | null;
+  actualSurprise: number | null;
+}
+
+/** The newest eight quarters on one basis: GAAP (`actual`) or adjusted (`reported`). Mean and median are ratios. */
+export interface SurpriseStat {
+  basis: 'gaap' | 'adjusted';
+  count: number;
+  beat: number;
+  miss: number;
+  mean: number | null;
+  median: number | null;
+}
+
+/**
+ * GET /api/stocks/earnings-surprise. `covered`: a US symbol (Alpha Vantage has no estimates for domestic
+ * ones). `tracked` false: not on the watchlist, nothing fetched. `status`: 'pending' (not fetched yet),
+ * 'failed' (the last fetch failed; quarters are the stored ones), 'unconfigured' (no Alpha Vantage key).
+ * `quarters` newest first; `stats` GAAP then adjusted.
+ */
+export interface StockEarningsSurprise {
+  symbol: string;
+  covered: boolean;
+  tracked: boolean;
+  status: 'ok' | 'pending' | 'failed' | 'unconfigured';
+  estimatesAt: string | null;
+  actualsAt: string | null;
+  quarters: EarningsSurprise[];
+  stats: SurpriseStat[];
+}
+
 /** The filing an insider trade comes from: SEC Form 4, DART 임원ㆍ주요주주 소유상황보고서 or 대량보유상황보고서. */
 export type InsiderForm = '4' | 'elestock' | 'majorstock';
 

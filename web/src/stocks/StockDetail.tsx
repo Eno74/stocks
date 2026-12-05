@@ -46,6 +46,7 @@ import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
 import { EarningsReactionCard } from './EarningsReactionCard.tsx';
+import { EarningsSurpriseCard } from './EarningsSurpriseCard.tsx';
 import { FilingDigestCard } from './FilingDigestCard.tsx';
 import { InsiderTradesCard } from './InsiderTradesCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
@@ -401,6 +402,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
             />
           ),
           reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
+          surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
           digest: <FilingDigestCard symbol={symbol} tick={tick} />,
           insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
           grade: <GradeCard symbol={symbol} state={gradeState} />,
