@@ -54,6 +54,7 @@ import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { ThesesCard } from './Theses.tsx';
+import { ValuationCard } from './ValuationCard.tsx';
 import { PriceAlertsCard } from './Alerts.tsx';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
@@ -404,6 +405,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           ),
           reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
           surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
+          valuation: <ValuationCard symbol={symbol} tick={tick} />,
           digest: <FilingDigestCard symbol={symbol} tick={tick} />,
           insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
           options: <OptionsCard symbol={symbol} tick={tick} />,

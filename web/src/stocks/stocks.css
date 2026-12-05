@@ -236,6 +236,29 @@
 .stocks-reaction-note { display: block; color: #a7b4cc; font-size: 11px; }
 .stocks-options-body { display: grid; gap: 10px; }
 .stocks-options-trend { display: grid; gap: 4px; }
+/* Multiple valuation bands: 10–90 and 25–75 percentile ranges with the median and today's value */
+.stocks-valuation-body { display: grid; gap: 8px; }
+.stocks-valuation-body > .stocks-sub { margin: 0; }
+.stocks-table.stocks-valuation-table tbody tr { cursor: default; }
+.stocks-table.stocks-valuation-table tbody tr:hover { background: none; }
+.stocks-valuation-table .stocks-row-pick { cursor: pointer; font-weight: 500; }
+.stocks-valuation-table .stocks-row-pick[aria-pressed='true'] { color: var(--stocks-range-fg); }
+.stocks-valuation-table td.stocks-valuation-bar-cell { width: 45%; min-width: 8rem; }
+.stocks-valuation-bar { position: relative; height: 18px; }
+.stocks-valuation-band { position: absolute; top: 5px; height: 8px; border-radius: 3px; }
+.stocks-valuation-band.is-outer { background: #c3a6ff33; }
+.stocks-valuation-band.is-inner { background: #c3a6ff88; }
+.stocks-valuation-median { position: absolute; top: 2px; width: 1px; height: 14px; background: #dccbff; }
+.stocks-valuation-now { position: absolute; top: 1px; width: 10px; height: 10px; margin-left: -5px; border: 2px solid #121726; border-radius: 50%; background: #e6ecf5; transform: translateY(2px); }
+.stocks-valuation-rank.is-low { color: var(--grade-teal); }
+.stocks-valuation-rank.is-high { color: var(--grade-orange); }
+.stocks-valuation-trend { margin: 0; display: grid; gap: 4px; }
+.stocks-valuation-trend svg { width: 100%; height: 110px; display: block; }
+.stocks-valuation-trend .is-outer { fill: #c3a6ff1f; }
+.stocks-valuation-trend .is-inner { fill: #c3a6ff40; }
+.stocks-valuation-trend .is-median { stroke: #dccbff; stroke-width: 1; stroke-dasharray: 4 3; }
+.stocks-valuation-trend .is-line { fill: none; stroke: #e6ecf5; stroke-width: 1.5; }
+.stocks-valuation-trend .is-dot { fill: #e6ecf5; }
 .stocks-table.stocks-insiders-table tbody tr { cursor: default; }
 .stocks-table.stocks-insiders-table tbody tr:hover { background: none; }
 .stocks-table.stocks-insiders-table tbody th { font-weight: 400; white-space: nowrap; }

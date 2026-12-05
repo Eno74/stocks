@@ -1,8 +1,8 @@
 // Package stocks serves /api/stocks/*: watchlists per account, and the shared market data (quotes,
-// live prices, candles, events, consensus, fundamentals, flows, news, filings, insider trades, 13F
-// institutional holdings, grades, market weather and sentiment) its background collectors store. The
-// backtest command and the factor and range studies behind `backtest -study` and `backtest -range` also
-// live here; no route reaches the studies.
+// live prices, candles, events, consensus, fundamentals, valuation bands, flows, news, filings, insider
+// trades, 13F institutional holdings, grades, market weather and sentiment) its background collectors
+// store. The backtest command and the factor and range studies behind `backtest -study` and
+// `backtest -range` also live here; no route reaches the studies.
 package stocks
 
 import (
@@ -34,6 +34,8 @@ type Server struct {
 	institutions *institutionService
 	// surprises is set with stocks: Alpha Vantage EPS estimates against EDGAR EPS of US watchlist symbols.
 	surprises *surpriseService
+	// valuations is set with stocks: EDGAR and DART quarters behind the multiple bands of watchlist symbols.
+	valuations *valuationService
 	// fundamentals and flows are set with stocks when KIS is configured; nil: no collector (tests run them themselves).
 	fundamentals *fundamentalsCollector
 	flows        *flowCollector
@@ -72,6 +74,7 @@ func New(db *sql.DB) *Server {
 		s.insiders = newInsiderService(s)
 		s.institutions = newInstitutionService(s)
 		s.surprises = newSurpriseService(s)
+		s.valuations = newValuationService(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 		s.yahoo = newYahooCollector(s)
@@ -159,6 +162,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/filing-digests", stocksAuthed(s.getFilingDigests))
 	mux.HandleFunc("GET /api/stocks/earnings-reaction", stocksAuthed(s.getStockEarningsReaction))
 	mux.HandleFunc("GET /api/stocks/earnings-surprise", stocksAuthed(s.getStockEarningsSurprise))
+	mux.HandleFunc("GET /api/stocks/valuation", stocksAuthed(s.getStockValuation))
 	mux.HandleFunc("GET /api/stocks/insiders", stocksAuthed(s.getStockInsiders))
 	mux.HandleFunc("GET /api/stocks/options", stocksAuthed(s.getStockOptions))
 	mux.HandleFunc("GET /api/stocks/institutions", stocksAuthed(s.getStockInstitutions))

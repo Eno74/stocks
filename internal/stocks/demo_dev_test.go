@@ -147,6 +147,16 @@ func TestDemoFillsEveryCard(t *testing.T) {
 			surprise.Quarters[0].ActualSurprise == nil) {
 			t.Errorf("%s earnings surprise: %+v", symbol, surprise)
 		}
+		var valuation StockValuation
+		get("/api/stocks/valuation?symbol="+symbol, &valuation)
+		if valuation.Status != "ok" || valuation.Quarters < 12 || len(valuation.Series) < 24 || valuation.Quarter == nil {
+			t.Errorf("%s valuation: %+v", symbol, valuation)
+		}
+		for _, m := range valuation.Metrics {
+			if m.Current == nil || m.Bands[0].P50 == nil || m.Bands[0].Rank == nil {
+				t.Errorf("%s valuation %s: %+v", symbol, m.ID, m)
+			}
+		}
 		var fundamentals StockFundamentals
 		if get("/api/stocks/fundamentals?symbol="+symbol, &fundamentals); fundamentals.Latest == nil || fundamentals.Latest.PER == nil {
 			t.Errorf("%s fundamentals = %+v", symbol, fundamentals)
