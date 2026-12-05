@@ -234,6 +234,8 @@
 .stocks-table.stocks-reaction-table tbody th { font-weight: 400; }
 .stocks-reaction-body { display: grid; gap: 10px; }
 .stocks-reaction-note { display: block; color: #a7b4cc; font-size: 11px; }
+.stocks-options-body { display: grid; gap: 10px; }
+.stocks-options-trend { display: grid; gap: 4px; }
 .stocks-table.stocks-insiders-table tbody tr { cursor: default; }
 .stocks-table.stocks-insiders-table tbody tr:hover { background: none; }
 .stocks-table.stocks-insiders-table tbody th { font-weight: 400; white-space: nowrap; }

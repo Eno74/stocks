@@ -49,6 +49,7 @@ import { EarningsReactionCard } from './EarningsReactionCard.tsx';
 import { EarningsSurpriseCard } from './EarningsSurpriseCard.tsx';
 import { FilingDigestCard } from './FilingDigestCard.tsx';
 import { InsiderTradesCard } from './InsiderTradesCard.tsx';
+import { OptionsCard } from './OptionsCard.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
@@ -405,6 +406,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
           digest: <FilingDigestCard symbol={symbol} tick={tick} />,
           insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
+          options: <OptionsCard symbol={symbol} tick={tick} />,
           grade: <GradeCard symbol={symbol} state={gradeState} />,
           range: (
             <Card

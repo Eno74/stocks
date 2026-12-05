@@ -18,8 +18,8 @@ import (
 // Demo mode of a dev build (STOCKS_DEMO=1): the whole service over made-up data, for working on the
 // page and for screenshots. Prices, candles, indices and FX come from the demo upstream through the
 // real Toss and KIS clients; the tables the other collectors would fill (events, filings, consensus,
-// fundamentals, flows, news, market weather, sentiment) are seeded once, and those collectors are
-// not started. No real provider is called and no real company, broker or account appears.
+// fundamentals, flows, news, option metrics, market weather, sentiment) are seeded once, and those
+// collectors are not started. No real provider is called and no real company, broker or account appears.
 
 // DemoAccount is the only account of the demo; the dev login signs in as it.
 const DemoAccount = "demo@example.com"
@@ -54,7 +54,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.stocks.toss.universeGap = 0
 	s.stocks.live = nil // no trade stream; the page polls instead
 	s.shortVolume = nil
-	s.yahoo = nil
+	s.yahoo, s.options = nil, nil
 	s.events.autoKick = false
 	s.disclosures.autoRefresh = false
 	s.insiders.autoRefresh = false
@@ -135,7 +135,56 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	if err := s.seedDemoTheses(ctx, uid, up, now); err != nil {
 		return err
 	}
-	return s.seedDemoAlerts(ctx, uid, up, now)
+	if err := s.seedDemoAlerts(ctx, uid, up, now); err != nil {
+		return err
+	}
+	return s.seedDemoOptions(ctx, up, now)
+}
+
+// seedDemoOptions stores a year of made-up option metrics per US company on the settled demo closes:
+// a volatility that wanders around the walk's own and climbs into each quarterly earnings date (the
+// one seedDemoEvents announces, then every 13 weeks before it), a put skew, and the straddle of the
+// first Friday after the earnings date.
+func (s *Server) seedDemoOptions(ctx context.Context, up *demoUpstream, now time.Time) error {
+	settled := settledDate(newYork, now)
+	for i, l := range demoListings {
+		if stockMarketOf(l.symbol) != "US" {
+			continue
+		}
+		_, _, vol := demoStart(l.symbol, false)
+		base := vol * math.Sqrt(252)
+		r := demoSeed("options:" + l.symbol)
+		next := addDate(marketToday(l.symbol, now), 9+i*5)
+		level, skew := 0.0, 0.03+r.Float64()*0.03
+		bars := up.bars(l.symbol, false, newYork, now)
+		for _, b := range bars[max(0, len(bars)-260):] {
+			day := b.day.Format(shared.DateLayout)
+			if day > settled {
+				break
+			}
+			earnings := next
+			for addDate(earnings, -91) >= day {
+				earnings = addDate(earnings, -91)
+			}
+			level = 0.9*level + r.NormFloat64()*0.04
+			days := dayDiff(day, earnings)
+			skew = math.Max(0.005, skew+r.NormFloat64()*0.003)
+			o := OptionSnapshot{Date: day, Price: b.close, IV: base * (1 + level + 0.35*math.Exp(-float64(days)/12)), Skew: new(skew)}
+			if days <= optionEarningsDays {
+				t, _ := time.Parse(shared.DateLayout, addDate(earnings, 1))
+				for t.Weekday() != time.Friday {
+					t = t.AddDate(0, 0, 1)
+				}
+				expiry := t.Format(shared.DateLayout)
+				move := base*math.Sqrt(float64(dayDiff(day, expiry))/365)*0.8 + 0.03 + 0.03*r.Float64()
+				o.EarningsDate, o.EarningsEstimated, o.Move, o.MoveExpiry = &earnings, days > 30, &move, &expiry
+			}
+			if err := storeOptionSnapshot(ctx, s, l.symbol, o); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // seedDemoAlerts sets price alerts around the newest demo bars of three companies: one waiting for a

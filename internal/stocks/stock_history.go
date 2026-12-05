@@ -166,6 +166,10 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 		c.s.yahoo.collect(ctx, market, now)
 	}
 	c.s.judgeTheses(ctx)
+	if market == "US" && c.s.options != nil {
+		// After the theses: nothing waits on the option chains, up to four calls per symbol.
+		c.s.options.collect(ctx, now)
+	}
 }
 
 // trackedSymbols is the union of userTrackedSymbols over every stocks account, sorted: what the shared

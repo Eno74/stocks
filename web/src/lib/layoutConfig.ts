@@ -31,7 +31,7 @@ export interface GridPage<K extends string> {
  */
 export const PAGE_CARDS = {
   stocksHome: ['weather', 'indices', 'ranking', 'heatmap', 'returns', 'correlation', 'theses', 'scorecard', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'surprise', 'digest', 'insiders', 'flow', 'reports', 'grade', 'range', 'events', 'news'],
+  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'surprise', 'digest', 'insiders', 'flow', 'reports', 'grade', 'range', 'options', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -55,26 +55,26 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
           { card: 'quote', order: 1 },
           { card: 'chart', order: 3 },
           // Under the chart it marks; on one column after the AI summary, before the reaction card.
-          { card: 'disclosures', order: 13 },
+          { card: 'disclosures', order: 14 },
           // The price moves after the releases the timeline lists, next to how far the results beat
           // the estimates; right after it on one column.
           {
             row: [
-              { card: 'reaction', order: 14 },
-              { card: 'surprise', order: 15 },
+              { card: 'reaction', order: 15 },
+              { card: 'surprise', order: 16 },
             ],
           },
           // Who inside the company traded, after the filings that report it; last on one column.
-          { card: 'insiders', order: 16 },
+          { card: 'insiders', order: 17 },
           {
             row: [
-              { card: 'flow', order: 8 },
-              { card: 'reports', order: 9 },
+              { card: 'flow', order: 9 },
+              { card: 'reports', order: 10 },
             ],
           },
           // The theses this symbol's closes are judged against; right after the chart on one column.
           { card: 'theses', order: 4 },
-          { card: 'news', order: 11 },
+          { card: 'news', order: 12 },
         ],
       },
       {
@@ -84,9 +84,11 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
           // Next to the theses on one column: the levels the quote is watched for.
           { card: 'alerts', order: 5 },
           { card: 'range', order: 7 },
-          { card: 'events', order: 10 },
+          // What the options price for the coming month and the next earnings; after the range the closes give.
+          { card: 'options', order: 8 },
+          { card: 'events', order: 11 },
           // What the new filings were, in three lines; on one column after the news, before their timeline.
-          { card: 'digest', order: 12 },
+          { card: 'digest', order: 13 },
         ],
       },
     ],

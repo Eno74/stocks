@@ -156,6 +156,11 @@ func TestDemoFillsEveryCard(t *testing.T) {
 			t.Errorf("%s daily candles = %d", symbol, len(candles))
 		}
 	}
+	var options StockOptions
+	if get("/api/stocks/options?symbol="+us, &options); !options.Covered || !options.Tracked || len(options.Snapshots) < 200 ||
+		options.Snapshots[len(options.Snapshots)-1].Move == nil {
+		t.Errorf("options: covered %v, tracked %v, %d snapshots", options.Covered, options.Tracked, len(options.Snapshots))
+	}
 	var consensus StockConsensus
 	if get("/api/stocks/consensus?symbol="+kr, &consensus); consensus.Latest == nil || len(consensus.Latest.Brokers) == 0 || len(consensus.Changes) == 0 {
 		t.Errorf("consensus = %+v", consensus)

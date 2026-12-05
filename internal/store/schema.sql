@@ -385,6 +385,26 @@ CREATE TABLE IF NOT EXISTS stock_short_volume (
   PRIMARY KEY (symbol, date)
 ) STRICT, WITHOUT ROWID;
 
+-- Daily option metrics of a tracked US stock (stock_options.go, #32), one row per New York trading day,
+-- not per account, from the closing option quotes Yahoo reports. price: the regular-session close. iv: the
+-- 30-day at-the-money implied volatility (annualized fraction). skew: 25-delta put minus 25-delta call
+-- volatility at 30 days, NULL when a wing is not priced. earnings_date: the next earnings date within 90
+-- days (New York), NULL without one; earnings_estimated: Yahoo marks it an estimate. move: the at-the-money
+-- straddle over the forward of move_expiry, the first expiry after earnings_date; NULL without a priced
+-- straddle. Rows of symbols no longer tracked are pruned.
+CREATE TABLE IF NOT EXISTS stock_option_snapshots (
+  symbol             TEXT    NOT NULL,
+  date               TEXT    NOT NULL,
+  price              REAL    NOT NULL CHECK (price > 0),
+  iv                 REAL    NOT NULL CHECK (iv > 0),
+  skew               REAL,
+  earnings_date      TEXT,
+  earnings_estimated INTEGER NOT NULL CHECK (earnings_estimated IN (0, 1)),
+  move               REAL    CHECK (move > 0),
+  move_expiry        TEXT,
+  PRIMARY KEY (symbol, date)
+) STRICT, WITHOUT ROWID;
+
 -- Auxiliary sentiment observations (market_sentiment.go), shared by every account. series: KOSPI200
 -- option totals 'KOSPI200_CALL_VOLUME', 'KOSPI200_PUT_VOLUME', 'KOSPI200_CALL_OI', 'KOSPI200_PUT_OI'
 -- (data.go.kr), 'VKOSPI' (data.go.kr), 'KOSPI200_ATM_IV' (KIS), the Cboe FRED ids 'VXNCLS', 'VXAPLCLS',
