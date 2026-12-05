@@ -55,6 +55,9 @@ const (
 	valuationStaleDays = 200
 	// valuationMinDays: a band needs about a year of trading days with a value.
 	valuationMinDays = 250
+	// valuationStatementQuarters: the newest stored quarters the answer lists for the financials table,
+	// enough for three fiscal years before the newest quarter and its year-over-year change.
+	valuationStatementQuarters = 16
 )
 
 // Reason a multiple is undefined beyond the fundamentals' (missingNoData, missingDeficit, missingImpaired).
@@ -127,23 +130,47 @@ type ValuationQuarter struct {
 	Filed string `json:"filed"`
 }
 
+// ValuationStatement is one stored quarter as filed: revenue, operating income and net income (owners
+// of the parent) over the trailing twelve months to End, and equity (owners of the parent) at End, in
+// the symbol's currency; nil where the filing did not give it.
+type ValuationStatement struct {
+	End             string   `json:"end"`
+	Filed           string   `json:"filed"`
+	Revenue         *float64 `json:"revenue"`
+	OperatingIncome *float64 `json:"operatingIncome"`
+	NetIncome       *float64 `json:"netIncome"`
+	Equity          *float64 `json:"equity"`
+}
+
 // StockValuation answers GET /api/stocks/valuation. Tracked: on the session account's watchlist;
 // otherwise nothing is fetched or answered. Status: "ok"; "pending" (not fetched yet); "failed" (the
 // last fetch failed, the stored quarters are used); "unconfigured" (a domestic symbol without
-// DART_API_KEY). Date is the newest stored close, Quarter the quarter that values it.
+// DART_API_KEY). Date is the newest stored close, Quarter the quarter that values it. Statements are the
+// newest valuationStatementQuarters stored quarters, oldest first.
 type StockValuation struct {
-	Symbol      string            `json:"symbol"`
-	Currency    string            `json:"currency"`
-	Tracked     bool              `json:"tracked"`
-	Status      string            `json:"status"`
-	Source      string            `json:"source"` // "edgar" or "dart"
-	FetchedAt   *string           `json:"fetchedAt"`
-	Quarters    int               `json:"quarters"`    // stored quarters
-	PriceSource *string           `json:"priceSource"` // "yahoo" or "toss"; null without closes
-	Date        *string           `json:"date"`
-	Quarter     *ValuationQuarter `json:"quarter"`
-	Metrics     []ValuationMetric `json:"metrics"`
-	Series      []ValuationPoint  `json:"series"` // oldest first, the last trading day of each month and Date
+	Symbol      string               `json:"symbol"`
+	Currency    string               `json:"currency"`
+	Tracked     bool                 `json:"tracked"`
+	Status      string               `json:"status"`
+	Source      string               `json:"source"` // "edgar" or "dart"
+	FetchedAt   *string              `json:"fetchedAt"`
+	Quarters    int                  `json:"quarters"`    // stored quarters
+	PriceSource *string              `json:"priceSource"` // "yahoo" or "toss"; null without closes
+	Date        *string              `json:"date"`
+	Quarter     *ValuationQuarter    `json:"quarter"`
+	Metrics     []ValuationMetric    `json:"metrics"`
+	Series      []ValuationPoint     `json:"series"` // oldest first, the last trading day of each month and Date
+	Statements  []ValuationStatement `json:"statements"`
+}
+
+// valuationStatements lists the newest valuationStatementQuarters of periods (oldest first) as filed.
+func valuationStatements(periods []valuationPeriod) []ValuationStatement {
+	out := []ValuationStatement{}
+	for _, p := range periods[max(0, len(periods)-valuationStatementQuarters):] {
+		out = append(out, ValuationStatement{End: p.end, Filed: p.filed, Revenue: p.flows[flowRevenue],
+			OperatingIncome: p.flows[flowOperating], NetIncome: p.flows[flowNetIncome], Equity: p.equity})
+	}
+	return out
 }
 
 type valuationService struct {
@@ -525,7 +552,8 @@ func valuationCloses(ctx context.Context, q queryer, symbol, since string) ([]da
 // background fetch when the statements are due.
 func (v *valuationService) answer(ctx context.Context, symbol string, tracked bool, now time.Time) (StockValuation, error) {
 	source, _ := valuationSourceOf(symbol)
-	out := StockValuation{Symbol: symbol, Currency: stockCurrencyOf(symbol), Tracked: tracked, Status: "ok", Source: source}
+	out := StockValuation{Symbol: symbol, Currency: stockCurrencyOf(symbol), Tracked: tracked, Status: "ok", Source: source,
+		Statements: []ValuationStatement{}}
 	valuationAnswer(&out, nil, nil, nil, "")
 	if source == "dart" && !v.dart.configured() {
 		out.Status = "unconfigured"
@@ -559,6 +587,7 @@ func (v *valuationService) answer(ctx context.Context, symbol string, tracked bo
 	if len(periods) == 0 {
 		return out, nil
 	}
+	out.Statements = valuationStatements(periods)
 	today := marketToday(symbol, now)
 	// A day of the oldest band may use a quarter that ended up to valuationStaleDays before it.
 	closes, priceSource, err := valuationCloses(ctx, v.s.db, symbol, addYears(today, -valuationYears-1))

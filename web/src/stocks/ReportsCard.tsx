@@ -46,6 +46,7 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
       meta={latest === null ? undefined : (
         <span className="stocks-sub">{shortDate(latest.date)} 기준{covered > 0 ? ` · ${covered}개 증권사` : ''}</span>
       )}
+      summary={latest?.targetPrice == null || own?.kind !== 'done' ? undefined : `목표가 ${formatPrice(latest.targetPrice, own.data.currency)}`}
     >
       {own === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>

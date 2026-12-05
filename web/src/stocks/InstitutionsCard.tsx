@@ -9,6 +9,8 @@ import {
   securityLabel,
   holdingSizeText,
   lagDays,
+  latestPeriod,
+  quarterName,
   shareChangeText,
   watchlistPositions,
   weightChange,
@@ -66,12 +68,14 @@ export function InstitutionsCard({ selected, onOpen }: { selected: string | null
   const [cik, setCik] = useState<number | null>(null);
   const managers = state !== null && 'data' in state ? state.data.managers : [];
   const shown = managers.find((m) => m.cik === cik) ?? managers[0];
+  const period = latestPeriod(managers);
 
   return (
     <Card
       title="13F 기관 보유"
       className="stocks-institutions"
       meta={<span className="stocks-sub">SEC 13F · 분기 말 보유를 45일 안에 공개 · 지금 보유와 다를 수 있음</span>}
+      summary={period === null ? undefined : quarterName(period)}
       toolbar={managers.length > 1 ? (
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기관">
@@ -97,6 +101,71 @@ export function InstitutionsCard({ selected, onOpen }: { selected: string | null
         SEC Form 13F-HR 정보표(정정·추가 보고 반영)의 분기 말 롱 포지션 · 같은 증권의 여러 줄은 합침 · 옵션은 기초자산 평가액 ·
         비중은 그 분기 보고 총액 대비 · 관심 종목(미국)은 SEC 회사 이름으로 대조해 틀리거나 빠질 수 있음
       </p>
+    </Card>
+  );
+}
+
+/**
+ * 13F 기관 보유 card of the stock tab (US): which followed managers reported this symbol in their newest
+ * two quarters, with its weight and the change against the quarter before. Watchlist symbols only, as the
+ * server matches the reported issuers to the watchlist by name.
+ */
+export function SymbolInstitutionsCard({ symbol }: { symbol: string }) {
+  const state = useInstitutions();
+  const watchlist = useCached(caches.stocksWatchlist).data;
+  const data = state !== null && 'data' in state ? state.data : null;
+  const rows = data === null ? [] : watchlistPositions(data.managers).filter((p) => p.symbol === symbol);
+  const period = data === null ? null : latestPeriod(data.managers);
+
+  return (
+    <Card
+      title="13F 기관 보유"
+      meta={<span className="stocks-sub">이 종목{period === null ? '' : ` · ${quarterName(period)}`} · SEC 13F</span>}
+      summary={data === null ? undefined : rows.length === 0 ? '보고한 기관 없음' : `${rows.length}곳 보고`}
+    >
+      {state === null ? (
+        <CardState kind="loading">13F 보유를 불러오는 중입니다…</CardState>
+      ) : 'error' in state ? (
+        <CardState kind="error">{state.error}</CardState>
+      ) : !state.data.configured ? (
+        <CardState kind="empty">따르는 기관이 없습니다(서버의 STOCKS_13F_MANAGERS가 비어 있음).</CardState>
+      ) : watchlist !== null && !watchlist.includes(symbol) ? (
+        <p className="card-note">관심 종목만 13F 보고와 대조합니다. ☆로 관심 종목에 넣으면 보입니다.</p>
+      ) : !state.data.matched ? (
+        <CardState kind="loading">SEC 회사 이름을 받는 중이라 아직 대조하지 못했습니다…</CardState>
+      ) : rows.length === 0 ? (
+        <CardState kind="empty">따르는 기관의 최근 두 분기 보고에 이 종목이 없습니다.</CardState>
+      ) : (
+        <div className="stocks-table-wrap">
+          <table className="stocks-table" aria-label="이 종목을 보고한 기관">
+            <thead>
+              <tr>
+                <th scope="col">따르는 기관</th>
+                <th scope="col">비중</th>
+                <th scope="col">변화</th>
+                <th scope="col">구분</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ cik, manager, holding }) => {
+                const change = weightChange(holding);
+                return (
+                  <tr key={`${cik}|${holding.cusip}|${holding.putCall}`}>
+                    <td>
+                      {manager}
+                      {holding.putCall !== '' && <span className="stocks-reaction-note">{securityLabel(holding)}</span>}
+                    </td>
+                    <td>{holding.change === 'exited' ? '—' : formatWeight(holding.weights[0] ?? null)}</td>
+                    <td className={`stock-${toneOf(change)}`}>{change === null ? '—' : formatPoints(change)}</td>
+                    <td>{shareChangeText(holding) || holdingSizeText(holding)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="stocks-source-note">비중은 그 기관의 분기 보고 총액 대비 · 분기 말 보유를 45일 안에 공개해 지금 보유와 다를 수 있음</p>
     </Card>
   );
 }

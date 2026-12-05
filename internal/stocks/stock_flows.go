@@ -46,6 +46,8 @@ const (
 	flowKeepDays = gradeHistoryDays + flowWindowSpan
 	// flowSummaryDays of rows feed the API: the 20-day lending change of a balance that lags a day.
 	flowSummaryDays = 2 * flowWindowSpan
+	// flowForeignDays of stored foreign ownership (stock_fundamentals) feed the API: a three-month change.
+	flowForeignDays = 100
 	// flowMaxPages bounds one part's backfill; flowKeepDays fit in 6 investor pages.
 	flowMaxPages = 10
 )
@@ -92,17 +94,26 @@ type LendingBalance struct {
 	Change20d *float64 `json:"change20d"`
 }
 
+// ForeignRate is the percent of a domestic stock's listed shares held by foreigners on one Seoul date,
+// as the daily fundamentals stored it.
+type ForeignRate struct {
+	Date string  `json:"date"`
+	Rate float64 `json:"rate"`
+}
+
 // StockFlows is the answer of GET /api/stocks/flows. Configured: the KIS key is set, so the collector
 // runs. Covered: the market has a source (KR only). Tracked: the session account watches
 // the symbol. The windows list the complete ones of flowShortDays and flowLongDays, shortest first.
+// ForeignRates are the stored daily foreign ownership of the last flowForeignDays, oldest first.
 type StockFlows struct {
-	Symbol     string               `json:"symbol"`
-	Configured bool                 `json:"configured"`
-	Covered    bool                 `json:"covered"`
-	Tracked    bool                 `json:"tracked"`
-	Investors  []InvestorFlowWindow `json:"investors"`
-	ShortSales []ShortSaleWindow    `json:"shortSales"`
-	Lending    *LendingBalance      `json:"lending"`
+	Symbol       string               `json:"symbol"`
+	Configured   bool                 `json:"configured"`
+	Covered      bool                 `json:"covered"`
+	Tracked      bool                 `json:"tracked"`
+	Investors    []InvestorFlowWindow `json:"investors"`
+	ShortSales   []ShortSaleWindow    `json:"shortSales"`
+	Lending      *LendingBalance      `json:"lending"`
+	ForeignRates []ForeignRate        `json:"foreignRates"`
 }
 
 // flowEnd is the newest Seoul date a run at now asks for: the day before its run slot's date.
@@ -436,15 +447,17 @@ func (s *Server) getStockFlows(w http.ResponseWriter, r *http.Request, uid int64
 		return
 	}
 	out := StockFlows{
-		Symbol:     symbol,
-		Configured: s.stocks.kis != nil,
-		Covered:    market == "KR",
-		Tracked:    slices.Contains(tracked, symbol),
-		Investors:  []InvestorFlowWindow{},
-		ShortSales: []ShortSaleWindow{},
+		Symbol:       symbol,
+		Configured:   s.stocks.kis != nil,
+		Covered:      market == "KR",
+		Tracked:      slices.Contains(tracked, symbol),
+		Investors:    []InvestorFlowWindow{},
+		ShortSales:   []ShortSaleWindow{},
+		ForeignRates: []ForeignRate{},
 	}
 	if out.Tracked && out.Covered {
-		rows, err := readFlows(r.Context(), s.db, symbol, time.Now().In(shared.Seoul).AddDate(0, 0, -flowSummaryDays).Format(shared.DateLayout))
+		today := time.Now().In(shared.Seoul)
+		rows, err := readFlows(r.Context(), s.db, symbol, today.AddDate(0, 0, -flowSummaryDays).Format(shared.DateLayout))
 		if err != nil {
 			shared.InternalError(w, "read flows", err)
 			return
@@ -453,6 +466,29 @@ func (s *Server) getStockFlows(w http.ResponseWriter, r *http.Request, uid int64
 			s.flows.kick()
 		}
 		out.summarize(rows)
+		if out.ForeignRates, err = readForeignRates(r.Context(), s.db, symbol, today.AddDate(0, 0, -flowForeignDays).Format(shared.DateLayout)); err != nil {
+			shared.InternalError(w, "read foreign rates", err)
+			return
+		}
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// readForeignRates reads the stored foreign ownership of symbol from date since, oldest first.
+func readForeignRates(ctx context.Context, db *sql.DB, symbol, since string) ([]ForeignRate, error) {
+	rows, err := db.QueryContext(ctx, `SELECT date, foreign_rate FROM stock_fundamentals
+		WHERE symbol = ? AND date >= ? AND foreign_rate IS NOT NULL ORDER BY date`, symbol, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ForeignRate{}
+	for rows.Next() {
+		var f ForeignRate
+		if err := rows.Scan(&f.Date, &f.Rate); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }

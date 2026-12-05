@@ -1,8 +1,9 @@
-// What the owner changed about a page's cards on this device: their order, which are hidden and
-// which are folded to their title row (or opened, for a card the page folds by default on phones).
-// layoutConfig.ts stays the default; "카드 배치 초기화" drops these and goes back to it.
+// What the owner changed about a page's cards on this device: their order, which are hidden (or shown,
+// for a card the page hides by default) and which are folded to their title row (or opened, for a card
+// the page folds by default). layoutConfig.ts stays the default; "카드 배치 초기화" drops these and goes
+// back to it.
 import { isRecord } from './guards.ts';
-import type { GridPageId } from './layoutConfig.ts';
+import type { GridPage, GridPageId } from './layoutConfig.ts';
 import { defineStore, type Store } from './store.ts';
 
 export interface CardPrefs {
@@ -10,11 +11,13 @@ export interface CardPrefs {
   order: readonly string[];
   hidden: readonly string[];
   collapsed: readonly string[];
-  /** Cards opened that the page folds by default on phones. */
+  /** Cards opened that the page folds by default. */
   expanded: readonly string[];
+  /** Cards shown that the page hides by default. */
+  shown: readonly string[];
 }
 
-export const NO_CARD_PREFS: CardPrefs = { order: [], hidden: [], collapsed: [], expanded: [] };
+export const NO_CARD_PREFS: CardPrefs = { order: [], hidden: [], collapsed: [], expanded: [], shown: [] };
 
 const PREFIX = 'stocks:cards:';
 
@@ -22,12 +25,14 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
-/** Saved prefs; `expanded` came later and is empty when missing. */
+/** Saved prefs; `expanded` and `shown` came later and are empty when missing. */
 export function parseCardPrefs(raw: unknown): CardPrefs | undefined {
   if (!isRecord(raw)) return undefined;
-  const { order, hidden, collapsed, expanded = [] } = raw;
-  if (!isStringList(order) || !isStringList(hidden) || !isStringList(collapsed) || !isStringList(expanded)) return undefined;
-  return { order, hidden, collapsed, expanded };
+  const { order, hidden, collapsed, expanded = [], shown = [] } = raw;
+  if (!isStringList(order) || !isStringList(hidden) || !isStringList(collapsed) || !isStringList(expanded) || !isStringList(shown)) {
+    return undefined;
+  }
+  return { order, hidden, collapsed, expanded, shown };
 }
 
 const stores = new Map<GridPageId, Store<CardPrefs>>();
@@ -44,7 +49,8 @@ export function cardPrefsStore(page: GridPageId): Store<CardPrefs> {
 
 /** True when prefs differ from the page's default layout. */
 export function isCustomized(prefs: CardPrefs): boolean {
-  return prefs.order.length > 0 || prefs.hidden.length > 0 || prefs.collapsed.length > 0 || prefs.expanded.length > 0;
+  return prefs.order.length > 0 || prefs.hidden.length > 0 || prefs.collapsed.length > 0 || prefs.expanded.length > 0 ||
+    prefs.shown.length > 0;
 }
 
 /** list with id in it when `on`, without it otherwise. */
@@ -52,6 +58,44 @@ export function withMember(list: readonly string[], id: string, on: boolean): re
   const has = list.includes(id);
   if (has === on) return list;
   return on ? [...list, id] : list.filter((item) => item !== id);
+}
+
+/** What a page starts with before the owner changes anything: the cards it folds and the ones it hides. */
+export interface CardDefaults {
+  folded: ReadonlySet<string>;
+  hidden: ReadonlySet<string>;
+}
+
+/** A page's defaults on this screen: `folded` and, on phones, `foldOnPhone`. */
+export function cardDefaults(config: GridPage<string>, phone: boolean): CardDefaults {
+  return {
+    folded: new Set([...(config.folded ?? []), ...(phone ? config.foldOnPhone ?? [] : [])]),
+    hidden: new Set(config.hidden ?? []),
+  };
+}
+
+export function isHidden(prefs: CardPrefs, defaults: CardDefaults, card: string): boolean {
+  return prefs.hidden.includes(card) || (defaults.hidden.has(card) && !prefs.shown.includes(card));
+}
+
+/** prefs with card hidden or shown; a card hidden by default remembers being shown, any other being hidden. */
+export function withHidden(prefs: CardPrefs, defaults: CardDefaults, card: string, on: boolean): CardPrefs {
+  const byDefault = defaults.hidden.has(card);
+  return { ...prefs, hidden: withMember(prefs.hidden, card, on && !byDefault), shown: withMember(prefs.shown, card, !on && byDefault) };
+}
+
+export function isFolded(prefs: CardPrefs, defaults: CardDefaults, card: string): boolean {
+  return prefs.collapsed.includes(card) || (defaults.folded.has(card) && !prefs.expanded.includes(card));
+}
+
+/** prefs with card folded or opened; a card folded by default remembers being opened, any other being folded. */
+export function withFolded(prefs: CardPrefs, defaults: CardDefaults, card: string, on: boolean): CardPrefs {
+  const byDefault = defaults.folded.has(card);
+  return {
+    ...prefs,
+    collapsed: withMember(prefs.collapsed, card, on && !byDefault),
+    expanded: withMember(prefs.expanded, card, !on && byDefault),
+  };
 }
 
 /**

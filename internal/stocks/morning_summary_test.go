@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"stocks/internal/shared"
+	"stocks/internal/testutil"
 )
 
 func seoulAt(t *testing.T, v string) time.Time {
@@ -206,6 +207,34 @@ func TestMorningSummaryWithoutData(t *testing.T) {
 	m := p.sent[0]
 	if len(m.Embeds) != 1 || m.Embeds[0].Description != "관심 종목이 없습니다." || m.Embeds[0].Footer != nil {
 		t.Fatalf("empty summary = %+v", m)
+	}
+}
+
+func TestMorningSummaryStatus(t *testing.T) {
+	s, owner := summaryTestServer(t)
+	h := testutil.AsUser(s.routes(), owner)
+	get := func() MorningSummaryStatus {
+		t.Helper()
+		var out MorningSummaryStatus
+		getStocksJSON(t, h, "/api/stocks/morning-summary", &out)
+		return out
+	}
+	if got := get(); got.On || got.Time != nil || got.SentAt != nil {
+		t.Fatalf("before the loop %+v", got)
+	}
+	at, _ := ParseMorningTime("7:45")
+	s.morningAt.Store(&at) // as RunMorningSummary does when it starts
+	sent := seoulAt(t, "2026-12-03 08:30")
+	for _, row := range []struct {
+		date string
+		at   time.Time
+	}{{"2026-12-02", sent.AddDate(0, 0, -1)}, {"2026-12-03", sent}} {
+		if _, err := s.db.Exec(`INSERT INTO discord_summaries (date, sent_at) VALUES (?, ?)`, row.date, row.at.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := get(); !got.On || got.Time == nil || *got.Time != "07:45" || got.SentAt == nil || *got.SentAt != "2026-12-02T23:30:00Z" {
+		t.Fatalf("after a summary %+v", got)
 	}
 }
 

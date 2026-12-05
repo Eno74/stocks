@@ -47,6 +47,7 @@ export function OptionsCard({ symbol, tick }: { symbol: string; tick: number | n
       title="옵션 지표"
       className="stocks-options"
       meta={summary === null ? undefined : <span className="stocks-sub">{summary.last.date} 장 마감 기준</span>}
+      summary={summary === null ? undefined : `IV ${volText(summary.last.iv)}`}
     >
       {state === null ? (
         <CardState kind="loading">옵션 지표를 불러오는 중입니다…</CardState>

@@ -5,11 +5,12 @@ import type { CardKey, GridPageId } from './layoutConfig.ts';
 export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<P>, string>> } = {
   stocksHomeTop: {
     weather: '시장 날씨',
-    indices: '지수·환율·금리',
   },
   stocksToday: {
     heatmap: '관심 종목 히트맵',
+    morning: '아침 요약',
     alerts: '디스코드 알림',
+    near: '가설 근접',
     upcoming: '다가오는 일정',
     news: '내 종목 뉴스',
   },
@@ -39,11 +40,16 @@ export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<
   stockValue: {
     valuation: '멀티플 밴드',
     reports: '증권사 리포트',
+    summary: '밸류 요약',
+    financials: '재무',
   },
   stockFlows: {
     flow: '수급',
     insiders: '내부자·대주주 거래',
+    institutions: '13F 기관 보유',
     options: '옵션 지표',
+    foreign: '외국인 보유율',
+    lending: '대차잔고',
   },
   stockFilings: {
     disclosures: '공시·실적',

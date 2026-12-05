@@ -2,18 +2,24 @@ import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useR
 import { CARD_LABELS } from '../lib/cardLabels.ts';
 import {
   arrangeUnits,
+  cardDefaults,
   cardPrefsStore,
+  type CardDefaults,
   type CardPrefs,
   type DropPlace,
   isCustomized,
+  isFolded,
+  isHidden,
   moveUnit,
   NO_CARD_PREFS,
   rowSpans,
   stepUnit,
-  withMember,
+  withFolded,
+  withHidden,
 } from '../lib/cardLayout.ts';
 import { type CardSlotControls, CardSlotContext } from '../lib/cardSlot.ts';
 import { type CardKey, GRID_PAGES, type GridPage, type GridPageId, PAGE_CARDS, SIZE_SPAN, type Slot } from '../lib/layoutConfig.ts';
+import { layoutSheetPage, setLayoutSheet, subscribeLayoutSheet } from '../lib/layoutSheet.ts';
 import { usePointerDrag } from '../lib/usePointerDrag.ts';
 import { useStore } from '../lib/useCached.ts';
 
@@ -47,7 +53,8 @@ const cardsOf = (slot: Slot<string>): readonly string[] => ('card' in slot ? [sl
 /**
  * Places a page's cards on the 12-column page grid as layoutConfig.ts says, in the order, visibility
  * and folding the owner saved on this device. The saved order fills the config's places in reading
- * order and each place keeps its size; hidden cards wait in a row under the grid.
+ * order and each place keeps its size; hidden cards wait in a row under the grid. Below 1000px, where
+ * cards are not dragged, the page's 배치 편집 sheet (opened from LayoutStatus) moves, hides and folds them.
  */
 export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader = false }: Props<P>) {
   const lookup = cards as Readonly<Record<string, ReactNode>>;
@@ -56,13 +63,15 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
   const store = cardPrefsStore(page);
   const prefs = useStore(store);
   const phone = useSyncExternalStore(subscribePhone, () => matchMedia(PHONE).matches, () => false);
-  const hidden = new Set(prefs.hidden);
-  const foldDefault = new Set(phone ? config.foldOnPhone ?? [] : []);
+  const sheetOpen = useSyncExternalStore(subscribeLayoutSheet, layoutSheetPage, () => null) === page;
+  const defaults = cardDefaults(config, phone);
   const configCards = config.rows.flatMap((row) => row.flatMap(cardsOf));
   const arranged = arrangeUnits(configCards, prefs.order);
-  const shown = (card: string) => !hidden.has(card) && lookup[card] != null && lookup[card] !== false;
+  // A card the page renders as null does not apply here (a US-only card on a domestic symbol).
+  const applies = (card: string) => lookup[card] != null && lookup[card] !== false;
+  const shown = (card: string) => !isHidden(prefs, defaults, card) && applies(card);
   const visible = arranged.filter(shown);
-  const hiddenCards = arranged.filter((card) => hidden.has(card));
+  const hiddenCards = arranged.filter((card) => applies(card) && isHidden(prefs, defaults, card));
 
   let place = 0;
   const rows = config.rows.map((row) => {
@@ -103,17 +112,11 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
   const dragging = pointer.drag?.moved ? pointer.drag.data : null;
 
   function controlsOf(card: string): CardSlotControls {
-    const folds = foldDefault.has(card);
     return {
       label: labels[card] ?? card,
-      collapsed: prefs.collapsed.includes(card) || (folds && !prefs.expanded.includes(card)),
-      // A card folded by default on phones remembers being opened; any other card remembers being folded.
-      setCollapsed: (on) => update((now) => ({
-        ...now,
-        collapsed: withMember(now.collapsed, card, on && !folds),
-        expanded: withMember(now.expanded, card, !on && folds),
-      })),
-      hide: () => update((now) => ({ ...now, hidden: withMember(now.hidden, card, true) })),
+      collapsed: isFolded(prefs, defaults, card),
+      setCollapsed: (on) => update((now) => withFolded(now, defaults, card, on)),
+      hide: () => update((now) => withHidden(now, defaults, card, true)),
       handle: {
         onPointerDown(event) {
           if (pointer.start(event, () => ({ card, target: null }))) event.preventDefault();
@@ -170,7 +173,7 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
               type="button"
               className="layout-tray-chip"
               aria-label={`${labels[card] ?? card} 다시 보이기`}
-              onClick={() => update((now) => ({ ...now, hidden: withMember(now.hidden, card, false) }))}
+              onClick={() => update((now) => withHidden(now, defaults, card, false))}
             >
               {labels[card] ?? card} <span aria-hidden="true">+</span>
             </button>
@@ -183,20 +186,107 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
           )}
         </div>
       )}
+      {sheetOpen && (
+        <LayoutSheet
+          cards={arranged.filter(applies)}
+          arranged={arranged}
+          labels={labels}
+          prefs={prefs}
+          defaults={defaults}
+          update={update}
+          onReset={() => store.set(NO_CARD_PREFS)}
+        />
+      )}
     </div>
   );
 }
 
-/** A page's hidden-card count and its layout reset, for a header above the page (with `statusInHeader`). */
+/**
+ * 배치 편집: the page's cards in reading order, each with up/down, show and fold, for screens where the
+ * cards are not dragged. A modal dialog; Escape or 닫기 closes it.
+ */
+function LayoutSheet({ cards, arranged, labels, prefs, defaults, update, onReset }: {
+  cards: readonly string[];
+  arranged: readonly string[];
+  labels: Readonly<Record<string, string>>;
+  prefs: CardPrefs;
+  defaults: CardDefaults;
+  update(change: (prefs: CardPrefs) => CardPrefs): void;
+  onReset(): void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (element === null) return;
+    if (!element.open) element.showModal();
+    return () => element.close();
+  }, []);
+  const move = (card: string, target: string, place: DropPlace) =>
+    update((now) => ({ ...now, order: moveUnit(now.order, arranged, card, target, place) }));
+
+  return (
+    <dialog ref={dialog} className="layout-sheet" aria-labelledby="layout-sheet-h" onClose={() => setLayoutSheet(null)}>
+      <header className="layout-sheet-head">
+        <h2 id="layout-sheet-h">배치 편집</h2>
+        <span className="layout-sheet-note">이 기기에 저장</span>
+      </header>
+      <ol className="layout-sheet-list">
+        {cards.map((card, index) => {
+          const label = labels[card] ?? card;
+          const before = cards[index - 1];
+          const after = cards[index + 1];
+          const hidden = isHidden(prefs, defaults, card);
+          return (
+            <li key={card} className={hidden ? 'is-hidden' : undefined}>
+              <span className="layout-sheet-name">{label}</span>
+              <span className="layout-sheet-moves">
+                <button type="button" className="layout-sheet-move" aria-label={`${label} 위로`} disabled={before === undefined}
+                  onClick={() => before !== undefined && move(card, before, 'before')}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" /></svg>
+                </button>
+                <button type="button" className="layout-sheet-move" aria-label={`${label} 아래로`} disabled={after === undefined}
+                  onClick={() => after !== undefined && move(card, after, 'after')}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+                </button>
+              </span>
+              <label className="layout-sheet-toggle">
+                <input type="checkbox" checked={!hidden} onChange={(event) => update((now) => withHidden(now, defaults, card, !event.target.checked))} />
+                보이기
+              </label>
+              <label className="layout-sheet-toggle">
+                <input type="checkbox" checked={isFolded(prefs, defaults, card)} disabled={hidden}
+                  onChange={(event) => update((now) => withFolded(now, defaults, card, event.target.checked))} />
+                접기
+              </label>
+            </li>
+          );
+        })}
+      </ol>
+      <footer className="layout-sheet-foot">
+        <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={onReset}>카드 배치 초기화</button>
+        <button type="button" className="pill" onClick={() => dialog.current?.close()}>닫기</button>
+      </footer>
+    </dialog>
+  );
+}
+
+/**
+ * A page's hidden-card count and its layout reset, for a header above the page (with `statusInHeader`).
+ * Below 1000px the reset gives way to 배치 편집, which opens the page's sheet.
+ */
 export function LayoutStatus({ page, count }: { page: GridPageId; count: boolean }) {
   const store = cardPrefsStore(page);
   const prefs = useStore(store);
+  const defaults = cardDefaults(GRID_PAGES[page] as GridPage<string>, false);
   const known: readonly string[] = PAGE_CARDS[page];
   return (
     <span className="layout-status">
-      {count && <span>숨긴 카드 {prefs.hidden.filter((card) => known.includes(card)).length}</span>}
+      {count && <span>숨긴 카드 {known.filter((card) => isHidden(prefs, defaults, card)).length}</span>}
       <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={() => store.set(NO_CARD_PREFS)}>
         카드 배치 초기화
+      </button>
+      <button type="button" className="layout-tray-reset layout-edit" onClick={() => setLayoutSheet(page)}>
+        배치 편집
       </button>
     </span>
   );

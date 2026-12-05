@@ -16,7 +16,7 @@ import {
 import { formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 
-type State =
+export type ValuationState =
   | { symbol: string; kind: 'done'; data: StockValuation }
   | { symbol: string; kind: 'failed'; message: string };
 
@@ -26,17 +26,21 @@ const PENDING_POLL_MS = 10_000;
 const WINDOWS = [5, 10] as const;
 type Window = (typeof WINDOWS)[number];
 
-const SOURCE_NOTE: Readonly<Record<StockValuation['source'], string>> = {
+export const VALUATION_SOURCE_NOTE: Readonly<Record<StockValuation['source'], string>> = {
   edgar: 'SEC EDGAR XBRL(10-K·10-Q)',
   dart: 'OpenDART 분기·반기·사업보고서(연결 우선, 12월 결산 기준 분기)',
 };
 
-/** The bands of symbol, read again on every tick, and every few seconds until the first fetch is stored. */
-function useValuation(symbol: string, tick: number | null): State | null {
-  const [state, setState] = useState<State | null>(null);
+/**
+ * The bands and stored quarters of symbol for the value sub-tab's cards, read again on every tick, and
+ * every few seconds until the first fetch is stored; null symbol loads nothing.
+ */
+export function useValuation(symbol: string | null, tick: number | null): ValuationState | null {
+  const [state, setState] = useState<ValuationState | null>(null);
   const [poll, setPoll] = useState(0);
   const pending = state?.symbol === symbol && state.kind === 'done' && state.data.tracked && state.data.status === 'pending';
   useEffect(() => {
+    if (symbol === null) return;
     void tick;
     void poll;
     let current = true;
@@ -55,22 +59,24 @@ function useValuation(symbol: string, tick: number | null): State | null {
     const timer = window.setTimeout(() => setPoll((n) => n + 1), PENDING_POLL_MS);
     return () => window.clearTimeout(timer);
   }, [pending, poll]);
-  return state?.symbol === symbol ? state : null;
+  return state !== null && state.symbol === symbol ? state : null;
 }
 
 /**
  * 멀티플 밴드: a watchlist stock's PER, PBR, PSR and EV/EBITDA today against where they stood every trading day
  * of the last five or ten years, from its filed statements and the stored closes.
  */
-export function ValuationCard({ symbol, tick }: { symbol: string; tick: number | null }) {
-  const state = useValuation(symbol, tick);
+export function ValuationCard({ state }: { state: ValuationState | null }) {
   const [years, setYears] = useState<Window>(5);
   const data = state?.kind === 'done' ? state.data : null;
+  const per = data?.metrics.find((m) => m.id === 'per');
 
   return (
     <Card
       title="멀티플 밴드"
       className="stocks-valuation"
+      meta={<span className="stocks-sub">공시 재무 · 저장된 종가 · {years}년</span>}
+      summary={per?.current == null ? undefined : `PER ${multipleText(per.current)} · ${rankText(bandOf(per, 5)?.rank ?? null)}`}
       toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기간">
@@ -99,7 +105,7 @@ export function ValuationCard({ symbol, tick }: { symbol: string; tick: number |
       )}
       {data?.tracked && data.status !== 'unconfigured' && (
         <p className="stocks-source-note">
-          재무는 {SOURCE_NOTE[data.source]}의 최근 4분기 합(TTM)과 분기 말 잔액, 가격은 저장된 일봉 종가
+          재무는 {VALUATION_SOURCE_NOTE[data.source]}의 최근 4분기 합(TTM)과 분기 말 잔액, 가격은 저장된 일봉 종가
           {data.priceSource === 'toss' ? '(토스)' : '(야후, 분할 반영)'} · 날마다 그날 전에 공시된 가장 최근 분기로 계산하고, 적자·자본잠식인
           날은 밴드에서 뺍니다 · PER = 주가 ÷ 희석 EPS(국내 기본 EPS), PBR = 시총 ÷ 지배주주 자본, PSR = 시총 ÷ 매출, EV/EBITDA = (시총 +
           차입금 − 현금) ÷ (영업이익 + 감가상각비) · 밴드는 그 기간 거래일 값의 10·25·50·75·90 백분위

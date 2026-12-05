@@ -32,6 +32,7 @@ export function ThesisScorecardCard() {
       meta={card === null ? undefined : (
         <span className="stocks-sub">판정 {card.total.judged}건 · 진행 중 {card.open}건 · 취소 {card.canceled}건</span>
       )}
+      summary={card === null || card.total.judged === 0 ? undefined : `적중률 ${hitRateText(card.total.hitRate)}`}
     >
       {state === null ? (
         <CardState kind="loading">가설 성적표를 계산하는 중입니다…</CardState>

@@ -12,6 +12,7 @@ import type {
   DigestFiling,
   EarningsReaction,
   EarningsSurprise,
+  ForeignRate,
   FundamentalField,
   FundamentalReason,
   FundamentalsSnapshot,
@@ -36,6 +37,7 @@ import type {
   MarketSignalId,
   MarketWeather,
   MarketWeatherSignal,
+  MorningSummaryStatus,
   NewStockThesis,
   OptionSnapshot,
   PerHorizon,
@@ -96,6 +98,7 @@ import type {
   ValuationMetric,
   ValuationMetricId,
   ValuationPoint,
+  ValuationStatement,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -530,6 +533,11 @@ function isValuationQuarter(v: unknown): v is StockValuation['quarter'] {
   return v === null || isRecord(v) && typeof v.end === 'string' && typeof v.filed === 'string';
 }
 
+function isValuationStatement(v: unknown): v is ValuationStatement {
+  return isRecord(v) && typeof v.end === 'string' && typeof v.filed === 'string' && isNumOrNull(v.revenue) &&
+    isNumOrNull(v.operatingIncome) && isNumOrNull(v.netIncome) && isNumOrNull(v.equity);
+}
+
 /** GET /api/stocks/valuation: a watchlist symbol's PER, PBR, PSR and EV/EBITDA against their five- and ten-year bands. */
 export async function getStockValuation(symbol: string): Promise<StockValuation> {
   const body = await readStocks(`/valuation?symbol=${encodeURIComponent(symbol)}`);
@@ -538,7 +546,8 @@ export async function getStockValuation(symbol: string): Promise<StockValuation>
     (body.source !== 'edgar' && body.source !== 'dart') || !isStrOrNull(body.fetchedAt) || !isNum(body.quarters) ||
     (body.priceSource !== null && body.priceSource !== 'yahoo' && body.priceSource !== 'toss') || !isStrOrNull(body.date) ||
     !isValuationQuarter(body.quarter) || !Array.isArray(body.metrics) || !body.metrics.every(isValuationMetric) ||
-    !Array.isArray(body.series) || !body.series.every(isValuationPoint)) throw new Error(BAD_SHAPE);
+    !Array.isArray(body.series) || !body.series.every(isValuationPoint) ||
+    !Array.isArray(body.statements) || !body.statements.every(isValuationStatement)) throw new Error(BAD_SHAPE);
   const quarter = body.quarter;
   return {
     symbol: body.symbol,
@@ -558,6 +567,8 @@ export async function getStockValuation(symbol: string): Promise<StockValuation>
       bands: bands.map(({ years, from, days, p10, p25, p50, p75, p90, rank }) => ({ years, from, days, p10, p25, p50, p75, p90, rank })),
     })),
     series: body.series.map(({ date, per, pbr, psr, evEbitda }) => ({ date, per, pbr, psr, evEbitda })),
+    statements: body.statements.map(({ end, filed, revenue, operatingIncome, netIncome, equity }) =>
+      ({ end, filed, revenue, operatingIncome, netIncome, equity })),
   };
 }
 
@@ -875,6 +886,10 @@ function isLendingBalance(v: unknown): v is LendingBalance {
     isNumOrNull(v.change5d) && isNumOrNull(v.change20d);
 }
 
+function isForeignRate(v: unknown): v is ForeignRate {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.rate);
+}
+
 /** GET /api/stocks/flows: the stored investor flows of one symbol over 5 and 20 trading days; never calls a source. */
 export async function getStockFlows(symbol: string): Promise<StockFlows> {
   const body = await readStocks(`/flows?symbol=${encodeURIComponent(symbol)}`);
@@ -882,10 +897,12 @@ export async function getStockFlows(symbol: string): Promise<StockFlows> {
     typeof body.covered !== 'boolean' || typeof body.tracked !== 'boolean' ||
     !Array.isArray(body.investors) || !body.investors.every(isInvestorFlowWindow) ||
     !Array.isArray(body.shortSales) || !body.shortSales.every(isShortSaleWindow) ||
-    !(body.lending === null || isLendingBalance(body.lending))) throw new Error(BAD_SHAPE);
+    !(body.lending === null || isLendingBalance(body.lending)) ||
+    !Array.isArray(body.foreignRates) || !body.foreignRates.every(isForeignRate)) throw new Error(BAD_SHAPE);
   return {
     symbol: body.symbol, configured: body.configured, covered: body.covered, tracked: body.tracked,
     investors: body.investors, shortSales: body.shortSales, lending: body.lending,
+    foreignRates: body.foreignRates.map(({ date, rate }) => ({ date, rate })),
   };
 }
 
@@ -1102,4 +1119,11 @@ export async function deletePriceAlert(id: number): Promise<void> {
 /** PUT /api/stocks/alerts/settings: how near an open thesis' target sends an alert, in percent (0 is off). */
 export async function setThesisNear(thesisNear: number): Promise<void> {
   await alertRequest('/alerts/settings', { method: 'PUT', body: JSON.stringify({ thesisNear }) });
+}
+
+/** GET /api/stocks/morning-summary: whether the Discord morning summary is on, at what time, and when it last went out. */
+export async function getMorningSummaryStatus(): Promise<MorningSummaryStatus> {
+  const body = await readStocks('/morning-summary');
+  if (!isRecord(body) || typeof body.on !== 'boolean' || !isStrOrNull(body.time) || !isStrOrNull(body.sentAt)) throw new Error(BAD_SHAPE);
+  return { on: body.on, time: body.time, sentAt: body.sentAt };
 }

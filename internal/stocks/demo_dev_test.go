@@ -94,12 +94,14 @@ func TestDemoFillsEveryCard(t *testing.T) {
 			t.Errorf("thesis %d on %s: %+v", th.ID, th.Symbol, th)
 		}
 	}
-	if statuses[thesisAchieved] != 2 || statuses[thesisExpired] != 1 || statuses[thesisOpen] != 2 || statuses[thesisCanceled] != 1 {
+	// Two open theses always; the near-target ones only when a walk fits them (seedDemoTheses).
+	if statuses[thesisAchieved] != 2 || statuses[thesisExpired] != 1 || statuses[thesisOpen] < 2 || statuses[thesisOpen] > 4 ||
+		statuses[thesisCanceled] != 1 {
 		t.Errorf("thesis statuses = %v", statuses)
 	}
 	var scorecard ThesisScorecard
 	if get("/api/stocks/theses/scorecard", &scorecard); scorecard.Total.Judged != 3 || scorecard.Total.Achieved != 2 ||
-		scorecard.Total.Measured != 3 || scorecard.Total.Indexed != 3 || scorecard.Open != 2 || scorecard.Canceled != 1 {
+		scorecard.Total.Measured != 3 || scorecard.Total.Indexed != 3 || scorecard.Open != statuses[thesisOpen] || scorecard.Canceled != 1 {
 		t.Errorf("thesis scorecard = %+v", scorecard)
 	}
 	var backtest struct{ Rebalances int }

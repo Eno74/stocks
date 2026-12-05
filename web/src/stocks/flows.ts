@@ -1,4 +1,5 @@
 import { formatLargeAmount } from '../lib/format.ts';
+import type { ForeignRate } from './model.ts';
 
 const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 
@@ -20,4 +21,16 @@ export function changeRate(balance: number, change: number | null): number | nul
   if (change === null) return null;
   const base = balance - change;
   return base > 0 ? (change / base) * 100 : null;
+}
+
+/**
+ * Change of foreign ownership (percentage points) from the newest stored day at least `days` calendar
+ * days before the newest one; null without a day that far back.
+ */
+export function foreignChange(rates: readonly ForeignRate[], days: number): number | null {
+  const last = rates.at(-1);
+  if (last === undefined) return null;
+  const cutoff = new Date(Date.parse(`${last.date}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  const before = rates.findLast((r) => r.date <= cutoff);
+  return before === undefined ? null : last.rate - before.rate;
 }

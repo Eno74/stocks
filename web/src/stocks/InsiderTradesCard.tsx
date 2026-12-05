@@ -57,11 +57,15 @@ export function InsiderTradesCard({ symbol, tick }: { symbol: string; tick: numb
   const [openOnly, setOpenOnly] = useState(true);
   const [all, setAll] = useState(false);
   const source = marketOf(symbol) === 'US' ? 'SEC' : 'DART';
+  const first = state?.kind === 'done' ? state.data.summaries[0] : undefined;
 
   return (
     <Card
       title="내부자·대주주 거래"
       className="stocks-insiders"
+      summary={first === undefined || state?.kind !== 'done'
+        ? undefined
+        : `${windowLabel(first.days)} 순매수 ${formatLargeAmount(insiderNet(first).value, state.data.currency, true)}`}
       toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="거래 종류">
