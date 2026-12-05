@@ -7,10 +7,13 @@ import { marketOf, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 
-type ReturnsState = { key: string; rows: StockReturns[] } | { key: string; error: string };
+export type ReturnsState = { key: string; rows: StockReturns[] } | { key: string; error: string };
 
-/** The watchlist's period returns; refetched when the watchlist changes. */
-function useStockReturns(): ReturnsState | null {
+/**
+ * The watchlist's period returns; refetched when the watchlist changes. The home fetches them once
+ * for both the period-returns card and the heatmap.
+ */
+export function useStockReturns(): ReturnsState | null {
   const key = useCached(caches.stocksWatchlist).data?.join(',') ?? '';
   const [state, setState] = useState<ReturnsState | null>(null);
   useEffect(() => {
@@ -27,8 +30,7 @@ function useStockReturns(): ReturnsState | null {
 }
 
 /** 관심 종목 기간 수익률 card of the stocks home: one row per watchlist symbol, sortable by period; a row opens the stock tab. */
-export function ReturnsCard({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
-  const state = useStockReturns();
+export function ReturnsCard({ state, selected, onOpen }: { state: ReturnsState | null; selected: string | null; onOpen(symbol: string): void }) {
   return (
     <Card title="관심 종목 기간 수익률" meta={<span className="stocks-sub">저장된 일봉 종가 · 종목마다 자기 통화 · 매일 장 마감 후 갱신</span>}>
       {state === null ? (
