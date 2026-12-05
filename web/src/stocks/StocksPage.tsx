@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import { Drawer } from '../layout/Drawer.tsx';
 import { PageShell } from '../layout/PageShell.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
+import { useRailColumn } from '../layout/Workspace.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { pushHash, type StockSub, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
@@ -67,7 +69,8 @@ export function StocksScheduleLayout() {
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
-  const { tab, symbol: shownSymbol, sub } = stocksViewOf(useShownHash());
+  const hash = useShownHash();
+  const { tab, symbol: shownSymbol, sub } = stocksViewOf(hash);
   // The last symbol opened stays picked on the other tabs and is where the stock tab returns,
   // on the sub-tab last shown.
   const [selected, setSelected] = useState<string | null>(shownSymbol);
@@ -76,6 +79,14 @@ export function StocksPage() {
   if (tab === 'stock' && sub !== selectedSub) setSelectedSub(sub);
   // Phones fold the search into a button in the bar.
   const [searching, setSearching] = useState(false);
+  // Below 900px the watchlist rail is a drawer the bar's menu button opens. It belongs to the view it was
+  // opened on, so picking a symbol or going back closes it.
+  const railColumn = useRailColumn();
+  const [drawerHash, setDrawerHash] = useState<string | null>(null);
+  const hasRail = account !== null && tab !== 'schedule';
+  const drawer = drawerHash === hash && hasRail && !railColumn;
+  // A screen widened past 900px shows the rail in its column instead; narrowing it again keeps it closed.
+  if (drawerHash !== null && railColumn) setDrawerHash(null);
   const fallback = useDefaultSymbol();
   useStocksRefresh();
 
@@ -83,14 +94,36 @@ export function StocksPage() {
 
   function openSymbol(next: string, nextSub: StockSub = 'overview') {
     setSearching(false);
+    setDrawerHash(null);
     pushHash(stocksHash('stock', next, nextSub));
   }
+
+  const railNote = tab === 'stock'
+    ? railColumn ? '행을 누르면 가운데가 바뀝니다' : '행을 누르면 서랍이 닫히고 종목이 바뀝니다'
+    : railColumn ? '행을 누르면 종목 화면으로' : '행을 누르면 서랍이 닫히고 종목 화면으로';
+  const rail = hasRail ? (
+    <WatchRail
+      accountId={account.id}
+      selected={tab === 'stock' ? symbol : null}
+      note={railNote}
+      // Another symbol keeps the stock tab's sub-tab on screen.
+      onOpen={(next) => openSymbol(next, tab === 'stock' ? sub : 'overview')}
+    />
+  ) : null;
 
   return (
     <PageShell
       className="stocks"
       bar={account !== null && (
         <>
+          {hasRail && !railColumn && (
+            <button type="button" className="pill pill-quiet stocks-bar-menu" aria-label="관심 종목 열기" aria-haspopup="dialog"
+              aria-expanded={drawer} onClick={() => setDrawerHash(hash)}>
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
           <h1 className="stocks-bar-title">주식</h1>
           <PageTabs name="stocks" label="주식 화면" current={tab}
             tabs={TABS.map((item) => ({ ...item, hash: stocksHash(item.id, selected, selectedSub) }))} />
@@ -133,24 +166,12 @@ export function StocksPage() {
         <LoginPanel session={session} />
       ) : (
         <PageTabPanel name="stocks" current={tab}>
-          {tab === 'home' && (
-            <StocksHome
-              rail={<WatchRail accountId={account.id} selected={null} note="행을 누르면 종목 화면으로" onOpen={(next) => openSymbol(next)} />}
-              selected={symbol}
-              onOpen={openSymbol}
-            />
-          )}
+          {tab === 'home' && <StocksHome rail={railColumn ? rail : null} selected={symbol} onOpen={openSymbol} />}
           {tab === 'stock' && (
-            <StockDetail
-              key={account.id}
-              accountId={account.id}
-              symbol={symbol}
-              sub={sub}
-              // Another symbol keeps the sub-tab on screen.
-              rail={<WatchRail accountId={account.id} selected={symbol} note="행을 누르면 가운데가 바뀝니다" onOpen={(next) => openSymbol(next, sub)} />}
-            />
+            <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} rail={railColumn ? rail : null} />
           )}
           {tab === 'schedule' && <StocksScheduleLayout />}
+          {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
         </PageTabPanel>
       )}
     </PageShell>

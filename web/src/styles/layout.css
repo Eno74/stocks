@@ -74,10 +74,10 @@
 /* ---- Workspace (layout/Workspace.tsx) ----
    Three columns from 1280px: the rail, the main column and the right column.
    From 900px the right column joins the main one (above or below it); below
-   900px the rail goes away and everything stacks in one column. The rail stays
-   in view while the page scrolls and scrolls its own list. */
+   900px the page has no rail (it opens as a drawer) and everything stacks in
+   one column. The rail stays in view while the page scrolls and scrolls its
+   own list. */
 .workspace { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
-.workspace-rail { display: none; }
 .workspace-main, .workspace-aside { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
 .workspace.is-aside-first .workspace-aside { order: -1; }
 .workspace-aside:empty { display: none; }
@@ -488,6 +488,40 @@
   gap: .5rem;
 }
 
+/* ---- Drawer (layout/Drawer.tsx) ----
+   A modal panel at the left edge over the dimmed page; its one card fills it
+   and the close button sits in the card's title row. */
+.drawer {
+  box-sizing: border-box;
+  width: min(316px, calc(100vw - 56px));
+  max-width: none;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  inset: 0 auto 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+.drawer[open] { display: flex; flex-direction: column; animation: drawer-in .2s ease-out; }
+.drawer::backdrop { background: #000000a6; }
+.drawer > .card {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-left: 0;
+  border-radius: 0 var(--card-radius) var(--card-radius) 0;
+  background: #0b1020;
+}
+.drawer > .card > .card-head { padding-inline-end: 32px; }
+.drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-3); color: var(--card-control-hover); }
+/* The page behind does not scroll while the drawer is open. */
+html:has(.drawer[open]) { overflow: hidden; }
+@keyframes drawer-in {
+  from { transform: translateX(-100%); }
+}
+
 /* ---- Sign-in card (ui/LoginPanel.tsx) ---- */
 .login-card {
   width: 100%;
@@ -501,4 +535,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card { transition: none; }
+  .drawer[open] { animation: none; }
 }

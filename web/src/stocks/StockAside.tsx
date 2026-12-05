@@ -1,5 +1,6 @@
 // The stock tab's right column: 체결 (live trades), 오늘 시세 (today's and the year's range), 가설·알림
 // (the symbol's theses and price alerts) and 기관·내부자 (who holds and who trades it).
+import { formatKrw, formatLargeAmount, formatUsd } from '../lib/format.ts';
 import { pushHash, stocksHash } from '../lib/route.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { SymbolAlerts, useAlerts } from './Alerts.tsx';
@@ -126,6 +127,26 @@ function shortDate(date: string): string {
 }
 
 /**
+ * The quote's trading day: its daily candle (null until that day has one) with the live price folded into
+ * the high and low, the 52-week range of the daily candles, and a price's colour against the previous close.
+ */
+function dayQuoteOf(symbol: string, quote: StockQuote | null, daily: readonly StockCandle[] | null) {
+  const last = daily?.[daily.length - 1];
+  const quoteDay = quote?.at == null ? null : tradingDateOf(symbol, Date.parse(quote.at));
+  const today = last !== undefined && quote !== null && last.date === quoteDay ? last : null;
+  const prev = quote?.previousClose ?? null;
+  return {
+    quoteDay,
+    today,
+    prev,
+    high: today === null || quote === null ? null : Math.max(today.high, quote.price),
+    low: today === null || quote === null ? null : Math.min(today.low, quote.price),
+    year: daily === null ? null : fiftyTwoWeekRange(daily),
+    tone: (value: number | null) => (value === null || prev === null ? undefined : `stock-${toneOf(value - prev)}`),
+  };
+}
+
+/**
  * 오늘 시세: the open, high, low and volume of the quote's trading day (its daily candle with the live price
  * folded in), the previous close, and where the price sits in today's and the 52-week range.
  */
@@ -136,16 +157,9 @@ export function DayQuoteCard({ symbol, quote, daily, currency, loading }: {
   currency: StockCurrency;
   loading: boolean;
 }) {
-  const last = daily?.[daily.length - 1];
-  const quoteDay = quote?.at == null ? null : tradingDateOf(symbol, Date.parse(quote.at));
-  const today = last !== undefined && quote !== null && last.date === quoteDay ? last : null;
-  const high = today === null || quote === null ? null : Math.max(today.high, quote.price);
-  const low = today === null || quote === null ? null : Math.min(today.low, quote.price);
-  const year = daily === null ? null : fiftyTwoWeekRange(daily);
+  const { quoteDay, today, prev, high, low, year, tone } = dayQuoteOf(symbol, quote, daily);
   const ratio = daily === null || today === null ? null : volumeRatio(daily);
   const price = (value: number | null | undefined) => (value == null ? '—' : formatPrice(value, currency));
-  const prev = quote?.previousClose ?? null;
-  const tone = (value: number | null) => (value === null || prev === null ? undefined : `stock-${toneOf(value - prev)}`);
   return (
     <Card
       title="오늘 시세"
@@ -174,6 +188,33 @@ export function DayQuoteCard({ symbol, quote, daily, currency, loading }: {
         </>
       )}
     </Card>
+  );
+}
+
+/**
+ * 오늘 시세 in one line for the stock header on phones, where that card starts hidden: the day's high and
+ * low, its volume and the 52-week range in short amounts.
+ */
+export function DayQuoteStrip({ symbol, quote, daily, currency }: {
+  symbol: string;
+  quote: StockQuote;
+  daily: readonly StockCandle[] | null;
+  currency: StockCurrency;
+}) {
+  const { today, high, low, year, tone } = dayQuoteOf(symbol, quote, daily);
+  // Without 원, as in the rail, so four figures fit a phone's line.
+  const plain = (value: number | null) => (value === null ? '—' : currency === 'KRW' ? formatKrw(value, false) : formatUsd(value));
+  const short = (value: number) => formatLargeAmount(value, currency);
+  return (
+    <dl className="stocks-head-day">
+      <div><dt>고가</dt><dd className={tone(high)}>{plain(high)}</dd></div>
+      <div><dt>저가</dt><dd className={tone(low)}>{plain(low)}</dd></div>
+      <div><dt>거래량</dt><dd>{today === null ? '—' : formatShares(today.volume)}</dd></div>
+      <div>
+        <dt>52주</dt>
+        <dd>{year === null ? '—' : `${short(Math.min(year.low, quote.price))}–${short(Math.max(year.high, quote.price))}`}</dd>
+      </div>
+    </dl>
   );
 }
 

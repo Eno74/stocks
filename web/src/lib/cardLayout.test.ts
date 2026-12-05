@@ -59,11 +59,12 @@ describe('card preferences', () => {
   });
 
   it('starts cards hidden or folded as the page says until the owner changes them', () => {
-    const page = { rows: [], folded: ['f'], foldOnPhone: ['p'], hidden: ['h'] };
+    const page = { rows: [], folded: ['f'], foldOnPhone: ['p'], hidden: ['h'], hideOnPhone: ['q'] };
     const wide = cardDefaults(page, false);
     const phone = cardDefaults(page, true);
     expect(isHidden(NO_CARD_PREFS, wide, 'h')).toBe(true);
     expect(isHidden(NO_CARD_PREFS, wide, 'f')).toBe(false);
+    expect([isHidden(NO_CARD_PREFS, wide, 'q'), isHidden(NO_CARD_PREFS, phone, 'q'), isHidden(NO_CARD_PREFS, phone, 'h')]).toEqual([false, true, true]);
     expect([isFolded(NO_CARD_PREFS, wide, 'f'), isFolded(NO_CARD_PREFS, wide, 'p'), isFolded(NO_CARD_PREFS, phone, 'p')]).toEqual([true, false, true]);
 
     // Showing a card hidden by default is what gets saved; hiding it again goes back to the default.

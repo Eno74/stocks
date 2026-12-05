@@ -62,7 +62,7 @@ import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { useValuation, ValuationCard } from './ValuationCard.tsx';
 import { FinancialsCard, ValueSummaryCard } from './ValueCards.tsx';
-import { DayQuoteCard, HoldersCard, PlansCard, TradesCard } from './StockAside.tsx';
+import { DayQuoteCard, DayQuoteStrip, HoldersCard, PlansCard, TradesCard } from './StockAside.tsx';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
   { id: '1m', label: '1분' },
@@ -181,6 +181,8 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
   const [interval, setChartInterval] = useState<StockInterval>('day');
   const minuteDays = MINUTE_PERIODS.find((p) => p.id === periodId)?.days ?? 1;
   const [show, setShow] = useState<ChartShow>({ ma: true, cloud: false, volume: true });
+  // Phones keep the minute intervals and 일목균형표 behind 더보기 so the chart's switches take two lines.
+  const [chartMore, setChartMore] = useState(false);
   const editor = useWatchlistEditor();
   const gradeState = useSymbolGrade(symbol);
   const grade = gradeState.kind === 'done' ? gradeState.grade ?? undefined : undefined;
@@ -229,7 +231,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
     return (
       <Workspace rail={rail} aside={null}>
         <Card>
-          <CardState kind="empty">왼쪽 관심 종목을 누르거나 검색창에서 종목을 찾으면 시세와 차트가 여기에 보입니다.</CardState>
+          <CardState kind="empty">관심 종목에서 고르거나 검색창에서 종목을 찾으면 시세와 차트가 여기에 보입니다.</CardState>
         </Card>
       </Workspace>
     );
@@ -390,6 +392,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
             </div>
           </dl>
           {earningsDays !== null && <span className="stocks-head-next">D-{earningsDays} 실적</span>}
+          {quote !== null && <DayQuoteStrip symbol={symbol} quote={quote} daily={daily} currency={currency} />}
         </div>
       </Card>
       <PageLayout
@@ -398,6 +401,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
           chart: (
             <Card
               title="차트"
+              className={chartMore ? 'stocks-chart-card is-more' : 'stocks-chart-card'}
               meta={<span className="stocks-sub">{periodId} · {INTERVALS.find((item) => item.id === interval)?.label}</span>}
               summary={quote === null ? undefined : `${price(quote.price)} ${formatRate(quote.changeRate)}`}
               toolbar={
@@ -416,6 +420,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
                       <button
                         key={item.id}
                         type="button"
+                        className={isMinuteInterval(item.id) ? 'is-extra' : undefined}
                         aria-pressed={interval === item.id}
                         disabled={!allowedIntervals.includes(item.id)}
                         title={allowedIntervals.includes(item.id) ? undefined : `${periodId} 기간에는 쓸 수 없는 간격입니다`}
@@ -428,20 +433,26 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
                 </>
               }
               actions={
-                /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
-                <div className="stocks-chart-toggles" role="group" aria-label="보조 지표">
-                  {TOGGLES.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`stocks-toggle-chip is-${item.id}`}
-                      aria-pressed={show[item.id]}
-                      onClick={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+                  <div className="stocks-chart-toggles" role="group" aria-label="보조 지표">
+                    {TOGGLES.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`stocks-toggle-chip is-${item.id}${item.id === 'cloud' ? ' is-extra' : ''}`}
+                        aria-pressed={show[item.id]}
+                        onClick={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button type="button" className="stocks-toggle-chip stocks-chart-more" aria-expanded={chartMore}
+                    onClick={() => setChartMore((open) => !open)}>
+                    {chartMore ? '접기' : '더보기'}
+                  </button>
+                </>
               }
             >
               {chart.kind === 'loading' && <CardState kind="loading">차트를 불러오는 중입니다…</CardState>}

@@ -39,6 +39,8 @@ export interface GridPage<K extends string> {
   foldOnPhone?: readonly K[];
   /** Cards that start hidden, waiting in the hidden-cards row until the owner shows them. */
   hidden?: readonly K[];
+  /** Cards that start hidden on phones (640px and narrower). */
+  hideOnPhone?: readonly K[];
 }
 
 /**
@@ -96,8 +98,10 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
   // The chart sits over the sub-tabs, so every sub-tab shows it.
   stockChart: { rows: [[{ card: 'chart', size: 'F' }]] },
   // The right column: live trades, today's range, the symbol's theses and alerts, then who holds and trades it.
+  // Below 900px these follow the sub-tab's cards; phones show today's range in the stock header instead.
   stockAside: {
     rows: [[{ card: 'trades', size: 'F' }], [{ card: 'quote', size: 'F' }], [{ card: 'plans', size: 'F' }], [{ card: 'holders', size: 'F' }]],
+    hideOnPhone: ['quote'],
   },
   stockOverview: {
     rows: [

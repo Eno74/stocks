@@ -5,7 +5,7 @@ import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { kstToday, marketEvents, regularSessionOpen } from './marketSchedule.ts';
 import type { StockSub } from '../lib/route.ts';
 import { LayoutStatus, PageLayout } from '../layout/PageLayout.tsx';
-import { Workspace } from '../layout/Workspace.tsx';
+import { useRailColumn, Workspace } from '../layout/Workspace.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -42,9 +42,10 @@ export function homeSectionId(id: HomeSectionId): string {
 /**
  * Home tab: the watchlist rail, 오늘 and 분석 in the main column, and the market weather with the
  * morning summary on the right; placement in layoutConfig.ts. 오늘 comes first while a regular session
- * is open, 분석 otherwise.
+ * is open, 분석 otherwise. Below 900px (one column) the page reads 시장 날씨, 오늘, 아침 요약, then 분석.
  */
 export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; selected: string | null; onOpen(symbol: string, sub?: StockSub): void }) {
+  const railColumn = useRailColumn();
   const economy = useCached(caches.economy);
   const indicators = economy.data ?? [];
   const names = economyNamesOf(indicators);
@@ -104,21 +105,36 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
     news: <NewsCard title="내 종목 뉴스" limit={6} />,
     sentiment: <SentimentCard />,
   };
-  const sections = regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
+  const section = (item: (typeof HOME_SECTIONS)[number]) => (
+    <section key={item.id} id={homeSectionId(item.id)} className="stocks-section" aria-labelledby={`${homeSectionId(item.id)}-h`}>
+      <header className="stocks-section-head">
+        <h2 id={`${homeSectionId(item.id)}-h`}>{item.title}</h2>
+        <span className="stocks-sub stocks-section-note">{item.note}</span>
+        <span className="stocks-sub stocks-section-short">{item.short}</span>
+        <LayoutStatus page={SECTION_PAGE[item.id]} count />
+      </header>
+      <PageLayout page={SECTION_PAGE[item.id]} cards={cards} statusInHeader />
+    </section>
+  );
 
+  if (!railColumn) {
+    // One column: the right column's cards split around 오늘. A card left out (null) does not apply in
+    // that half, so each half shows, hides and lists only its own card.
+    const [todaySection, analysisSection] = HOME_SECTIONS.map(section);
+    return (
+      <Workspace rail={null} aside={null}>
+        <PageLayout page="stocksHomeAside" cards={{ ...cards, morning: null }} />
+        {todaySection}
+        <PageLayout page="stocksHomeAside" cards={{ ...cards, weather: null }} />
+        {analysisSection}
+      </Workspace>
+    );
+  }
+
+  const sections = regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
   return (
     <Workspace rail={rail} aside={<PageLayout page="stocksHomeAside" cards={cards} />} asideFirst>
-      {sections.map((section) => (
-        <section key={section.id} id={homeSectionId(section.id)} className="stocks-section" aria-labelledby={`${homeSectionId(section.id)}-h`}>
-          <header className="stocks-section-head">
-            <h2 id={`${homeSectionId(section.id)}-h`}>{section.title}</h2>
-            <span className="stocks-sub stocks-section-note">{section.note}</span>
-            <span className="stocks-sub stocks-section-short">{section.short}</span>
-            <LayoutStatus page={SECTION_PAGE[section.id]} count />
-          </header>
-          <PageLayout page={SECTION_PAGE[section.id]} cards={cards} statusInHeader />
-        </section>
-      ))}
+      {sections.map(section)}
     </Workspace>
   );
 }

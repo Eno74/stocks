@@ -81,6 +81,8 @@ type disclosureService struct {
 	edgar *edgarSource // own ticker table; guarded by fetchMu
 	// autoRefresh lets a stale read start a background fetch; tests fetch themselves.
 	autoRefresh bool
+	// now is the clock of requests and background fetches; tests fix it.
+	now func() time.Time
 
 	fetchMu sync.Mutex // one symbol fetch at a time
 	mu      sync.Mutex // guards the maps below
@@ -95,6 +97,7 @@ func newDisclosureService(s *Server) *disclosureService {
 		dart:        s.stocks.dart,
 		edgar:       newEdgarSource(s.stocks.owner),
 		autoRefresh: true,
+		now:         time.Now,
 		failedAt:    map[string]time.Time{},
 		running:     map[string]bool{},
 	}
@@ -231,7 +234,7 @@ func (d *disclosureService) refreshLater(symbol string) {
 		return
 	}
 	go func() {
-		_ = d.fetch(context.Background(), symbol, time.Now())
+		_ = d.fetch(context.Background(), symbol, d.now())
 		d.mu.Lock()
 		delete(d.running, symbol)
 		d.mu.Unlock()
@@ -375,7 +378,7 @@ func (s *Server) getStockDisclosures(w http.ResponseWriter, r *http.Request, _ i
 		return
 	}
 	// A closed request must not cut the first fetch short: its result serves the next one.
-	list, err := s.disclosures.list(context.WithoutCancel(r.Context()), symbol, time.Now())
+	list, err := s.disclosures.list(context.WithoutCancel(r.Context()), symbol, s.disclosures.now())
 	if errors.Is(err, errDisclosuresUnavailable) {
 		http.Error(w, "disclosures upstream failed", http.StatusBadGateway)
 		return

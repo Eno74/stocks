@@ -66,11 +66,11 @@ export interface CardDefaults {
   hidden: ReadonlySet<string>;
 }
 
-/** A page's defaults on this screen: `folded` and, on phones, `foldOnPhone`. */
+/** A page's defaults on this screen: `folded` and `hidden` and, on phones, `foldOnPhone` and `hideOnPhone`. */
 export function cardDefaults(config: GridPage<string>, phone: boolean): CardDefaults {
   return {
     folded: new Set([...(config.folded ?? []), ...(phone ? config.foldOnPhone ?? [] : [])]),
-    hidden: new Set(config.hidden ?? []),
+    hidden: new Set([...(config.hidden ?? []), ...(phone ? config.hideOnPhone ?? [] : [])]),
   };
 }
 

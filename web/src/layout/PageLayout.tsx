@@ -180,7 +180,7 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
           ))}
           <span className="layout-tray-note">눌러서 다시 보이기 · 배치는 이 기기에 저장</span>
           {!statusInHeader && (
-            <button type="button" className="layout-tray-reset" onClick={() => store.set(NO_CARD_PREFS)}>
+            <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={() => store.set(NO_CARD_PREFS)}>
               카드 배치 초기화
             </button>
           )}
