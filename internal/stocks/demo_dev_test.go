@@ -140,6 +140,13 @@ func TestDemoFillsEveryCard(t *testing.T) {
 			len(insiders.Summaries) != 2 || insiders.Summaries[1].Buys+insiders.Summaries[1].Sells == 0 {
 			t.Errorf("%s insiders: %+v", symbol, insiders)
 		}
+		var surprise StockEarningsSurprise
+		get("/api/stocks/earnings-surprise?symbol="+symbol, &surprise)
+		if covered := symbol == us; surprise.Covered != covered || covered && (surprise.Status != "ok" ||
+			len(surprise.Quarters) != surpriseQuarters || surprise.Stats[0].Count != surpriseStatQuarters ||
+			surprise.Quarters[0].ActualSurprise == nil) {
+			t.Errorf("%s earnings surprise: %+v", symbol, surprise)
+		}
 		var fundamentals StockFundamentals
 		if get("/api/stocks/fundamentals?symbol="+symbol, &fundamentals); fundamentals.Latest == nil || fundamentals.Latest.PER == nil {
 			t.Errorf("%s fundamentals = %+v", symbol, fundamentals)

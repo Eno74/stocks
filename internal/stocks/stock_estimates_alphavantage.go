@@ -22,8 +22,9 @@ import (
 // EPS blended from the averages as they stood 90, 60, 30 and 7 days before the call and now, each dated
 // that many days before the Seoul date of the call, so the revision factor (now against 30 to 60 days
 // before) compares at once and has a past. A snapshot of Seoul date d is taken before New York's close of
-// d, so the US grade of d may use it. Alpha Vantage allows 25 calls a day: the events and these estimates
-// share alphaVantageDailyCalls in any 24 hours, the estimates at most alphaVantageEstimateCalls of them,
+// d, so the US grade of d may use it. Alpha Vantage allows 25 calls a day: the events, these estimates and
+// the earnings surprises (stock_earnings_surprise.go) share alphaVantageDailyCalls in any 24 hours
+// (alphaVantageCalls), the estimates at most alphaVantageEstimateCalls of them,
 // tracked symbols first and then the grade universe, each again after alphaVantageEstimateTTL, so the 100
 // universe stocks are all covered after a week and stay fresh. Class shares are asked as "BRK-B".
 
@@ -141,15 +142,27 @@ func (s *Server) storeEstimates(ctx context.Context, symbol string, rows []alpha
 	return stored, nil
 }
 
-// alphaVantageUsed counts the Alpha Vantage calls of the last 24 hours (events and estimates) and
-// those of the estimates alone.
-func (c *eventCollector) alphaVantageUsed(ctx context.Context, now time.Time) (all, estimates int, err error) {
-	events, err := c.fetchedSince(ctx, "alphavantage", now.Add(-24*time.Hour))
+// alphaVantageCalls counts the Alpha Vantage calls of the last 24 hours by ledger source of
+// stock_event_fetches ("alphavantage", alphaVantageEstimatesSource, alphaVantageEarningsSource), and
+// all of them under "".
+func alphaVantageCalls(ctx context.Context, q queryer, now time.Time) (map[string]int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT source, count(*) FROM stock_event_fetches WHERE source IN (?, ?, ?) AND fetched_at >= ?
+		GROUP BY source`, "alphavantage", alphaVantageEstimatesSource, alphaVantageEarningsSource, now.Add(-24*time.Hour).Unix())
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
-	estimates, err = c.fetchedSince(ctx, alphaVantageEstimatesSource, now.Add(-24*time.Hour))
-	return events + estimates, estimates, err
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var source string
+		var n int
+		if err := rows.Scan(&source, &n); err != nil {
+			return nil, err
+		}
+		out[source] = n
+		out[""] += n
+	}
+	return out, rows.Err()
 }
 
 // refreshEstimates asks the estimates of the collected US symbols that are due, tracked first, within
@@ -165,11 +178,11 @@ func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventColle
 			order = append(order, sym)
 		}
 	}
-	all, own, err := c.alphaVantageUsed(ctx, now)
+	used, err := alphaVantageCalls(ctx, c.s.db, now)
 	if err != nil {
 		return err
 	}
-	budget := min(alphaVantageEstimateCalls-own, alphaVantageDailyCalls-all)
+	budget := min(alphaVantageEstimateCalls-used[alphaVantageEstimatesSource], alphaVantageDailyCalls-used[""])
 	calls, failed, stored := 0, 0, 0
 	defer func() {
 		if calls > 0 {

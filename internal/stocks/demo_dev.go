@@ -58,6 +58,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.events.autoKick = false
 	s.disclosures.autoRefresh = false
 	s.insiders.autoRefresh = false
+	s.surprises.autoRefresh = false
 	s.news.autoKick = false
 
 	var seeded bool
@@ -124,6 +125,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	seoul := now.In(shared.Seoul)
 	for _, seed := range []func(context.Context, time.Time) error{
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
+		s.seedDemoSurprises,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
 	} {
 		if err := seed(ctx, seoul); err != nil {
@@ -480,6 +482,42 @@ func (s *Server) seedDemoInsiders(ctx context.Context, now time.Time) error {
 			return err
 		}
 		if err := s.insiders.saveBatch(ctx, l.symbol, filings, trades, 0, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedDemoSurprises stores three years of made-up quarterly EPS per US company, reported on the demo
+// timeline's release dates: an estimate, an adjusted figure a few percent around it, and a GAAP figure
+// below that, filed ten days after the release (the fourth quarters derived).
+func (s *Server) seedDemoSurprises(ctx context.Context, now time.Time) error {
+	cents := func(v float64) *float64 { return new(math.Round(v*100) / 100) }
+	for i, l := range demoListings {
+		if stockMarketOf(l.symbol) != "US" {
+			continue
+		}
+		r := demoSeed("surprise:" + l.symbol)
+		today := marketToday(l.symbol, now)
+		price, _, _ := demoStart(l.symbol, false)
+		eps := price / (25 + r.Float64()*15) / 4 // a quarter at a P/E of 25 to 40
+		var estimates, actuals []quarterlyEPS
+		for q := range surpriseQuarters {
+			date := addDate(today, -(20 + i*3 + q*91))
+			// The quarter ends on the last day of the month before the release's previous three weeks.
+			back, _ := time.Parse(shared.DateLayout, addDate(date, -20))
+			end := time.Date(back.Year(), back.Month(), 0, 0, 0, 0, 0, time.UTC)
+			estimate := eps * (1 - 0.02*float64(q))
+			adjusted := estimate * (0.97 + r.Float64()*0.12)
+			estimates = append(estimates, quarterlyEPS{periodEnd: end.Format(shared.DateLayout), date: new(date), timing: new("post"),
+				estimate: cents(estimate), eps: cents(adjusted)})
+			actuals = append(actuals, quarterlyEPS{periodEnd: end.Format(shared.DateLayout), date: new(addDate(date, 10)),
+				eps: cents(adjusted * (0.82 + r.Float64()*0.15)), derived: end.Month() == time.December})
+		}
+		if err := s.surprises.save(ctx, l.symbol, "alphavantage", estimates, now); err != nil {
+			return err
+		}
+		if err := s.surprises.save(ctx, l.symbol, "edgar", actuals, now); err != nil {
 			return err
 		}
 	}

@@ -255,14 +255,6 @@ func (c *eventCollector) fail(source, key string, now time.Time) {
 	c.mu.Unlock()
 }
 
-// fetchedSince counts the keys of source stored at or after t; Alpha Vantage uses it as its call count.
-func (c *eventCollector) fetchedSince(ctx context.Context, source string, t time.Time) (int, error) {
-	var n int
-	err := c.s.db.QueryRowContext(ctx, `SELECT count(*) FROM stock_event_fetches WHERE source = ? AND fetched_at >= ?`,
-		source, t.Unix()).Scan(&n)
-	return n, err
-}
-
 // fetchStockEventBody GETs target and returns the body of a 200 response. The URL may carry an API key,
 // so neither it nor the transport error reaches the log; callers log their own reason.
 func fetchStockEventBody(ctx context.Context, client *http.Client, target string, header http.Header) ([]byte, error) {

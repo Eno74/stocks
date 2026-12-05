@@ -19,6 +19,8 @@ func enableStocks(t *testing.T, s *Server) {
 	s.disclosures.autoRefresh = false
 	s.insiders = newInsiderService(s)
 	s.insiders.autoRefresh = false
+	s.surprises = newSurpriseService(s)
+	s.surprises.autoRefresh = false
 }
 
 func TestStocksGate(t *testing.T) {

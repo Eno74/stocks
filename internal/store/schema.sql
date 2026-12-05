@@ -207,6 +207,26 @@ CREATE TABLE IF NOT EXISTS stock_insider_trades (
   FOREIGN KEY (symbol, filing_id) REFERENCES stock_insider_filings (symbol, id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
+-- Quarterly EPS of US watchlist symbols for the earnings surprise card (stock_earnings_surprise.go), replaced
+-- per symbol and source at each fetch; the fetches are recorded in stock_event_fetches ('alphavantage-earnings',
+-- 'edgar-eps'), and rows whose fetch record was pruned are deleted. source 'alphavantage': Alpha Vantage
+-- EARNINGS, period_end its fiscalDateEnding, date the report date, timing 'pre' or 'post', estimate the mean
+-- analyst EPS estimate, eps the EPS it records as reported (usually adjusted). source 'edgar': GAAP diluted
+-- (else basic) EPS of the fiscal quarter from XBRL on the share basis of the fetch (later splits applied),
+-- period_end the quarter's end, date the filing date, derived 1 for a fourth quarter computed as the fiscal
+-- year less the first nine months; estimate and timing NULL.
+CREATE TABLE IF NOT EXISTS stock_quarterly_eps (
+  symbol     TEXT    NOT NULL,
+  source     TEXT    NOT NULL CHECK (source IN ('alphavantage', 'edgar')),
+  period_end TEXT    NOT NULL,
+  date       TEXT,
+  timing     TEXT    CHECK (timing IN ('pre', 'post')),
+  estimate   REAL,
+  eps        REAL,
+  derived    INTEGER NOT NULL,
+  PRIMARY KEY (symbol, source, period_end)
+) STRICT, WITHOUT ROWID;
+
 -- Last successful fetch of one FRED series for the market weather (market_weather.go), shared by every
 -- account. series: 'T10Y2Y', 'BAMLH0A0HYM2', 'VIXCLS' or 'DGS10'. observations: JSON MarketPoint[] of the
 -- fetched window (about 400 days), oldest first. fetched_at: Unix seconds.

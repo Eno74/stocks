@@ -11,6 +11,7 @@ import type {
   CorrelationWindow,
   DigestFiling,
   EarningsReaction,
+  EarningsSurprise,
   FundamentalField,
   FundamentalReason,
   FundamentalsSnapshot,
@@ -51,6 +52,7 @@ import type {
   StockDisclosureKind,
   StockDisclosureList,
   StockEarningsReactions,
+  StockEarningsSurprise,
   StockEvent,
   StockEventList,
   StockEventSource,
@@ -76,6 +78,7 @@ import type {
   StockReturns,
   StockSearchResult,
   StockThesis,
+  SurpriseStat,
   ThesisClose,
   ThesisDirection,
   ThesisScore,
@@ -436,6 +439,41 @@ export async function getStockEarningsReactions(symbol: string): Promise<StockEa
     })),
     stats: body.stats.map(({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess }) =>
       ({ days, count, up, mean, median, meanAbs, excessCount, beat, meanExcess })),
+  };
+}
+
+function isEarningsSurprise(v: unknown): v is EarningsSurprise {
+  return isRecord(v) && typeof v.quarter === 'string' && isStrOrNull(v.date) &&
+    (v.timing === null || v.timing === 'pre' || v.timing === 'post') && isNumOrNull(v.estimate) && isNumOrNull(v.reported) &&
+    isNumOrNull(v.reportedSurprise) && isNumOrNull(v.actual) && typeof v.actualDerived === 'boolean' &&
+    isStrOrNull(v.actualFiled) && isNumOrNull(v.actualSurprise);
+}
+
+function isSurpriseStat(v: unknown): v is SurpriseStat {
+  return isRecord(v) && (v.basis === 'gaap' || v.basis === 'adjusted') && isNum(v.count) && isNum(v.beat) && isNum(v.miss) &&
+    isNumOrNull(v.mean) && isNumOrNull(v.median);
+}
+
+const SURPRISE_STATUSES: readonly StockEarningsSurprise['status'][] = ['ok', 'pending', 'failed', 'unconfigured'];
+
+/** GET /api/stocks/earnings-surprise: each quarter's EPS against the analysts' estimate, for a US watchlist symbol. */
+export async function getStockEarningsSurprise(symbol: string): Promise<StockEarningsSurprise> {
+  const body = await readStocks(`/earnings-surprise?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || typeof body.covered !== 'boolean' || typeof body.tracked !== 'boolean' ||
+    !SURPRISE_STATUSES.includes(body.status as StockEarningsSurprise['status']) ||
+    !isStrOrNull(body.estimatesAt) || !isStrOrNull(body.actualsAt) ||
+    !Array.isArray(body.quarters) || !body.quarters.every(isEarningsSurprise) ||
+    !Array.isArray(body.stats) || !body.stats.every(isSurpriseStat)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    covered: body.covered,
+    tracked: body.tracked,
+    status: body.status as StockEarningsSurprise['status'],
+    estimatesAt: body.estimatesAt,
+    actualsAt: body.actualsAt,
+    quarters: body.quarters.map(({ quarter, date, timing, estimate, reported, reportedSurprise, actual, actualDerived, actualFiled, actualSurprise }) =>
+      ({ quarter, date, timing, estimate, reported, reportedSurprise, actual, actualDerived, actualFiled, actualSurprise })),
+    stats: body.stats.map(({ basis, count, beat, miss, mean, median }) => ({ basis, count, beat, miss, mean, median })),
   };
 }
 

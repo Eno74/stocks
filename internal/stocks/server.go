@@ -30,6 +30,8 @@ type Server struct {
 	digests *filingDigester
 	// insiders is set with stocks: Form 4 and DART insider and major-holder trades of watchlist symbols.
 	insiders *insiderService
+	// surprises is set with stocks: Alpha Vantage EPS estimates against EDGAR EPS of US watchlist symbols.
+	surprises *surpriseService
 	// fundamentals and flows are set with stocks when KIS is configured; nil: no collector (tests run them themselves).
 	fundamentals *fundamentalsCollector
 	flows        *flowCollector
@@ -64,6 +66,7 @@ func New(db *sql.DB) *Server {
 		s.disclosures = newDisclosureService(s)
 		s.digests = newFilingDigester(s)
 		s.insiders = newInsiderService(s)
+		s.surprises = newSurpriseService(s)
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 		s.yahoo = newYahooCollector(s)
@@ -149,6 +152,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/disclosures", stocksAuthed(s.getStockDisclosures))
 	mux.HandleFunc("GET /api/stocks/filing-digests", stocksAuthed(s.getFilingDigests))
 	mux.HandleFunc("GET /api/stocks/earnings-reaction", stocksAuthed(s.getStockEarningsReaction))
+	mux.HandleFunc("GET /api/stocks/earnings-surprise", stocksAuthed(s.getStockEarningsSurprise))
 	mux.HandleFunc("GET /api/stocks/insiders", stocksAuthed(s.getStockInsiders))
 	mux.HandleFunc("GET /api/stocks/theses", stocksAuthed(s.getStockTheses))
 	mux.HandleFunc("GET /api/stocks/theses/scorecard", stocksAuthed(s.getThesisScorecard))
