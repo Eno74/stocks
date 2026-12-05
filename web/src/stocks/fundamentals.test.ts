@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getStockFundamentals } from './api.ts';
-import { formatMarketCap, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
+import { fundamentalCell, fundamentalsNote } from './fundamentals.ts';
 import type { FundamentalsSnapshot, StockFundamentals } from './model.ts';
 
 const snapshot: FundamentalsSnapshot = {
@@ -16,20 +16,12 @@ function answer(latest: FundamentalsSnapshot | null, over: Partial<StockFundamen
 afterEach(() => vi.unstubAllGlobals());
 
 describe('fundamentals', () => {
-  it('formats market caps in 조·억 and T·B·M', () => {
-    expect(formatMarketCap(1_057_591_800_187_200, 'KRW')).toBe('1,057.6조원');
-    expect(formatMarketCap(863_500_000_000, 'KRW')).toBe('8,635억원');
-    expect(formatMarketCap(4_978_150_432_000, 'USD')).toBe('$4.98T');
-    expect(formatMarketCap(417_241_281_000, 'USD')).toBe('$417.2B');
-    expect(formatMarketCap(950_000_000, 'USD')).toBe('$950.0M');
-  });
-
-  it('shows figures, and N/A with the reason of a missing one', () => {
+  it('shows figures, and a dash with the reason of a missing one', () => {
     const data = answer(snapshot);
-    expect(fundamentalCell(data, 'pbr')).toEqual({ text: '3.50배', reason: null });
+    expect(fundamentalCell(data, 'pbr')).toEqual({ text: '3.5배', reason: null });
     expect(fundamentalCell(data, 'dividendYield')).toEqual({ text: '2.00%', reason: null });
-    expect(fundamentalCell(data, 'per')).toEqual({ text: 'N/A', reason: '적자' });
-    expect(fundamentalCell(data, 'foreignRate')).toEqual({ text: 'N/A', reason: '자료 없음' });
+    expect(fundamentalCell(data, 'per')).toEqual({ text: '—', reason: '적자' });
+    expect(fundamentalCell(data, 'foreignRate')).toEqual({ text: '—', reason: '자료 없음' });
     expect(fundamentalCell(null, 'per')).toEqual({ text: '…', reason: null });
   });
 

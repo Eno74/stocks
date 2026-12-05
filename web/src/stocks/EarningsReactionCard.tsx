@@ -39,7 +39,7 @@ export function EarningsReactionCard({ symbol, tick }: { symbol: string; tick: n
     <Card
       title="실적 발표 후 주가 반응"
       className="stocks-reaction"
-      actions={index === null ? undefined : <span className="stocks-sub">{index} 대비 · 거래일 기준</span>}
+      meta={index === null ? undefined : <span className="stocks-sub">{index} 대비 · 거래일 기준</span>}
     >
       {state === null ? (
         <CardState kind="loading">실적 발표일과 일봉으로 계산하는 중입니다…</CardState>

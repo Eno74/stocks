@@ -18,8 +18,8 @@
 | `internal/ratelimit` | 클라이언트별 요청 수 제한(로그인 경로) |
 | `internal/testutil` | 기능 패키지 테스트의 요청 도우미. 테스트만 import한다 |
 | `web/src/stocks` | 화면(탭·카드), 서버 요청(`api.ts`), 타입(`model.ts`), 계산 모듈과 테스트 |
-| `web/src/lib` | 요청 도우미(`api.ts`), 브라우저 캐시(`cache.ts`·`store.ts`), 세션(`session.ts`), 탭 경로(`route.ts`), 카드 배치(`layoutConfig.ts`), 갱신 요청(`refresh.ts`) |
-| `web/src/layout`, `web/src/ui` | 페이지 틀·격자·탭(`PageShell`, `PageLayout`, `PageTabs`)과 공용 카드·상태 표시·로그인 카드 |
+| `web/src/lib` | 요청 도우미(`api.ts`), 브라우저 캐시(`cache.ts`·`store.ts`), 세션(`session.ts`), 탭 경로(`route.ts`), 카드 배치(`layoutConfig.ts`)와 이 기기에 저장한 카드 순서·숨김·접힘(`cardLayout.ts`, `cardLabels.ts`, `cardSlot.ts`), 숫자 형식(`format.ts`), 갱신 요청(`refresh.ts`) |
+| `web/src/layout`, `web/src/ui` | 페이지 틀·격자·탭(`PageShell`, `PageLayout`, `PageTabs`)과 공용 카드·상태 표시·로그인 카드. 제목이 있는 카드는 머리줄에 옮기기(끌기, 넓은 화면만)·숨기기·접기 단추를 갖고, 숨긴 카드는 격자 아래 '숨긴 카드' 줄에서 다시 보인다. 이 설정은 기기마다 `localStorage`(`stocks:cards:<탭>`)에 남고 '카드 배치 초기화'가 `layoutConfig.ts`의 기본으로 되돌린다 |
 | `web/src/bootstrap.ts` | 캐시 갱신 함수 등록과 주기 갱신. 자료를 가져오는 방법을 아는 유일한 곳이다 |
 
 의존 방향은 `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy`·`internal/discord` → `internal/store`·`internal/shared`다. `stocks`는 `economy`의 ECOS 기본 주소와 오류 값만 쓴다. `auth`와 `stocks`는 서로 import하지 않고 `cmd/server`가 `stocks.Server.Allowed`를 `auth.Config.Allowed`로 넘겨 잇는다. `stocks`와 `discord`도 서로 import하지 않고 `cmd/server`가 `discord.Client.Send`를 `stocks.Server.RunMorningSummary`, `stocks.Server.PriceAlerts`, `stocks.Server.FilingAlerts`에 넘겨 잇는다. 웹은 `stocks` → `ui`·`layout` → `lib` 방향이고 `lib`은 캐시 등록 지점(`lib/cache.ts`의 형식 검사와 타입)에서만 `stocks`를 import한다.

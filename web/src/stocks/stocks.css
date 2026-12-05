@@ -462,7 +462,7 @@
 .stocks-grade.is-m2 { background: var(--grade-m2-bg); color: var(--grade-m2-fg); }
 
 /* Home: market weather (a card laid out as a row: verdict, then the signal tiles) */
-.stocks-weather { flex-direction: row; flex-wrap: wrap; gap: 20px; align-items: stretch; }
+.card-body.stocks-weather-body { flex-direction: row; flex-wrap: wrap; gap: 20px; align-items: stretch; }
 .stocks-weather-title { flex: 1 1 240px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .stocks-weather-cards {
   flex: 999 1 640px;

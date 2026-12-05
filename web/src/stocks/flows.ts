@@ -1,15 +1,10 @@
-const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const ONE_DIGIT = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const TWO_DIGITS = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+import { formatLargeAmount } from '../lib/format.ts';
 
-/** A signed KRW amount: +1.23조원, −4,264억원, +3.5억원; under 0.05억 is 0원. */
+const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+
+/** A signed KRW amount: +1.23조, −4,264억, +3.50억; under 500만 is 0원. */
 export function formatFlowAmount(value: number): string {
-  const abs = Math.abs(value);
-  if (abs < 5e6) return '0원';
-  const text = abs >= 1e12 ? `${TWO_DIGITS.format(abs / 1e12)}조원`
-    : abs >= 1e9 ? `${WHOLE.format(abs / 1e8)}억원`
-      : `${ONE_DIGIT.format(abs / 1e8)}억원`;
-  return `${value > 0 ? '+' : '−'}${text}`;
+  return Math.abs(value) < 5e6 ? '0원' : formatLargeAmount(value, 'KRW', true);
 }
 
 /** Shares, in 만 from ten thousand: 8,434만 주, 2,500주; signed: +18만 주, −300주, 0주. */

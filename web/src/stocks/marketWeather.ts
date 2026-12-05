@@ -1,4 +1,5 @@
 import type { MarketSignalId, MarketWeather, MarketWeatherKind, MarketWeatherSignal } from './model.ts';
+import { formatSigned, MISSING } from '../lib/format.ts';
 
 /** Display names; the threshold values come from the server. */
 export const SIGNAL_LABEL: Readonly<Record<MarketSignalId, string>> = {
@@ -23,19 +24,18 @@ export const WEATHER_TEXT: Readonly<Record<MarketWeatherKind, { label: string; i
 };
 
 const TWO = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const SIGNED = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 
 /** "0.29%p", "3.52%", "28.44"; "—" without a value. VIX is index points, the curve a yield difference. */
 export function formatSignalValue(id: MarketSignalId, value: number | null): string {
-  if (value === null) return '—';
+  if (value === null) return MISSING;
   if (id === 'vix') return TWO.format(value);
-  return id === 'curve' ? `${SIGNED.format(value)}%p` : `${TWO.format(value)}%`;
+  return id === 'curve' ? `${formatSigned(value, 2)}%p` : `${TWO.format(value)}%`;
 }
 
 /** "+0.12%p", "−1.30"; percent series change in percentage points. */
 export function formatSignalChange(id: MarketSignalId, change: number | null): string {
-  if (change === null) return '—';
-  return id === 'vix' ? SIGNED.format(change) : `${SIGNED.format(change)}%p`;
+  if (change === null) return MISSING;
+  return id === 'vix' ? formatSigned(change, 2) : `${formatSigned(change, 2)}%p`;
 }
 
 /** The rule that makes a signal a risk, from its server threshold. */

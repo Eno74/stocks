@@ -4,10 +4,10 @@ import { beatText, epsText, quarterLabel, surpriseText } from './earningsSurpris
 describe('earnings surprise text', () => {
   it('writes EPS in dollars and surprises in percent', () => {
     expect(epsText(1.234)).toBe('$1.23');
-    expect(epsText(-0.05)).toBe('-$0.05');
+    expect(epsText(-0.05)).toBe('−$0.05');
     expect(epsText(null)).toBe('—');
     expect(surpriseText(0.045)).toBe('+4.50%');
-    expect(surpriseText(-0.1)).toBe('-10.00%');
+    expect(surpriseText(-0.1)).toBe('−10.00%');
     expect(surpriseText(0)).toBe('0.00%');
     expect(surpriseText(null)).toBe('—');
   });

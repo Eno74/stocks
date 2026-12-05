@@ -9,11 +9,11 @@ function release(over: Partial<EarningsReaction>): EarningsReaction {
 describe('earnings reaction text', () => {
   it('writes moves in percent and excess in percentage points', () => {
     expect(moveText(0.0123)).toBe('+1.23%');
-    expect(moveText(-0.05)).toBe('-5.00%');
+    expect(moveText(-0.05)).toBe('−5.00%');
     expect(moveText(null)).toBe('—');
-    expect(excessText(0.012)).toBe('+1.20%p');
-    expect(excessText(-0.0004)).toBe('-0.04%p');
-    expect(excessText(0.00001)).toBe('0.00%p');
+    expect(excessText(0.012)).toBe('+1.2%p');
+    expect(excessText(-0.004)).toBe('−0.4%p');
+    expect(excessText(0.0004)).toBe('0.0%p');
     expect(excessText(null)).toBe('—');
   });
 

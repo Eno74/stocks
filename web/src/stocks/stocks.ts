@@ -1,5 +1,6 @@
 // Pure helpers for stock symbols, number formatting and candle charts.
 import type { DailyInterval, MinuteInterval, StockCandle, StockCurrency, StockInterval } from './model.ts';
+import { formatChangeRate, formatKrw, formatUsd, MINUS, MISSING } from '../lib/format.ts';
 
 const SYMBOL_RE = /^[0-9A-Z][0-9A-Z.-]{0,11}$/;
 const KR_SYMBOL_RE = /^[0-9][0-9A-Z]{5}$/;
@@ -20,34 +21,27 @@ export function currencyOf(symbol: string): StockCurrency {
   return marketOf(symbol) === 'KR' ? 'KRW' : 'USD';
 }
 
-const KRW_FORMAT = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const USD_FORMAT = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const INDEX_FORMAT = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function formatAbs(value: number, currency: StockCurrency): string {
-  return currency === 'KRW' ? `${KRW_FORMAT.format(value)}원` : `$${USD_FORMAT.format(value)}`;
+  return currency === 'KRW' ? formatKrw(value) : formatUsd(value);
 }
 
-/** 71,200원 or $189.50. */
+/** 71,200원 or $189.50; negative with the minus sign. */
 export function formatPrice(value: number, currency: StockCurrency): string {
-  return value < 0 ? `-${formatAbs(-value, currency)}` : formatAbs(value, currency);
+  return value < 0 ? `${MINUS}${formatAbs(-value, currency)}` : formatAbs(value, currency);
 }
 
-/** +1,200원 or -$0.50; null is a dash. */
+/** +1,200원 or −$0.50; null is a dash. */
 export function formatSignedPrice(value: number | null, currency: StockCurrency): string {
-  if (value === null) return '—';
+  if (value === null) return MISSING;
   const abs = formatAbs(Math.abs(value), currency);
   if (abs === formatAbs(0, currency)) return abs;
-  return `${value > 0 ? '+' : '-'}${abs}`;
+  return `${value > 0 ? '+' : MINUS}${abs}`;
 }
 
-/** +1.71%, -0.26%, 0.00%; null is a dash. */
-export function formatRate(rate: number | null): string {
-  if (rate === null) return '—';
-  const text = Math.abs(rate).toFixed(2);
-  if (text === '0.00') return '0.00%';
-  return `${rate > 0 ? '+' : '-'}${text}%`;
-}
+/** +1.71%, −0.26%, 0.00%; null is a dash. */
+export const formatRate = formatChangeRate;
 
 export function formatIndex(value: number): string {
   return INDEX_FORMAT.format(value);

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getStockFlows } from './api.ts';
 import { changeRate, formatFlowAmount, formatShares } from './flows.ts';
-import { formatMarketCap } from './fundamentals.ts';
+import { formatLargeAmount } from '../lib/format.ts';
 import type { InvestorFlowWindow, StockFlows } from './model.ts';
 import { formatRate, toneOf } from './stocks.ts';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -44,7 +44,7 @@ export function FlowCard({ symbol }: { symbol: string }) {
   const newest = data?.investors.at(-1)?.to ?? data?.shortSales.at(-1)?.to;
 
   return (
-    <Card title="수급" actions={newest === undefined ? undefined : <span className="stocks-sub">{shortDate(newest)}까지</span>}>
+    <Card title="수급" meta={newest === undefined ? undefined : <span className="stocks-sub">{shortDate(newest)}까지</span>}>
       {own === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>
       ) : own.kind === 'failed' ? (
@@ -105,7 +105,7 @@ function FlowBody({ data }: { data: StockFlows }) {
             <dt>대차잔고 {shortDate(lending.date)}</dt>
             <dd>
               {formatShares(lending.balance)}
-              {lending.value !== null && <small className="stocks-stat-why">{formatMarketCap(lending.value, 'KRW')}</small>}
+              {lending.value !== null && <small className="stocks-stat-why">{formatLargeAmount(lending.value, 'KRW')}</small>}
             </dd>
           </div>
         )}

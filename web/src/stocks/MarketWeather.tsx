@@ -14,7 +14,8 @@ import type { MarketPoint, MarketSignalId, MarketWeatherSignal } from './model.t
 import { sparklinePoints, toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
-import { ArrowChange } from './ArrowChange.tsx';
+import { Card } from '../ui/Card.tsx';
+import { SignedChange } from './SignedChange.tsx';
 
 /** Every risk signal the verdict counts gets a home weather card, the 10-year yield included. */
 const HOME_SIGNALS: readonly MarketSignalId[] = ['curve', 'highYield', 'vix', 'us10y'];
@@ -66,9 +67,13 @@ export function MarketWeatherPanel() {
   const kind = weather?.weather ?? null;
   const note = weather === null ? null : weatherNote(weather);
   return (
-    <section className="card stocks-weather" aria-labelledby="stocks-weather-h">
+    <Card
+      title="시장 날씨"
+      className="stocks-weather"
+      bodyClassName="stocks-weather-body"
+      meta={weather?.updatedAt == null ? undefined : <span className="stocks-sub">FRED {formatTime(Date.parse(weather.updatedAt))} 수집</span>}
+    >
       <div className="stocks-weather-title">
-        <h2 id="stocks-weather-h" className="card-title">시장 날씨</h2>
         {weather !== null && kind !== null && (
           <p className={`stocks-weather-verdict is-${kind}`}>
             <span className="stocks-weather-icon" aria-hidden="true">{WEATHER_TEXT[kind].icon}</span>
@@ -78,16 +83,13 @@ export function MarketWeatherPanel() {
         )}
         {weather === null && cached.error === null && <p className="card-note">{EMPTY}</p>}
         {note !== null && <p className="card-note">{note}</p>}
-        <span className="stocks-sub">
-          위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)
-          {weather?.updatedAt != null && ` · FRED ${formatTime(Date.parse(weather.updatedAt))} 수집`}
-        </span>
+        <span className="stocks-sub">위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)</span>
         <CacheStatus cached={cached} label="시장 날씨" />
       </div>
       <ul className="stocks-weather-cards">
         {HOME_SIGNALS.map((id) => <SignalCard key={id} id={id} signal={signalOf(weather, id)} />)}
       </ul>
-    </section>
+    </Card>
   );
 }
 
@@ -107,7 +109,7 @@ export function Us10yCard() {
       ) : (
         <>
           <strong className="stocks-index-value">{formatSignalValue('us10y', signal.value)}</strong>
-          <ArrowChange change={previous === undefined ? null : signal.value - previous.value} rate={null}
+          <SignedChange change={previous === undefined ? null : signal.value - previous.value} rate={null}
             format={(abs) => `${abs.toFixed(2)}%p`} />
           <Sparkline points={history} what="미국 10년물 금리" />
           <span className="stocks-sub">

@@ -51,7 +51,7 @@ export function EarningsSurpriseCard({ symbol, tick }: { symbol: string; tick: n
   const uncovered = state?.kind === 'done' && !state.data.covered;
 
   return (
-    <Card title="실적 서프라이즈" className="stocks-surprise" actions={<span className="stocks-sub">EPS · 예상 대비</span>}>
+    <Card title="실적 서프라이즈" className="stocks-surprise" meta={<span className="stocks-sub">EPS · 예상 대비</span>}>
       {state === null ? (
         <CardState kind="loading">예상치와 실적을 불러오는 중입니다…</CardState>
       ) : state.kind === 'failed' ? (

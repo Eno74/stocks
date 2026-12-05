@@ -14,9 +14,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('flows', () => {
   it('formats signed amounts in 조·억 and shares in 만', () => {
-    expect(formatFlowAmount(1.234e12)).toBe('+1.23조원');
-    expect(formatFlowAmount(-4.264e11)).toBe('−4,264억원');
-    expect(formatFlowAmount(3.5e8)).toBe('+3.5억원');
+    expect(formatFlowAmount(1.234e12)).toBe('+1.23조');
+    expect(formatFlowAmount(-4.264e11)).toBe('−4,264억');
+    expect(formatFlowAmount(3.5e8)).toBe('+3.50억');
     expect(formatFlowAmount(-1e6)).toBe('0원');
     expect(formatShares(84_339_101)).toBe('8,434만 주');
     expect(formatShares(180_180, true)).toBe('+18만 주');

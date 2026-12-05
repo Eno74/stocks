@@ -1,5 +1,6 @@
 // Post-earnings price reaction card (#14): labels and cell text.
 import type { EarningsReaction, ReactionIndex } from './model.ts';
+import { formatPointChange } from '../lib/format.ts';
 import { formatRate } from './stocks.ts';
 
 export const REACTION_INDEX_NAMES: Readonly<Record<ReactionIndex, string>> = {
@@ -13,12 +14,9 @@ export function moveText(change: number | null): string {
   return change === null ? '—' : formatRate(change * 100);
 }
 
-/** A difference of two returns in percentage points: "+1.20%p" for 0.012; "—" without one. */
+/** A difference of two returns in percentage points: "+1.2%p" for 0.012; "—" without one. */
 export function excessText(excess: number | null): string {
-  if (excess === null) return '—';
-  const text = Math.abs(excess * 100).toFixed(2);
-  if (text === '0.00') return '0.00%p';
-  return `${excess > 0 ? '+' : '-'}${text}%p`;
+  return formatPointChange(excess === null ? null : excess * 100);
 }
 
 /** "3/8": n of the count; "—" when nothing was counted. */

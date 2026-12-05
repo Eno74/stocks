@@ -11,7 +11,7 @@ describe('option metrics text', () => {
   it('writes volatility in percent and its changes in points', () => {
     expect(volText(0.3124)).toBe('31.2%');
     expect(volPointsText(0.042)).toBe('+4.2%p');
-    expect(volPointsText(-0.0151)).toBe('-1.5%p');
+    expect(volPointsText(-0.0151)).toBe('−1.5%p');
     expect(volPointsText(0.0004)).toBe('0.0%p');
     expect(volPointsText(null)).toBe('—');
     expect(moveRangeText(0.0634)).toBe('±6.3%');

@@ -59,7 +59,7 @@ export function DisclosuresCard({ symbol, state, kinds, onToggle, focus, onFocus
     <Card
       title="공시·실적"
       className="stocks-disclosures"
-      actions={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
+      meta={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
     >
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
       <div className="stocks-disclosure-filters" role="group" aria-label="공시 유형">

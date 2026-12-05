@@ -13,7 +13,7 @@ import {
   watchlistPositions,
   weightChange,
 } from './institutions.ts';
-import { formatTradeValue } from './insiderTrades.ts';
+import { formatLargeAmount } from '../lib/format.ts';
 import { toneOf } from './stocks.ts';
 import { useCached } from '../lib/useCached.ts';
 import { formatTime } from '../ui/CacheStatus.tsx';
@@ -72,7 +72,7 @@ export function InstitutionsCard({ selected, onOpen }: { selected: string | null
       title="13F 기관 보유"
       className="stocks-institutions"
       meta={<span className="stocks-sub">SEC 13F · 분기 말 보유를 45일 안에 공개 · 지금 보유와 다를 수 있음</span>}
-      actions={managers.length > 1 ? (
+      toolbar={managers.length > 1 ? (
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기관">
           {managers.map((m) => (
@@ -185,7 +185,7 @@ function ManagerHoldings({ manager, onOpen }: { manager: InstitutionManager; onO
           <a className="stocks-insiders-filing" href={latest.url} target="_blank" rel="noopener noreferrer">{latest.filed} 공개</a>
         )}
         ({lagDays(latest.period, latest.filed)}일 뒤){latest.amendedAt !== null && ` · ${latest.amendedAt} 정정 반영`} · 총{' '}
-        {formatTradeValue(latest.value, 'USD')} · {latest.positions}종목
+        {formatLargeAmount(latest.value, 'USD')} · {latest.positions}종목
         {manager.nextPeriod !== null && manager.nextDue !== null && (
           <span className="stocks-sub">다음 보고({manager.nextPeriod} 분기 말 보유)는 {manager.nextDue}까지 나옵니다(주말이면 다음 영업일).</span>
         )}
@@ -245,7 +245,7 @@ function HoldingRow({ holding, periods, onOpen }: { holding: InstitutionHolding;
         {holdingSizeText(holding)}
         {holding.change !== '' && <span className="stocks-reaction-note">{shareChangeText(holding)}</span>}
       </td>
-      <td>{formatTradeValue(holding.value, 'USD')}</td>
+      <td>{formatLargeAmount(holding.value, 'USD')}</td>
     </tr>
   );
 }

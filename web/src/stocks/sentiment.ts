@@ -7,6 +7,7 @@ import type {
   SentimentSourceId,
   SentimentStatus,
 } from './model.ts';
+import { formatSigned, MISSING } from '../lib/format.ts';
 
 export const SENTIMENT_LABEL: Readonly<Record<SentimentIndicatorId, string>> = {
   putCallVolume: '풋/콜 거래량',
@@ -57,15 +58,13 @@ export function monthlyChange(history: readonly MarketPoint[], months: number): 
 
 /** Two decimals: put/call ratios, volatility points and index levels alike. */
 export const SENTIMENT_NUMBER = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const ONE_SIGNED = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' });
-const TWO_SIGNED = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 
 export function formatDelta(value: number | null): string {
-  return value === null ? '—' : TWO_SIGNED.format(value);
+  return value === null ? MISSING : formatSigned(value, 2);
 }
 
 export function formatPercentChange(value: number | null): string {
-  return value === null ? '—' : `${ONE_SIGNED.format(value)}%`;
+  return value === null ? MISSING : `${formatSigned(value, 1)}%`;
 }
 
 /** "11/20" for a day, "2026.10" for a month. */
