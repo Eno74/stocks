@@ -19,7 +19,8 @@ import { GradeRanking } from './Grades.tsx';
 import { MarketWeatherPanel, Sparkline, Us10yCard } from './MarketWeather.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
-import { ReturnsCard } from './ReturnsCard.tsx';
+import { ReturnsCard, useStockReturns } from './ReturnsCard.tsx';
+import { HeatmapCard } from './HeatmapCard.tsx';
 import { CorrelationCard } from './CorrelationCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
 import { ThesisScorecardCard } from './ThesisScorecard.tsx';
@@ -47,6 +48,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   const names = economyNamesOf(indicators);
   const closingRate = indicators.find((indicator) => indicator.name === '원/달러 환율(종가)' &&
     indicator.value !== null && indicator.value > 0);
+  const returns = useStockReturns();
 
   useEffect(() => {
     const stop = trackRefreshTarget('economy');
@@ -61,7 +63,8 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         weather: <MarketWeatherPanel />,
         indices: <IndexCards closingRate={closingRate} />,
         ranking: <RankingCard selected={selected} onOpen={onOpen} />,
-        returns: <ReturnsCard selected={selected} onOpen={onOpen} />,
+        heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} />,
+        returns: <ReturnsCard state={returns} selected={selected} onOpen={onOpen} />,
         correlation: <CorrelationCard selected={selected} onOpen={onOpen} />,
         theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
         scorecard: <ThesisScorecardCard />,

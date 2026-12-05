@@ -265,6 +265,33 @@
 }
 .stocks-sort:hover { color: #e4ecff; }
 .stocks-returns-table th[aria-sort='ascending'], .stocks-returns-table th[aria-sort='descending'] { color: #e4ecff; }
+.stocks-heatmap { display: grid; gap: 10px; }
+.stocks-heatmap > p, .stocks-heatmap h3 { margin: 0; }
+.stocks-heatmap h3 { font-weight: 500; margin-bottom: 4px; }
+.stocks-heatmap-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.stocks-heatmap-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.stocks-heatmap-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-height: 4.2rem;
+  padding: 8px 10px;
+  border: 1px solid #e4ecff14;
+  border-radius: 8px;
+  background: #ffffff06;
+  color: #e6ecf5;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stocks-heatmap-tile:hover { border-color: #dbe8ff55; }
+.stocks-heatmap-tile[aria-pressed='true'] { border-color: #e4ecffaa; }
+.stocks-heatmap-tile strong { font-size: 1.05rem; }
+.stocks-heatmap-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stocks-heatmap-legend { display: flex; max-width: 22rem; font-size: .75rem; color: #a7b4cc; }
+.stocks-heatmap-legend > span { flex: 1; padding: 2px 0; text-align: center; }
 .stocks-corr-body { display: grid; gap: 10px; }
 .stocks-corr-body > p { margin: 0; }
 .stocks-corr-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
