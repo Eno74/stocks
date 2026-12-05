@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { arrangeUnits, cardPrefsStore, moveUnit, NO_CARD_PREFS, parseCardPrefs, rowSpans, stepUnit, withMember } from './cardLayout.ts';
+import {
+  arrangeUnits, cardDefaults, cardPrefsStore, isFolded, isHidden, moveUnit, NO_CARD_PREFS, parseCardPrefs, rowSpans, stepUnit,
+  withFolded, withHidden, withMember,
+} from './cardLayout.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -44,12 +47,38 @@ describe('card preferences', () => {
   });
 
   it('drops stored preferences of the wrong shape', () => {
-    // Prefs saved before phones folded cards by default have no `expanded` list.
-    expect(parseCardPrefs({ order: ['a'], hidden: [], collapsed: ['b'] })).toEqual({ order: ['a'], hidden: [], collapsed: ['b'], expanded: [] });
-    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: ['c'] })).toEqual({ order: [], hidden: [], collapsed: [], expanded: ['c'] });
+    // Prefs saved before phones folded cards by default have no `expanded` list, and none before
+    // pages hid cards by default a `shown` one.
+    expect(parseCardPrefs({ order: ['a'], hidden: [], collapsed: ['b'] })).toEqual({ order: ['a'], hidden: [], collapsed: ['b'], expanded: [], shown: [] });
+    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: ['c'] })).toEqual({ order: [], hidden: [], collapsed: [], expanded: ['c'], shown: [] });
+    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: [], shown: ['d'] })?.shown).toEqual(['d']);
     expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: 'c' })).toBeUndefined();
+    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], shown: [1] })).toBeUndefined();
     expect(parseCardPrefs({ order: ['a'], hidden: [1], collapsed: [] })).toBeUndefined();
     expect(parseCardPrefs(['a'])).toBeUndefined();
+  });
+
+  it('starts cards hidden or folded as the page says until the owner changes them', () => {
+    const page = { rows: [], folded: ['f'], foldOnPhone: ['p'], hidden: ['h'] };
+    const wide = cardDefaults(page, false);
+    const phone = cardDefaults(page, true);
+    expect(isHidden(NO_CARD_PREFS, wide, 'h')).toBe(true);
+    expect(isHidden(NO_CARD_PREFS, wide, 'f')).toBe(false);
+    expect([isFolded(NO_CARD_PREFS, wide, 'f'), isFolded(NO_CARD_PREFS, wide, 'p'), isFolded(NO_CARD_PREFS, phone, 'p')]).toEqual([true, false, true]);
+
+    // Showing a card hidden by default is what gets saved; hiding it again goes back to the default.
+    const shown = withHidden(NO_CARD_PREFS, wide, 'h', false);
+    expect(shown).toMatchObject({ hidden: [], shown: ['h'] });
+    expect(isHidden(shown, wide, 'h')).toBe(false);
+    expect(withHidden(shown, wide, 'h', true)).toMatchObject({ hidden: [], shown: [] });
+    // Any other card saves being hidden.
+    expect(withHidden(NO_CARD_PREFS, wide, 'f', true)).toMatchObject({ hidden: ['f'], shown: [] });
+
+    const opened = withFolded(NO_CARD_PREFS, wide, 'f', false);
+    expect(opened).toMatchObject({ collapsed: [], expanded: ['f'] });
+    expect(isFolded(opened, wide, 'f')).toBe(false);
+    expect(withFolded(opened, wide, 'f', true)).toMatchObject({ collapsed: [], expanded: [] });
+    expect(withFolded(NO_CARD_PREFS, wide, 'x', true)).toMatchObject({ collapsed: ['x'], expanded: [] });
   });
 
   it('keeps each page in its own key on this device', () => {

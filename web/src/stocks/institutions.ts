@@ -49,6 +49,21 @@ export function lagDays(period: string, filed: string): number {
   return Math.round((Date.parse(`${filed}T00:00:00Z`) - Date.parse(`${period}T00:00:00Z`)) / DAY_MS);
 }
 
+/** "2026년 3분기" for a quarter ending in 2026-09. */
+export function quarterName(period: string): string {
+  return `${period.slice(0, 4)}년 ${Math.ceil(Number(period.slice(5, 7)) / 3)}분기`;
+}
+
+/** The newest quarter any manager reported, or null before any report is read. */
+export function latestPeriod(managers: readonly InstitutionManager[]): string | null {
+  let latest: string | null = null;
+  for (const m of managers) {
+    const period = m.quarters[0]?.period;
+    if (period !== undefined && (latest === null || period > latest)) latest = period;
+  }
+  return latest;
+}
+
 /** The class and option side of a position: "CAP STK CL C", "COM · 풋옵션". */
 export function securityLabel(holding: Pick<InstitutionHolding, 'class' | 'putCall'>): string {
   const parts = holding.class === '' ? [] : [holding.class];

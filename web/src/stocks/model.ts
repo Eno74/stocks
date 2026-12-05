@@ -456,11 +456,26 @@ export interface ValuationPoint {
 }
 
 /**
+ * One stored fiscal quarter as filed: revenue, operating income and net income (owners of the parent)
+ * over the trailing twelve months to `end`, and equity (owners of the parent) at `end`; null where the
+ * filing did not give it. In the stock's currency.
+ */
+export interface ValuationStatement {
+  end: string;
+  filed: string;
+  revenue: number | null;
+  operatingIncome: number | null;
+  netIncome: number | null;
+  equity: number | null;
+}
+
+/**
  * GET /api/stocks/valuation. `tracked` false: not on the watchlist, nothing fetched. `status`: 'pending'
  * (statements not fetched yet), 'failed' (the last fetch failed; stored quarters used), 'unconfigured'
  * (a domestic symbol without the DART key). `source` reads the statements: 'edgar' (US) or 'dart'.
  * `date` is the newest stored close (`priceSource` 'yahoo' or 'toss'), `quarter` the fiscal quarter
  * that values it (its end and filing date). `series` holds each month's last trading day, oldest first.
+ * `statements` are the newest 16 stored quarters, oldest first.
  */
 export interface StockValuation {
   symbol: string;
@@ -475,6 +490,7 @@ export interface StockValuation {
   quarter: { end: string; filed: string } | null;
   metrics: ValuationMetric[];
   series: ValuationPoint[];
+  statements: ValuationStatement[];
 }
 
 /**
@@ -859,9 +875,16 @@ export interface LendingBalance {
   change20d: number | null;
 }
 
+/** Foreign ownership of a domestic stock on one Seoul date, percent of listed shares. */
+export interface ForeignRate {
+  date: string;
+  rate: number;
+}
+
 /**
  * Stored investor flows of a stock. `covered`: its market has a source (domestic stocks only);
- * windows are the complete 5- and 20-day ones, shortest first.
+ * windows are the complete 5- and 20-day ones, shortest first. `foreignRates`: the stored daily foreign
+ * ownership of about the last 100 days, oldest first.
  */
 export interface StockFlows {
   symbol: string;
@@ -871,6 +894,7 @@ export interface StockFlows {
   investors: InvestorFlowWindow[];
   shortSales: ShortSaleWindow[];
   lending: LendingBalance | null;
+  foreignRates: ForeignRate[];
 }
 
 /** One value per backtest horizon: 1, 2 and 3 months. */
@@ -1108,4 +1132,14 @@ export interface StockAlerts {
   delivery: boolean;
   thesisNear: number;
   alerts: PriceAlert[];
+}
+
+/**
+ * GET /api/stocks/morning-summary. `on`: the server sends the Discord morning summary on KRX trading
+ * days at `time` (Seoul "HH:MM", null while off); `sentAt`: when the newest one went out (RFC 3339).
+ */
+export interface MorningSummaryStatus {
+  on: boolean;
+  time: string | null;
+  sentAt: string | null;
 }

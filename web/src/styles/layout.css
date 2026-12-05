@@ -141,6 +141,12 @@
 .layout-tray-reset:disabled { opacity: .45; cursor: default; background: transparent; border-color: #dbe8ff26; }
 /* Hidden count and reset in a page's own header (LayoutStatus). */
 .layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); font-size: 12px; color: var(--card-muted); }
+/* Cards are dragged on the wide grid; below it 배치 편집 opens the page's sheet instead of the reset. */
+.layout-status .layout-edit { display: none; }
+@media (max-width: 999.98px) {
+  .layout-status .layout-edit { display: inline-block; }
+  .layout-status .layout-tray-reset:not(.layout-edit) { display: none; }
+}
 
 /* ---- Card shell (ui/Card.tsx) ---- */
 .card {
@@ -220,6 +226,10 @@
 .card-meta .stocks-sub { font-size: inherit; }
 .card-folded::after { content: ' ·'; }
 .card-folded:last-child::after { content: none; }
+/* Phones show only the folded card's key figure (card rules §4); the chevron says it is folded. */
+@media (max-width: 640px) {
+  .card-folded { display: none; }
+}
 /* Move, hide, fold: quiet until the pointer is over the card. */
 .card-controls {
   display: flex;
@@ -295,6 +305,54 @@
 
 /* States: loading and empty use .card-note, failures .cache-error (style.css). */
 .card-note { margin: 0; color: var(--card-muted); font-size: .85rem; }
+
+/* 배치 편집 sheet (PageLayout): a modal pinned to the bottom of the screen. */
+.layout-sheet {
+  box-sizing: border-box;
+  width: min(100%, 32rem);
+  max-width: 100%;
+  max-height: 80svh;
+  margin: auto auto 0;
+  padding: var(--space-4) var(--space-4) var(--space-5);
+  border: 1px solid var(--card-border);
+  border-radius: 24px 24px 0 0;
+  background: #0b1020;
+  color: #e6ecf5;
+  overflow-y: auto;
+}
+.layout-sheet::backdrop { background: #000000a6; }
+.layout-sheet-head { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-3); }
+.layout-sheet-head h2 { margin: 0; font-size: 15px; }
+.layout-sheet-note { font-size: 11px; color: var(--card-muted); }
+.layout-sheet-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.layout-sheet-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  border-top: 1px solid #e4ecff14;
+  font-size: 13px;
+}
+.layout-sheet-list li:first-child { border-top: 0; }
+.layout-sheet-name { flex: 1 1 auto; min-width: 0; }
+.layout-sheet-list li.is-hidden .layout-sheet-name { color: var(--card-muted); }
+.layout-sheet-moves { display: inline-flex; gap: 4px; }
+.layout-sheet-move {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: #ffffff0d;
+  color: var(--card-control-hover);
+  cursor: pointer;
+}
+.layout-sheet-move svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.layout-sheet-move:disabled { opacity: .3; cursor: default; }
+.layout-sheet-toggle { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; color: var(--card-muted); white-space: nowrap; }
+.layout-sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-4); }
 
 /* Top bar: tabs, search, then the account control at the end. */
 .page-bar {

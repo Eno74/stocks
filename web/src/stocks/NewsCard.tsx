@@ -22,7 +22,7 @@ function newsTime(at: string): string {
  * only: KIS gives no article link. The server fetches in the background when its copy is older than
  * 30 minutes, so the card reads again on every market refresh tick.
  */
-export function NewsCard({ symbol, title }: { symbol?: string; title: string }) {
+export function NewsCard({ symbol, title, limit }: { symbol?: string; title: string; limit?: number }) {
   const [state, setState] = useState<State | null>(null);
   const tick = useCached(caches.stocksIndices).fetchedAt;
   const key = symbol ?? '';
@@ -47,6 +47,7 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
       title={title}
       className="stocks-news"
       meta={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
+      summary={data === null || !data.tracked ? undefined : `${data.items.length}건`}
     >
       {own === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>
@@ -61,25 +62,30 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
           {own.data.fetchedAt === null ? '뉴스를 모으는 중입니다. 잠시 뒤 다시 읽습니다.' : '최근 14일 동안 나온 뉴스가 없습니다.'}
         </CardState>
       ) : (
-        <ul className="stocks-news-list">
-          {own.data.items.map((item) => (
-            <li key={`${item.symbol}|${item.id}`}>
-              {/* KIS gives no article URL, so the title searches Google News for it. */}
-              <a
-                className="stocks-news-title"
-                href={`https://www.google.com/search?tbm=nws&q=${encodeURIComponent(item.title)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {item.title}
-              </a>
-              <span className="stocks-sub">
-                {symbol === undefined && <span className="stocks-news-name">{item.name}</span>}
-                {item.press} · {newsTime(item.at)}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="stocks-news-list">
+            {own.data.items.slice(0, limit).map((item) => (
+              <li key={`${item.symbol}|${item.id}`}>
+                {/* KIS gives no article URL, so the title searches Google News for it. */}
+                <a
+                  className="stocks-news-title"
+                  href={`https://www.google.com/search?tbm=nws&q=${encodeURIComponent(item.title)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {item.title}
+                </a>
+                <span className="stocks-sub">
+                  {symbol === undefined && <span className="stocks-news-name">{item.name}</span>}
+                  {item.press} · {newsTime(item.at)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {limit !== undefined && own.data.items.length > limit && (
+            <p className="stocks-sub">외 {own.data.items.length - limit}건 · 종목 탭의 뉴스에서 종목별로 봅니다</p>
+          )}
+        </>
       )}
       <p className="stocks-source-note">한국투자증권 Open API 뉴스 제목 · 제목을 누르면 Google 뉴스에서 검색합니다</p>
     </Card>

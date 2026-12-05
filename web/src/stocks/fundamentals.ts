@@ -7,12 +7,14 @@ import type {
 } from './model.ts';
 import { formatLargeAmount, formatMultiple, MISSING } from '../lib/format.ts';
 
-/** Stats-row figures of the stock detail, in order; 52-week range sits between these and foreign ownership. */
+/**
+ * Stats-row figures of the stock header, in order; the 52-week range and the next earnings follow. The
+ * dividend yield sits in the value sub-tab's 밸류 요약 and foreign ownership in the flows sub-tab.
+ */
 export const FUNDAMENTAL_STATS: readonly { field: FundamentalField; label: string }[] = [
   { field: 'marketCap', label: '시가총액' },
   { field: 'per', label: 'PER' },
   { field: 'pbr', label: 'PBR' },
-  { field: 'dividendYield', label: '배당수익률' },
 ];
 
 const REASON_TEXT: Record<FundamentalReason, string> = {

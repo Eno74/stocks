@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -72,6 +73,33 @@ func ParseMorningTime(v string) (MorningTime, error) {
 
 func (t MorningTime) String() string { return fmt.Sprintf("%02d:%02d", t.hour, t.minute) }
 
+// MorningSummaryStatus answers GET /api/stocks/morning-summary for the home's 아침 요약 card. On: this
+// server sends the Discord morning summary, at Time (Seoul "HH:MM"; nil while off). SentAt: when the
+// newest summary went out (RFC 3339), nil before the first one.
+type MorningSummaryStatus struct {
+	On     bool    `json:"on"`
+	Time   *string `json:"time"`
+	SentAt *string `json:"sentAt"`
+}
+
+// getMorningSummary serves GET /api/stocks/morning-summary from the loop's setting and discord_summaries.
+func (s *Server) getMorningSummary(w http.ResponseWriter, r *http.Request, _ int64) {
+	out := MorningSummaryStatus{}
+	if at := s.morningAt.Load(); at != nil {
+		out.On, out.Time = true, new(at.String())
+	}
+	var sentAt int64
+	switch err := s.db.QueryRowContext(r.Context(), `SELECT sent_at FROM discord_summaries ORDER BY date DESC LIMIT 1`).Scan(&sentAt); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		shared.InternalError(w, "morning summary status", err)
+		return
+	default:
+		out.SentAt = new(time.UnixMilli(sentAt).UTC().Format(time.RFC3339))
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
 // morningRun is the summary loop of one process.
 type morningRun struct {
 	s    *Server
@@ -85,6 +113,7 @@ type morningRun struct {
 // RunMorningSummary sends the morning summary with post (the JSON of a Discord create-message
 // request) until ctx ends. It looks once a minute; link is the page the title links to.
 func (s *Server) RunMorningSummary(ctx context.Context, at MorningTime, link string, post func(context.Context, []byte) error) {
+	s.morningAt.Store(&at)
 	r := &morningRun{s: s, at: at, link: link, post: post}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()

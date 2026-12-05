@@ -181,7 +181,11 @@ export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrad
   const history = useGradeHistory(symbol, grade === null || grade.preview ? null : grade.date);
 
   return (
-    <Card title="종합 등급" meta={grade === null ? undefined : <span className="stocks-sub">{shortDate(grade.date)} 종가 기준</span>}>
+    <Card
+      title="종합 등급"
+      meta={grade === null ? undefined : <span className="stocks-sub">{shortDate(grade.date)} 종가 기준</span>}
+      summary={grade === null ? undefined : GRADE_NAMES[grade.grade]}
+    >
       <CacheStatus cached={cached} label="등급" />
       {state.kind === 'loading' ? (
         <CardState kind="loading">

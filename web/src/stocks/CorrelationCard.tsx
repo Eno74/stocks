@@ -45,6 +45,9 @@ export function CorrelationCard({ selected, onOpen }: { selected: string | null;
     <Card
       title="관심 종목 상관·실효 분산"
       meta={<span className="stocks-sub">저장된 일봉 · 일간 수익률 · 같은 비중 가정 · 매일 장 마감 후 갱신</span>}
+      summary={state === null || 'error' in state || state.data.effectiveBets === null
+        ? undefined
+        : `실효 ${effectiveText(state.data.effectiveBets)}`}
       toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기간">

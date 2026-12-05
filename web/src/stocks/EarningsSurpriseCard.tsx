@@ -49,9 +49,15 @@ function useEarningsSurprise(symbol: string, tick: number | null): State | null 
 export function EarningsSurpriseCard({ symbol, tick }: { symbol: string; tick: number | null }) {
   const state = useEarningsSurprise(symbol, tick);
   const uncovered = state?.kind === 'done' && !state.data.covered;
+  const adjusted = state?.kind === 'done' ? state.data.stats.find((s) => s.basis === 'adjusted') : undefined;
 
   return (
-    <Card title="실적 서프라이즈" className="stocks-surprise" meta={<span className="stocks-sub">EPS · 예상 대비</span>}>
+    <Card
+      title="실적 서프라이즈"
+      className="stocks-surprise"
+      meta={<span className="stocks-sub">EPS · 예상 대비</span>}
+      summary={adjusted === undefined || adjusted.count === 0 ? undefined : `상회 ${adjusted.beat}/${adjusted.count}`}
+    >
       {state === null ? (
         <CardState kind="loading">예상치와 실적을 불러오는 중입니다…</CardState>
       ) : state.kind === 'failed' ? (

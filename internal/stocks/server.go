@@ -59,6 +59,8 @@ type Server struct {
 	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
 	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
 	alertsOn atomic.Bool
+	// morningAt is set once RunMorningSummary started: GET /api/stocks/morning-summary reports it.
+	morningAt atomic.Pointer[MorningTime]
 }
 
 // New builds the stocks server over db. Stocks stay disabled (every route answers 403) unless
@@ -175,4 +177,5 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("PUT /api/stocks/alerts/settings", stocksAuthed(s.putAlertSettings))
 	mux.HandleFunc("POST /api/stocks/alerts", stocksAuthed(s.postPriceAlert))
 	mux.HandleFunc("DELETE /api/stocks/alerts/{id}", stocksAuthed(s.deletePriceAlert))
+	mux.HandleFunc("GET /api/stocks/morning-summary", stocksAuthed(s.getMorningSummary))
 }

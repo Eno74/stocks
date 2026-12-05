@@ -65,6 +65,9 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.surprises.autoRefresh = false
 	s.valuations.autoRefresh = false
 	s.news.autoKick = false
+	// No Discord: the morning summary card reads the default time and the summary seedDemoMorning records.
+	morning, _ := ParseMorningTime("")
+	s.morningAt.Store(&morning)
 
 	var seeded bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users)`).Scan(&seeded); err != nil {
@@ -131,7 +134,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	for _, seed := range []func(context.Context, time.Time) error{
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
 		s.seedDemoSurprises, s.seedDemoInstitutions, s.seedDemoValuations,
-		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
+		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews, s.seedDemoMorning,
 	} {
 		if err := seed(ctx, seoul); err != nil {
 			return err
@@ -225,21 +228,25 @@ func (s *Server) seedDemoAlerts(ctx context.Context, uid int64, up *demoUpstream
 	return nil
 }
 
-// demoTheses are the account's theses: two that the stored closes achieve, one that expired, two still
+// demoTheses are the account's theses: two that the stored closes achieve, one that expired, four still
 // open and one canceled. ago is the start in trading days before the newest settled one, days the
-// deadline in calendar days after the start.
+// deadline in calendar days after the start. near puts an open thesis' target that fraction beyond the
+// newest settled close, so the home's 가설 근접 card has something to show.
 var demoTheses = []struct {
 	direction      string
 	ago, days      int
 	achieve, quits bool
+	near           float64
 	note           string
 }{
-	{"up", 70, 60, true, false, "신규 공장 가동으로 하반기 출하가 늘 것으로 봄"},
-	{"down", 50, 45, true, false, "재고 부담이 커서 한 차례 조정이 올 것"},
-	{"up", 130, 40, false, false, "수주 공시가 이어지면 재평가될 것"},
-	{"up", 12, 120, false, false, "신제품 반응이 좋아 다음 분기 실적 상향 기대"},
-	{"down", 20, 90, false, false, "금리 부담으로 밸류에이션이 눌릴 것"},
-	{"up", 35, 80, false, true, "실적 발표 전 기대가 과하다고 판단해 실적 확인 뒤 다시 보기로 함"},
+	{"up", 70, 60, true, false, 0, "신규 공장 가동으로 하반기 출하가 늘 것으로 봄"},
+	{"down", 50, 45, true, false, 0, "재고 부담이 커서 한 차례 조정이 올 것"},
+	{"up", 130, 40, false, false, 0, "수주 공시가 이어지면 재평가될 것"},
+	{"up", 12, 120, false, false, 0, "신제품 반응이 좋아 다음 분기 실적 상향 기대"},
+	{"down", 20, 90, false, false, 0, "금리 부담으로 밸류에이션이 눌릴 것"},
+	{"up", 35, 80, false, true, 0, "실적 발표 전 기대가 과하다고 판단해 실적 확인 뒤 다시 보기로 함"},
+	{"up", 8, 150, false, false, 0.021, "증설 효과가 숫자로 확인되면 목표가까지 갈 것"},
+	{"down", 6, 150, false, false, 0.038, "재고가 쌓이며 한 번 더 내려갈 것"},
 }
 
 // seedDemoTheses writes demoTheses on the demo walks at their start days' closes. A thesis to achieve
@@ -283,11 +290,19 @@ func (s *Server) seedDemoTheses(ctx context.Context, uid int64, up *demoUpstream
 			}
 			krw := krSymbolRe.MatchString(l.symbol)
 			target := roundPrice(furthest*(1+sign*0.06), krw)
-			if th.achieve {
+			switch {
+			case th.achieve:
 				if sign*(furthest/start.close-1) < 0.03 {
 					continue
 				}
 				target = roundPrice(start.close+(furthest-start.close)*0.7, krw)
+			case th.near > 0:
+				// The target lies beyond every close so far (or the next judging would achieve it) and past the start.
+				near := roundPrice(bars[len(bars)-1].close*(1+sign*th.near), krw)
+				if sign*(near-furthest) <= 0 || sign*(near-start.close) <= 0 {
+					continue
+				}
+				target = near
 			}
 			used[l.symbol], picked = true, true
 			at := start.day.Add(15*time.Hour + 30*time.Minute).UnixMilli()
@@ -305,7 +320,8 @@ func (s *Server) seedDemoTheses(ctx context.Context, uid int64, up *demoUpstream
 			}
 			break
 		}
-		if !picked {
+		// A near-target thesis is decoration: the walks may leave no company where it fits.
+		if !picked && th.near == 0 {
 			return fmt.Errorf("no demo company fits the %s thesis %d days back", th.direction, th.ago)
 		}
 	}
@@ -754,20 +770,40 @@ func (s *Server) seedDemoFundamentals(ctx context.Context, now time.Time) error 
 			EPS: new(math.Round(price/per*100) / 100), BPS: new(math.Round(price/pbr*100) / 100), DPS: new(math.Round(price*0.015*100) / 100),
 			QuoteSource: "kis", Missing: map[string]string{}, statementsAt: &fetched,
 		}
+		foreign, drift := 8+r.Float64()*40, r.NormFloat64()*0.25
 		if kr {
-			snap.ForeignRate, snap.Period, snap.StatementSource = new(math.Round((8+r.Float64()*40)*100)/100), new(strconv.Itoa(now.Year()-1)), new("dart")
+			snap.Period, snap.StatementSource = new(strconv.Itoa(now.Year()-1)), new("dart")
 		} else {
 			snap.StatementSource = new("kis")
 			snap.Missing["foreignRate"] = missingNotApplicable
 		}
 		for back := 30; back >= 0; back-- {
 			snap.Date = day.AddDate(0, 0, -7*back).Format(shared.DateLayout)
+			if kr {
+				// Foreign ownership wanders a little week to week, so the ownership card has a trend.
+				snap.ForeignRate = new(math.Round((foreign+drift*float64(30-back)+r.NormFloat64()*0.1)*100) / 100)
+			}
 			if err := storeFundamentals(ctx, s.db, l.symbol, &snap); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// seedDemoMorning records a morning summary as sent at its default time on the newest KRX trading day
+// that has reached it, so the home's 아침 요약 card reads as it does on a server with Discord set up.
+// Nothing is posted anywhere.
+func (s *Server) seedDemoMorning(ctx context.Context, now time.Time) error {
+	at, _ := ParseMorningTime("")
+	for day := now; ; day = day.AddDate(0, 0, -1) {
+		sent := time.Date(day.Year(), day.Month(), day.Day(), at.hour, at.minute, 0, 0, shared.Seoul)
+		if krxTradingDay(day) && !sent.After(now) {
+			_, err := s.db.ExecContext(ctx, `INSERT INTO discord_summaries (date, sent_at) VALUES (?, ?)`,
+				sent.Format(shared.DateLayout), sent.UnixMilli())
+			return err
+		}
+	}
 }
 
 func (s *Server) seedDemoFlows(ctx context.Context, now time.Time) error {

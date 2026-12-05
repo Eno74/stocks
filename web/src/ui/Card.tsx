@@ -8,8 +8,13 @@ export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   /** Heading with the accent dot; the card is labelled by it unless aria-label is given. */
   title?: ReactNode;
   titleClassName?: string;
-  /** Short text beside the title: as-of time, source, scope. Folded cards keep showing it. */
+  /** Short text beside the title: as-of time, source, scope. */
   meta?: ReactNode;
+  /**
+   * The card's key figure ("38.2% 공매도", "오늘 2건"), shown in place of the meta while the card is
+   * folded to its title row (card rules §4); without one a folded card keeps its meta.
+   */
+  summary?: ReactNode;
   /** Period and view switches; the start of the body's first line. */
   toolbar?: ReactNode;
   /** Secondary toggles (chart overlays and the like); the end of the body's first line. */
@@ -22,6 +27,7 @@ export function Card({
   title,
   titleClassName,
   meta,
+  summary,
   toolbar,
   actions,
   as: Element = 'section',
@@ -49,7 +55,7 @@ export function Card({
             {(meta !== undefined || collapsed) && (
               <span className="card-meta">
                 {collapsed && <span className="card-folded">접힘</span>}
-                {meta}
+                {collapsed && summary != null && summary !== '' ? <span className="card-summary">{summary}</span> : meta}
               </span>
             )}
           </div>

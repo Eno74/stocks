@@ -34,12 +34,14 @@ export function EarningsReactionCard({ symbol, tick }: { symbol: string; tick: n
   const state = useEarningsReactions(symbol, tick);
   const data = state?.kind === 'done' ? state.data : null;
   const index = data === null ? null : REACTION_INDEX_NAMES[data.index];
+  const five = data?.stats.find((s) => s.days === 5);
 
   return (
     <Card
       title="실적 발표 후 주가 반응"
       className="stocks-reaction"
       meta={index === null ? undefined : <span className="stocks-sub">{index} 대비 · 거래일 기준</span>}
+      summary={five?.mean == null ? undefined : `5일 평균 ${moveText(five.mean)}`}
     >
       {state === null ? (
         <CardState kind="loading">실적 발표일과 일봉으로 계산하는 중입니다…</CardState>

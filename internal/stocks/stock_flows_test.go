@@ -185,10 +185,30 @@ func TestFlowsCollectAndAPI(t *testing.T) {
 		!near(l.Change20d, fakeFlowOf(lend[0]).lending-fakeFlowOf(lend[20]).lending) {
 		t.Fatalf("lending %+v", *l)
 	}
+	// Foreign ownership comes from the stored daily fundamentals of the last flowForeignDays, oldest first.
+	today := now.In(shared.Seoul)
+	for _, f := range []ForeignRate{
+		{Date: today.AddDate(0, 0, -flowForeignDays-1).Format(shared.DateLayout), Rate: 30},
+		{Date: today.AddDate(0, 0, -40).Format(shared.DateLayout), Rate: 31.5},
+		{Date: today.AddDate(0, 0, -1).Format(shared.DateLayout), Rate: 32.25},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_fundamentals (symbol, date, currency, foreign_rate, quote_source, missing)
+			VALUES ('005930', ?, 'KRW', ?, 'kis', '{}')`, f.Date, f.Rate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO stock_fundamentals (symbol, date, currency, quote_source, missing)
+		VALUES ('005930', ?, 'KRW', 'kis', '{}')`, today.Format(shared.DateLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if rates := getFlows(t, h, "005930").ForeignRates; len(rates) != 2 || rates[0].Rate != 31.5 || rates[1].Rate != 32.25 ||
+		rates[1].Date != today.AddDate(0, 0, -1).Format(shared.DateLayout) {
+		t.Fatalf("foreign rates %+v", rates)
+	}
 	if got := getFlows(t, h, "000660"); !got.Covered || len(got.Investors) != 0 || len(got.ShortSales) != 0 || got.Lending != nil {
 		t.Fatalf("000660 %+v", got)
 	}
-	if got := getFlows(t, h, "AAPL"); got.Covered || !got.Tracked || len(got.Investors) != 0 {
+	if got := getFlows(t, h, "AAPL"); got.Covered || !got.Tracked || len(got.Investors) != 0 || got.ForeignRates == nil || len(got.ForeignRates) != 0 {
 		t.Fatalf("AAPL %+v", got)
 	}
 

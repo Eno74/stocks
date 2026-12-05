@@ -32,7 +32,11 @@ export function useStockReturns(): ReturnsState | null {
 /** 관심 종목 기간 수익률 card of the stocks home: one row per watchlist symbol, sortable by period; a row opens the stock tab. */
 export function ReturnsCard({ state, selected, onOpen }: { state: ReturnsState | null; selected: string | null; onOpen(symbol: string): void }) {
   return (
-    <Card title="관심 종목 기간 수익률" meta={<span className="stocks-sub">저장된 일봉 종가 · 종목마다 자기 통화 · 매일 장 마감 후 갱신</span>}>
+    <Card
+      title="관심 종목 기간 수익률"
+      meta={<span className="stocks-sub">저장된 일봉 종가 · 종목마다 자기 통화 · 매일 장 마감 후 갱신</span>}
+      summary="1주·1개월·1년"
+    >
       {state === null ? (
         <CardState kind="loading">기간 수익률을 계산하는 중입니다…</CardState>
       ) : 'error' in state ? (

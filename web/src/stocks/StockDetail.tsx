@@ -22,6 +22,7 @@ import {
   CHART_PERIODS,
   currencyOf,
   formatPrice,
+  formatRate,
   isMinuteInterval,
   MINUTE_LENGTH,
   MINUTE_PERIODS,
@@ -45,19 +46,22 @@ import { FlashPrice, LiveLabel } from './StockChange.tsx';
 import { SignedChange } from './SignedChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
-import { FlowCard } from './FlowCard.tsx';
+import { FlowCard, useFlows } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
 import { EarningsReactionCard } from './EarningsReactionCard.tsx';
 import { EarningsSurpriseCard } from './EarningsSurpriseCard.tsx';
 import { FilingDigestCard } from './FilingDigestCard.tsx';
 import { InsiderTradesCard } from './InsiderTradesCard.tsx';
+import { SymbolInstitutionsCard } from './InstitutionsCard.tsx';
 import { OptionsCard } from './OptionsCard.tsx';
+import { ForeignOwnershipCard, LendingCard } from './OwnershipCards.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { ThesesCard } from './Theses.tsx';
-import { ValuationCard } from './ValuationCard.tsx';
+import { useValuation, ValuationCard } from './ValuationCard.tsx';
+import { FinancialsCard, ValueSummaryCard } from './ValueCards.tsx';
 import { PriceAlertsCard } from './Alerts.tsx';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
@@ -209,6 +213,9 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
   const day = useCandles(accountId, symbol, 'day', 1, tick);
   const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, minuteDays, tick);
   const fundamentals = useFundamentals(symbol, tick);
+  // The value and flows sub-tabs' cards share one answer each, read while their sub-tab is open.
+  const valuation = useValuation(sub === 'value' ? symbol : null, tick);
+  const flows = useFlows(sub === 'flows' ? symbol : null);
   // Set by a filing's date: scroll to the chart once the overview shows it.
   const [chartPending, setChartPending] = useState(false);
   useEffect(() => {
@@ -366,7 +373,6 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
                   : day.kind === 'loading' ? '…' : '—'}
               </dd>
             </div>
-            {market === 'KR' && <div><dt>외국인 지분율</dt><StatValue cell={cell('foreignRate')} /></div>}
             <div>
               <dt>다음 실적</dt>
               <dd
@@ -398,6 +404,8 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
             chart: (
               <Card
                 title="차트"
+                meta={<span className="stocks-sub">{periodId} · {INTERVALS.find((item) => item.id === interval)?.label}</span>}
+                summary={quote === null ? undefined : `${price(quote.price)} ${formatRate(quote.changeRate)}`}
                 toolbar={
                   <>
                     {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
@@ -462,7 +470,7 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
             ),
             theses: <ThesesCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
             alerts: <PriceAlertsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-            flow: <FlowCard symbol={symbol} />,
+            flow: <FlowCard state={flows} />,
             reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
             news: <NewsCard symbol={symbol} title="뉴스" />,
             disclosures: (
@@ -478,11 +486,16 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
             ),
             reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
             surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
-            valuation: <ValuationCard symbol={symbol} tick={tick} />,
+            valuation: <ValuationCard state={valuation} />,
+            summary: <ValueSummaryCard valuation={valuation} fundamentals={fundamentals?.data ?? null} factors={grade?.factors ?? null} />,
+            financials: <FinancialsCard state={valuation} />,
             digest: <FilingDigestCard symbol={symbol} tick={tick} />,
             insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
-            // Options are collected for US symbols only; a Korean symbol leaves the place empty.
+            // US symbols have 13F holders and options; domestic ones foreign ownership and the lending balance.
+            institutions: market === 'US' ? <SymbolInstitutionsCard symbol={symbol} /> : null,
             options: market === 'US' ? <OptionsCard symbol={symbol} tick={tick} /> : null,
+            foreign: market === 'KR' ? <ForeignOwnershipCard state={flows} /> : null,
+            lending: market === 'KR' ? <LendingCard state={flows} /> : null,
             grade: <GradeCard symbol={symbol} state={gradeState} />,
             range: (
               <Card
@@ -510,7 +523,7 @@ export function StockDetail({ accountId, symbol, sub }: { accountId: number; sym
               </Card>
             ),
             events: (
-              <Card title="이 종목 일정">
+              <Card title="이 종목 일정" summary={upcomingEarnings === null ? undefined : `실적 ${earningsText}`}>
                 <SymbolEvents symbol={symbol} />
               </Card>
             ),

@@ -406,7 +406,7 @@ func TestStockValuation(t *testing.T) {
 	}
 	testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/valuation?symbol=x!", ""), http.StatusBadRequest)
 	if other := get("MSFT"); other.Tracked || other.Status != "ok" || other.FetchedAt != nil || len(other.Metrics) != 4 ||
-		len(other.Metrics[0].Bands) != 2 || other.Metrics[0].Current != nil {
+		len(other.Metrics[0].Bands) != 2 || other.Metrics[0].Current != nil || other.Statements == nil || len(other.Statements) != 0 {
 		t.Fatalf("untracked %+v", other)
 	}
 	if first := get("AAPL"); first.Status != "pending" || !first.Tracked || first.Source != "edgar" || first.Quarters != 0 {
@@ -420,6 +420,11 @@ func TestStockValuation(t *testing.T) {
 	if us.Status != "ok" || us.FetchedAt == nil || us.Quarters != 3 || us.Date == nil || *us.Date != "2025-11-28" ||
 		us.PriceSource == nil || *us.PriceSource != "yahoo" || us.Quarter == nil || us.Quarter.End != "2025-06-30" {
 		t.Fatalf("after the fetch %+v", us)
+	}
+	// The stored quarters as filed, oldest first: TTM flows and the quarter-end equity of the newest.
+	if n := len(us.Statements); n != 3 || us.Statements[n-1].End != "2025-06-30" || fv(us.Statements[n-1].Revenue) != "440" ||
+		fv(us.Statements[n-1].OperatingIncome) != "54" || fv(us.Statements[n-1].Equity) != "110" || us.Statements[0].End >= us.Statements[1].End {
+		t.Errorf("statements %+v", us.Statements)
 	}
 	// 100 / 2.35 TTM EPS; 100 × 20.2 shares / 110 equity; / 440 revenue; (2020 + 58 debt − 30 cash) / (54 + 22).
 	for i, want := range []float64{100 / 2.35, 2020.0 / 110, 2020.0 / 440, 2048.0 / 76} {

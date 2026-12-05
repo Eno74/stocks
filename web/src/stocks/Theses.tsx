@@ -62,7 +62,11 @@ function rateText(ratio: number | null): string {
 export function ThesesCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
   const { state, put } = useTheses(symbol);
   return (
-    <Card title="투자 가설" meta={<span className="stocks-sub">종가 기준 판정 · 매일 장 마감 후</span>}>
+    <Card
+      title="투자 가설"
+      meta={<span className="stocks-sub">종가 기준 판정 · 매일 장 마감 후</span>}
+      summary={state === null || 'error' in state ? undefined : `진행 중 ${state.list.filter((t) => t.status === 'open').length}건`}
+    >
       <ThesisForm key={symbol} symbol={symbol} price={price} currency={currency} onCreated={put} />
       {state === null ? (
         <CardState kind="loading">투자 가설을 불러오는 중입니다…</CardState>
@@ -256,7 +260,11 @@ export function ThesesOverviewCard({ selected, onOpen }: { selected: string | nu
   const [sort, setSort] = useState<ThesisSort>(NEWEST_FIRST);
   const now = new Date();
   return (
-    <Card title="내 투자 가설" meta={<span className="stocks-sub">저장된 일봉 종가로 판정 · 수익률은 작성 시점 가격 대비</span>}>
+    <Card
+      title="내 투자 가설"
+      meta={<span className="stocks-sub">저장된 일봉 종가로 판정 · 수익률은 작성 시점 가격 대비</span>}
+      summary={state === null || 'error' in state ? undefined : `진행 중 ${state.list.filter((t) => t.status === 'open').length}건`}
+    >
       {state === null ? (
         <CardState kind="loading">투자 가설을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (

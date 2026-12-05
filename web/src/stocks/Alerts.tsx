@@ -47,7 +47,11 @@ function DeliveryNote({ delivery }: { delivery: boolean }) {
 export function PriceAlertsCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
   const { state, update } = useAlerts(symbol);
   return (
-    <Card title="가격 알림" meta={<span className="stocks-sub">디스코드 · 정규장 중</span>}>
+    <Card
+      title="가격 알림"
+      meta={<span className="stocks-sub">디스코드 · 정규장 중</span>}
+      summary={state === null || 'error' in state ? undefined : `${state.data.alerts.length}개`}
+    >
       {state === null ? (
         <CardState kind="loading">알림을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (
@@ -177,7 +181,11 @@ function AlertItem({ alert: a, onDeleted, onOpen }: { alert: PriceAlert; onDelet
 export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) {
   const { state, update } = useAlerts(null);
   return (
-    <Card title="디스코드 알림" meta={<span className="stocks-sub">가격·가설 근접 · 정규장 중</span>}>
+    <Card
+      title="디스코드 알림"
+      meta={<span className="stocks-sub">가격·가설 근접 · 정규장 중</span>}
+      summary={state === null || 'error' in state ? undefined : `대기 ${state.data.alerts.filter((a) => a.armed).length}건`}
+    >
       {state === null ? (
         <CardState kind="loading">알림 설정을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (
