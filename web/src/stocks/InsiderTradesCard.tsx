@@ -8,7 +8,7 @@ import { formatPrice, marketOf, toneOf } from './stocks.ts';
 import { formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 
-type State =
+export type InsidersState =
   | { symbol: string; kind: 'done'; data: StockInsiderTrades }
   | { symbol: string; kind: 'failed'; message: string };
 
@@ -21,8 +21,8 @@ const PENDING_POLL_MS = 10_000;
  * The trades of symbol, read again on every tick, and every few seconds while the server is still reading
  * filings (the first fetch of a symbol, or a long one).
  */
-function useInsiders(symbol: string, tick: number | null): State | null {
-  const [state, setState] = useState<State | null>(null);
+export function useInsiders(symbol: string, tick: number | null): InsidersState | null {
+  const [state, setState] = useState<InsidersState | null>(null);
   const [poll, setPoll] = useState(0);
   const reading = state?.symbol === symbol && state.kind === 'done' &&
     state.data.tracked && (state.data.status === 'pending' || state.data.pending > 0);

@@ -47,10 +47,12 @@ const (
 
 var errLiveIdle = errors.New("no viewers")
 
-// liveTick is the newest trade (or polled price) of one symbol.
+// liveTick is the newest trade (or polled price) of one symbol. Volume is that one trade's quantity;
+// a polled price has none and leaves it out.
 type liveTick struct {
 	Symbol string  `json:"symbol"`
 	Price  float64 `json:"price"`
+	Volume float64 `json:"volume,omitempty"`
 	At     string  `json:"at"` // RFC 3339
 	at     time.Time
 }
@@ -219,8 +221,8 @@ func (h *liveHub) offerLocked(t liveTick) {
 	h.changed[t.Symbol] = true
 }
 
-// trade records one streamed trade that arrived at recv.
-func (h *liveHub) trade(market, symbol string, price float64, at, recv time.Time) {
+// trade records one streamed trade of volume shares that arrived at recv.
+func (h *liveHub) trade(market, symbol string, price, volume float64, at, recv time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	lags := append(h.lags[market], max(0, recv.Sub(at)))
@@ -228,7 +230,7 @@ func (h *liveHub) trade(market, symbol string, price float64, at, recv time.Time
 		lags = lags[len(lags)-liveLagSamples:]
 	}
 	h.lags[market] = lags
-	h.offerLocked(liveTick{Symbol: symbol, Price: price, At: at.Format(time.RFC3339), at: at})
+	h.offerLocked(liveTick{Symbol: symbol, Price: price, Volume: volume, At: at.Format(time.RFC3339), at: at})
 }
 
 // ack records a declaration result: the confirmed topics replace the streamed set.
@@ -499,7 +501,10 @@ func (h *liveHub) read(ctx context.Context, conn *websocket.Conn, redeclare chan
 			if p.err != nil || err != nil || price <= 0 {
 				continue
 			}
-			h.trade(market, sym, price, at, time.Now())
+			// A missing or malformed quantity keeps the price.
+			var q numParser
+			volume := max(0, q.num(f.Data.Volume))
+			h.trade(market, sym, price, volume, at, time.Now())
 		case "subscriptions":
 			h.ack(f)
 		case "error":

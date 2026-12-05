@@ -3,12 +3,12 @@
 import type { CardKey, GridPageId } from './layoutConfig.ts';
 
 export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<P>, string>> } = {
-  stocksHomeTop: {
+  stocksHomeAside: {
     weather: '시장 날씨',
+    morning: '아침 요약',
   },
   stocksToday: {
     heatmap: '관심 종목 히트맵',
-    morning: '아침 요약',
     alerts: '디스코드 알림',
     near: '가설 근접',
     upcoming: '다가오는 일정',
@@ -25,12 +25,19 @@ export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<
     ranking: '관심 종목 순위',
     economy: '경제 지표 · 한국은행 ECOS',
   },
-  stockOverview: {
+  stockChart: {
     chart: '차트',
+  },
+  stockAside: {
+    trades: '체결',
+    quote: '오늘 시세',
+    plans: '가설·알림',
+    holders: '기관·내부자',
+  },
+  stockOverview: {
     grade: '종합 등급',
     range: '1개월 예상 범위',
-    theses: '투자 가설',
-    alerts: '가격 알림',
+    events: '이 종목 일정',
   },
   stockEarnings: {
     reaction: '실적 발표 후 주가 반응',

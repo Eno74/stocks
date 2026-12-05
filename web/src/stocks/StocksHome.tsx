@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { caches } from '../lib/cache.ts';
 import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/economy.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { kstToday, marketEvents, regularSessionOpen } from './marketSchedule.ts';
 import type { StockSub } from '../lib/route.ts';
 import { LayoutStatus, PageLayout } from '../layout/PageLayout.tsx';
+import { Workspace } from '../layout/Workspace.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -26,10 +27,10 @@ import { WatchlistPanel } from './WatchlistPanel.tsx';
 
 export type HomeSectionId = 'today' | 'analysis';
 
-/** The home tab's two sections under the market cards; `short` is the note on phones. */
+/** The home tab's two sections in the main column; `short` is the note on phones. */
 export const HOME_SECTIONS: readonly { id: HomeSectionId; title: string; note: string; short: string }[] = [
   { id: 'today', title: '오늘', note: '장중에 보는 카드 · 정규장에는 이 구역이 먼저', short: '장중' },
-  { id: 'analysis', title: '분석', note: '장 마감 후 갱신 · 천천히 보는 카드', short: '장 마감 후' },
+  { id: 'analysis', title: '분석', note: '장 마감 후 갱신 · 접힌 카드는 요약만', short: '장 마감 후' },
 ];
 
 const SECTION_PAGE = { today: 'stocksToday', analysis: 'stocksAnalysis' } as const;
@@ -39,15 +40,14 @@ export function homeSectionId(id: HomeSectionId): string {
 }
 
 /**
- * Home tab: the market weather, then 오늘 and 분석; placement in layoutConfig.ts. 오늘 comes first
- * while a regular session is open, 분석 otherwise.
+ * Home tab: the watchlist rail, 오늘 and 분석 in the main column, and the market weather with the
+ * morning summary on the right; placement in layoutConfig.ts. 오늘 comes first while a regular session
+ * is open, 분석 otherwise.
  */
-export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string, sub?: StockSub): void }) {
+export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; selected: string | null; onOpen(symbol: string, sub?: StockSub): void }) {
   const economy = useCached(caches.economy);
   const indicators = economy.data ?? [];
   const names = economyNamesOf(indicators);
-  const closingRate = indicators.find((indicator) => indicator.name === '원/달러 환율(종가)' &&
-    indicator.value !== null && indicator.value > 0);
   const returns = useStockReturns();
   const theses = useThesisList();
   const near = useNearTheses(theses);
@@ -62,7 +62,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   }, []);
 
   const cards = {
-    weather: <MarketWeatherPanel closingRate={closingRate} />,
+    weather: <MarketWeatherPanel />,
     ranking: <RankingCard selected={selected} onOpen={onOpen} />,
     heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} />,
     returns: <ReturnsCard state={returns} selected={selected} onOpen={onOpen} />,
@@ -107,8 +107,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
   const sections = regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
 
   return (
-    <>
-      <PageLayout page="stocksHomeTop" cards={cards} />
+    <Workspace rail={rail} aside={<PageLayout page="stocksHomeAside" cards={cards} />} asideFirst>
       {sections.map((section) => (
         <section key={section.id} id={homeSectionId(section.id)} className="stocks-section" aria-labelledby={`${homeSectionId(section.id)}-h`}>
           <header className="stocks-section-head">
@@ -120,7 +119,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
           <PageLayout page={SECTION_PAGE[section.id]} cards={cards} statusInHeader />
         </section>
       ))}
-    </>
+    </Workspace>
   );
 }
 

@@ -14,6 +14,10 @@ import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { HOME_SECTIONS, homeSectionId, StocksHome } from './StocksHome.tsx';
 import { LIVE_FRESH_MS, useLive } from './live.ts';
+import { useUsdKrw } from './MarketWeather.tsx';
+import { SignedChange } from './SignedChange.tsx';
+import { formatIndex } from './stocks.ts';
+import { WatchRail } from './WatchRail.tsx';
 
 const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
@@ -111,7 +115,10 @@ export function StocksPage() {
               <path d="m16.5 16.5 4 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
             </svg>
           </button>
-          <div id="stocks-bar-search" className={searching ? 'stocks-bar-search is-open' : 'stocks-bar-search'}>
+          <IndexTicker />
+          {/* On wide screens the rail's search takes over, except on the schedule tab that has no rail. */}
+          <div id="stocks-bar-search"
+            className={['stocks-bar-search', searching && 'is-open', tab !== 'schedule' && 'is-railed'].filter(Boolean).join(' ')}>
             <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
           </div>
           <QuoteTime />
@@ -126,12 +133,58 @@ export function StocksPage() {
         <LoginPanel session={session} />
       ) : (
         <PageTabPanel name="stocks" current={tab}>
-          {tab === 'home' && <StocksHome selected={symbol} onOpen={openSymbol} />}
-          {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} />}
+          {tab === 'home' && (
+            <StocksHome
+              rail={<WatchRail accountId={account.id} selected={null} note="행을 누르면 종목 화면으로" onOpen={(next) => openSymbol(next)} />}
+              selected={symbol}
+              onOpen={openSymbol}
+            />
+          )}
+          {tab === 'stock' && (
+            <StockDetail
+              key={account.id}
+              accountId={account.id}
+              symbol={symbol}
+              sub={sub}
+              // Another symbol keeps the sub-tab on screen.
+              rail={<WatchRail accountId={account.id} selected={symbol} note="행을 누르면 가운데가 바뀝니다" onOpen={(next) => openSymbol(next, sub)} />}
+            />
+          )}
           {tab === 'schedule' && <StocksScheduleLayout />}
         </PageTabPanel>
       )}
     </PageShell>
+  );
+}
+
+const TICKER: readonly { code: 'KOSPI' | 'KOSDAQ' | 'COMP'; label: string }[] = [
+  { code: 'KOSPI', label: '코스피' },
+  { code: 'KOSDAQ', label: '코스닥' },
+  { code: 'COMP', label: '나스닥' },
+];
+
+/** The bar's index strip: the Korean indices, the Nasdaq and the won-dollar rate with their day's change. */
+function IndexTicker() {
+  const indices = useCached(caches.stocksIndices).data;
+  const fx = useUsdKrw();
+  return (
+    <ul className="stocks-bar-ticker" aria-label="지수·환율">
+      {TICKER.map(({ code, label }) => {
+        const index = indices?.find((item) => item.code === code);
+        return (
+          <li key={code}>
+            <span className="stocks-sub">{label}</span>
+            <strong className="stocks-bar-ticker-value">{index?.value == null ? '—' : formatIndex(index.value)}</strong>
+            {index?.error === null && <SignedChange change={null} rate={index.changeRate} />}
+          </li>
+        );
+      })}
+      <li>
+        <span className="stocks-sub">원/달러</span>
+        <strong className="stocks-bar-ticker-value">{fx.rate === null ? '—' : formatIndex(fx.rate)}</strong>
+        {fx.changeRate !== null && <SignedChange change={null} rate={fx.changeRate} />}
+      </li>
+    </ul>
   );
 }
 

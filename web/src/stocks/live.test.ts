@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toLiveStatus, toLiveTicks } from './api.ts';
-import { liveLabel, tradingDateOf, withLiveCandle, withLiveTick } from './live.ts';
-import type { StockCandle, StockQuote } from './model.ts';
+import { type LiveTrade, liveLabel, tradingDateOf, withLiveCandle, withLiveTick, withTrade } from './live.ts';
+import type { LiveTick, StockCandle, StockQuote } from './model.ts';
 import { periodIntervals } from './stocks.ts';
 
 const quote: StockQuote = {
@@ -98,6 +98,29 @@ describe('live events', () => {
       { symbol: 'AAPL', price: 243.26, at: '2026-06-18T23:30:00+09:00' },
     ]);
     expect(toLiveTicks('[{"symbol":"AAPL","price":"243.26","at":"x"}]')).toBeNull();
+    expect(toLiveTicks('[{"symbol":"005930","price":71000,"volume":12,"at":"2026-06-18T10:00:00+09:00"}]')).toEqual([
+      { symbol: '005930', price: 71000, volume: 12, at: '2026-06-18T10:00:00+09:00' },
+    ]);
+    expect(toLiveTicks('[{"symbol":"005930","price":71000,"volume":"12","at":"2026-06-18T10:00:00+09:00"}]')).toBeNull();
+  });
+});
+
+describe('withTrade', () => {
+  const at = (second: number) => `2026-11-25T10:00:0${second}+09:00`;
+  const tick = (second: number, price: number, volume?: number): LiveTick =>
+    volume === undefined ? { symbol: '005930', price, at: at(second) } : { symbol: '005930', price, volume, at: at(second) };
+
+  it('puts each new trade first and keeps at most the limit', () => {
+    let list: readonly LiveTrade[] = [];
+    for (let second = 1; second <= 4; second++) list = withTrade(list, tick(second, 71000 + second * 100, second), 3);
+    expect(list.map((t) => [t.price, t.seq])).toEqual([[71400, 4], [71300, 3], [71200, 2]]);
+  });
+
+  it('skips an older trade and the same trade sent again, but keeps another trade of the same second', () => {
+    const list = [{ ...tick(5, 71000, 3), seq: 1 }];
+    expect(withTrade(list, tick(4, 70900, 1), 30)).toBe(list);
+    expect(withTrade(list, tick(5, 71000, 3), 30)).toBe(list);
+    expect(withTrade(list, tick(5, 71100, 3), 30).map((t) => t.price)).toEqual([71100, 71000]);
   });
 });
 

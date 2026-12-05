@@ -12,14 +12,17 @@ type SearchState =
 
 /**
  * Symbol search box. Only the latest request's answer is shown; slower earlier ones are dropped.
- * `action` labels each result's button; `clearOnPick` empties the box after a pick.
+ * `action` labels each result's button; `clearOnPick` empties the box after a pick or an open.
+ * With `onOpen` a result's name opens the symbol too; `hint` is the key that focuses the box.
  */
-export function StockSearch({ onPick, picked, action = '추가', clearOnPick = false, placeholder = '종목명 또는 코드·티커' }: {
+export function StockSearch({ onPick, onOpen, picked, action = '추가', clearOnPick = false, placeholder = '종목명 또는 코드·티커', hint }: {
   onPick(result: StockSearchResult): void;
+  onOpen?(result: StockSearchResult): void;
   picked?: ReadonlySet<string>;
   action?: string;
   clearOnPick?: boolean;
   placeholder?: string;
+  hint?: string;
 }) {
   const [query, setQuery] = useState('');
   const [state, setState] = useState<SearchState>({ kind: 'idle' });
@@ -57,6 +60,7 @@ export function StockSearch({ onPick, picked, action = '추가', clearOnPick = f
           if (event.key === 'Escape') setQuery('');
         }}
       />
+      {hint !== undefined && query === '' && <span className="stocks-search-key" aria-hidden="true">{hint}</span>}
       {state.kind !== 'idle' && (
         <div className="stocks-search-out">
           {state.kind === 'loading' && <p className="card-note" role="status">찾는 중입니다…</p>}
@@ -68,7 +72,21 @@ export function StockSearch({ onPick, picked, action = '추가', clearOnPick = f
                 const added = picked?.has(result.symbol) ?? false;
                 return (
                   <li key={result.symbol}>
-                    <span className="stocks-name">{result.name}</span>
+                    {onOpen === undefined ? (
+                      <span className="stocks-name">{result.name}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="stocks-row-pick"
+                        aria-label={`${result.name} 보기`}
+                        onClick={() => {
+                          onOpen(result);
+                          if (clearOnPick) setQuery('');
+                        }}
+                      >
+                        <span className="stocks-name">{result.name}</span>
+                      </button>
+                    )}
                     <span className="stocks-sub">{result.symbol} · {result.market}</span>
                     <button
                       type="button"

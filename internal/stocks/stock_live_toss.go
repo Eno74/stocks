@@ -102,6 +102,7 @@ type tossFrame struct {
 	Topic string `json:"topic"`
 	Data  struct {
 		Price     string `json:"price"`
+		Volume    string `json:"volume"`
 		Timestamp string `json:"timestamp"`
 	} `json:"data"`
 	Subscribed []string `json:"subscribed"`

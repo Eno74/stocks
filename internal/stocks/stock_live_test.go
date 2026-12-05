@@ -224,13 +224,18 @@ func waitFor(t *testing.T, events <-chan sseEvent, name string, want func(data s
 }
 
 func hasTick(symbol string, price float64) func(string) bool {
+	return hasTrade(symbol, price, -1)
+}
+
+// hasTrade is hasTick that also wants the tick's volume; -1 takes any.
+func hasTrade(symbol string, price, volume float64) func(string) bool {
 	return func(data string) bool {
 		var ticks []liveTick
 		if json.Unmarshal([]byte(data), &ticks) != nil {
 			return false
 		}
 		for _, tk := range ticks {
-			if tk.Symbol == symbol && tk.Price == price {
+			if tk.Symbol == symbol && tk.Price == price && (volume < 0 || tk.Volume == volume) {
 				return true
 			}
 		}
@@ -265,9 +270,10 @@ func TestLivePrices(t *testing.T) {
 		t.Fatalf("declared %+v", got)
 	}
 	waitFor(t, events, "status", hasStatus(map[string]string{"005930": "live", "AAPL": "poll"}, false))
-	waitFor(t, events, "ticks", hasTick("AAPL", 189.5))
+	// A polled price has no volume; a streamed trade carries its quantity.
+	waitFor(t, events, "ticks", hasTrade("AAPL", 189.5, 0))
 	trade(t, conn, "trade:kr:005930", "71300", time.Now())
-	waitFor(t, events, "ticks", hasTick("005930", 71300))
+	waitFor(t, events, "ticks", hasTrade("005930", 71300, 3))
 
 	// The stream outlives the server's read and write timeouts.
 	time.Sleep(700 * time.Millisecond)

@@ -16,10 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"stocks/internal/shared"
 )
 
-// The demo upstream stands in for the market data providers in a dev build: Toss (prices, candles,
+// The demo upstream stands in for the market data providers in a dev build: Toss (prices, candles, trades,
 // listings, FX), the KIS overseas index chart and the two ECOS calls of the home tab. It listens on
 // loopback and makes every number up: prices are a seeded random walk per symbol, the same on every
 // call and every restart. Nothing here is real market data.
@@ -180,6 +182,7 @@ func startDemoUpstream() (*demoUpstream, error) {
 	mux.HandleFunc("GET /toss/api/v1/stocks/all", u.tossListed)
 	mux.HandleFunc("GET /toss/api/v1/prices", u.tossPrices)
 	mux.HandleFunc("GET /toss/api/v1/candles", u.tossCandles)
+	mux.HandleFunc("GET /toss/ws", u.tossStream)
 	mux.HandleFunc("GET /toss/api/v1/market-indicators/prices", u.tossIndicatorPrices)
 	mux.HandleFunc("GET /toss/api/v1/market-indicators/{code}/candles", u.tossIndicatorCandles)
 	mux.HandleFunc("GET /toss/api/v1/exchange-rate", func(w http.ResponseWriter, _ *http.Request) {
@@ -436,4 +439,84 @@ func (u *demoUpstream) ecosUsdKrw(w http.ResponseWriter, _ *http.Request) {
 		rows = append(rows, row{d.Format("20060102"), fmt.Sprintf("%.1f", rate)})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"StatisticSearch": map[string]any{"row": rows}})
+}
+
+// tossStream stands in for the Toss trade stream: it confirms every declared trade topic and then, four
+// times a second, sends a made-up trade of one declared symbol whose demo session is open (weekdays 09:00 to
+// 15:30 in its market, as the walks have it), a few ticks around the walk's running price.
+func (u *demoUpstream) tossStream(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx := r.Context()
+	var mu sync.Mutex
+	var topics []string
+	go func() {
+		defer conn.CloseNow()
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var items []tossDeclareItem
+			if json.Unmarshal(data, &items) != nil {
+				continue // PING
+			}
+			subscribed := []string{}
+			for _, it := range items {
+				for _, code := range it.Codes {
+					subscribed = append(subscribed, it.Type+":"+code)
+				}
+			}
+			mu.Lock()
+			topics = subscribed
+			mu.Unlock()
+			ack, _ := json.Marshal(map[string]any{"type": "subscriptions", "subscribed": subscribed})
+			if conn.Write(ctx, websocket.MessageText, ack) != nil {
+				return
+			}
+		}
+	}()
+	r2 := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0x7ade))
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		mu.Lock()
+		if len(topics) == 0 {
+			mu.Unlock()
+			continue
+		}
+		topic := topics[r2.IntN(len(topics))]
+		mu.Unlock()
+		_, sym, ok := tossTopicSymbol(topic)
+		if !ok {
+			continue
+		}
+		now := time.Now()
+		local := now.In(stockLocation(sym))
+		minute := local.Hour()*60 + local.Minute()
+		if local.Weekday() == time.Saturday || local.Weekday() == time.Sunday || minute < 9*60 || minute >= 15*60+30 {
+			continue
+		}
+		bars := u.bars(sym, false, stockLocation(sym), now)
+		krw := krSymbolRe.MatchString(sym)
+		step, volume := 0.01, float64(1+r2.IntN(300))
+		if krw {
+			step, volume = 100, float64(1+r2.IntN(1500))
+		}
+		price := roundPrice(bars[len(bars)-1].close+float64(r2.IntN(5)-2)*step, krw)
+		msg, _ := json.Marshal(map[string]any{"type": "message", "topic": topic, "data": map[string]string{
+			"price": demoNum(price), "volume": demoNum(volume), "timestamp": now.Format("2006-01-02T15:04:05.000Z07:00"),
+		}})
+		if conn.Write(ctx, websocket.MessageText, msg) != nil {
+			return
+		}
+	}
 }

@@ -128,11 +128,61 @@ function wallClock(now: Date, offsetHours: number): { date: string; minutes: num
  * the days the calendars above keep open. Early closes count as full days.
  */
 export function regularSessionOpen(now: Date): boolean {
-  const seoul = wallClock(now, 9);
-  if (isOpen(seoul.date, KRX_HOLIDAYS) && seoul.minutes >= 9 * 60 && seoul.minutes < 15 * 60 + 30) return true;
+  return marketSession('KR', now).open || marketSession('US', now).open;
+}
+
+/** A market's regular session at some moment: whether it is open, and when it closes (open) or next opens (closed). */
+export interface MarketSession {
+  open: boolean;
+  /** Epoch ms of the close of the open session, or of the next open. */
+  next: number;
+}
+
+const SESSION_MINUTES = { KR: [9 * 60, 15 * 60 + 30], US: [9 * 60 + 30, 16 * 60] } as const;
+
+/** The market's wall clock at `now`: Seoul, or New York with its daylight saving. */
+function marketClock(market: 'KR' | 'US', now: Date): { date: string; minutes: number } {
+  if (market === 'KR') return wallClock(now, 9);
   const winter = wallClock(now, -5);
-  const newYork = usDst(winter.date) ? wallClock(now, -4) : winter;
-  return isOpen(newYork.date, NYSE_HOLIDAYS) && newYork.minutes >= 9 * 60 + 30 && newYork.minutes < 16 * 60;
+  return usDst(winter.date) ? wallClock(now, -4) : winter;
+}
+
+/** Epoch ms of a minute of the day on a market's wall-clock date. */
+function marketTime(market: 'KR' | 'US', date: string, minutes: number): number {
+  const offset = market === 'KR' ? 9 : usDst(date) ? -4 : -5;
+  return Date.parse(`${date}T00:00:00Z`) + (minutes - offset * 60) * 60_000;
+}
+
+/** The regular session of KRX (09:00–15:30 Seoul) or NYSE (09:30–16:00 New York) at `now`; early closes count as full days. */
+export function marketSession(market: 'KR' | 'US', now: Date): MarketSession {
+  const holidays = market === 'KR' ? KRX_HOLIDAYS : NYSE_HOLIDAYS;
+  const [start, end] = SESSION_MINUTES[market];
+  const clock = marketClock(market, now);
+  const tradingDay = isOpen(clock.date, holidays);
+  if (tradingDay && clock.minutes >= start && clock.minutes < end) return { open: true, next: marketTime(market, clock.date, end) };
+  const day = tradingDay && clock.minutes < start ? clock.date : nextOpen(addDays(clock.date, 1), holidays);
+  return { open: false, next: marketTime(market, day, start) };
+}
+
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+/**
+ * The session in Seoul time: "15:30 마감 · 58분 남음" while open; "23:30 개장" later today, "내일 09:00 개장",
+ * or "12/8(월) 09:00 개장" while closed.
+ */
+export function marketSessionText(session: MarketSession, now: Date): string {
+  const at = new Date(session.next + 9 * 3600_000);
+  const time = `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
+  if (session.open) {
+    const left = Math.max(0, Math.ceil((session.next - now.getTime()) / 60_000));
+    const hours = Math.floor(left / 60);
+    return `${time} 마감 · ${hours > 0 ? `${hours}시간 ` : ''}${left % 60}분 남음`;
+  }
+  const date = at.toISOString().slice(0, 10);
+  const today = kstToday(now);
+  if (date === today) return `${time} 개장`;
+  if (date === addDays(today, 1)) return `내일 ${time} 개장`;
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}(${WEEKDAYS[at.getUTCDay()]}) ${time} 개장`;
 }
 
 /** Today's date in Korea. */

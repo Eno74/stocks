@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ddayLabel, easternToKst, kstToday, marketEvents, regularSessionOpen } from './marketSchedule.ts';
+import { ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen } from './marketSchedule.ts';
 
 const find = (id: string) => marketEvents('2026-11-20', '2027-12-31').find((e) => e.id === id);
 
@@ -63,5 +63,27 @@ describe('regularSessionOpen', () => {
     expect(at('2026-12-25T01:00:00Z')).toBe(false); // Christmas in Seoul
     expect(at('2026-12-25T15:00:00Z')).toBe(false); // and in New York
     expect(at('2026-12-31T15:00:00Z')).toBe(true); // KRX year-end close, New York open
+  });
+});
+
+describe('marketSession', () => {
+  const text = (market: 'KR' | 'US', iso: string) => marketSessionText(marketSession(market, new Date(iso)), new Date(iso));
+  it('counts down to the close of an open session', () => {
+    expect(marketSession('KR', new Date('2026-12-07T05:32:00Z'))).toEqual({ open: true, next: Date.parse('2026-12-07T06:30:00Z') });
+    expect(text('KR', '2026-12-07T05:32:00Z')).toBe('15:30 마감 · 58분 남음'); // Mon 14:32 Seoul
+    expect(text('KR', '2026-12-07T00:00:00Z')).toBe('15:30 마감 · 6시간 30분 남음');
+  });
+
+  it('names the next open in Seoul time, with New York daylight saving', () => {
+    expect(text('US', '2026-12-07T05:32:00Z')).toBe('23:30 개장'); // winter: 09:30 New York is 23:30 Seoul
+    expect(text('US', '2027-06-07T05:32:00Z')).toBe('22:30 개장'); // summer
+    expect(text('KR', '2026-12-07T23:00:00Z')).toBe('09:00 개장'); // Tue 08:00 Seoul
+    expect(text('KR', '2026-12-07T07:00:00Z')).toBe('내일 09:00 개장'); // Mon after the close
+  });
+
+  it('skips weekends and listed holidays', () => {
+    expect(text('KR', '2026-12-05T01:00:00Z')).toBe('12/7(월) 09:00 개장'); // Sat
+    expect(text('KR', '2026-12-24T07:00:00Z')).toBe('12/28(월) 09:00 개장'); // Christmas, then the weekend
+    expect(marketSession('US', new Date('2026-12-25T15:00:00Z')).open).toBe(false);
   });
 });

@@ -14,15 +14,24 @@ const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
 /** A streamed symbol without a trade for this long is shown as quiet, not 실시간. */
 export const LIVE_FRESH_MS = 90_000;
+/** Trades kept per symbol for the 체결 card, newest first. */
+export const TRADE_ROWS = 30;
+
+/** A kept tick and its place in the symbol's list, counting up from the first one kept. */
+export interface LiveTrade extends LiveTick {
+  seq: number;
+}
 
 export interface LiveState {
   ticks: ReadonlyMap<string, LiveTick>;
+  /** Each streamed symbol's ticks since this page opened it, newest first, at most TRADE_ROWS. */
+  trades: ReadonlyMap<string, readonly LiveTrade[]>;
   status: LiveStatus | null;
 }
 
 const wanted = new Map<string, number>();
 const listeners = new Set<() => void>();
-let state: LiveState = { ticks: new Map(), status: null };
+let state: LiveState = { ticks: new Map(), trades: new Map(), status: null };
 let source: EventSource | null = null;
 let sourceKey = '';
 let settleTimer: number | undefined;
@@ -58,8 +67,12 @@ function open(symbols: readonly string[], key: string): void {
     const ticks = toLiveTicks((event as MessageEvent<string>).data);
     if (ticks === null || ticks.length === 0 || source !== es) return;
     const next = new Map(state.ticks);
-    for (const tick of ticks) next.set(tick.symbol, tick);
-    emit({ ...state, ticks: next });
+    const trades = new Map(state.trades);
+    for (const tick of ticks) {
+      next.set(tick.symbol, tick);
+      trades.set(tick.symbol, withTrade(trades.get(tick.symbol) ?? [], tick, TRADE_ROWS));
+    }
+    emit({ ...state, ticks: next, trades });
   });
   es.addEventListener('error', () => {
     // EventSource retries a dropped connection itself; an HTTP error (a restart behind the tunnel,
@@ -104,11 +117,18 @@ export function watchLive(symbols: readonly string[]): () => void {
   for (const symbol of symbols) wanted.set(symbol, (wanted.get(symbol) ?? 0) + 1);
   scheduleSync();
   return () => {
+    let forgot = false;
     for (const symbol of symbols) {
       const n = (wanted.get(symbol) ?? 0) - 1;
-      if (n > 0) wanted.set(symbol, n);
-      else wanted.delete(symbol);
+      if (n > 0) {
+        wanted.set(symbol, n);
+      } else {
+        wanted.delete(symbol);
+        forgot = state.trades.has(symbol) || forgot;
+      }
     }
+    // A symbol nobody shows any more starts its trade list afresh when it comes back.
+    if (forgot) emit({ ...state, trades: new Map([...state.trades].filter(([symbol]) => wanted.has(symbol))) });
     scheduleSync();
   };
 }
@@ -177,6 +197,19 @@ export function withLiveCandle(candles: readonly StockCandle[], tick: LiveTick |
   if (start < lastMs + size || tradingDateOf(symbol, tickMs) !== last.date) return candles;
   const p = tick.price;
   return [...candles, { date: last.date, at: new Date(start).toISOString(), open: p, high: p, low: p, close: p, volume: 0 }];
+}
+
+/**
+ * A symbol's trade list (newest first) with tick in front, at most `limit` long. A tick older than the
+ * newest one kept, or the same trade again (a reconnect resends the latest), leaves the list as it is.
+ */
+export function withTrade(list: readonly LiveTrade[], tick: LiveTick, limit: number): readonly LiveTrade[] {
+  const newest = list[0];
+  if (newest !== undefined) {
+    const gap = Date.parse(tick.at) - Date.parse(newest.at);
+    if (gap < 0 || (gap === 0 && tick.price === newest.price && tick.volume === newest.volume)) return list;
+  }
+  return [{ ...tick, seq: (newest?.seq ?? 0) + 1 }, ...list.slice(0, limit - 1)];
 }
 
 /** Short label of how a symbol's price is updated; null when there is nothing to tell. */

@@ -53,7 +53,7 @@ const cardsOf = (slot: Slot<string>): readonly string[] => ('card' in slot ? [sl
 /**
  * Places a page's cards on the 12-column page grid as layoutConfig.ts says, in the order, visibility
  * and folding the owner saved on this device. The saved order fills the config's places in reading
- * order and each place keeps its size; hidden cards wait in a row under the grid. Below 1000px, where
+ * order and each place keeps its size; hidden cards wait in a row under the grid. Below 900px, where
  * cards are not dragged, the page's 배치 편집 sheet (opened from LayoutStatus) moves, hides and folds them.
  */
 export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader = false }: Props<P>) {
@@ -272,7 +272,7 @@ function LayoutSheet({ cards, arranged, labels, prefs, defaults, update, onReset
 
 /**
  * A page's hidden-card count and its layout reset, for a header above the page (with `statusInHeader`).
- * Below 1000px the reset gives way to 배치 편집, which opens the page's sheet.
+ * Below 900px the reset gives way to 배치 편집, which opens the page's sheet.
  */
 export function LayoutStatus({ page, count }: { page: GridPageId; count: boolean }) {
   const store = cardPrefsStore(page);
