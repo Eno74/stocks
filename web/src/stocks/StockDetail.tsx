@@ -38,7 +38,7 @@ import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 import { SaveMessage, Toast } from '../ui/SaveStatus.tsx';
 import { FlashPrice, LiveLabel } from './StockChange.tsx';
-import { ArrowChange } from './ArrowChange.tsx';
+import { SignedChange } from './SignedChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
 import { MarketWeatherStrip } from './MarketWeather.tsx';
@@ -294,7 +294,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
               {quote !== null ? (
                 <p className="stocks-quote-line">
                   <strong className="stocks-quote-price"><FlashPrice value={quote.price}>{price(quote.price)}</FlashPrice></strong>
-                  <ArrowChange change={quote.change} rate={quote.changeRate} format={price} />
+                  <SignedChange change={quote.change} rate={quote.changeRate} format={price} />
                   {quote.at !== null && <span className="stocks-sub">{formatTime(Date.parse(quote.at))} 기준</span>}
                   <LiveLabel label={liveLabel} />
                 </p>
@@ -325,7 +325,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           chart: (
             <Card
               title="차트"
-              meta={
+              toolbar={
                 <>
                   {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
                   <div className="stocks-segment" role="group" aria-label="기간">
@@ -413,7 +413,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
           range: (
             <Card
               title="1개월 예상 범위"
-              actions={
+              meta={
                 <span className="stocks-sub stocks-fan-hint" title={RANGE_TOOLTIP}>
                   {RANGE_HORIZON}거래일 뒤 종가 · 추정 <span aria-hidden="true">ⓘ</span>
                 </span>

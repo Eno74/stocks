@@ -1,5 +1,5 @@
 // Insider and major-holder trades card (#16): labels and amounts.
-import type { InsiderSummary, StockCurrency, StockInsiderTrade } from './model.ts';
+import type { InsiderSummary, StockInsiderTrade } from './model.ts';
 
 /** Form 4 transaction codes (SEC Form 4 General Instructions 8) in a few words. */
 const FORM4_CODES: Readonly<Record<string, string>> = {
@@ -30,31 +30,6 @@ export function insiderCodeLabel(trade: Pick<StockInsiderTrade, 'form' | 'code'>
   if (trade.code === '') return '보고서 순변동';
   if (trade.form === '4') return FORM4_CODES[trade.code] ?? `코드 ${trade.code}`;
   return trade.code;
-}
-
-const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const ONE_DIGIT = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-
-/** An amount of money, short: 1.2조원, 35억원, 3.4억원, 820만원, 5,000원; $1.2B, $3.4M, $56K, $789. */
-export function formatTradeValue(value: number, currency: StockCurrency): string {
-  const abs = Math.abs(value);
-  if (currency === 'KRW') {
-    if (abs >= 1e12) return `${ONE_DIGIT.format(abs / 1e12)}조원`;
-    if (abs >= 1e10) return `${WHOLE.format(abs / 1e8)}억원`;
-    if (abs >= 1e8) return `${ONE_DIGIT.format(abs / 1e8)}억원`;
-    if (abs >= 1e4) return `${WHOLE.format(abs / 1e4)}만원`;
-    return `${WHOLE.format(abs)}원`;
-  }
-  if (abs >= 1e9) return `$${(abs / 1e9).toFixed(1)}B`;
-  if (abs >= 1e6) return `$${(abs / 1e6).toFixed(1)}M`;
-  if (abs >= 1e3) return `$${(abs / 1e3).toFixed(0)}K`;
-  return `$${abs.toFixed(0)}`;
-}
-
-/** A signed amount: +35억원, −$3.4M; zero is 0원 or $0. */
-export function formatSignedTradeValue(value: number, currency: StockCurrency): string {
-  if (value === 0) return currency === 'KRW' ? '0원' : '$0';
-  return `${value > 0 ? '+' : '−'}${formatTradeValue(value, currency)}`;
 }
 
 /** Net open-market buying of a window: shares and value (bought − sold). */

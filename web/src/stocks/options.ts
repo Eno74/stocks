@@ -1,5 +1,6 @@
 // Option metrics card (#32): cell text and the summary over the stored days.
 import type { OptionSnapshot } from './model.ts';
+import { formatPointChange } from '../lib/format.ts';
 
 /** Snapshots back to compare with: about a month of sessions. */
 export const MONTH_SESSIONS = 21;
@@ -13,10 +14,7 @@ export function volText(v: number): string {
 
 /** Volatility points, signed: "+4.2%p" for 0.042, "0.0%p" for less than 0.05 points; "—" without one. */
 export function volPointsText(v: number | null): string {
-  if (v === null) return '—';
-  const text = Math.abs(v * 100).toFixed(1);
-  if (text === '0.0') return '0.0%p';
-  return `${v > 0 ? '+' : '-'}${text}%p`;
+  return formatPointChange(v === null ? null : v * 100);
 }
 
 /** A move either way: "±6.3%" for 0.063. */

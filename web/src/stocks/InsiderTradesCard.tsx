@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { getStockInsiders } from './api.ts';
 import type { StockCurrency, StockInsiderTrade, StockInsiderTrades } from './model.ts';
 import { formatShares } from './flows.ts';
-import { formatSignedTradeValue, insiderCodeLabel, insiderNet, tradeCountText, windowLabel } from './insiderTrades.ts';
+import { insiderCodeLabel, insiderNet, tradeCountText, windowLabel } from './insiderTrades.ts';
+import { formatLargeAmount } from '../lib/format.ts';
 import { formatPrice, marketOf, toneOf } from './stocks.ts';
 import { formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -61,7 +62,7 @@ export function InsiderTradesCard({ symbol, tick }: { symbol: string; tick: numb
     <Card
       title="내부자·대주주 거래"
       className="stocks-insiders"
-      actions={
+      toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="거래 종류">
           <button type="button" aria-pressed={openOnly} onClick={() => setOpenOnly(true)}>장내 매매</button>
@@ -127,7 +128,7 @@ function InsiderBody({ data, openOnly, all, onAll }: { data: StockInsiderTrades;
                   <td>{tradeCountText(s.sells, s.sellers)}</td>
                   <td className={`stock-${toneOf(net.shares)}`}>{formatShares(net.shares, true)}</td>
                   <td className={`stock-${toneOf(net.value)}`} title={s.unpriced > 0 ? `단가가 없는 ${s.unpriced}건은 금액에서 빠졌습니다` : undefined}>
-                    {formatSignedTradeValue(net.value, data.currency)}
+                    {formatLargeAmount(net.value, data.currency, true)}
                     {s.unpriced > 0 && <span className="stocks-reaction-note">단가 없음 {s.unpriced}건</span>}
                   </td>
                 </tr>

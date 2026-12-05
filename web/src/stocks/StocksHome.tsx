@@ -12,7 +12,7 @@ import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 import { AlertSettingsCard } from './Alerts.tsx';
-import { ArrowChange } from './ArrowChange.tsx';
+import { SignedChange } from './SignedChange.tsx';
 import { GradeBacktestCard } from './GradeBacktest.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { GradeRanking } from './Grades.tsx';
@@ -112,7 +112,7 @@ function RankingCard({ selected, onOpen }: { selected: string | null; onOpen(sym
     <Card
       title="관심 종목 순위"
       meta={<span className="stocks-sub">관심 종목 안에서 상대 순위 · 매일 장 마감 후 갱신</span>}
-      actions={
+      toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'rank'} onClick={() => setView('rank')}>등급순</button>
@@ -175,7 +175,7 @@ function IndexCards({ closingRate }: { closingRate: EconomyIndicator | undefined
               ) : (
                 <>
                   <strong className="stocks-index-value">{index.value === null ? '—' : formatIndex(index.value)}</strong>
-                  <ArrowChange change={index.change} rate={index.changeRate} format={formatIndex} />
+                  <SignedChange change={index.change} rate={index.changeRate} format={formatIndex} />
                   <Sparkline points={index.history.map(({ date, close }) => ({ date, value: close }))} what="종가" />
                   {index.at !== null && <span className="stocks-sub">{formatTime(Date.parse(index.at))}</span>}
                 </>

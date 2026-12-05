@@ -35,7 +35,7 @@ function useFilingDigests(symbol: string, tick: number | null): State | null {
 export function FilingDigestCard({ symbol, tick }: { symbol: string; tick: number | null }) {
   const state = useFilingDigests(symbol, tick);
   return (
-    <Card title="AI 요약" className="stocks-digest" actions={<span className="stocks-sub">새 공시 · 하루 한 번</span>}>
+    <Card title="AI 요약" className="stocks-digest" meta={<span className="stocks-sub">새 공시 · 하루 한 번</span>}>
       {state === null ? (
         <CardState kind="loading">AI 요약을 불러오는 중입니다…</CardState>
       ) : state.kind === 'failed' ? (

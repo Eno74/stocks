@@ -71,7 +71,7 @@ export function ValuationCard({ symbol, tick }: { symbol: string; tick: number |
     <Card
       title="멀티플 밴드"
       className="stocks-valuation"
-      actions={
+      toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기간">
           {WINDOWS.map((y) => (

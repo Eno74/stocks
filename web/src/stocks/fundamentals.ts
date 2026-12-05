@@ -5,6 +5,7 @@ import type {
   StockCurrency,
   StockFundamentals,
 } from './model.ts';
+import { formatLargeAmount, formatMultiple, MISSING } from '../lib/format.ts';
 
 /** Stats-row figures of the stock detail, in order; 52-week range sits between these and foreign ownership. */
 export const FUNDAMENTAL_STATS: readonly { field: FundamentalField; label: string }[] = [
@@ -24,32 +25,19 @@ const REASON_TEXT: Record<FundamentalReason, string> = {
   upstream: '수집 실패',
 };
 
-const ONE_DIGIT = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-
-/** 1,057.6조원, 8,635억원; $4.98T, $417.2B, $950.0M. */
-export function formatMarketCap(value: number, currency: StockCurrency): string {
-  if (currency === 'KRW') {
-    return value >= 1e12 ? `${ONE_DIGIT.format(value / 1e12)}조원` : `${WHOLE.format(value / 1e8)}억원`;
-  }
-  if (value >= 1e12) return `$${(value / 1e12).toFixed(2)}T`;
-  if (value >= 1e9) return `$${(value / 1e9).toFixed(1)}B`;
-  return `$${(value / 1e6).toFixed(1)}M`;
-}
-
 function formatFigure(field: FundamentalField, value: number, currency: StockCurrency): string {
   switch (field) {
     case 'marketCap':
-      return formatMarketCap(value, currency);
+      return formatLargeAmount(value, currency);
     case 'per':
     case 'pbr':
-      return `${value.toFixed(2)}배`;
+      return formatMultiple(value);
     default:
       return `${value.toFixed(2)}%`;
   }
 }
 
-/** One stats-row cell: the figure, or N/A with the reason it is missing. */
+/** One stats-row cell: the figure, or the dash with the reason it is missing. */
 export interface FundamentalCell {
   text: string;
   reason: string | null;
@@ -64,12 +52,12 @@ export function fundamentalCell(data: StockFundamentals | null, field: Fundament
   const latest = data.latest;
   if (latest === null) {
     const reason = !data.configured ? '한국투자증권 미설정' : !data.tracked ? '관심 종목만 수집' : '수집 대기';
-    return { text: 'N/A', reason };
+    return { text: MISSING, reason };
   }
   const value = latest[field];
   if (typeof value === 'number') return { text: formatFigure(field, value, latest.currency), reason: null };
   const why = latest.missing[field];
-  return { text: 'N/A', reason: why === undefined ? null : REASON_TEXT[why] };
+  return { text: MISSING, reason: why === undefined ? null : REASON_TEXT[why] };
 }
 
 /** Where the snapshot came from: 11/23 수집 · 시세 한국투자증권 · 재무 DART 2025 사업보고서. */

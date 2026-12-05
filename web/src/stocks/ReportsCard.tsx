@@ -43,7 +43,7 @@ export function ReportsCard({ symbol, price, currency }: { symbol: string; price
   return (
     <Card
       title="증권사 리포트"
-      actions={latest === null ? undefined : (
+      meta={latest === null ? undefined : (
         <span className="stocks-sub">{shortDate(latest.date)} 기준{covered > 0 ? ` · ${covered}개 증권사` : ''}</span>
       )}
     >

@@ -51,7 +51,7 @@ describe('nextReturnSort', () => {
 describe('returnText', () => {
   it('shows a percent with its sign and a dash without a return', () => {
     expect(returnText(0.0123)).toBe('+1.23%');
-    expect(returnText(-0.5)).toBe('-50.00%');
+    expect(returnText(-0.5)).toBe('−50.00%');
     expect(returnText(0)).toBe('0.00%');
     expect(returnText(null)).toBe('—');
   });

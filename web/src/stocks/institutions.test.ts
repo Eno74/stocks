@@ -56,7 +56,7 @@ describe('13F holdings text', () => {
     expect(securityLabel({ class: '', putCall: 'call' })).toBe('콜옵션');
     expect(holdingLabel({ issuer: 'SAMPLE CORP', class: '', putCall: '' })).toBe('SAMPLE CORP');
     expect(holdingSizeText({ shares: 1200, shareType: 'SH' })).toBe('1,200주');
-    expect(holdingSizeText({ shares: 2_500_000, shareType: 'PRN' })).toBe('$2.5M 원금');
+    expect(holdingSizeText({ shares: 2_500_000, shareType: 'PRN' })).toBe('$2.50M 원금');
   });
 
   it('lists the watchlist positions across managers, held by weight before the sold-out ones', () => {

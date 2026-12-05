@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatSignedTradeValue, formatTradeValue, insiderCodeLabel, insiderNet, tradeCountText, windowLabel } from './insiderTrades.ts';
+import { insiderCodeLabel, insiderNet, tradeCountText, windowLabel } from './insiderTrades.ts';
 
 describe('insider trade text', () => {
   it('names Form 4 codes and keeps the DART reason', () => {
@@ -8,20 +8,6 @@ describe('insider trade text', () => {
     expect(insiderCodeLabel({ form: '4', code: 'Q' })).toBe('코드 Q');
     expect(insiderCodeLabel({ form: 'elestock', code: '장내매수' })).toBe('장내매수');
     expect(insiderCodeLabel({ form: 'majorstock', code: '' })).toBe('보고서 순변동');
-  });
-
-  it('shortens amounts in each currency', () => {
-    expect(formatTradeValue(1.23e12, 'KRW')).toBe('1.2조원');
-    expect(formatTradeValue(3.5e10, 'KRW')).toBe('350억원');
-    expect(formatTradeValue(3.56e8, 'KRW')).toBe('3.6억원');
-    expect(formatTradeValue(8.2e6, 'KRW')).toBe('820만원');
-    expect(formatTradeValue(5000, 'KRW')).toBe('5,000원');
-    expect(formatTradeValue(3.44e6, 'USD')).toBe('$3.4M');
-    expect(formatTradeValue(56_200, 'USD')).toBe('$56K');
-    expect(formatTradeValue(789, 'USD')).toBe('$789');
-    expect(formatSignedTradeValue(-3.44e6, 'USD')).toBe('−$3.4M');
-    expect(formatSignedTradeValue(3.5e10, 'KRW')).toBe('+350억원');
-    expect(formatSignedTradeValue(0, 'KRW')).toBe('0원');
   });
 
   it('nets buying against selling', () => {

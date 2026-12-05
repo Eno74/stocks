@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react';
 import { caches } from '../lib/cache.ts';
+import { MINUS } from '../lib/format.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import {
@@ -53,7 +54,7 @@ export function HeatmapCard({ returns, selected, onOpen }: {
     <Card
       title="관심 종목 히트맵"
       meta={<span className="stocks-sub">{period === '1d' ? '현재가 · 전일 종가 대비' : '저장된 일봉 종가 · 매일 장 마감 후 갱신'}</span>}
-      actions={
+      toolbar={
         /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
         <div className="stocks-segment" role="group" aria-label="기간">
           {HEATMAP_PERIODS.map((id) => (
@@ -113,7 +114,7 @@ function HeatmapBody({ period, tiles, selected, onOpen }: {
       <div className="stocks-heatmap-legend" aria-hidden="true">
         {[-full, -full / 2, 0, full / 2, full].map((value) => (
           <span key={value} style={{ background: heatShade(value, period) }}>
-            {value === 0 ? '0' : `${value > 0 ? '+' : '-'}${Math.abs(value)}%`}
+            {value === 0 ? '0' : `${value > 0 ? '+' : MINUS}${Math.abs(value)}%`}
           </span>
         ))}
       </div>

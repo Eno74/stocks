@@ -46,7 +46,7 @@ export function OptionsCard({ symbol, tick }: { symbol: string; tick: number | n
     <Card
       title="옵션 지표"
       className="stocks-options"
-      actions={summary === null ? undefined : <span className="stocks-sub">{summary.last.date} 장 마감 기준</span>}
+      meta={summary === null ? undefined : <span className="stocks-sub">{summary.last.date} 장 마감 기준</span>}
     >
       {state === null ? (
         <CardState kind="loading">옵션 지표를 불러오는 중입니다…</CardState>

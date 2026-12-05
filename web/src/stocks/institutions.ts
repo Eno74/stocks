@@ -1,7 +1,7 @@
 // 13F institutional holdings card (#34): weights, changes and the watchlist's positions.
 import type { InstitutionHolding, InstitutionManager } from './model.ts';
 import { formatShares } from './flows.ts';
-import { formatTradeValue } from './insiderTrades.ts';
+import { formatLargeAmount, formatPointChange } from '../lib/format.ts';
 
 const ONE_DIGIT = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const DAY_MS = 86_400_000;
@@ -22,9 +22,7 @@ export function weightChange(holding: Pick<InstitutionHolding, 'weights'>): numb
 
 /** A weight change in percentage points: +1.2%p, −0.4%p, 0.0%p. */
 export function formatPoints(change: number): string {
-  const text = ONE_DIGIT.format(Math.abs(change) * 100);
-  if (text === ONE_DIGIT.format(0)) return `${text}%p`;
-  return `${change > 0 ? '+' : '−'}${text}%p`;
+  return formatPointChange(change * 100);
 }
 
 /** The share count against the quarter before in words: 신규, 전량 매도, 그대로, +12%, −30%; '' without a quarter before. */
@@ -64,9 +62,9 @@ export function holdingLabel(holding: Pick<InstitutionHolding, 'issuer' | 'class
   return security === '' ? holding.issuer : `${holding.issuer} · ${security}`;
 }
 
-/** A position's size: shares (1,200주, 3만 주) or a principal amount ($1.2M 원금). */
+/** A position's size: shares (1,200주, 3만 주) or a principal amount ($1.20M 원금). */
 export function holdingSizeText(holding: Pick<InstitutionHolding, 'shares' | 'shareType'>): string {
-  return holding.shareType === 'PRN' ? `${formatTradeValue(holding.shares, 'USD')} 원금` : formatShares(holding.shares);
+  return holding.shareType === 'PRN' ? `${formatLargeAmount(holding.shares, 'USD')} 원금` : formatShares(holding.shares);
 }
 
 /** One watchlist position of one manager. */

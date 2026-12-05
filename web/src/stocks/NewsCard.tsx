@@ -46,7 +46,7 @@ export function NewsCard({ symbol, title }: { symbol?: string; title: string }) 
     <Card
       title={title}
       className="stocks-news"
-      actions={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
+      meta={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
     >
       {own === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>
