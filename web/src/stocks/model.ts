@@ -412,6 +412,71 @@ export interface StockEarningsSurprise {
   stats: SurpriseStat[];
 }
 
+/** The multiples of the valuation bands, in answer order. */
+export type ValuationMetricId = 'per' | 'pbr' | 'psr' | 'evEbitda';
+
+/**
+ * Why a multiple is null: no figures, a loss (PER, EV/EBITDA), negative equity (PBR), or cash above
+ * market cap and debt (EV/EBITDA).
+ */
+export type ValuationMissing = 'no-data' | 'deficit' | 'impaired' | 'negative-ev';
+
+/**
+ * One multiple over the `years` before the answer's date: `days` trading days with a value from `from`
+ * on; percentiles and `rank` (where the current value lies among those days, 0 lowest, 1 highest) are
+ * null below about a year of days or without a current value.
+ */
+export interface ValuationBand {
+  years: number;
+  from: string | null;
+  days: number;
+  p10: number | null;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+  rank: number | null;
+}
+
+/** A multiple on the answer's date with its five- and ten-year bands. */
+export interface ValuationMetric {
+  id: ValuationMetricId;
+  current: number | null;
+  missing: ValuationMissing | null;
+  bands: ValuationBand[];
+}
+
+/** The multiples of one trading day (each month's last). */
+export interface ValuationPoint {
+  date: string;
+  per: number | null;
+  pbr: number | null;
+  psr: number | null;
+  evEbitda: number | null;
+}
+
+/**
+ * GET /api/stocks/valuation. `tracked` false: not on the watchlist, nothing fetched. `status`: 'pending'
+ * (statements not fetched yet), 'failed' (the last fetch failed; stored quarters used), 'unconfigured'
+ * (a domestic symbol without the DART key). `source` reads the statements: 'edgar' (US) or 'dart'.
+ * `date` is the newest stored close (`priceSource` 'yahoo' or 'toss'), `quarter` the fiscal quarter
+ * that values it (its end and filing date). `series` holds each month's last trading day, oldest first.
+ */
+export interface StockValuation {
+  symbol: string;
+  currency: StockCurrency;
+  tracked: boolean;
+  status: 'ok' | 'pending' | 'failed' | 'unconfigured';
+  source: 'edgar' | 'dart';
+  fetchedAt: string | null;
+  quarters: number;
+  priceSource: 'yahoo' | 'toss' | null;
+  date: string | null;
+  quarter: { end: string; filed: string } | null;
+  metrics: ValuationMetric[];
+  series: ValuationPoint[];
+}
+
 /**
  * One New York trading day of a US symbol's option metrics, from the closing option quotes (Yahoo).
  * `price`: the close. `iv`: 30-day at-the-money implied volatility, annualized (0.25 = 25%). `skew`: 25-delta

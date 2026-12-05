@@ -1,0 +1,86 @@
+// Multiple valuation band card (#35): labels, cell text and the drawing ranges.
+import type { StockValuation, ValuationBand, ValuationMetric, ValuationMetricId, ValuationPoint } from './model.ts';
+
+export const METRIC_LABELS: Readonly<Record<ValuationMetricId, string>> = {
+  per: 'PER',
+  pbr: 'PBR',
+  psr: 'PSR',
+  evEbitda: 'EV/EBITDA',
+};
+
+/** "18.3배", "142배" from 100 on; "—" without a value. */
+export function multipleText(v: number | null): string {
+  if (v === null) return '—';
+  return v >= 100 ? `${Math.round(v)}배` : `${v.toFixed(1)}배`;
+}
+
+/** Why a multiple has no current value, in the card's words. */
+export function missingText(m: ValuationMetric): string {
+  switch (m.missing) {
+    case 'deficit':
+      return m.id === 'evEbitda' ? 'EBITDA 적자' : '적자';
+    case 'impaired':
+      return '자본잠식';
+    case 'negative-ev':
+      return '현금이 시총+부채보다 많음';
+    default:
+      return '재무 자료 없음';
+  }
+}
+
+/** Where the current value lies among the band's days: "하위 23%" up to the middle, "상위 8%" above it. */
+export function rankText(rank: number | null): string {
+  if (rank === null) return '—';
+  const pct = Math.round(rank * 100);
+  return pct <= 50 ? `하위 ${pct}%` : `상위 ${100 - pct}%`;
+}
+
+/** 'low' in the bottom fifth of the band, 'high' in the top fifth, else 'mid'. */
+export function rankTone(rank: number | null): 'low' | 'mid' | 'high' {
+  if (rank === null || (rank > 0.2 && rank < 0.8)) return 'mid';
+  return rank <= 0.2 ? 'low' : 'high';
+}
+
+/** The band of years, if the metric has one. */
+export function bandOf(m: ValuationMetric, years: number): ValuationBand | null {
+  return m.bands.find((b) => b.years === years) ?? null;
+}
+
+/** The value range a band bar spans: its 10th to 90th percentile and the current value, with a margin. */
+export function barRange(band: ValuationBand, current: number | null): { lo: number; hi: number } | null {
+  if (band.p10 === null || band.p90 === null) return null;
+  const lo = Math.min(band.p10, current ?? band.p10);
+  const hi = Math.max(band.p90, current ?? band.p90);
+  const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.1 || 1;
+  return { lo: Math.max(0, lo - pad), hi: hi + pad };
+}
+
+/** One metric's monthly values within years before the answer's date, oldest first. */
+export function windowSeries(data: StockValuation, id: ValuationMetricId, years: number): { date: string; value: number }[] {
+  if (data.date === null) return [];
+  const from = `${Number(data.date.slice(0, 4)) - years}${data.date.slice(4)}`;
+  return data.series.flatMap((p: ValuationPoint) => {
+    const value = p[id];
+    return p.date > from && value !== null ? [{ date: p.date, value }] : [];
+  });
+}
+
+/** Months further apart than this broke the series: the multiple was undefined (a loss) or unknown between. */
+const GAP_DAYS = 40;
+
+/** The window's points split where months are missing, each run non-empty. */
+export function trendSegments<P extends { date: string }>(points: readonly P[]): [P, ...P[]][] {
+  const out: [P, ...P[]][] = [];
+  for (const p of points) {
+    const run = out.at(-1);
+    const tail = run?.at(-1);
+    if (run === undefined || tail === undefined || Date.parse(p.date) - Date.parse(tail.date) > GAP_DAYS * 86_400_000) out.push([p]);
+    else run.push(p);
+  }
+  return out;
+}
+
+/** "2026.03" for a quarter ending 2026-03-31. */
+export function quarterText(end: string): string {
+  return end.slice(0, 7).replace('-', '.');
+}

@@ -84,6 +84,7 @@ import type {
   StockReturns,
   StockSearchResult,
   StockThesis,
+  StockValuation,
   SurpriseStat,
   ThesisClose,
   ThesisDirection,
@@ -91,6 +92,10 @@ import type {
   ThesisScoreGroup,
   ThesisScorecard,
   ThesisTerm,
+  ValuationBand,
+  ValuationMetric,
+  ValuationMetricId,
+  ValuationPoint,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -499,6 +504,60 @@ export async function getStockOptions(symbol: string): Promise<StockOptions> {
     tracked: body.tracked,
     snapshots: body.snapshots.map(({ date, price, iv, skew, earningsDate, earningsEstimated, move, moveExpiry }) =>
       ({ date, price, iv, skew, earningsDate, earningsEstimated, move, moveExpiry })),
+  };
+}
+
+const VALUATION_METRICS: readonly ValuationMetricId[] = ['per', 'pbr', 'psr', 'evEbitda'];
+const VALUATION_MISSING: readonly ValuationMetric['missing'][] = [null, 'no-data', 'deficit', 'impaired', 'negative-ev'];
+const VALUATION_STATUSES: readonly StockValuation['status'][] = ['ok', 'pending', 'failed', 'unconfigured'];
+
+function isValuationBand(v: unknown): v is ValuationBand {
+  return isRecord(v) && isNum(v.years) && isStrOrNull(v.from) && isNum(v.days) && isNumOrNull(v.p10) && isNumOrNull(v.p25) &&
+    isNumOrNull(v.p50) && isNumOrNull(v.p75) && isNumOrNull(v.p90) && isNumOrNull(v.rank);
+}
+
+function isValuationMetric(v: unknown): v is ValuationMetric {
+  return isRecord(v) && VALUATION_METRICS.includes(v.id as ValuationMetricId) && isNumOrNull(v.current) &&
+    VALUATION_MISSING.includes(v.missing as ValuationMetric['missing']) && Array.isArray(v.bands) && v.bands.every(isValuationBand);
+}
+
+function isValuationPoint(v: unknown): v is ValuationPoint {
+  return isRecord(v) && typeof v.date === 'string' && isNumOrNull(v.per) && isNumOrNull(v.pbr) && isNumOrNull(v.psr) &&
+    isNumOrNull(v.evEbitda);
+}
+
+function isValuationQuarter(v: unknown): v is StockValuation['quarter'] {
+  return v === null || isRecord(v) && typeof v.end === 'string' && typeof v.filed === 'string';
+}
+
+/** GET /api/stocks/valuation: a watchlist symbol's PER, PBR, PSR and EV/EBITDA against their five- and ten-year bands. */
+export async function getStockValuation(symbol: string): Promise<StockValuation> {
+  const body = await readStocks(`/valuation?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || (body.currency !== 'KRW' && body.currency !== 'USD') ||
+    typeof body.tracked !== 'boolean' || !VALUATION_STATUSES.includes(body.status as StockValuation['status']) ||
+    (body.source !== 'edgar' && body.source !== 'dart') || !isStrOrNull(body.fetchedAt) || !isNum(body.quarters) ||
+    (body.priceSource !== null && body.priceSource !== 'yahoo' && body.priceSource !== 'toss') || !isStrOrNull(body.date) ||
+    !isValuationQuarter(body.quarter) || !Array.isArray(body.metrics) || !body.metrics.every(isValuationMetric) ||
+    !Array.isArray(body.series) || !body.series.every(isValuationPoint)) throw new Error(BAD_SHAPE);
+  const quarter = body.quarter;
+  return {
+    symbol: body.symbol,
+    currency: body.currency,
+    tracked: body.tracked,
+    status: body.status as StockValuation['status'],
+    source: body.source,
+    fetchedAt: body.fetchedAt,
+    quarters: body.quarters,
+    priceSource: body.priceSource,
+    date: body.date,
+    quarter: quarter === null ? null : { end: quarter.end, filed: quarter.filed },
+    metrics: body.metrics.map(({ id, current, missing, bands }) => ({
+      id,
+      current,
+      missing,
+      bands: bands.map(({ years, from, days, p10, p25, p50, p75, p90, rank }) => ({ years, from, days, p10, p25, p50, p75, p90, rank })),
+    })),
+    series: body.series.map(({ date, per, pbr, psr, evEbitda }) => ({ date, per, pbr, psr, evEbitda })),
   };
 }
 

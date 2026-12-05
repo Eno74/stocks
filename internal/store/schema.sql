@@ -269,6 +269,32 @@ CREATE TABLE IF NOT EXISTS stock_quarterly_eps (
   PRIMARY KEY (symbol, source, period_end)
 ) STRICT, WITHOUT ROWID;
 
+-- Fiscal quarters of watchlist symbols behind the multiple valuation bands (stock_valuation.go), replaced per
+-- symbol at each fetch; the fetches are recorded in stock_event_fetches ('edgar-valuation', 'dart-valuation'),
+-- and rows whose fetch record was pruned are deleted. source 'edgar' (US, XBRL company facts) or 'dart'
+-- (domestic periodic reports). period_end: the quarter's end; filed: the date its figures became public;
+-- basis: the date whose share count eps and shares are on. revenue, operating_income, depreciation
+-- (depreciation and amortization), net_income (owners of the parent) and eps cover the trailing twelve
+-- months; equity (owners of the parent), cash, debt (interest-bearing) and shares (US diluted weighted
+-- average, domestic outstanding) are at the quarter end. Amounts in the symbol's currency; NULL: not found.
+CREATE TABLE IF NOT EXISTS stock_valuation_periods (
+  symbol           TEXT NOT NULL,
+  period_end       TEXT NOT NULL,
+  source           TEXT NOT NULL CHECK (source IN ('edgar', 'dart')),
+  filed            TEXT NOT NULL,
+  basis            TEXT NOT NULL,
+  revenue          REAL,
+  operating_income REAL,
+  depreciation     REAL,
+  net_income       REAL,
+  eps              REAL,
+  equity           REAL,
+  cash             REAL,
+  debt             REAL,
+  shares           REAL,
+  PRIMARY KEY (symbol, period_end)
+) STRICT, WITHOUT ROWID;
+
 -- Last successful fetch of one FRED series for the market weather (market_weather.go), shared by every
 -- account. series: 'T10Y2Y', 'BAMLH0A0HYM2', 'VIXCLS' or 'DGS10'. observations: JSON MarketPoint[] of the
 -- fetched window (about 400 days), oldest first. fetched_at: Unix seconds.

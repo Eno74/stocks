@@ -19,8 +19,8 @@ import (
 // Demo mode of a dev build (STOCKS_DEMO=1): the whole service over made-up data, for working on the
 // page and for screenshots. Prices, candles, indices and FX come from the demo upstream through the
 // real Toss and KIS clients; the tables the other collectors would fill (events, filings, consensus,
-// fundamentals, flows, news, option metrics, market weather, sentiment) are seeded once, and those
-// collectors are not started. No real provider is called and no real company, broker or account appears.
+// fundamentals, valuation quarters, flows, news, option metrics, market weather, sentiment) are seeded once,
+// and those collectors are not started. No real provider is called and no real company, broker or account appears.
 
 // DemoAccount is the only account of the demo; the dev login signs in as it.
 const DemoAccount = "demo@example.com"
@@ -63,6 +63,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.institutions.autoRefresh = false
 	s.institutions.titles, s.institutions.titlesAt = demoTitles(), time.Now()
 	s.surprises.autoRefresh = false
+	s.valuations.autoRefresh = false
 	s.news.autoKick = false
 
 	var seeded bool
@@ -129,7 +130,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	seoul := now.In(shared.Seoul)
 	for _, seed := range []func(context.Context, time.Time) error{
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
-		s.seedDemoSurprises, s.seedDemoInstitutions,
+		s.seedDemoSurprises, s.seedDemoInstitutions, s.seedDemoValuations,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
 	} {
 		if err := seed(ctx, seoul); err != nil {
@@ -651,6 +652,52 @@ func (s *Server) seedDemoInstitutions(ctx context.Context, now time.Time) error 
 			if err := s.institutions.saveFiling(ctx, m.cik, f, "original", holdings, 0, now); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// seedDemoValuations stores made-up quarters from 2022 on per company, public 40 days after each quarter
+// (75 after the fourth): earnings that grow a few percent a quarter at a starting PER of 12 to 30, with
+// revenue, operating income, depreciation, equity, cash, debt and a share count around them. One
+// domestic company runs a loss through 2023.
+func (s *Server) seedDemoValuations(ctx context.Context, now time.Time) error {
+	for i, l := range demoListings {
+		r := demoSeed("valuation:" + l.symbol)
+		today := marketToday(l.symbol, now)
+		price, _, _ := demoStart(l.symbol, false)
+		shares := math.Round(5e7 + r.Float64()*5e8)
+		eps := price / (12 + r.Float64()*18)
+		margin, book := 0.06+r.Float64()*0.14, 3+r.Float64()*5
+		var periods []valuationPeriod
+	quarters:
+		for y := 2022; ; y++ {
+			for _, md := range []string{"03-31", "06-30", "09-30", "12-31"} {
+				end := fmt.Sprintf("%d-%s", y, md)
+				lag := 40
+				if md == "12-31" {
+					lag = 75
+				}
+				if addDate(end, lag) >= today {
+					break quarters
+				}
+				eps *= 1 + 0.01 + r.NormFloat64()*0.04
+				e := eps
+				if i == 2 && y == 2023 {
+					e = -eps / 3
+				}
+				income := e * shares
+				revenue := math.Abs(eps*shares) / margin
+				operating := income*1.25 + revenue*0.01
+				periods = append(periods, valuationPeriod{end: end, filed: addDate(end, lag), basis: today,
+					flows: flowSet{flowRevenue: new(revenue), flowOperating: new(operating), flowDepreciation: new(revenue * 0.04),
+						flowNetIncome: new(income), flowEPS: new(e)},
+					equity: new(math.Abs(eps*shares) * book), cash: new(revenue * (0.05 + r.Float64()*0.1)),
+					debt: new(revenue * (0.1 + r.Float64()*0.2)), shares: new(shares)})
+			}
+		}
+		if err := s.valuations.save(ctx, l.symbol, periods, now); err != nil {
+			return err
 		}
 	}
 	return nil
