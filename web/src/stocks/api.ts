@@ -34,6 +34,7 @@ import type {
   MarketWeather,
   MarketWeatherSignal,
   NewStockThesis,
+  OptionSnapshot,
   PerHorizon,
   PriceAlert,
   ReactionMove,
@@ -72,6 +73,7 @@ import type {
   StockNewsItem,
   StockNewsList,
   StockOpinion,
+  StockOptions,
   StockPeriodReturn,
   StockQuote,
   StockReturnPeriod,
@@ -474,6 +476,25 @@ export async function getStockEarningsSurprise(symbol: string): Promise<StockEar
     quarters: body.quarters.map(({ quarter, date, timing, estimate, reported, reportedSurprise, actual, actualDerived, actualFiled, actualSurprise }) =>
       ({ quarter, date, timing, estimate, reported, reportedSurprise, actual, actualDerived, actualFiled, actualSurprise })),
     stats: body.stats.map(({ basis, count, beat, miss, mean, median }) => ({ basis, count, beat, miss, mean, median })),
+  };
+}
+
+function isOptionSnapshot(v: unknown): v is OptionSnapshot {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.price) && isNum(v.iv) && isNumOrNull(v.skew) &&
+    isStrOrNull(v.earningsDate) && typeof v.earningsEstimated === 'boolean' && isNumOrNull(v.move) && isStrOrNull(v.moveExpiry);
+}
+
+/** GET /api/stocks/options: the stored daily option metrics of one US symbol, oldest first. */
+export async function getStockOptions(symbol: string): Promise<StockOptions> {
+  const body = await readStocks(`/options?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || typeof body.covered !== 'boolean' || typeof body.tracked !== 'boolean' ||
+    !Array.isArray(body.snapshots) || !body.snapshots.every(isOptionSnapshot)) throw new Error(BAD_SHAPE);
+  return {
+    symbol: body.symbol,
+    covered: body.covered,
+    tracked: body.tracked,
+    snapshots: body.snapshots.map(({ date, price, iv, skew, earningsDate, earningsEstimated, move, moveExpiry }) =>
+      ({ date, price, iv, skew, earningsDate, earningsEstimated, move, moveExpiry })),
   };
 }
 

@@ -412,6 +412,36 @@ export interface StockEarningsSurprise {
   stats: SurpriseStat[];
 }
 
+/**
+ * One New York trading day of a US symbol's option metrics, from the closing option quotes (Yahoo).
+ * `price`: the close. `iv`: 30-day at-the-money implied volatility, annualized (0.25 = 25%). `skew`: 25-delta
+ * put minus 25-delta call volatility at 30 days (0.04 = 4 points), null when a wing is not priced.
+ * `earningsDate`: the next earnings date within 90 days, null without one; `earningsEstimated` as Yahoo marks it.
+ * `move`: the at-the-money straddle of `moveExpiry` (the first expiry after the earnings date) over the
+ * forward (0.06 = ±6%), null without a priced straddle.
+ */
+export interface OptionSnapshot {
+  date: string;
+  price: number;
+  iv: number;
+  skew: number | null;
+  earningsDate: string | null;
+  earningsEstimated: boolean;
+  move: number | null;
+  moveExpiry: string | null;
+}
+
+/**
+ * GET /api/stocks/options: a symbol's stored option metrics of the last year, oldest first. `covered`: a US
+ * symbol (domestic ones are not collected); `tracked`: on the watchlist, which is what gets collected.
+ */
+export interface StockOptions {
+  symbol: string;
+  covered: boolean;
+  tracked: boolean;
+  snapshots: OptionSnapshot[];
+}
+
 /** The filing an insider trade comes from: SEC Form 4, DART 임원ㆍ주요주주 소유상황보고서 or 대량보유상황보고서. */
 export type InsiderForm = '4' | 'elestock' | 'majorstock';
 

@@ -41,6 +41,8 @@ type Server struct {
 	shortVolume *shortVolumeCollector
 	// yahoo is set with stocks: Yahoo daily history, splits and dividends, synced by each candle collection.
 	yahoo *yahooCollector
+	// options is set with stocks: Yahoo option metrics of tracked US symbols, after the US candle collection.
+	options *optionCollector
 	// sentiment is set with stocks; nil (tests): the handler reads the stored rows with a fresh collector.
 	sentiment *sentimentCollector
 
@@ -70,6 +72,7 @@ func New(db *sql.DB) *Server {
 		s.events.estimates = newAlphaVantageSource()
 		s.shortVolume = newShortVolumeCollector(s)
 		s.yahoo = newYahooCollector(s)
+		s.options = newOptionCollector(s)
 	}
 	if s.stocks != nil && s.stocks.kis != nil {
 		s.fundamentals = newFundamentalsCollector(s)
@@ -154,6 +157,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/earnings-reaction", stocksAuthed(s.getStockEarningsReaction))
 	mux.HandleFunc("GET /api/stocks/earnings-surprise", stocksAuthed(s.getStockEarningsSurprise))
 	mux.HandleFunc("GET /api/stocks/insiders", stocksAuthed(s.getStockInsiders))
+	mux.HandleFunc("GET /api/stocks/options", stocksAuthed(s.getStockOptions))
 	mux.HandleFunc("GET /api/stocks/theses", stocksAuthed(s.getStockTheses))
 	mux.HandleFunc("GET /api/stocks/theses/scorecard", stocksAuthed(s.getThesisScorecard))
 	mux.HandleFunc("POST /api/stocks/theses", stocksAuthed(s.postStockThesis))
