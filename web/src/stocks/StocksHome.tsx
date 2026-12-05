@@ -7,7 +7,9 @@ import type { MarketIndexCode } from './model.ts';
 import { economyNamesOf, formatEconomyPeriod, formatEconomyValue } from '../lib/economy.ts';
 import { requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import { formatIndex } from './stocks.ts';
-import { PageLayout } from '../layout/PageLayout.tsx';
+import { regularSessionOpen } from './marketSchedule.ts';
+import type { StockSub } from '../lib/route.ts';
+import { LayoutStatus, PageLayout } from '../layout/PageLayout.tsx';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -42,8 +44,25 @@ const INDEX_ERROR = {
 
 const RATE_KRW = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** Home tab (board 1): indices, watchlist ranking and the side cards; placement in layoutConfig.ts. */
-export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
+export type HomeSectionId = 'today' | 'analysis';
+
+/** The home tab's two sections under the market cards; `short` is the note on phones. */
+export const HOME_SECTIONS: readonly { id: HomeSectionId; title: string; note: string; short: string }[] = [
+  { id: 'today', title: '오늘', note: '장중에 보는 카드 · 정규장에는 이 구역이 먼저', short: '장중' },
+  { id: 'analysis', title: '분석', note: '장 마감 후 갱신 · 천천히 보는 카드', short: '장 마감 후' },
+];
+
+const SECTION_PAGE = { today: 'stocksToday', analysis: 'stocksAnalysis' } as const;
+
+export function homeSectionId(id: HomeSectionId): string {
+  return `stocks-section-${id}`;
+}
+
+/**
+ * Home tab: the market cards, then 오늘 and 분석; placement in layoutConfig.ts. 오늘 comes first
+ * while a regular session is open, 분석 otherwise.
+ */
+export function StocksHome({ selected, onOpen }: { selected: string | null; onOpen(symbol: string, sub?: StockSub): void }) {
   const economy = useCached(caches.economy);
   const indicators = economy.data ?? [];
   const names = economyNamesOf(indicators);
@@ -57,51 +76,65 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
     return stop;
   }, []);
 
+  const cards = {
+    weather: <MarketWeatherPanel />,
+    indices: <IndexCards closingRate={closingRate} />,
+    ranking: <RankingCard selected={selected} onOpen={onOpen} />,
+    heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} />,
+    returns: <ReturnsCard state={returns} selected={selected} onOpen={onOpen} />,
+    correlation: <CorrelationCard selected={selected} onOpen={onOpen} />,
+    // A holder opens the symbol on its flows sub-tab.
+    institutions: <InstitutionsCard selected={selected} onOpen={(symbol) => onOpen(symbol, 'flows')} />,
+    theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
+    scorecard: <ThesisScorecardCard />,
+    backtest: <GradeBacktestCard />,
+    economy: (
+      <Card title="경제 지표 · 한국은행 ECOS">
+        <CacheStatus cached={economy} label="ECOS 경제 지표" />
+        {economy.data === null && economy.error === null && <CardState kind="empty">아직 자료를 가져오지 않았습니다.</CardState>}
+        <ul className="stocks-economy-list">
+          {names.map((name) => {
+            const indicator = indicators.find((row) => row.name === name);
+            if (!indicator || indicator.name.includes('원/달러')) return null;
+            return (
+              <li key={name}>
+                <span className="stocks-economy-name">{name}</span>
+                <span className="stocks-economy-value">
+                  <strong>{formatEconomyValue(indicator)}</strong>
+                  <span className="stocks-sub">기준 {formatEconomyPeriod(indicator.period)}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </Card>
+    ),
+    upcoming: (
+      <Card title="다가오는 일정">
+        <MarketSchedule days={30} limit={6} label="다가오는 일정" />
+      </Card>
+    ),
+    alerts: <AlertSettingsCard onOpen={onOpen} />,
+    news: <NewsCard title="내 종목 뉴스" />,
+    sentiment: <SentimentCard />,
+  };
+  const sections = regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
+
   return (
-    <PageLayout
-      page="stocksHome"
-      cards={{
-        weather: <MarketWeatherPanel />,
-        indices: <IndexCards closingRate={closingRate} />,
-        ranking: <RankingCard selected={selected} onOpen={onOpen} />,
-        heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} />,
-        returns: <ReturnsCard state={returns} selected={selected} onOpen={onOpen} />,
-        correlation: <CorrelationCard selected={selected} onOpen={onOpen} />,
-        institutions: <InstitutionsCard selected={selected} onOpen={onOpen} />,
-        theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
-        scorecard: <ThesisScorecardCard />,
-        backtest: <GradeBacktestCard />,
-        economy: (
-          <Card title="경제 지표 · 한국은행 ECOS">
-            <CacheStatus cached={economy} label="ECOS 경제 지표" />
-            {economy.data === null && economy.error === null && <CardState kind="empty">아직 자료를 가져오지 않았습니다.</CardState>}
-            <ul className="stocks-economy-list">
-              {names.map((name) => {
-                const indicator = indicators.find((row) => row.name === name);
-                if (!indicator || indicator.name.includes('원/달러')) return null;
-                return (
-                  <li key={name}>
-                    <span className="stocks-economy-name">{name}</span>
-                    <span className="stocks-economy-value">
-                      <strong>{formatEconomyValue(indicator)}</strong>
-                      <span className="stocks-sub">기준 {formatEconomyPeriod(indicator.period)}</span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </Card>
-        ),
-        upcoming: (
-          <Card title="다가오는 일정">
-            <MarketSchedule days={30} limit={6} label="다가오는 일정" />
-          </Card>
-        ),
-        alerts: <AlertSettingsCard onOpen={onOpen} />,
-        news: <NewsCard title="내 종목 뉴스" />,
-        sentiment: <SentimentCard />,
-      }}
-    />
+    <>
+      <PageLayout page="stocksHomeTop" cards={cards} />
+      {sections.map((section) => (
+        <section key={section.id} id={homeSectionId(section.id)} className="stocks-section" aria-labelledby={`${homeSectionId(section.id)}-h`}>
+          <header className="stocks-section-head">
+            <h2 id={`${homeSectionId(section.id)}-h`}>{section.title}</h2>
+            <span className="stocks-sub stocks-section-note">{section.note}</span>
+            <span className="stocks-sub stocks-section-short">{section.short}</span>
+            <LayoutStatus page={SECTION_PAGE[section.id]} count />
+          </header>
+          <PageLayout page={SECTION_PAGE[section.id]} cards={cards} statusInHeader />
+        </section>
+      ))}
+    </>
   );
 }
 

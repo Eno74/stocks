@@ -9,14 +9,6 @@ export const SIGNAL_LABEL: Readonly<Record<MarketSignalId, string>> = {
   us10y: '미국 10년물',
 };
 
-/** Short names for the one-line strip. */
-export const SIGNAL_SHORT: Readonly<Record<MarketSignalId, string>> = {
-  curve: '금리차',
-  highYield: '하이일드',
-  vix: 'VIX',
-  us10y: '10년물',
-};
-
 export const WEATHER_TEXT: Readonly<Record<MarketWeatherKind, { label: string; icon: string }>> = {
   clear: { label: '맑음', icon: '☀️' },
   'partly-cloudy': { label: '구름 조금', icon: '⛅' },

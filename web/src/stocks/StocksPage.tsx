@@ -4,7 +4,7 @@ import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
-import { pushHash, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
+import { pushHash, type StockSub, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
 import { signOut, useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
@@ -12,8 +12,8 @@ import { LoginPanel } from '../ui/LoginPanel.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
-import { StocksHome } from './StocksHome.tsx';
-import { useLive } from './live.ts';
+import { HOME_SECTIONS, homeSectionId, StocksHome } from './StocksHome.tsx';
+import { LIVE_FRESH_MS, useLive } from './live.ts';
 
 const TABS: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
@@ -58,22 +58,28 @@ export function StocksScheduleLayout() {
 
 /**
  * The page: home, one symbol's detail and schedule tabs.
- * Each tab is its own hash (lib/route.ts stocksHash), so the browser's back button
- * walks back through the tabs.
+ * Each tab (and each sub-tab of the stock tab) is its own hash (lib/route.ts stocksHash), so the
+ * browser's back button walks back through the tabs.
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
-  const { tab, symbol: shownSymbol } = stocksViewOf(useShownHash());
-  // The last symbol opened stays picked on the other tabs and is where the stock tab returns.
+  const { tab, symbol: shownSymbol, sub } = stocksViewOf(useShownHash());
+  // The last symbol opened stays picked on the other tabs and is where the stock tab returns,
+  // on the sub-tab last shown.
   const [selected, setSelected] = useState<string | null>(shownSymbol);
   if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
+  const [selectedSub, setSelectedSub] = useState<StockSub>(sub);
+  if (tab === 'stock' && sub !== selectedSub) setSelectedSub(sub);
+  // Phones fold the search into a button in the bar.
+  const [searching, setSearching] = useState(false);
   const fallback = useDefaultSymbol();
   useStocksRefresh();
 
   const symbol = shownSymbol ?? selected ?? fallback;
 
-  function openSymbol(next: string) {
-    pushHash(stocksHash('stock', next));
+  function openSymbol(next: string, nextSub: StockSub = 'overview') {
+    setSearching(false);
+    pushHash(stocksHash('stock', next, nextSub));
   }
 
   return (
@@ -81,13 +87,36 @@ export function StocksPage() {
       className="stocks"
       bar={account !== null && (
         <>
+          <h1 className="stocks-bar-title">주식</h1>
           <PageTabs name="stocks" label="주식 화면" current={tab}
-            tabs={TABS.map((item) => ({ ...item, hash: stocksHash(item.id, selected) }))} />
-          <div className="stocks-bar-search">
+            tabs={TABS.map((item) => ({ ...item, hash: stocksHash(item.id, selected, selectedSub) }))} />
+          {tab === 'home' && (
+            <nav className="stocks-bar-sections" aria-label="홈 구역">
+              {HOME_SECTIONS.map((item) => (
+                <a key={item.id} className="pill" href={`#${homeSectionId(item.id)}`}
+                  onClick={(event) => {
+                    // The hash picks the tab, so the jump scrolls instead of following the link.
+                    event.preventDefault();
+                    document.getElementById(homeSectionId(item.id))?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                  }}>
+                  {item.title}
+                </a>
+              ))}
+            </nav>
+          )}
+          <button type="button" className="pill pill-quiet stocks-bar-search-toggle" aria-expanded={searching}
+            aria-controls="stocks-bar-search" aria-label="종목 검색" onClick={() => setSearching((open) => !open)}>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="m16.5 16.5 4 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+          </button>
+          <div id="stocks-bar-search" className={searching ? 'stocks-bar-search is-open' : 'stocks-bar-search'}>
             <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
           </div>
           <QuoteTime />
-          <button type="button" className="pill pill-quiet page-bar-end" title={account.email} onClick={() => void signOut()}>
+          <button type="button" className={searching ? 'pill pill-quiet page-bar-end is-open' : 'pill pill-quiet page-bar-end'}
+            title={account.email} onClick={() => void signOut()}>
             로그아웃
           </button>
         </>
@@ -98,7 +127,7 @@ export function StocksPage() {
       ) : (
         <PageTabPanel name="stocks" current={tab}>
           {tab === 'home' && <StocksHome selected={symbol} onOpen={openSymbol} />}
-          {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} />}
+          {tab === 'stock' && <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
         </PageTabPanel>
       )}
@@ -106,11 +135,24 @@ export function StocksPage() {
   );
 }
 
-/** Time of the newest quote or live trade; its own component so ticks re-render only this label. */
+/**
+ * Time of the newest quote or live trade; its own component so ticks re-render only this label.
+ * A trade in the last 90 seconds shows as 실시간 with the second.
+ */
 function QuoteTime() {
   const quotes = useCached(caches.stocksQuotes);
   const live = useLive();
-  const times = [...(quotes.data ?? []).map((q) => q.at), ...[...live.ticks.values()].map((t) => t.at)];
-  const latest = Math.max(...times.map((at) => (at === null ? Number.NaN : Date.parse(at))).filter(Number.isFinite));
-  return Number.isFinite(latest) ? <span className="stocks-sub">시세 {quoteTimeLabel(latest)}</span> : null;
+  const ticks = [...live.ticks.values()].map((t) => Date.parse(t.at)).filter(Number.isFinite);
+  const latestTick = Math.max(...ticks);
+  if (Number.isFinite(latestTick) && Date.now() - latestTick < LIVE_FRESH_MS) {
+    const time = new Date(latestTick).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    return (
+      <span className="stock-live is-live stocks-bar-time">
+        <span className="stocks-bar-time-label">실시간 · </span>{time}
+      </span>
+    );
+  }
+  const times = (quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at)));
+  const latest = Math.max(...[...times, latestTick].filter(Number.isFinite));
+  return Number.isFinite(latest) ? <span className="stocks-sub stocks-bar-time">시세 {quoteTimeLabel(latest)}</span> : null;
 }

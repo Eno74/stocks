@@ -1,37 +1,57 @@
-// Where every card sits: which cards each tab shows, in what order and size.
+// Where every card sits: which cards each page shows, in what order and size.
 // Moving, resizing or removing a card is an edit to this file only.
 
 /**
- * A card the page renders under this key. `order` is the position once the
- * page stacks into one column (below 1000px); without it the slot keeps its
- * place in reading order.
+ * Card widths on the 12-column grid: S 4 columns, M 6, L 8, F the full 12. Below 1000px every card
+ * takes the full width of the one column the page stacks into, in reading order.
  */
-export type CardSlot<K extends string> = K | { card: K; order?: number };
+export type CardSize = 'S' | 'M' | 'L' | 'F';
 
-/** Slots side by side in equal widths (one column on narrow screens). */
-export interface RowSlot<K extends string> {
-  row: readonly CardSlot<K>[];
+export const SIZE_SPAN: Readonly<Record<CardSize, number>> = { S: 4, M: 6, L: 8, F: 12 };
+
+/** One card `size` wide. */
+export interface CardSlot<K extends string> {
+  card: K;
+  size: CardSize;
 }
 
-export type Slot<K extends string> = CardSlot<K> | RowSlot<K>;
-
-/** A stack of slots `span` columns wide out of 12. Columns fill the grid left to right, wrapping like text. */
-export interface Column<K extends string> {
-  span: number;
-  slots: readonly Slot<K>[];
+/** Cards on top of each other in one `size`-wide slot; the last one grows to the height of the row. */
+export interface StackSlot<K extends string> {
+  stack: readonly K[];
+  size: CardSize;
 }
+
+export type Slot<K extends string> = CardSlot<K> | StackSlot<K>;
+
+/**
+ * Slots side by side, at most 12 columns together; the slots of a row grow to the same height.
+ * When a slot has no card to show (hidden, or one the page renders as null because it does not
+ * apply), the other slots of the row share its width.
+ */
+export type Row<K extends string> = readonly Slot<K>[];
 
 export interface GridPage<K extends string> {
-  columns: readonly Column<K>[];
+  rows: readonly Row<K>[];
+  /** Cards that start folded to their title row on phones (640px and narrower). */
+  foldOnPhone?: readonly K[];
 }
 
 /**
- * Cards each tab can place. The tab's module renders every key listed here
+ * Cards each page can place. The page's module renders every key listed here
  * (TypeScript checks it); the layouts below decide where they go.
+ *
+ * The home tab is three pages: the cards above its sections, then 오늘 (what changes during the
+ * session) and 분석 (what is recomputed after the close). The stock tab is one page per sub-tab.
  */
 export const PAGE_CARDS = {
-  stocksHome: ['weather', 'indices', 'ranking', 'heatmap', 'returns', 'correlation', 'institutions', 'theses', 'scorecard', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
-  stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'surprise', 'digest', 'insiders', 'flow', 'reports', 'valuation', 'grade', 'range', 'options', 'events', 'news'],
+  stocksHomeTop: ['weather', 'indices'],
+  stocksToday: ['heatmap', 'alerts', 'upcoming', 'news'],
+  stocksAnalysis: ['scorecard', 'correlation', 'institutions', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
+  stockOverview: ['chart', 'grade', 'range', 'theses', 'alerts'],
+  stockEarnings: ['reaction', 'surprise', 'events'],
+  stockValue: ['valuation', 'reports'],
+  stockFlows: ['flow', 'insiders', 'options'],
+  stockFilings: ['disclosures', 'digest', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -39,61 +59,57 @@ export type GridPageId = keyof typeof PAGE_CARDS;
 export type CardKey<P extends GridPageId> = (typeof PAGE_CARDS)[P][number];
 
 export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = {
-  stocksHome: {
-    columns: [
-      { span: 12, slots: ['weather', 'indices'] },
-      { span: 9, slots: ['ranking', 'heatmap', 'returns', 'correlation', 'institutions', 'theses', 'scorecard', 'backtest'] },
-      { span: 3, slots: ['economy', 'upcoming', 'alerts', 'news', 'sentiment'] },
+  stocksHomeTop: {
+    rows: [
+      [{ card: 'weather', size: 'F' }],
+      [{ card: 'indices', size: 'F' }],
     ],
   },
-  stocksDetail: {
-    columns: [
-      { span: 12, slots: [{ card: 'weather', order: 2 }] },
-      {
-        span: 9,
-        slots: [
-          { card: 'quote', order: 1 },
-          { card: 'chart', order: 3 },
-          // Under the chart it marks; on one column after the AI summary, before the reaction card.
-          { card: 'disclosures', order: 15 },
-          // The price moves after the releases the timeline lists, next to how far the results beat
-          // the estimates; right after it on one column.
-          {
-            row: [
-              { card: 'reaction', order: 16 },
-              { card: 'surprise', order: 17 },
-            ],
-          },
-          // Who inside the company traded, after the filings that report it; last on one column.
-          { card: 'insiders', order: 18 },
-          {
-            row: [
-              { card: 'flow', order: 9 },
-              { card: 'reports', order: 10 },
-            ],
-          },
-          // How the price compares with the stock's own past multiples; after the analysts' view on one column.
-          { card: 'valuation', order: 11 },
-          // The theses this symbol's closes are judged against; right after the chart on one column.
-          { card: 'theses', order: 4 },
-          { card: 'news', order: 13 },
-        ],
-      },
-      {
-        span: 3,
-        slots: [
-          { card: 'grade', order: 6 },
-          // Next to the theses on one column: the levels the quote is watched for.
-          { card: 'alerts', order: 5 },
-          { card: 'range', order: 7 },
-          // What the options price for the coming month and the next earnings; after the range the closes give.
-          { card: 'options', order: 8 },
-          { card: 'events', order: 12 },
-          // What the new filings were, in three lines; on one column after the news, before their timeline.
-          { card: 'digest', order: 14 },
-        ],
-      },
+  stocksToday: {
+    rows: [
+      // The alerts stack takes the morning summary over it once that card exists.
+      [{ card: 'heatmap', size: 'L' }, { stack: ['alerts'], size: 'S' }],
+      // M + M until a thesis-proximity card joins the row as S + S + S.
+      [{ card: 'upcoming', size: 'M' }, { card: 'news', size: 'M' }],
+    ],
+    foldOnPhone: ['upcoming', 'news'],
+  },
+  stocksAnalysis: {
+    rows: [
+      [{ card: 'scorecard', size: 'L' }, { card: 'correlation', size: 'S' }],
+      [{ card: 'institutions', size: 'M' }, { card: 'returns', size: 'M' }],
+      [{ card: 'backtest', size: 'M' }, { card: 'sentiment', size: 'M' }],
+      // Below the cards of the design: the thesis list, the ranking (with the watchlist editor) and ECOS.
+      [{ card: 'theses', size: 'F' }],
+      [{ card: 'ranking', size: 'M' }, { card: 'economy', size: 'M' }],
+    ],
+    foldOnPhone: ['scorecard', 'correlation', 'institutions', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
+  },
+  stockOverview: {
+    rows: [
+      [{ card: 'chart', size: 'L' }, { stack: ['grade', 'range'], size: 'S' }],
+      [{ card: 'theses', size: 'L' }, { card: 'alerts', size: 'S' }],
+    ],
+    foldOnPhone: ['alerts'],
+  },
+  stockEarnings: {
+    rows: [[{ card: 'reaction', size: 'L' }, { stack: ['surprise', 'events'], size: 'S' }]],
+  },
+  stockValue: {
+    rows: [[{ card: 'valuation', size: 'L' }, { stack: ['reports'], size: 'S' }]],
+  },
+  stockFlows: {
+    rows: [
+      [{ card: 'flow', size: 'M' }, { card: 'insiders', size: 'M' }],
+      // US symbols only; a Korean symbol has no options card, so the row goes away.
+      [{ card: 'options', size: 'M' }],
     ],
   },
-  stocksSchedule: { columns: [{ span: 12, slots: ['schedule'] }] },
+  stockFilings: {
+    rows: [
+      [{ card: 'disclosures', size: 'L' }, { card: 'digest', size: 'S' }],
+      [{ card: 'news', size: 'F' }],
+    ],
+  },
+  stocksSchedule: { rows: [[{ card: 'schedule', size: 'F' }]] },
 };

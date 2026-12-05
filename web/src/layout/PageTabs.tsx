@@ -6,6 +6,8 @@ export interface PageTab<T extends string> {
   label: string;
   /** Hash of the tab; each tab is its own history entry. */
   hash: string;
+  /** Short mark after the label (a count, a D-day). */
+  badge?: ReactNode;
 }
 
 interface TabsProps<T extends string> {
@@ -15,15 +17,16 @@ interface TabsProps<T extends string> {
   label: string;
   tabs: readonly PageTab<T>[];
   current: T;
+  /** Class next to `page-tabs` (a look other than the page bar's). */
+  className?: string;
 }
 
 /**
- * Tabs in the page bar. Picking one pushes its hash, so the browser's back button walks
- * back through the tabs.
+ * Tabs that each push their own hash, so the browser's back button walks back through the tabs.
  */
-export function PageTabs<T extends string>({ name, label, tabs, current }: TabsProps<T>) {
+export function PageTabs<T extends string>({ name, label, tabs, current, className }: TabsProps<T>) {
   return (
-    <div className="page-tabs" role="tablist" aria-label={label}>
+    <div className={className ? `page-tabs ${className}` : 'page-tabs'} role="tablist" aria-label={label}>
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -36,6 +39,7 @@ export function PageTabs<T extends string>({ name, label, tabs, current }: TabsP
           onClick={() => pushHash(tab.hash)}
         >
           {tab.label}
+          {tab.badge}
         </button>
       ))}
     </div>
