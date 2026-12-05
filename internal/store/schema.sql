@@ -207,6 +207,48 @@ CREATE TABLE IF NOT EXISTS stock_insider_trades (
   FOREIGN KEY (symbol, filing_id) REFERENCES stock_insider_filings (symbol, id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
+-- SEC 13F holdings of the followed investment managers (stock_institutions.go, STOCKS_13F_MANAGERS). One
+-- row per manager CIK: name as SEC lists it, fetched_at Unix seconds of the last listing, pending the filings
+-- of the kept quarters not read yet. Managers no longer followed are pruned with their filings.
+CREATE TABLE IF NOT EXISTS stock_13f_managers (
+  cik        INTEGER NOT NULL PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  pending    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Every 13F-HR and 13F-HR/A read, so that it is not read again: the last four reported quarters are kept.
+-- period: the quarter end it reports (YYYY-MM-DD), filed: its filing date. kind: 'original' (13F-HR),
+-- 'restatement' or 'new' (an amendment that replaces the positions or adds holdings), 'notice' (an amendment
+-- without positions), 'unreadable' (no information table could be read). url: the filing index on sec.gov.
+CREATE TABLE IF NOT EXISTS stock_13f_filings (
+  cik       INTEGER NOT NULL REFERENCES stock_13f_managers (cik) ON DELETE CASCADE,
+  accession TEXT    NOT NULL,
+  period    TEXT    NOT NULL,
+  filed     TEXT    NOT NULL,
+  kind      TEXT    NOT NULL CHECK (kind IN ('original', 'restatement', 'new', 'notice', 'unreadable')),
+  url       TEXT    NOT NULL,
+  read_at   INTEGER NOT NULL,
+  PRIMARY KEY (cik, accession)
+) STRICT, WITHOUT ROWID;
+
+-- The positions of a filing: its information table's rows of one CUSIP and option side ('' shares,
+-- 'put', 'call') summed. value in dollars (filings before 2023-01-03 reported thousands, stored multiplied);
+-- shares the share count or principal amount (share_type 'SH' or 'PRN').
+CREATE TABLE IF NOT EXISTS stock_13f_holdings (
+  cik        INTEGER NOT NULL,
+  accession  TEXT    NOT NULL,
+  cusip      TEXT    NOT NULL,
+  put_call   TEXT    NOT NULL CHECK (put_call IN ('', 'put', 'call')),
+  issuer     TEXT    NOT NULL,
+  class      TEXT    NOT NULL,
+  value      REAL    NOT NULL,
+  shares     REAL    NOT NULL,
+  share_type TEXT    NOT NULL CHECK (share_type IN ('SH', 'PRN')),
+  PRIMARY KEY (cik, accession, cusip, put_call),
+  FOREIGN KEY (cik, accession) REFERENCES stock_13f_filings (cik, accession) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
 -- Quarterly EPS of US watchlist symbols for the earnings surprise card (stock_earnings_surprise.go), replaced
 -- per symbol and source at each fetch; the fetches are recorded in stock_event_fetches ('alphavantage-earnings',
 -- 'edgar-eps'), and rows whose fetch record was pruned are deleted. source 'alphavantage': Alpha Vantage

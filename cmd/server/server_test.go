@@ -133,6 +133,7 @@ var sessionRoutes = []struct{ method, path string }{
 	{"GET", "/api/stocks/filing-digests?symbol=005930"},
 	{"GET", "/api/stocks/earnings-surprise?symbol=005930"}, {"GET", "/api/stocks/insiders?symbol=005930"},
 	{"GET", "/api/stocks/options?symbol=Z9ZT"},
+	{"GET", "/api/stocks/institutions"},
 	{"GET", "/api/stocks/theses"}, {"POST", "/api/stocks/theses"}, {"PATCH", "/api/stocks/theses/1"},
 	{"POST", "/api/stocks/theses/1/cancel"}, {"GET", "/api/stocks/theses/scorecard"},
 	{"GET", "/api/stocks/alerts"}, {"PUT", "/api/stocks/alerts/settings"}, {"POST", "/api/stocks/alerts"},

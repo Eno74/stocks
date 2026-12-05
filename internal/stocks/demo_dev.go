@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"stocks/internal/shared"
@@ -43,6 +44,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
 		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none",
 		"STOCKS_DEEPSEEK_API_KEY": "demo", "DEEPSEEK_BASE_URL": up.url + "/none",
+		institutionEnv: demoManagerCIKs(),
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			return nil, err
@@ -58,6 +60,8 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.events.autoKick = false
 	s.disclosures.autoRefresh = false
 	s.insiders.autoRefresh = false
+	s.institutions.autoRefresh = false
+	s.institutions.titles, s.institutions.titlesAt = demoTitles(), time.Now()
 	s.surprises.autoRefresh = false
 	s.news.autoKick = false
 
@@ -125,7 +129,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	seoul := now.In(shared.Seoul)
 	for _, seed := range []func(context.Context, time.Time) error{
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
-		s.seedDemoSurprises,
+		s.seedDemoSurprises, s.seedDemoInstitutions,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews,
 	} {
 		if err := seed(ctx, seoul); err != nil {
@@ -568,6 +572,85 @@ func (s *Server) seedDemoSurprises(ctx context.Context, now time.Time) error {
 		}
 		if err := s.surprises.save(ctx, l.symbol, "edgar", actuals, now); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// demoManagers are made-up investment managers; no SEC filer has a CIK this high yet.
+var demoManagers = []struct {
+	cik  int
+	name string
+}{{9_000_001, "SAMPLE CAPITAL MANAGEMENT LLC"}, {9_000_002, "EXAMPLE VALUE PARTNERS LP"}}
+
+// demoIssuers are made-up companies the demo managers hold besides the demo listings.
+var demoIssuers = []string{"DEMO HARBOR HOLDINGS INC", "DEMO ORCHARD FOODS CO", "DEMO KESTREL LOGISTICS CORP",
+	"DEMO QUILL PAYMENTS INC", "DEMO BIRCH INSURANCE GROUP", "DEMO SUMMIT RAIL CORP", "DEMO LANTERN MEDIA INC", "DEMO MERIDIAN BANCORP"}
+
+func demoManagerCIKs() string {
+	ciks := make([]string, len(demoManagers))
+	for i, m := range demoManagers {
+		ciks[i] = strconv.Itoa(m.cik)
+	}
+	return strings.Join(ciks, ",")
+}
+
+// demoTitles are the company names SEC would list under the demo's US tickers.
+func demoTitles() map[string]string {
+	out := map[string]string{}
+	for _, l := range demoListings {
+		if stockMarketOf(l.symbol) == "US" {
+			out[l.symbol] = l.name
+		}
+	}
+	return out
+}
+
+// seedDemoInstitutions stores four quarterly 13F reports per demo manager: the latest quarter whose
+// report is due by today and the three before it, with positions bought, trimmed and sold between them.
+func (s *Server) seedDemoInstitutions(ctx context.Context, now time.Time) error {
+	today := now.Format(shared.DateLayout)
+	var periods []string // oldest first
+	end := time.Date(now.Year(), (now.Month()-1)/3*3+1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	for ; len(periods) < institutionQuarters; end = time.Date(end.Year(), end.Month()-2, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1) {
+		if p := end.Format(shared.DateLayout); addDate(p, 40) <= today {
+			periods = append([]string{p}, periods...)
+		}
+	}
+	var issuers []string
+	for _, l := range demoListings {
+		if stockMarketOf(l.symbol) == "US" {
+			issuers = append(issuers, strings.ToUpper(l.name)+" INC")
+		}
+	}
+	issuers = append(issuers, demoIssuers...)
+	for _, m := range demoManagers {
+		r := demoSeed("13f:" + m.name)
+		shares := make([]float64, len(issuers))
+		prices := make([]float64, len(issuers))
+		for i := range issuers {
+			shares[i] = float64(1000 * (50 + r.IntN(2000)))
+			prices[i] = 20 + r.Float64()*300
+		}
+		if err := s.institutions.saveManager(ctx, m.cik, m.name, 0, now); err != nil {
+			return err
+		}
+		for _, period := range periods {
+			var holdings []thirteenFHolding
+			for i, issuer := range issuers {
+				if r.IntN(5) == 0 { // not held this quarter
+					continue
+				}
+				shares[i] = math.Round(shares[i] * (0.7 + 0.6*r.Float64()))
+				prices[i] *= 0.85 + 0.3*r.Float64()
+				holdings = append(holdings, thirteenFHolding{cusip: fmt.Sprintf("DEMO%05d", i), issuer: issuer, class: "COM",
+					shareType: "SH", shares: shares[i], value: math.Round(shares[i] * prices[i])})
+			}
+			f := thirteenFFiling{accession: fmt.Sprintf("demo-%d-%s", m.cik, period), form: "13F-HR", period: period,
+				filed: min(addDate(period, 40+r.IntN(5)), today)}
+			if err := s.institutions.saveFiling(ctx, m.cik, f, "original", holdings, 0, now); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
