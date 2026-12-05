@@ -358,6 +358,8 @@
 .stocks-bar-sections { display: none; gap: 6px; }
 .stocks-bar-sections .pill { padding: .2rem .8rem; font-size: .8rem; }
 .stocks-bar-search-toggle { display: none; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0; }
+/* Below 900px: opens the watchlist drawer (StocksPage renders it only there). */
+.stocks-bar-menu { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0; }
 .stocks-bar-time { margin-left: auto; padding: .15rem .6rem; font-size: .75rem; }
 .stocks-bar-time + .page-bar-end { margin-inline-start: 0; }
 
@@ -566,6 +568,8 @@
 .stocks-head-stats dd { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
 .stocks-head-stats dd.is-soon, .stocks-head-next { color: var(--stocks-warning); }
 .stocks-head-next { display: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
+/* 오늘 시세 in one line under the price on phones (StockAside DayQuoteStrip). */
+.stocks-head-day { display: none; }
 .stocks-star { min-width: 2.5rem; justify-content: center; }
 .stocks-star[aria-pressed='true'] { color: var(--stocks-warning); }
 
@@ -666,6 +670,9 @@
 .stocks-toggle-chip.is-ma[aria-pressed='true']::before { background: var(--stocks-up); }
 .stocks-toggle-chip.is-cloud[aria-pressed='true']::before { background: var(--stocks-cloud); }
 .stocks-toggle-chip.is-volume[aria-pressed='true']::before { background: #c8d4ee; }
+/* 더보기 shows the minute intervals and 일목균형표 on phones; wider screens always show them. */
+.stocks-chart-more { display: none; }
+.stocks-chart-more::before { content: none; }
 
 /* Chart */
 .stocks-chart { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -897,9 +904,9 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .stocks-alert-head .pill { min-height: 26px; margin-left: auto; padding: 0 10px; font-size: 12px; }
 .stocks-alert.is-fired strong { color: var(--thesis-achieved); }
 
-/* Phones: card order comes from layoutConfig.ts. The bar keeps the title, the tabs and a search
-   button on its first line; on home the second holds the section jumps and the quote time, and the
-   search button opens the search with the sign-out under them. */
+/* Phones: card order comes from layoutConfig.ts. The bar keeps the drawer button, the title, the tabs
+   and a search button on its first line; on home the second holds the section jumps and the quote time,
+   and the search button opens the search with the sign-out under them. */
 @media (max-width: 640px) {
   .stocks .page-bar { row-gap: 6px; }
   .stocks-bar-title { font-size: 1.05rem; }
@@ -913,12 +920,17 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   .stocks .page-bar-end { display: none; order: 7; }
   .stocks .page-bar-end.is-open { display: inline-flex; }
   .stocks-chart-toggles { margin-left: 0; }
+  .stocks-chart-more { display: inline-flex; }
+  .stocks-chart-card:not(.is-more) .is-extra:not([aria-pressed='true']) { display: none; }
+  /* Compact switches, so the intervals, the overlays and 더보기 share the second line. */
+  .stocks-chart-card .stocks-segment button { min-width: 36px; padding: 0 8px; }
+  .stocks-chart-card .stocks-toggle-chip { gap: 4px; padding: 0 8px; font-size: 12px; }
 
   .stocks-section-note { display: none; }
   .stocks-section-short { display: inline; }
   .stocks-section-head .layout-tray-reset:disabled { display: none; }
 
-  .stocks-head-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name grade' 'quote next'; gap: 6px 10px; }
+  .stocks-head-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name grade' 'quote next' 'day day'; gap: 6px 10px; }
   .stocks-head-name { grid-area: name; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
   .stocks-head-title h2 { font-size: 1.15rem; }
   .stocks-head-quote { grid-area: quote; }
@@ -927,6 +939,18 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   .stocks-head-grade { grid-area: grade; justify-self: end; }
   .stocks-head-stats { display: none; }
   .stocks-head-next { display: block; grid-area: next; align-self: center; justify-self: end; }
+  .stocks-head-day {
+    display: grid;
+    grid-area: day;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.4fr);
+    gap: 8px;
+    margin: 4px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid #e4ecff14;
+  }
+  .stocks-head-day > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .stocks-head-day dt { font-size: 11px; color: var(--card-muted); }
+  .stocks-head-day dd { margin: 0; overflow: hidden; font-size: 13px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 /* ---- Workspace columns (WatchRail, MarketWeather, StockAside) ---- */
