@@ -235,8 +235,11 @@ export function toLiveTicks(data: string): LiveTick[] | null {
     return null;
   }
   const isTick = (t: unknown): t is LiveTick =>
-    isRecord(t) && typeof t.symbol === 'string' && isNum(t.price) && typeof t.at === 'string' && Number.isFinite(Date.parse(t.at));
-  return Array.isArray(v) && v.every(isTick) ? v.map(({ symbol, price, at }) => ({ symbol, price, at })) : null;
+    isRecord(t) && typeof t.symbol === 'string' && isNum(t.price) && typeof t.at === 'string' && Number.isFinite(Date.parse(t.at)) &&
+    (t.volume === undefined || isNum(t.volume));
+  return Array.isArray(v) && v.every(isTick)
+    ? v.map(({ symbol, price, volume, at }) => (volume === undefined ? { symbol, price, at } : { symbol, price, volume, at }))
+    : null;
 }
 
 export async function getMarketIndices(): Promise<MarketIndex[]> {

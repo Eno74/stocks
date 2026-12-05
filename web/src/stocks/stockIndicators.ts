@@ -101,22 +101,25 @@ function dayOf(date: string): number {
   return Date.parse(`${date}T00:00:00Z`);
 }
 
-/** Lowest low and highest high in the year up to the latest candle; null when history is shorter than a year. */
-export function fiftyTwoWeekRange(daily: readonly StockCandle[]): { low: number; high: number } | null {
+/**
+ * Lowest low and highest high in the year up to the latest candle, with the dates they were first reached;
+ * null when history is shorter than a year.
+ */
+export function fiftyTwoWeekRange(daily: readonly StockCandle[]): { low: number; high: number; lowDate: string; highDate: string } | null {
   const first = daily[0];
   const last = daily[daily.length - 1];
   if (first === undefined || last === undefined) return null;
   const end = dayOf(last.date);
   const start = end - 365 * DAY_MS;
   if (Number.isNaN(end) || dayOf(first.date) > start + YEAR_SLACK_DAYS * DAY_MS) return null;
-  let low = Infinity;
-  let high = -Infinity;
+  let low: StockCandle | null = null;
+  let high: StockCandle | null = null;
   for (const c of daily) {
     if (dayOf(c.date) <= start) continue;
-    low = Math.min(low, c.low);
-    high = Math.max(high, c.high);
+    if (low === null || c.low < low.low) low = c;
+    if (high === null || c.high > high.high) high = c;
   }
-  return low === Infinity ? null : { low, high };
+  return low === null || high === null ? null : { low: low.low, high: high.high, lowDate: low.date, highDate: high.date };
 }
 
 /** Latest volume as a percentage of the average of the `period` candles before it. */

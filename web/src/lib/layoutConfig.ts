@@ -2,8 +2,9 @@
 // Moving, resizing or removing a card is an edit to this file only.
 
 /**
- * Card widths on the 12-column grid: S 4 columns, M 6, L 8, F the full 12. Below 1000px every card
- * takes the full width of the one column the page stacks into, in reading order.
+ * Card widths on the 12-column grid: S 4 columns, M 6, L 8, F the full 12. The grid has 12 columns on
+ * screens 900px and wider once the page's column is 600px wide; in a narrower column (the right column,
+ * phones) every card takes the full width, in reading order.
  */
 export type CardSize = 'S' | 'M' | 'L' | 'F';
 
@@ -44,14 +45,17 @@ export interface GridPage<K extends string> {
  * Cards each page can place. The page's module renders every key listed here
  * (TypeScript checks it); the layouts below decide where they go.
  *
- * The home tab is three pages: the cards above its sections, then 오늘 (what changes during the
- * session) and 분석 (what is recomputed after the close). The stock tab is one page per sub-tab.
+ * The home tab is three pages: its two sections in the main column, 오늘 (what changes during the session)
+ * and 분석 (what is recomputed after the close), and its right column. The stock tab is the chart over the
+ * sub-tabs, one page per sub-tab, and its right column.
  */
 export const PAGE_CARDS = {
-  stocksHomeTop: ['weather'],
-  stocksToday: ['heatmap', 'morning', 'alerts', 'near', 'upcoming', 'news'],
-  stocksAnalysis: ['scorecard', 'correlation', 'institutions', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
-  stockOverview: ['chart', 'grade', 'range', 'theses', 'alerts'],
+  stocksHomeAside: ['weather', 'morning'],
+  stocksToday: ['heatmap', 'near', 'upcoming', 'news', 'alerts'],
+  stocksAnalysis: ['scorecard', 'institutions', 'correlation', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
+  stockChart: ['chart'],
+  stockAside: ['trades', 'quote', 'plans', 'holders'],
+  stockOverview: ['grade', 'range', 'events'],
   stockEarnings: ['reaction', 'surprise', 'events'],
   stockValue: ['valuation', 'reports', 'summary', 'financials'],
   stockFlows: ['flow', 'insiders', 'institutions', 'options', 'foreign', 'lending'],
@@ -63,34 +67,43 @@ export type GridPageId = keyof typeof PAGE_CARDS;
 export type CardKey<P extends GridPageId> = (typeof PAGE_CARDS)[P][number];
 
 export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = {
-  // Market weather carries the major indices and the won-dollar rate.
-  stocksHomeTop: { rows: [[{ card: 'weather', size: 'F' }]] },
+  // The right column: market weather (the major indices, the won-dollar rate, VIX and the sessions), then
+  // the morning summary.
+  stocksHomeAside: {
+    rows: [[{ card: 'weather', size: 'F' }], [{ card: 'morning', size: 'F' }]],
+  },
   stocksToday: {
     rows: [
-      [{ card: 'heatmap', size: 'L' }, { stack: ['morning', 'alerts'], size: 'S' }],
-      [{ card: 'near', size: 'S' }, { card: 'upcoming', size: 'S' }, { card: 'news', size: 'S' }],
+      [{ card: 'heatmap', size: 'F' }],
+      [{ card: 'near', size: 'M' }, { card: 'upcoming', size: 'M' }],
+      [{ card: 'news', size: 'M' }, { card: 'alerts', size: 'M' }],
     ],
     foldOnPhone: ['upcoming', 'news'],
   },
+  // Every analysis card starts folded to its key figure.
   stocksAnalysis: {
     rows: [
-      [{ card: 'scorecard', size: 'L' }, { card: 'correlation', size: 'S' }],
-      [{ card: 'institutions', size: 'M' }, { card: 'returns', size: 'M' }],
+      [{ card: 'scorecard', size: 'M' }, { card: 'institutions', size: 'M' }],
+      [{ card: 'correlation', size: 'M' }, { card: 'returns', size: 'M' }],
       [{ card: 'backtest', size: 'M' }, { card: 'sentiment', size: 'M' }],
-      // Not in the design: the thesis list (folded), the ranking with the watchlist editor and ECOS (hidden).
+      // Not in the design: the thesis list, the ranking with the watchlist editor and ECOS (hidden).
       [{ card: 'theses', size: 'F' }],
       [{ card: 'ranking', size: 'M' }, { card: 'economy', size: 'M' }],
     ],
-    folded: ['backtest', 'sentiment', 'theses'],
-    foldOnPhone: ['scorecard', 'correlation', 'institutions', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
+    folded: ['scorecard', 'institutions', 'correlation', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
     hidden: ['ranking', 'economy'],
+  },
+  // The chart sits over the sub-tabs, so every sub-tab shows it.
+  stockChart: { rows: [[{ card: 'chart', size: 'F' }]] },
+  // The right column: live trades, today's range, the symbol's theses and alerts, then who holds and trades it.
+  stockAside: {
+    rows: [[{ card: 'trades', size: 'F' }], [{ card: 'quote', size: 'F' }], [{ card: 'plans', size: 'F' }], [{ card: 'holders', size: 'F' }]],
   },
   stockOverview: {
     rows: [
-      [{ card: 'chart', size: 'L' }, { stack: ['grade', 'range'], size: 'S' }],
-      [{ card: 'theses', size: 'L' }, { card: 'alerts', size: 'S' }],
+      [{ card: 'grade', size: 'M' }, { card: 'range', size: 'M' }],
+      [{ card: 'events', size: 'M' }],
     ],
-    foldOnPhone: ['alerts'],
   },
   stockEarnings: {
     rows: [[{ card: 'reaction', size: 'L' }, { stack: ['surprise', 'events'], size: 'S' }]],

@@ -31,7 +31,7 @@ function messageOf(err: unknown, fallback: string): string {
 }
 
 /** The account's theses (of one symbol, or all); `put` shows a written thesis without fetching again. */
-function useTheses(symbol: string | null) {
+export function useTheses(symbol: string | null) {
   const key = symbol ?? '';
   const [state, setState] = useState<ThesesState | null>(null);
   useEffect(() => {
@@ -54,33 +54,66 @@ function useTheses(symbol: string | null) {
   return { state: state?.key === key ? state : null, put };
 }
 
+export type ThesesHandle = ReturnType<typeof useTheses>;
+
 function rateText(ratio: number | null): string {
   return ratio === null ? '—' : formatRate(ratio * 100);
 }
 
-/** 투자 가설 card of the stock tab: the form for a new thesis and this symbol's theses. */
-export function ThesesCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
-  const { state, put } = useTheses(symbol);
+/**
+ * The thesis half of the stock tab's 가설·알림 card: this symbol's open theses, the settled and canceled
+ * ones folded under them, and the form for a new one behind a button.
+ */
+export function SymbolTheses({ symbol, price, currency, theses }: {
+  symbol: string;
+  price: number | null;
+  currency: StockCurrency;
+  theses: ThesesHandle;
+}) {
+  const { state, put } = theses;
+  const [writing, setWriting] = useState(false);
+  const list = state !== null && 'list' in state ? state.list : [];
+  const open = list.filter((t) => t.status === 'open');
+  const past = list.filter((t) => t.status !== 'open');
   return (
-    <Card
-      title="투자 가설"
-      meta={<span className="stocks-sub">종가 기준 판정 · 매일 장 마감 후</span>}
-      summary={state === null || 'error' in state ? undefined : `진행 중 ${state.list.filter((t) => t.status === 'open').length}건`}
-    >
-      <ThesisForm key={symbol} symbol={symbol} price={price} currency={currency} onCreated={put} />
+    <section className="stocks-plans-part" aria-label="투자 가설">
+      <div className="stocks-plans-head">
+        <h3>투자 가설</h3>
+        <span className="stocks-sub stocks-plans-note">종가 기준 판정</span>
+        <button type="button" className="stocks-plans-add" aria-expanded={writing} onClick={() => setWriting((on) => !on)}>
+          {writing ? '닫기' : '+ 가설 쓰기'}
+        </button>
+      </div>
+      {writing && (
+        <ThesisForm key={symbol} symbol={symbol} price={price} currency={currency} onCreated={(thesis) => {
+          put(thesis);
+          setWriting(false);
+        }} />
+      )}
       {state === null ? (
         <CardState kind="loading">투자 가설을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (
         <CardState kind="error">{state.error}</CardState>
-      ) : state.list.length === 0 ? (
-        <CardState kind="empty">이 종목에 적은 가설이 없습니다.</CardState>
+      ) : open.length === 0 ? (
+        <CardState kind="empty">{past.length === 0 ? '이 종목에 적은 가설이 없습니다.' : '진행 중인 가설이 없습니다.'}</CardState>
       ) : (
         <ul className="stocks-theses">
-          {state.list.map((t) => <ThesisItem key={t.id} thesis={t} onChange={put} />)}
+          {open.map((t) => <ThesisItem key={t.id} thesis={t} onChange={put} />)}
         </ul>
       )}
-      <p className="stocks-sub">{RULES}</p>
-    </Card>
+      {past.length > 0 && (
+        <details className="stocks-plans-more">
+          <summary className="stocks-plans-toggle">지난 가설 {past.length}건</summary>
+          <ul className="stocks-theses">
+            {past.map((t) => <ThesisItem key={t.id} thesis={t} onChange={put} />)}
+          </ul>
+        </details>
+      )}
+      <details className="stocks-plans-more">
+        <summary className="stocks-plans-toggle">판정 규칙</summary>
+        <p className="stocks-sub">{RULES}</p>
+      </details>
+    </section>
   );
 }
 

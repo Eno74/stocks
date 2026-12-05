@@ -54,7 +54,8 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	// The demo upstream is in this process: no pacing, and nothing reaches out on its own.
 	s.stocks.kis.gap, s.stocks.kis.throttleWait = 0, 0
 	s.stocks.toss.universeGap = 0
-	s.stocks.live = nil // no trade stream; the page polls instead
+	// Set here rather than through TOSS_WS_URL, which takes only an HTTPS URL and would fall back to Toss.
+	s.stocks.live.wsURL = up.url + "/toss/ws"
 	s.shortVolume = nil
 	s.yahoo, s.options = nil, nil
 	s.events.autoKick = false
@@ -81,14 +82,15 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	return s, nil
 }
 
-// StartDemo runs the one collector the demo keeps: daily candles from the demo upstream, and the
-// grades computed from them.
+// StartDemo runs what the demo keeps: daily candles from the demo upstream with the grades computed
+// from them, and the trade stream relaying the demo upstream's made-up trades.
 func (s *Server) StartDemo(ctx context.Context) {
 	go func() {
 		c := &candleCollector{s: s}
 		s.collectDemo(ctx, c, time.Now())
 		c.run(ctx)
 	}()
+	go s.stocks.live.run(ctx)
 }
 
 // collectDemo fills the candles of both markets and grades the watchlist over them.

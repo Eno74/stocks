@@ -56,10 +56,14 @@ export interface LiveStatus {
   delaySeconds: Partial<Record<'KR' | 'US', number>>;
 }
 
-/** One entry of a `ticks` event: a symbol's newest trade (or polled price) and its time (RFC 3339). */
+/**
+ * One entry of a `ticks` event: a symbol's newest trade (or polled price) and its time (RFC 3339).
+ * `volume` is that trade's quantity; a polled price has none.
+ */
 export interface LiveTick {
   symbol: string;
   price: number;
+  volume?: number;
   at: string;
 }
 

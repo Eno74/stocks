@@ -13,7 +13,7 @@
   --space-8: 32px;
 
   --grid-gap: var(--space-3);
-  --page-max: 96rem;
+  --page-max: 120rem;
   --page-pad: var(--space-4) var(--space-5) var(--space-8);
 
   /* Card surface. */
@@ -32,6 +32,21 @@
   --card-muted: #a7b4cc;
   /* Title dot colour; a page overrides it. */
   --widget-accent: #9fb4dc;
+
+  /* Side columns of the workspace (layout/Workspace.tsx). */
+  --rail-width: 240px;
+  --aside-width: 320px;
+}
+
+@media (min-width: 1280px) {
+  :root { --rail-width: 280px; }
+}
+
+@media (min-width: 1680px) {
+  :root {
+    --rail-width: 320px;
+    --aside-width: 380px;
+  }
 }
 
 @media (max-width: 640px) {
@@ -56,11 +71,51 @@
   gap: var(--grid-gap);
 }
 
+/* ---- Workspace (layout/Workspace.tsx) ----
+   Three columns from 1280px: the rail, the main column and the right column.
+   From 900px the right column joins the main one (above or below it); below
+   900px the rail goes away and everything stacks in one column. The rail stays
+   in view while the page scrolls and scrolls its own list. */
+.workspace { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
+.workspace-rail { display: none; }
+.workspace-main, .workspace-aside { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
+.workspace.is-aside-first .workspace-aside { order: -1; }
+.workspace-aside:empty { display: none; }
+@media (min-width: 900px) {
+  .workspace {
+    display: grid;
+    grid-template-columns: var(--rail-width) minmax(0, 1fr);
+    grid-template-areas: 'rail main' 'rail aside';
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+  .workspace.is-aside-first { grid-template-areas: 'rail aside' 'rail main'; }
+  .workspace-rail {
+    grid-area: rail;
+    position: sticky;
+    top: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-height: calc(100svh - 2 * var(--space-3));
+  }
+  .workspace-main { grid-area: main; }
+  .workspace-aside { grid-area: aside; }
+}
+@media (min-width: 1280px) {
+  .workspace, .workspace.is-aside-first {
+    grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--aside-width);
+    grid-template-areas: 'rail main aside';
+    grid-template-rows: auto;
+  }
+}
+
 /* ---- Page grid (PageLayout) ----
-   Rows of 12 columns once the grid is 1000px wide: a cell spans its size (S 4,
-   M 6, L 8, F 12, or a share of an empty neighbour's), the cells of a row share
-   its height and a stack's last card grows into what is left. Below 1000px every
-   card stacks in one column in reading order. */
+   On screens 900px and wider, rows of 12 columns once the grid is 600px wide: a
+   cell spans its size (S 4, M 6, L 8, F 12, or a share of an empty neighbour's),
+   the cells of a row share its height and a stack's last card grows into what is
+   left. In a narrower column (the right column, phones) every card stacks in one
+   column in reading order. */
 .layout {
   container: layout / inline-size;
   min-width: 0;
@@ -81,21 +136,23 @@
   flex-direction: column;
   min-width: 0;
 }
-@container layout (min-width: 1000px) {
-  .layout-row {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: var(--grid-gap);
-    align-items: stretch;
+@media (min-width: 900px) {
+  @container layout (min-width: 600px) {
+    .layout-row {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: var(--grid-gap);
+      align-items: stretch;
+    }
+    .layout-cell {
+      grid-column: span var(--span, 12);
+      display: flex;
+      flex-direction: column;
+      gap: var(--grid-gap);
+      min-width: 0;
+    }
+    .layout-cell > .layout-slot:last-child { flex: 1 1 auto; }
   }
-  .layout-cell {
-    grid-column: span var(--span, 12);
-    display: flex;
-    flex-direction: column;
-    gap: var(--grid-gap);
-    min-width: 0;
-  }
-  .layout-cell > .layout-slot:last-child { flex: 1 1 auto; }
 }
 /* Drop markers while a card is dragged by its handle (PageLayout). */
 .layout-slot.is-dragging { opacity: .45; }
@@ -141,9 +198,9 @@
 .layout-tray-reset:disabled { opacity: .45; cursor: default; background: transparent; border-color: #dbe8ff26; }
 /* Hidden count and reset in a page's own header (LayoutStatus). */
 .layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); font-size: 12px; color: var(--card-muted); }
-/* Cards are dragged on the wide grid; below it 배치 편집 opens the page's sheet instead of the reset. */
+/* Cards are dragged on screens 900px and wider; below that 배치 편집 opens the page's sheet instead of the reset. */
 .layout-status .layout-edit { display: none; }
-@media (max-width: 999.98px) {
+@media (max-width: 899.98px) {
   .layout-status .layout-edit { display: inline-block; }
   .layout-status .layout-tray-reset:not(.layout-edit) { display: none; }
 }
@@ -257,8 +314,8 @@
 .card-control:hover { background: #ffffff12; color: #e6ecf5; }
 .card-drag { cursor: grab; touch-action: none; }
 .layout-grid.is-dragging, .layout-grid.is-dragging .card-drag { cursor: grabbing; user-select: none; }
-/* One column (below 1000px) keeps the config order; cards move on the wide grid only. */
-@container layout (max-width: 999.98px) {
+/* Phones keep the config order (배치 편집 moves cards there); cards are dragged from 900px. */
+@media (max-width: 899.98px) {
   .card-drag { display: none; }
 }
 .card.is-collapsed { gap: 0; }
@@ -294,14 +351,6 @@
 .card-body > p { margin: 0; }
 /* Numbers line up in columns (card rules §3). */
 .card-body table { font-variant-numeric: tabular-nums; }
-
-/* Small stat card (index tiles). */
-.card-tile {
-  gap: var(--space-1);
-  align-items: flex-start;
-  padding: 14px var(--space-4);
-  border-radius: 20px;
-}
 
 /* States: loading and empty use .card-note, failures .cache-error (style.css). */
 .card-note { margin: 0; color: var(--card-muted); font-size: .85rem; }
@@ -448,7 +497,6 @@
 
 @supports (corner-shape: squircle) {
   .card { corner-shape: squircle; border-radius: 38px; }
-  .card-tile { border-radius: 20px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

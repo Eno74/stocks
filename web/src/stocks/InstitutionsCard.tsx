@@ -21,7 +21,7 @@ import { useCached } from '../lib/useCached.ts';
 import { formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 
-type State = { key: string; data: StockInstitutions } | { key: string; error: string };
+export type InstitutionsState = { key: string; data: StockInstitutions } | { key: string; error: string };
 
 /** Positions shown before "더 보기". */
 const FIRST_ROWS = 12;
@@ -32,9 +32,9 @@ const PENDING_POLL_MS = 10_000;
  * The followed managers' 13F holdings, read again when the watchlist changes, and every few seconds while
  * the server is still reading filings or the company names the watchlist is matched with.
  */
-function useInstitutions(): State | null {
+export function useInstitutions(): InstitutionsState | null {
   const key = useCached(caches.stocksWatchlist).data?.join(',') ?? '';
-  const [state, setState] = useState<State | null>(null);
+  const [state, setState] = useState<InstitutionsState | null>(null);
   const [poll, setPoll] = useState(0);
   const reading = state !== null && 'data' in state && state.data.configured &&
     (!state.data.matched || state.data.managers.some((m) => m.status === 'pending' || m.pending > 0));

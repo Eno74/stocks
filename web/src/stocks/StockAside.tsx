@@ -1,0 +1,297 @@
+// The stock tab's right column: 체결 (live trades), 오늘 시세 (today's and the year's range), 가설·알림
+// (the symbol's theses and price alerts) and 기관·내부자 (who holds and who trades it).
+import { pushHash, stocksHash } from '../lib/route.ts';
+import { Card, CardState } from '../ui/Card.tsx';
+import { SymbolAlerts, useAlerts } from './Alerts.tsx';
+import { formatShares } from './flows.ts';
+import { useInsiders } from './InsiderTradesCard.tsx';
+import { useInstitutions } from './InstitutionsCard.tsx';
+import { formatPoints, formatWeight, latestPeriod, quarterName, watchlistPositions, weightChange } from './institutions.ts';
+import { liveLabelOf, TRADE_ROWS, tradingDateOf, useLive } from './live.ts';
+import type { LiveTick, StockCandle, StockCurrency, StockInsiderTrade, StockQuote } from './model.ts';
+import { fiftyTwoWeekRange, volumeRatio } from './stockIndicators.ts';
+import { formatPrice, marketOf, toneOf } from './stocks.ts';
+import { SymbolTheses, useTheses } from './Theses.tsx';
+
+/** Trades shown; the rest of the kept list waits for the next ones. */
+const TRADES_SHOWN = 10;
+/** The insiders' trades of this many days. */
+const INSIDER_DAYS = 90;
+const INSIDER_ROWS = 4;
+const HOLDER_ROWS = 3;
+
+const WHOLE = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
+
+function clockOf(at: string): string {
+  return new Date(at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+/** Tick rule: each trade's direction against the one before it, an unchanged price keeping the last direction. */
+function tickTones(trades: readonly LiveTick[]): ('up' | 'down' | 'flat')[] {
+  const tones: ('up' | 'down' | 'flat')[] = new Array(trades.length).fill('flat');
+  let last: 'up' | 'down' | 'flat' = 'flat';
+  for (let i = trades.length - 2; i >= 0; i--) {
+    const move = toneOf((trades[i]?.price ?? 0) - (trades[i + 1]?.price ?? 0));
+    if (move !== 'flat') last = move;
+    tones[i] = last;
+  }
+  return tones;
+}
+
+/** 체결: the symbol's trades since the page opened it, newest first, from the Toss trade stream. */
+export function TradesCard({ symbol, currency }: { symbol: string; currency: StockCurrency }) {
+  const live = useLive();
+  const trades = live.trades.get(symbol) ?? [];
+  const mode = live.status?.symbols[symbol];
+  const label = liveLabelOf(live, symbol, Date.now());
+  const newest = trades[0];
+  const tones = tickTones(trades.slice(0, TRADES_SHOWN + 1));
+  return (
+    <Card
+      title="체결"
+      className="stocks-trades"
+      meta={<span className="stocks-sub">{[label, newest === undefined ? null : clockOf(newest.at)].filter(Boolean).join(' · ') || '토스'}</span>}
+      summary={newest === undefined ? undefined : formatPrice(newest.price, currency)}
+    >
+      {trades.length === 0 ? (
+        <CardState kind="empty">
+          {live.status === null
+            ? '실시간 시세에 연결되어 있지 않습니다.'
+            : '이 화면을 연 뒤 들어온 체결이 아직 없습니다. 장이 열리면 여기에 쌓입니다.'}
+        </CardState>
+      ) : (
+        <table className="stocks-table stocks-trades-table" aria-label="최근 체결">
+          <thead>
+            <tr>
+              <th scope="col">시각</th>
+              <th scope="col">가격</th>
+              <th scope="col">수량</th>
+            </tr>
+          </thead>
+          <tbody>
+            {trades.slice(0, TRADES_SHOWN).map((t, i) => (
+              <tr key={t.seq} className={`stock-${tones[i]}`}>
+                <td>{clockOf(t.at)}</td>
+                <td>{formatPrice(t.price, currency)}</td>
+                <td>{t.volume === undefined ? '—' : WHOLE.format(t.volume)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="stocks-source-note">
+        {mode === 'poll'
+          ? '이 종목은 10초마다 현재가를 받습니다(체결 수량 없음)'
+          : `토스 실시간 체결 · 0.5초마다 마지막 체결 하나 · 최근 ${TRADE_ROWS}건까지`}
+      </p>
+    </Card>
+  );
+}
+
+/** Where value sits between low and high, 0 to 1. */
+function positionIn(value: number, low: number, high: number): number {
+  return high > low ? Math.min(1, Math.max(0, (value - low) / (high - low))) : 0.5;
+}
+
+function RangeBar({ label, value, low, high, lowNote, highNote, currency }: {
+  label: string;
+  value: number;
+  low: number;
+  high: number;
+  lowNote?: string;
+  highNote?: string;
+  currency: StockCurrency;
+}) {
+  const at = positionIn(value, low, high);
+  return (
+    <div className="stocks-range-bar">
+      <div className="stocks-range-bar-head">
+        <span>{label}</span>
+        <span className="stocks-sub stocks-range-bar-at">{Math.round(at * 100)}% 지점</span>
+      </div>
+      <div className="stocks-range-bar-track" role="img" aria-label={`${label}: ${formatPrice(low, currency)}에서 ${formatPrice(high, currency)} 사이 ${Math.round(at * 100)}% 지점`}>
+        <span className="stocks-range-bar-fill" style={{ width: `${at * 100}%` }} />
+        <span className="stocks-range-bar-mark" style={{ left: `${at * 100}%` }} />
+      </div>
+      <div className="stocks-range-bar-ends">
+        <span className="stock-down">{formatPrice(low, currency)}{lowNote === undefined ? '' : ` · ${lowNote}`}</span>
+        <span className="stock-up">{formatPrice(high, currency)}{highNote === undefined ? '' : ` · ${highNote}`}</span>
+      </div>
+    </div>
+  );
+}
+
+function shortDate(date: string): string {
+  return `${date.slice(5, 7)}/${date.slice(8, 10)}`;
+}
+
+/**
+ * 오늘 시세: the open, high, low and volume of the quote's trading day (its daily candle with the live price
+ * folded in), the previous close, and where the price sits in today's and the 52-week range.
+ */
+export function DayQuoteCard({ symbol, quote, daily, currency, loading }: {
+  symbol: string;
+  quote: StockQuote | null;
+  daily: readonly StockCandle[] | null;
+  currency: StockCurrency;
+  loading: boolean;
+}) {
+  const last = daily?.[daily.length - 1];
+  const quoteDay = quote?.at == null ? null : tradingDateOf(symbol, Date.parse(quote.at));
+  const today = last !== undefined && quote !== null && last.date === quoteDay ? last : null;
+  const high = today === null || quote === null ? null : Math.max(today.high, quote.price);
+  const low = today === null || quote === null ? null : Math.min(today.low, quote.price);
+  const year = daily === null ? null : fiftyTwoWeekRange(daily);
+  const ratio = daily === null || today === null ? null : volumeRatio(daily);
+  const price = (value: number | null | undefined) => (value == null ? '—' : formatPrice(value, currency));
+  const prev = quote?.previousClose ?? null;
+  const tone = (value: number | null) => (value === null || prev === null ? undefined : `stock-${toneOf(value - prev)}`);
+  return (
+    <Card
+      title="오늘 시세"
+      className="stocks-day"
+      meta={<span className="stocks-sub">{quote?.market ?? marketOf(symbol)}{quoteDay === null ? '' : ` · ${shortDate(quoteDay)}`}</span>}
+      summary={low === null || high === null ? undefined : `${price(low)} – ${price(high)}`}
+    >
+      {quote === null ? (
+        <CardState kind={loading ? 'loading' : 'empty'}>{loading ? '시세를 불러오는 중입니다…' : '시세 없음'}</CardState>
+      ) : (
+        <>
+          <dl className="stocks-day-stats">
+            <div><dt>시가</dt><dd className={tone(today?.open ?? null)}>{price(today?.open)}</dd></div>
+            <div><dt>전일</dt><dd>{price(prev)}</dd></div>
+            <div><dt>고가</dt><dd className={tone(high)}>{price(high)}</dd></div>
+            <div><dt>저가</dt><dd className={tone(low)}>{price(low)}</dd></div>
+            <div><dt>거래량</dt><dd>{today === null ? '—' : formatShares(today.volume)}</dd></div>
+            <div><dt>20일 평균 대비</dt><dd>{ratio === null ? '—' : `${WHOLE.format(ratio)}%`}</dd></div>
+          </dl>
+          {low !== null && high !== null && <RangeBar label="오늘 범위" value={quote.price} low={low} high={high} currency={currency} />}
+          {year !== null && (
+            <RangeBar label="52주 범위" value={quote.price} low={Math.min(year.low, quote.price)} high={Math.max(year.high, quote.price)}
+              lowNote={shortDate(year.lowDate)} highNote={shortDate(year.highDate)} currency={currency} />
+          )}
+          {today === null && <p className="stocks-source-note">이 거래일의 일봉이 아직 없어 시가·고가·저가를 비워 둡니다</p>}
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** 가설·알림: the symbol's theses and its Discord price alerts in one card. */
+export function PlansCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
+  const theses = useTheses(symbol);
+  const alerts = useAlerts(symbol);
+  const open = theses.state !== null && 'list' in theses.state ? theses.state.list.filter((t) => t.status === 'open').length : null;
+  const count = alerts.state !== null && 'data' in alerts.state ? alerts.state.data.alerts.length : null;
+  return (
+    <Card
+      title="가설·알림"
+      className="stocks-plans"
+      meta={<span className="stocks-sub">이 종목 · 종가 판정</span>}
+      summary={[open === null ? null : `가설 ${open}건`, count === null ? null : `알림 ${count}개`].filter(Boolean).join(' · ') || undefined}
+    >
+      <SymbolTheses symbol={symbol} price={price} currency={currency} theses={theses} />
+      <SymbolAlerts symbol={symbol} price={price} currency={currency} alerts={alerts} />
+    </Card>
+  );
+}
+
+function InsiderRows({ trades, currency }: { trades: readonly StockInsiderTrade[]; currency: StockCurrency }) {
+  return (
+    <ul className="stocks-holders-list">
+      {trades.map((t) => {
+        const signed = t.side === 'buy' ? t.shares : -t.shares;
+        return (
+          <li key={`${t.filingId}|${t.date}|${t.code}|${t.shares}|${t.name}`} className="stocks-holders-row">
+            <span className="stocks-holders-who">
+              <span className="stocks-name">{t.name}</span>
+              <span className="stocks-sub stocks-holders-role">{t.role}</span>
+            </span>
+            <span className={`stock-${toneOf(signed)}`} title={t.price === null ? undefined : `단가 ${formatPrice(t.price, currency)}`}>
+              {t.side === 'buy' ? '매수' : '매도'} {formatShares(signed, true)}
+            </span>
+            <span className="stocks-sub">{shortDate(t.date)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * 기관·내부자: for a US symbol the followed 13F managers that reported it and the Form 4 trades, for a
+ * Korean one the DART insider and large-holder trades; the last 90 days of open-market trades first.
+ */
+export function HoldersCard({ symbol, tick }: { symbol: string; tick: number | null }) {
+  const us = marketOf(symbol) === 'US';
+  const insiders = useInsiders(symbol, tick);
+  const institutions = useInstitutions();
+  const data = insiders?.kind === 'done' ? insiders.data : null;
+  const since = new Date(Date.now() - INSIDER_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const recent = (data?.trades ?? []).filter((t) => t.date >= since);
+  const open = recent.filter((t) => t.openMarket);
+  const shown = (open.length > 0 ? open : recent).slice(0, INSIDER_ROWS);
+  const holders = institutions !== null && 'data' in institutions ? institutions.data : null;
+  const holderRows = holders === null ? [] : watchlistPositions(holders.managers).filter((p) => p.symbol === symbol);
+  const period = holders === null ? null : latestPeriod(holders.managers);
+
+  return (
+    <Card
+      title="기관·내부자"
+      className="stocks-holders"
+      meta={<span className="stocks-sub">{us ? `13F${period === null ? '' : ` ${quarterName(period)}`} · Form 4 ${INSIDER_DAYS}일` : `DART · 최근 ${INSIDER_DAYS}일`}</span>}
+      summary={data === null ? undefined : `내부자 ${recent.length}건${us ? ` · 기관 ${holderRows.length}곳` : ''}`}
+    >
+      {us && (
+        <section className="stocks-holders-part" aria-label="13F 팔로우 기관">
+          <div className="stocks-holders-head"><span>13F 팔로우 기관</span><span>비중 · 변화</span></div>
+          {institutions === null ? (
+            <CardState kind="loading">13F 보유를 불러오는 중입니다…</CardState>
+          ) : 'error' in institutions ? (
+            <CardState kind="error">{institutions.error}</CardState>
+          ) : !institutions.data.configured ? (
+            <CardState kind="empty">따르는 기관이 없습니다.</CardState>
+          ) : holderRows.length === 0 ? (
+            <CardState kind="empty">{institutions.data.matched ? '최근 두 분기 보고에 이 종목이 없습니다.' : '관심 종목과 아직 대조하지 못했습니다.'}</CardState>
+          ) : (
+            <ul className="stocks-holders-list">
+              {holderRows.slice(0, HOLDER_ROWS).map(({ cik, manager, holding }) => {
+                const change = weightChange(holding);
+                return (
+                  <li key={`${cik}|${holding.cusip}|${holding.putCall}`} className="stocks-holders-row">
+                    <span className="stocks-holders-who"><span className="stocks-name">{manager}</span></span>
+                    <span>{holding.change === 'exited' ? '—' : formatWeight(holding.weights[0] ?? null)}</span>
+                    <span className={holding.change === 'new' ? 'stock-up' : `stock-${toneOf(change)}`}>
+                      {holding.change === 'new' ? '신규' : holding.change === 'exited' ? '전량 매도' : change === null ? '—' : formatPoints(change)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+      <section className="stocks-holders-part" aria-label="내부자">
+        {us && <div className="stocks-holders-head"><span>내부자 (Form 4)</span></div>}
+        {insiders === null ? (
+          <CardState kind="loading">내부자 거래를 불러오는 중입니다…</CardState>
+        ) : insiders.kind === 'failed' ? (
+          <CardState kind="error">내부자 거래를 가져오지 못했습니다.</CardState>
+        ) : !insiders.data.tracked ? (
+          <p className="card-note">관심 종목의 거래만 모읍니다.</p>
+        ) : insiders.data.status === 'unconfigured' ? (
+          <CardState kind="error">지분 공시 출처가 설정되지 않았습니다.</CardState>
+        ) : insiders.data.status === 'pending' ? (
+          <CardState kind="loading">지난 1년 지분 공시를 읽는 중입니다…</CardState>
+        ) : shown.length === 0 ? (
+          <CardState kind="empty">최근 {INSIDER_DAYS}일 보고된 거래가 없습니다.</CardState>
+        ) : (
+          <InsiderRows trades={shown} currency={insiders.data.currency} />
+        )}
+      </section>
+      <button type="button" className="stocks-plans-add stocks-holders-more" onClick={() => pushHash(stocksHash('stock', symbol, 'flows'))}>
+        수급 탭에서 전체 보기
+      </button>
+    </Card>
+  );
+}

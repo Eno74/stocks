@@ -15,7 +15,7 @@ function messageOf(err: unknown, fallback: string): string {
 }
 
 /** The alert settings with the price alerts of one symbol (or all); `update` applies a write without fetching again. */
-function useAlerts(symbol: string | null) {
+export function useAlerts(symbol: string | null) {
   const key = symbol ?? '';
   const [state, setState] = useState<AlertsState | null>(null);
   useEffect(() => {
@@ -34,6 +34,8 @@ function useAlerts(symbol: string | null) {
   return { state: state?.key === key ? state : null, update };
 }
 
+export type AlertsHandle = ReturnType<typeof useAlerts>;
+
 function DeliveryNote({ delivery }: { delivery: boolean }) {
   if (delivery) return null;
   return (
@@ -43,15 +45,24 @@ function DeliveryNote({ delivery }: { delivery: boolean }) {
   );
 }
 
-/** 가격 알림 card of the stock tab: a level to add and this symbol's alerts. */
-export function PriceAlertsCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
-  const { state, update } = useAlerts(symbol);
+/** The alert half of the stock tab's 가설·알림 card: this symbol's price alerts and, behind a button, a level to add. */
+export function SymbolAlerts({ symbol, price, currency, alerts }: {
+  symbol: string;
+  price: number | null;
+  currency: StockCurrency;
+  alerts: AlertsHandle;
+}) {
+  const { state, update } = alerts;
+  const [adding, setAdding] = useState(false);
   return (
-    <Card
-      title="가격 알림"
-      meta={<span className="stocks-sub">디스코드 · 정규장 중</span>}
-      summary={state === null || 'error' in state ? undefined : `${state.data.alerts.length}개`}
-    >
+    <section className="stocks-plans-part" aria-label="가격 알림">
+      <div className="stocks-plans-head">
+        <h3>가격 알림</h3>
+        <span className="stocks-sub stocks-plans-note">디스코드 · 정규장 중</span>
+        <button type="button" className="stocks-plans-add" aria-expanded={adding} onClick={() => setAdding((on) => !on)}>
+          {adding ? '닫기' : '+ 알림 추가'}
+        </button>
+      </div>
       {state === null ? (
         <CardState kind="loading">알림을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (
@@ -59,13 +70,18 @@ export function PriceAlertsCard({ symbol, price, currency }: { symbol: string; p
       ) : (
         <>
           <DeliveryNote delivery={state.data.delivery} />
-          <AlertForm
-            key={symbol}
-            symbol={symbol}
-            price={price}
-            currency={currency}
-            onCreated={(alert) => update((d) => ({ ...d, alerts: sortAlerts([...d.alerts, alert]) }))}
-          />
+          {adding && (
+            <AlertForm
+              key={symbol}
+              symbol={symbol}
+              price={price}
+              currency={currency}
+              onCreated={(alert) => {
+                update((d) => ({ ...d, alerts: sortAlerts([...d.alerts, alert]) }));
+                setAdding(false);
+              }}
+            />
+          )}
           {state.data.alerts.length === 0 ? (
             <CardState kind="empty">이 종목에 건 알림이 없습니다.</CardState>
           ) : (
@@ -77,8 +93,11 @@ export function PriceAlertsCard({ symbol, price, currency }: { symbol: string; p
           )}
         </>
       )}
-      <p className="stocks-sub">{ALERT_RULES}</p>
-    </Card>
+      <details className="stocks-plans-more">
+        <summary className="stocks-plans-toggle">알림 규칙</summary>
+        <p className="stocks-sub">{ALERT_RULES}</p>
+      </details>
+    </section>
   );
 }
 

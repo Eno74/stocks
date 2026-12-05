@@ -87,7 +87,7 @@ describe('fiftyTwoWeekRange', () => {
 
   it('keeps only the last 365 days', () => {
     // 400 days rising from 100: the window covers closes 135..499.
-    expect(fiftyTwoWeekRange(rising(400))).toEqual({ low: 134, high: 500 });
+    expect(fiftyTwoWeekRange(rising(400))).toEqual({ low: 134, high: 500, lowDate: '2025-02-05', highDate: '2026-02-04' });
   });
 });
 
