@@ -243,10 +243,13 @@ func TestStockDisclosuresEdgar(t *testing.T) {
 }
 
 func TestStockDisclosuresUnavailable(t *testing.T) {
-	now := time.Now()
+	// A fixed clock: the stored copy below is fetched two hours earlier, which must still be the Seoul
+	// day the fake expects in its DART query.
+	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
 	f := newFakeDisclosureUpstreams(t, now)
 	f.fail = true
 	s, h := disclosuresTestServer(t, f, "dartkey")
+	s.disclosures.now = func() time.Time { return now }
 
 	// Nothing stored and the source fails: the client sees the failure, not an empty timeline.
 	testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/disclosures?symbol=AAPL", ""), http.StatusBadGateway)
