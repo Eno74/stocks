@@ -1,6 +1,6 @@
 # 디스코드 아침 요약과 알림
 
-한국 장이 열리는 날(KRX 거래일) 아침에 소유자의 디스코드 채널 하나로 요약 메시지 한 개를 보내고, 정규장 동안에는 소유자가 정한 가격 알림과 가설 목표 근접 알림을, 관심 종목에 중요한 공시가 나오면 그 공시를 같은 채널로 보낸다. 서버 프로세스 안에서 돌고(새 서비스·크론 없음) 디스코드 REST API(`POST /channels/{id}/messages`, 봇 토큰)로 보내기만 한다. 게이트웨이 상시 접속과 슬래시 명령은 없다. 코드는 `internal/stocks/morning_summary.go`(요약의 내용·일정·전송 기록), `internal/stocks/stock_alerts.go`(알림 설정 API·확인·전송 기록), `internal/stocks/stock_filing_alerts.go`(중요 공시 알림), `internal/stocks/market_calendar.go`(KRX·NYSE 휴장일과 정규장 시간), `internal/discord`(전송), 연결은 `cmd/server/discord.go`.
+한국 장이 열리는 날(KRX 거래일) 아침에 소유자의 디스코드 채널 하나로 요약 메시지 한 개를 보내고, 정규장 동안에는 소유자가 정한 가격 알림과 가설 목표 근접 알림을, 관심 종목에 중요한 공시나 속보가 나오면 그 공시와 속보를 같은 채널로 보낸다. 서버 프로세스 안에서 돌고(새 서비스·크론 없음) 디스코드 REST API(`POST /channels/{id}/messages`, 봇 토큰)로 보내기만 한다. 게이트웨이 상시 접속과 슬래시 명령은 없다. 코드는 `internal/stocks/morning_summary.go`(요약의 내용·일정·전송 기록), `internal/stocks/stock_alerts.go`(알림 설정 API·확인·전송 기록), `internal/stocks/stock_filing_alerts.go`(중요 공시 알림), `internal/stocks/stock_news_alerts.go`(속보 알림), `internal/stocks/market_calendar.go`(KRX·NYSE 휴장일과 정규장 시간), `internal/discord`(전송), 연결은 `cmd/server/discord.go`.
 
 ## 하는 일
 
@@ -38,6 +38,19 @@
 - **한 번만**: 공개된 지 24시간 안의 공시만 알린다(EDGAR는 접수 시각, DART는 날짜로 어제·오늘). 그래서 처음 켜거나 관심 종목을 더해도 지난 공시가 쏟아지지 않는다. 보낸 공시는 DB(`discord_filing_alerts`)에 남겨 다시 시작해도 되풀이하지 않는다.
 - **메시지**: 한 번 볼 때 새로 찾은 공시를 모두 '중요 공시 N건' 메시지 하나에 담는다. 한 줄은 아침 요약의 새 공시와 같다(종목 이름, 날짜, 원문 링크 제목). 멘션은 막혀 있고 길면 "외 N건"으로 자른다.
 - **실패**: 전송이 실패하면 `filing alerts not sent: …`(상태와 오류 번호만)를 남기고 아무것도 기록하지 않은 채 15분 쉰다. 성공하면 `filing alerts sent: 2`처럼 건수만 남긴다. 종목·제목은 로그에 남기지 않는다. 받기가 실패하면 공시 타임라인과 같은 로그(`stock disclosures dart: …`) 또는 `filing alerts: dart probe: …`가 남고 다음 확인 때 다시 한다.
+
+## 속보 알림
+
+관심 종목(아침 요약과 같은 앞의 20개)의 뉴스 중 속보만 골라 바로 같은 봇·채널로 보낸다. 새 출처는 없다: 홈 '내 종목 뉴스'와 종목 탭 '뉴스'가 쓰는 한국투자증권 뉴스 제목(`stock_news`, `architecture.md` 2절 '뉴스 헤드라인')만 본다. 새 환경변수와 설정은 없다. 디스코드가 켜져 있고 `KIS_APP_KEY`·`KIS_APP_SECRET`이 있으면 돈다.
+
+- **속보 기준**: 세 가지를 모두 만족하는 제목이다.
+  - 키워드: 제목에 속보 표시가 있다. 괄호(`[]`, `()`, `<>`, `【】`, `〈〉`, `《》`, `〔〕`, `「」`) 안이 `속보`, `긴급`, `1보`, `Breaking`, `Breaking News`, `Flash`, `Urgent` 중 하나이거나(대소문자·띄어쓰기 무시, `[속보·단독]`처럼 `·`, `,`, `/`로 나눈 것 중 하나여도 된다), 제목이 `속보:`, `BREAKING:`처럼 그 낱말과 쌍점으로 시작한다. `[2보]` 이후의 후속 보도, `[단독]`, `[특징주]`, 괄호 없이 제목 안에 든 낱말(`긴급점검`)은 속보가 아니다.
+  - 출처: 한투 뉴스 제목 두 가지뿐이다. 국내 종목은 종합 시황/공시(제목) 중 관련 종목에 그 종목이 있는 기사, 미국 종목은 해외뉴스종합(제목)의 그 종목 기사. 언론사는 가리지 않고 메시지에 적는다.
+  - 신선도: 한투가 준 기사 시각이 확인 시각 1시간 전부터 10분 뒤(시계 차이) 안이다. 그래서 처음 켜거나 관심 종목을 더해도 지난 속보가 쏟아지지 않는다.
+- **언제 받나**: 5분마다 저장된 뉴스 제목을 본다. 시장마다 평일 뉴스 시간(국내 07:00~20:00 서울, 미국 04:00~20:00 뉴욕: 장 전부터 시간 외 거래 끝까지)에는 그 전에 관심 종목의 뉴스를 한투에서 다시 받는다(종목마다 요청 하나, 뉴스 카드가 막 받은 종목은 건너뛴다). 그 밖의 시간에는 뉴스 카드가 받은 저장본만 본다.
+- **한 번만**: 같은 기사는 한 번만 간다. 보낸 기사를 DB(`discord_news_alerts`)에 기사 번호와 제목(속보 표시·문장부호·띄어쓰기를 뺀 글자)으로 남겨, 같은 기사 번호이거나 같은 제목인 기사는 다시 보내지 않는다(다시 시작해도). 관련 종목이 여럿인 기사는 한 줄에 그 종목들을 함께 적고, 다른 언론사가 같은 제목으로 낸 속보는 처음 것 하나만 간다.
+- **메시지**: 한 번 볼 때 새로 찾은 속보를 모두 '속보 N건' 메시지 하나에 담는다. 한 줄은 `**종목 이름** 09:55 [속보] 제목 · 언론사`(서울 시각, 최신 순)다. 한투가 기사 주소를 주지 않아 링크는 없다(메시지 제목은 서비스 주소로 간다). 멘션은 막혀 있고 길면 "외 N건"으로 자른다.
+- **실패**: 전송이 실패하면 `news alerts not sent: …`(상태와 오류 번호만)를 남기고 아무것도 기록하지 않은 채 15분 쉰다. 쉬고 나서도 1시간 안의 속보면 그때 보낸다. 성공하면 `news alerts sent: 1`처럼 건수만 남긴다. 받기가 실패하면 `news: 2 of 20 symbols not fetched`처럼 건수만 남고 다음 확인 때 다시 받는다. 종목·제목은 로그에 남기지 않는다.
 
 ## 소유자 체크리스트
 
@@ -104,7 +117,7 @@ ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -i discor
 
 나가는 곳은 `discord.com`(공인 주소의 HTTPS) 하나다. apps의 egress 규칙은 사설 대역만 막으므로 바꾸지 않아도 된다 [추측: apps 계정에서 `discord.com`으로 연결해 보지는 않았다].
 
-확인: `Discord morning summary at 08:30 (Seoul) on KRX trading days`, `Discord price and thesis alerts during the KRX and US regular sessions`, `Discord alerts of important watchlist filings from DART and EDGAR`. 대신 아래가 나오면 고친 뒤 다시 시작한다(값은 로그에 나오지 않는다).
+확인: `Discord morning summary at 08:30 (Seoul) on KRX trading days`, `Discord price and thesis alerts during the KRX and US regular sessions`, `Discord alerts of important watchlist filings from DART and EDGAR`, `Discord alerts of breaking watchlist news from KIS headlines`. 대신 아래가 나오면 고친 뒤 다시 시작한다(값은 로그에 나오지 않는다).
 
 | 로그 | 뜻 |
 |---|---|
@@ -115,6 +128,7 @@ ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -i discor
 | `STOCKS_OWNER_EMAIL is empty` | 소유자가 없어 요약하고 알릴 것이 없다 |
 | `TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: the Discord alerts are off` | 토스 시세가 없어 가격·가설 알림만 꺼진다. 요약과 중요 공시 알림은 돈다 |
 | `DART_API_KEY is empty: Discord alerts of important watchlist filings from EDGAR only` | DART 키가 없어 국내 공시는 알리지 않는다. 미국 공시 알림은 돈다 |
+| `KIS_APP_KEY or KIS_APP_SECRET is empty: the Discord breaking-news alerts are off` | 한투 키가 없어 뉴스를 모으지 않으므로 속보 알림만 꺼진다. 나머지는 돈다 |
 
 ### 5. 첫 요약 확인
 
@@ -127,9 +141,9 @@ ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -i discor
 | `… status 404 (code 10003)` | 채널 ID가 틀렸다(다른 서버의 채널이거나 지워진 채널) |
 | `… status 429` / `5xx` | 디스코드 쪽 문제. 세 번 해 보고 그날은 건너뛴다. 다음 날 다시 보낸다. 알림이면 15분 뒤 다시 본다 |
 
-알림의 오류도 같은 뜻이다(`alerts not sent: …`, `filing alerts not sent: …`). 첫 알림을 보고 싶으면 정규장 중에 종목 탭 '가격 알림'에서 지금 가격에 아주 가까운 가격을 넣고 1~2분 기다린 뒤 지운다.
+알림의 오류도 같은 뜻이다(`alerts not sent: …`, `filing alerts not sent: …`, `news alerts not sent: …`). 첫 알림을 보고 싶으면 정규장 중에 종목 탭 '가격 알림'에서 지금 가격에 아주 가까운 가격을 넣고 1~2분 기다린 뒤 지운다.
 
 ### 끄기와 토큰 바꾸기
 
-- 끄기: 두 줄의 값을 비우고 4의 명령으로 다시 시작한다(요약과 알림이 함께 꺼진다). 봇을 서버에서 빼려면 서버 멤버 목록에서 봇을 추방한다. 가격·가설 알림만 끄려면 웹에서 가격 알림을 지우고 가설 근접 거리를 0으로 한다. 중요 공시 알림은 따로 끄는 설정이 없다(관심 종목에서 뺀 종목은 오지 않는다).
+- 끄기: 두 줄의 값을 비우고 4의 명령으로 다시 시작한다(요약과 알림이 함께 꺼진다). 봇을 서버에서 빼려면 서버 멤버 목록에서 봇을 추방한다. 가격·가설 알림만 끄려면 웹에서 가격 알림을 지우고 가설 근접 거리를 0으로 한다. 중요 공시 알림과 속보 알림은 따로 끄는 설정이 없다(관심 종목에서 뺀 종목은 오지 않는다).
 - 토큰 유출이 의심되면: 개발자 포털 Bot 탭 **Reset Token**(옛 토큰은 바로 무효) → 새 값을 `/home/apps/stocks/server.env`에 넣고 다시 시작한다.

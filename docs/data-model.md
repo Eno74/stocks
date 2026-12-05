@@ -6,7 +6,7 @@
 
 - 시각은 Unix 밀리초(UTC) 정수이고, 수집 시각 열(`fetched_at`, `statements_at`)만 Unix 초다. API의 시각은 RFC 3339, 날짜는 `YYYY-MM-DD`다.
 - 주식 금액·수량은 JSON number이며 `changeRate`는 퍼센트 값이다(`1.25 = 1.25%`, 토스 소수 비율은 ×100). 상위 숫자 문자열 파싱 실패는 해당 연동 실패다. 국내 거래일은 서울 날짜, 미국 거래일은 시각에 4시간을 더한 뉴욕 날짜다. 일봉 날짜는 원본 시각의 시장 현지 날짜를 쓴다.
-- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설, 가격 알림과 알림 설정뿐이다. 디스코드 메시지의 전송 기록(`discord_summaries`, `discord_summary_theses`, `discord_thesis_alerts`, `discord_filing_alerts`)을 빼면 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
+- 계정별 자료는 관심 종목, 등급(등급의 비교 대상이 그 계정의 관심 종목이라서), 투자 가설, 가격 알림과 알림 설정뿐이다. 디스코드 메시지의 전송 기록(`discord_summaries`, `discord_summary_theses`, `discord_thesis_alerts`, `discord_filing_alerts`, `discord_news_alerts`)을 빼면 그 밖의 테이블은 계정과 무관한 시장 자료이고 수집기가 한 벌만 저장한다.
 - 계좌, 잔고, 보유 수량, 매매 기록, 증권사 자격 증명은 이 데이터베이스에 없다. 대시보드에 있던 `stock_accounts`·`stock_trades`·`stock_rules`·`stock_broker_links`는 기능을 거둬들인 뒤 보관만 하던 표라 옮기지 않았다(`migration-plan.md`).
 
 ## 2. 서버 SQLite
@@ -44,6 +44,7 @@
 | 알림 설정 / `stock_alert_settings` | `user_id: integer`, `thesis_near: number` | PK `user_id`, FK `user_id → users.id`, 계정 삭제 시 함께 삭제, `STRICT`. `thesis_near`는 진행 중인 가설의 목표가까지 남은 폭(지금 가격 대비 퍼센트, 0~20)이 이 안이면 알린다는 거리이고 0이면 가설 근접 알림을 끈다. 행이 없으면 3이다. |
 | 알린 가설 근접 / `discord_thesis_alerts` | `thesis_id: integer`, `armed: 0 \| 1`, `fired_at: integer` | PK `thesis_id`, FK `thesis_id → stock_theses.id`, 가설(계정)이 지워지면 함께 삭제, `STRICT`. 목표 근접 알림을 보낸 진행 중인 가설이다. 행이 없으면 알릴 수 있는 상태(`armed` 1)다. 보낸 뒤 `armed` 0·`fired_at`(Unix 밀리초)을 쓰고, 목표까지 남은 폭이 `thesis_near` + 1%p 밖으로 나가면 `armed`를 1로 한다. |
 | 알린 중요 공시 / `discord_filing_alerts` | `symbol: string`, `filing_id: string`, `sent_at: integer` | PK (`symbol`, `filing_id`), `STRICT`, `WITHOUT ROWID`. 중요 공시 알림(`stock_filing_alerts.go`, `discord-summary.md`)이 보낸 공시다. `filing_id`는 `StockDisclosure.id`(DART 접수번호, EDGAR 접수번호). 보낸 뒤 같은 트랜잭션에서 쓰고, 행이 있는 공시는 다시 보내지 않는다(재시작해도). `sent_at`(Unix 밀리초)이 7일 지난 행은 지운다(공개된 지 24시간 안의 공시만 알리므로 되풀이되지 않는다). |
+| 알린 속보 / `discord_news_alerts` | `news_key: string`, `title_key: string`, `sent_at: integer` | PK `news_key`, 인덱스 `title_key`, `STRICT`, `WITHOUT ROWID`. 속보 알림(`stock_news_alerts.go`, `discord-summary.md`)이 보낸 기사다. `news_key`는 `'<시장>:<stock_news.id>'`(`KR:…`, `US:…`; 관련 종목이 여럿인 국내 기사도 하나), `title_key`는 속보 표시를 뺀 제목의 글자·숫자만 소문자로 이은 것. 보낸 뒤 같은 트랜잭션에서 쓰고, `news_key`나 `title_key`가 같은 기사는 다시 보내지 않는다(재시작해도, 다른 언론사의 같은 제목도). `sent_at`(Unix 밀리초)이 7일 지난 행은 지운다(1시간 안의 기사만 알리므로 되풀이되지 않는다). |
 | 공시 AI 요약 / `filing_digests` | `id: integer`, `symbol: string`, `created_at: integer`, `model: string`, `lines: string`, `filings: string` | PK `id`는 자동 증가, 인덱스 (`symbol`, `created_at`), `STRICT`. 공시 AI 요약(`filing_digest.go`, `architecture.md` 2절)이 하루 한 번 쓴 요약 하나(종목 하나, 그날 새 공시 묶음 하나). `lines`는 DeepSeek(`model`)이 쓴 세 줄 이하를 `\n`으로 이은 것, `filings`는 요약한 공시의 JSON 배열 `DigestFiling[]`(원문 링크이자 다시 요약하지 않을 공시의 목록). `created_at`은 그 실행의 시작 시각(Unix 밀리초). 90일 지난 행은 지운다. 고치거나 지우는 API는 없다. |
 | 공시 AI 요약 실행 / `filing_digest_runs` | `date: string`, `started_at: integer`, `calls: integer`, `tokens: integer` | PK `date`(서울 `YYYY-MM-DD`), `STRICT`, `WITHOUT ROWID`. 하루 실행을 시작할 때 쓰고 행이 있는 날은 다시 돌지 않는다(재시작해도). `calls`·`tokens`는 그날 DeepSeek 호출 수와 API가 알린 토큰(알리지 않으면 추정치) 합이며 하루 한도와 견준다. 90일 지난 행은 지운다. |
 

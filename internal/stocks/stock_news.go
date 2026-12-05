@@ -79,13 +79,13 @@ func newNewsCollector(s *Server) *newsCollector {
 	return &newsCollector{s: s, kis: s.stocks.kis, exchanges: map[string]string{}, fetched: map[string]time.Time{}, autoKick: true}
 }
 
-// stale lists the symbols without a fetch within newsTTL of now.
-func (c *newsCollector) stale(symbols []string, now time.Time) []string {
+// stale lists the symbols without a fetch within ttl of now.
+func (c *newsCollector) stale(symbols []string, now time.Time, ttl time.Duration) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var out []string
 	for _, sym := range symbols {
-		if at, ok := c.fetched[sym]; !ok || now.Sub(at) >= newsTTL {
+		if at, ok := c.fetched[sym]; !ok || now.Sub(at) >= ttl {
 			out = append(out, sym)
 		}
 	}
@@ -132,32 +132,14 @@ func (c *newsCollector) collect(ctx context.Context, now time.Time) int {
 		return 0
 	}
 	defer c.runMu.Unlock()
-	var tracked []string
-	for _, market := range []string{"KR", "US"} {
-		got, err := c.s.trackedSymbols(ctx, market)
-		if err != nil {
-			log.Printf("news: tracked symbols: %v", err)
-			return 1
-		}
-		tracked = append(tracked, got...)
+	tracked, err := c.tracked(ctx)
+	if err != nil {
+		log.Printf("news: tracked symbols: %v", err)
+		return 1
 	}
-	fetched, failed := 0, 0
-	for _, sym := range c.stale(tracked, now) {
-		items, err := c.headlines(ctx, sym)
-		if err == nil {
-			err = storeNews(ctx, c.s.db, sym, items)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return failed + 1
-			}
-			failed++
-			continue
-		}
-		c.mu.Lock()
-		c.fetched[sym] = now
-		c.mu.Unlock()
-		fetched++
+	fetched, failed := c.fetch(ctx, c.stale(tracked, now, newsTTL), now)
+	if ctx.Err() != nil {
+		return failed
 	}
 	pruned, err := pruneNews(ctx, c.s.db, tracked, now)
 	if err != nil {
@@ -166,6 +148,69 @@ func (c *newsCollector) collect(ctx context.Context, now time.Time) int {
 	}
 	log.Printf("news: %d symbols, %d fetched, %d failed, %d rows pruned", len(tracked), fetched, failed, pruned)
 	return failed
+}
+
+// refresh fetches the headlines of those of symbols not fetched within ttl, unless a run is fetching
+// already, then prunes. It returns how many failed; only failures are logged, as counts.
+func (c *newsCollector) refresh(ctx context.Context, symbols []string, now time.Time, ttl time.Duration) int {
+	if !c.runMu.TryLock() {
+		return 0
+	}
+	defer c.runMu.Unlock()
+	due := c.stale(symbols, now, ttl)
+	if len(due) == 0 {
+		return 0
+	}
+	_, failed := c.fetch(ctx, due, now)
+	if ctx.Err() == nil {
+		tracked, err := c.tracked(ctx)
+		if err == nil {
+			_, err = pruneNews(ctx, c.s.db, tracked, now)
+		}
+		if err != nil {
+			log.Printf("news: prune: %v", err)
+		}
+	}
+	if failed > 0 {
+		log.Printf("news: %d of %d symbols not fetched", failed, len(due))
+	}
+	return failed
+}
+
+// tracked are the symbols any account tracks, KR then US.
+func (c *newsCollector) tracked(ctx context.Context) ([]string, error) {
+	var out []string
+	for _, market := range []string{"KR", "US"} {
+		got, err := c.s.trackedSymbols(ctx, market)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, got...)
+	}
+	return out, nil
+}
+
+// fetch asks KIS for the headlines of symbols and stores them; the caller holds runMu. When ctx
+// ends it stops, counting the symbol it was fetching as failed.
+func (c *newsCollector) fetch(ctx context.Context, symbols []string, now time.Time) (fetched, failed int) {
+	for _, sym := range symbols {
+		items, err := c.headlines(ctx, sym)
+		if err == nil {
+			err = storeNews(ctx, c.s.db, sym, items)
+		}
+		if err != nil {
+			failed++
+			if ctx.Err() != nil {
+				return fetched, failed
+			}
+			continue
+		}
+		c.mu.Lock()
+		c.fetched[sym] = now
+		c.mu.Unlock()
+		fetched++
+	}
+	return fetched, failed
 }
 
 // headlines asks KIS for the newest headlines of sym.
@@ -370,7 +415,7 @@ func (s *Server) getStockNews(w http.ResponseWriter, r *http.Request, uid int64)
 		out.Items = items
 		if s.news != nil {
 			out.FetchedAt = s.news.fetchedAt(symbols)
-			if len(s.news.stale(symbols, time.Now())) > 0 {
+			if len(s.news.stale(symbols, time.Now(), newsTTL)) > 0 {
 				s.news.kick()
 			}
 		}
