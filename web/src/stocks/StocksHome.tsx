@@ -22,6 +22,7 @@ import { SentimentCard } from './SentimentCard.tsx';
 import { ReturnsCard, useStockReturns } from './ReturnsCard.tsx';
 import { HeatmapCard } from './HeatmapCard.tsx';
 import { CorrelationCard } from './CorrelationCard.tsx';
+import { InstitutionsCard } from './InstitutionsCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
 import { ThesisScorecardCard } from './ThesisScorecard.tsx';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
@@ -66,6 +67,7 @@ export function StocksHome({ selected, onOpen }: { selected: string | null; onOp
         heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} />,
         returns: <ReturnsCard state={returns} selected={selected} onOpen={onOpen} />,
         correlation: <CorrelationCard selected={selected} onOpen={onOpen} />,
+        institutions: <InstitutionsCard selected={selected} onOpen={onOpen} />,
         theses: <ThesesOverviewCard selected={selected} onOpen={onOpen} />,
         scorecard: <ThesisScorecardCard />,
         backtest: <GradeBacktestCard />,

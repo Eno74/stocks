@@ -243,6 +243,22 @@
 .stocks-table.stocks-insiders-trades :is(td, thead th):is(:nth-child(2), :nth-child(3)) { text-align: left; }
 .stocks-insiders-body { display: grid; gap: 10px; justify-items: stretch; }
 .stocks-insiders-body > .pill { justify-self: start; }
+.stocks-institutions-body { display: grid; gap: 16px; }
+.stocks-institutions-part { display: grid; gap: 8px; }
+.stocks-institutions-part > * { margin: 0; }
+.stocks-institutions-more { justify-self: start; }
+.stocks-institutions-head { margin: 0; font-size: .9rem; font-weight: 500; }
+.stocks-institutions-lag { line-height: 1.5; }
+.stocks-institutions-lag .stocks-sub { display: block; }
+.stocks-institutions-table .stocks-row-pick { max-width: 12rem; }
+.stocks-table.stocks-institutions-holdings tbody tr { cursor: default; }
+.stocks-table.stocks-institutions-holdings tbody tr:hover { background: none; }
+.stocks-table.stocks-institutions-holdings tbody tr.is-watchlist { background: #ffffff0f; }
+.stocks-institutions-symbol {
+  margin-left: 6px; padding: 0 6px; border: 1px solid #e4ecff33; border-radius: 999px;
+  background: none; color: inherit; font: inherit; font-size: 11px; cursor: pointer;
+}
+.stocks-institutions-symbol:hover { background: #ffffff14; }
 .stocks-table.stocks-scorecard-table tbody tr { cursor: default; }
 .stocks-table.stocks-scorecard-table tbody tr:hover { background: none; }
 .stocks-table.stocks-scorecard-table tbody th { font-weight: 400; white-space: nowrap; }

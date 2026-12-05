@@ -23,6 +23,9 @@ import type {
   GradePoint,
   IndexClose,
   InsiderSummary,
+  InstitutionHolding,
+  InstitutionManager,
+  InstitutionQuarter,
   InvestorFlowWindow,
   LendingBalance,
   LiveStatus,
@@ -69,6 +72,7 @@ import type {
   StockGradeValue,
   StockInsiderTrade,
   StockInsiderTrades,
+  StockInstitutions,
   StockInterval,
   StockNewsItem,
   StockNewsList,
@@ -532,6 +536,52 @@ export async function getStockInsiders(symbol: string): Promise<StockInsiderTrad
       ({ days, buys, sells, buyers, sellers, boughtShares, soldShares, boughtValue, soldValue, unpriced })),
     trades: body.trades.map(({ filingId, form, filed, date, name, role, side, code, openMarket, shares, price, ownedAfter, plan, url }) =>
       ({ filingId, form, filed, date, name, role, side, code, openMarket, shares, price, ownedAfter, plan, url })),
+  };
+}
+
+function isInstitutionQuarter(v: unknown): v is InstitutionQuarter {
+  return isRecord(v) && typeof v.period === 'string' && typeof v.filed === 'string' && isStrOrNull(v.amendedAt) && isNum(v.value) &&
+    isNum(v.positions) && typeof v.url === 'string';
+}
+
+const INSTITUTION_CHANGES: readonly InstitutionHolding['change'][] = ['new', 'added', 'reduced', 'same', 'exited', ''];
+
+function isInstitutionHolding(v: unknown): v is InstitutionHolding {
+  return isRecord(v) && typeof v.issuer === 'string' && typeof v.class === 'string' && typeof v.cusip === 'string' &&
+    (v.putCall === '' || v.putCall === 'put' || v.putCall === 'call') && isStringArray(v.symbols) && isNum(v.rank) &&
+    isNum(v.shares) && (v.shareType === 'SH' || v.shareType === 'PRN') && isNum(v.value) &&
+    Array.isArray(v.weights) && v.weights.every(isNumOrNull) && isNumOrNull(v.prevShares) &&
+    INSTITUTION_CHANGES.includes(v.change as InstitutionHolding['change']);
+}
+
+const INSTITUTION_STATUSES: readonly InstitutionManager['status'][] = ['ok', 'pending', 'failed', 'nofilings'];
+
+function isInstitutionManager(v: unknown): v is InstitutionManager {
+  return isRecord(v) && isNum(v.cik) && typeof v.name === 'string' &&
+    INSTITUTION_STATUSES.includes(v.status as InstitutionManager['status']) && isStrOrNull(v.fetchedAt) && isNum(v.pending) &&
+    isStrOrNull(v.nextPeriod) && isStrOrNull(v.nextDue) && Array.isArray(v.quarters) && v.quarters.every(isInstitutionQuarter) &&
+    Array.isArray(v.holdings) && v.holdings.every(isInstitutionHolding) && Array.isArray(v.exited) && v.exited.every(isInstitutionHolding);
+}
+
+function institutionHolding(h: InstitutionHolding): InstitutionHolding {
+  const { issuer, class: cls, cusip, putCall, symbols, rank, shares, shareType, value, weights, prevShares, change } = h;
+  return { issuer, class: cls, cusip, putCall, symbols, rank, shares, shareType, value, weights, prevShares, change };
+}
+
+/** GET /api/stocks/institutions: the 13F holdings of the followed managers, with the watchlist's positions. */
+export async function getStockInstitutions(): Promise<StockInstitutions> {
+  const body = await readStocks('/institutions');
+  if (!isRecord(body) || typeof body.configured !== 'boolean' || typeof body.matched !== 'boolean' ||
+    !Array.isArray(body.managers) || !body.managers.every(isInstitutionManager)) throw new Error(BAD_SHAPE);
+  return {
+    configured: body.configured,
+    matched: body.matched,
+    managers: body.managers.map(({ cik, name, status, fetchedAt, pending, nextPeriod, nextDue, quarters, holdings, exited }) => ({
+      cik, name, status, fetchedAt, pending, nextPeriod, nextDue,
+      quarters: quarters.map(({ period, filed, amendedAt, value, positions, url }) => ({ period, filed, amendedAt, value, positions, url })),
+      holdings: holdings.map(institutionHolding),
+      exited: exited.map(institutionHolding),
+    })),
   };
 }
 

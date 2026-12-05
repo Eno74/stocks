@@ -127,9 +127,9 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// form4XML is the raw XML of a Form 4 whose primary document is its XSL rendering
-// ("xslF345X05/form4.xml"); "" for a document that is not XML.
-func form4XML(doc string) string {
+// edgarRawXML is the raw XML of a filing whose primary document is its XSL rendering
+// ("xslF345X05/form4.xml", "xslForm13F_X02/primary_doc.xml"); "" for a document that is not XML.
+func edgarRawXML(doc string) string {
 	if dir, file, ok := strings.Cut(doc, "/"); ok && strings.HasPrefix(dir, "xsl") {
 		doc = file
 	}
@@ -164,7 +164,7 @@ func (e *edgarSource) insiderFilings(ctx context.Context, symbol string, now tim
 	var out []insiderFiling
 	for i, form := range r.Form {
 		accession, filed, doc := at(r.Accession, i), at(r.FilingDate, i), at(r.Document, i)
-		raw := form4XML(doc)
+		raw := edgarRawXML(doc)
 		if form != "4" || accession == "" || filed < since || raw == "" {
 			continue
 		}

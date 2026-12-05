@@ -505,6 +505,75 @@ export interface StockInsiderTrades {
   trades: StockInsiderTrade[];
 }
 
+/**
+ * One reported 13F quarter of a manager: `period` the quarter end, `filed` the report's filing date,
+ * `amendedAt` the last amendment applied (restated or added holdings), null when none. `value` is the
+ * dollar total of the positions, `positions` their count; `url` the filing index ('' in the demo).
+ */
+export interface InstitutionQuarter {
+  period: string;
+  filed: string;
+  amendedAt: string | null;
+  value: number;
+  positions: number;
+  url: string;
+}
+
+/** How a position's shares moved against the quarter before; '' when there is no quarter before. */
+export type InstitutionChange = 'new' | 'added' | 'reduced' | 'same' | 'exited' | '';
+
+/**
+ * One 13F position (a security and option side). `symbols` are the watchlist symbols matched to the issuer
+ * by name. `rank`, `shares` and `value` (dollars) are of the latest quarter (0 for one sold out); `weights`
+ * follow the manager's quarters, null where the position was not held. `prevShares` is the quarter
+ * before's count, null when it was not held or there is none.
+ */
+export interface InstitutionHolding {
+  issuer: string;
+  class: string;
+  cusip: string;
+  putCall: '' | 'put' | 'call';
+  symbols: string[];
+  rank: number;
+  shares: number;
+  shareType: 'SH' | 'PRN';
+  value: number;
+  weights: (number | null)[];
+  prevShares: number | null;
+  change: InstitutionChange;
+}
+
+/**
+ * A followed manager. `status`: 'pending' (the first fetch has not finished), 'failed' (the last fetch
+ * failed; quarters are the stored ones), 'nofilings' (SEC lists no 13F report under the CIK). `pending`
+ * filings are not read yet. `quarters` newest first, at most four; `nextPeriod` is the quarter after the
+ * latest and `nextDue` the day its report is due (45 days after it ends). `holdings` are the latest
+ * quarter's 25 largest and every watchlist one, by value; `exited` the ones sold out since the quarter
+ * before (the 10 largest and every watchlist one).
+ */
+export interface InstitutionManager {
+  cik: number;
+  name: string;
+  status: 'ok' | 'pending' | 'failed' | 'nofilings';
+  fetchedAt: string | null;
+  pending: number;
+  nextPeriod: string | null;
+  nextDue: string | null;
+  quarters: InstitutionQuarter[];
+  holdings: InstitutionHolding[];
+  exited: InstitutionHolding[];
+}
+
+/**
+ * GET /api/stocks/institutions. `configured` false: STOCKS_13F_MANAGERS is set empty. `matched` false: SEC's
+ * company names are not loaded yet, so no position carries a symbol.
+ */
+export interface StockInstitutions {
+  configured: boolean;
+  matched: boolean;
+  managers: InstitutionManager[];
+}
+
 /** Normalized broker investment opinion, most negative first. */
 export type StockOpinion = 'strong-sell' | 'sell' | 'hold' | 'buy' | 'strong-buy';
 

@@ -22,7 +22,7 @@ func TestDemoFillsEveryCard(t *testing.T) {
 		"STOCKS_OWNER_EMAIL", "TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET", "TOSS_BASE_URL", "KIS_APP_KEY", "KIS_APP_SECRET",
 		"KIS_BASE_URL", "ECOS_API_KEY", "ECOS_BASE_URL", "FRED_API_KEY", "FRED_BASE_URL", "DART_API_KEY", "DART_BASE_URL", "DATA_GO_KR_API_KEY",
 		"DATA_GO_KR_BASE_URL", "ALPHAVANTAGE_API_KEY", "ALPHAVANTAGE_BASE_URL", "SEC_BASE_URL", "SEC_DATA_BASE_URL", "FINRA_SHORT_VOLUME_BASE_URL",
-		"STOCKS_DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL",
+		"STOCKS_DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", institutionEnv,
 	} {
 		t.Setenv(key, "")
 	}
@@ -168,6 +168,21 @@ func TestDemoFillsEveryCard(t *testing.T) {
 	var flows StockFlows
 	if get("/api/stocks/flows?symbol="+kr, &flows); len(flows.Investors) == 0 || len(flows.ShortSales) == 0 {
 		t.Errorf("flows = %+v", flows)
+	}
+	var institutions StockInstitutions
+	get("/api/stocks/institutions", &institutions)
+	matched := 0
+	for _, m := range institutions.Managers {
+		if m.Status != "ok" || len(m.Quarters) != institutionQuarters || len(m.Holdings) < 5 || m.NextDue == nil {
+			t.Errorf("13f manager %+v", m)
+		}
+		for _, h := range m.Holdings {
+			matched += len(h.Symbols)
+		}
+	}
+	if !institutions.Configured || !institutions.Matched || len(institutions.Managers) != len(demoManagers) || matched == 0 {
+		t.Errorf("13f institutions: configured %v, matched %v, %d managers, %d watchlist positions", institutions.Configured,
+			institutions.Matched, len(institutions.Managers), matched)
 	}
 	var digests StockFilingDigests
 	if get("/api/stocks/filing-digests?symbol="+demoListings[0].symbol, &digests); digests.Status != "ok" || !digests.Covered ||

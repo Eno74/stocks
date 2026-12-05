@@ -30,7 +30,7 @@ export interface GridPage<K extends string> {
  * (TypeScript checks it); the layouts below decide where they go.
  */
 export const PAGE_CARDS = {
-  stocksHome: ['weather', 'indices', 'ranking', 'heatmap', 'returns', 'correlation', 'theses', 'scorecard', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
+  stocksHome: ['weather', 'indices', 'ranking', 'heatmap', 'returns', 'correlation', 'institutions', 'theses', 'scorecard', 'backtest', 'economy', 'upcoming', 'alerts', 'news', 'sentiment'],
   stocksDetail: ['weather', 'quote', 'chart', 'theses', 'alerts', 'disclosures', 'reaction', 'surprise', 'digest', 'insiders', 'flow', 'reports', 'grade', 'range', 'options', 'events', 'news'],
   stocksSchedule: ['schedule'],
 } as const satisfies Record<string, readonly string[]>;
@@ -42,7 +42,7 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
   stocksHome: {
     columns: [
       { span: 12, slots: ['weather', 'indices'] },
-      { span: 9, slots: ['ranking', 'heatmap', 'returns', 'correlation', 'theses', 'scorecard', 'backtest'] },
+      { span: 9, slots: ['ranking', 'heatmap', 'returns', 'correlation', 'institutions', 'theses', 'scorecard', 'backtest'] },
       { span: 3, slots: ['economy', 'upcoming', 'alerts', 'news', 'sentiment'] },
     ],
   },
