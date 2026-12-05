@@ -40,8 +40,8 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 		}
 	}
 
-	// A bad time turns the summary off; without Toss quotes the price alerts are off too, and the
-	// filing alerts run from EDGAR alone without a DART key.
+	// A bad time turns the summary off; without Toss quotes the price alerts are off too, without KIS
+	// the news alerts, and the filing alerts run from EDGAR alone without a DART key.
 	logged.Reset()
 	t.Setenv("STOCKS_DISCORD_BOT_TOKEN", token)
 	t.Setenv("STOCKS_DISCORD_CHANNEL_ID", channel)
@@ -53,6 +53,7 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	if !strings.Contains(out, "STOCKS_DISCORD_SUMMARY_TIME is not HH:MM: the Discord morning summary is off") ||
 		!strings.Contains(out, "TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: the Discord alerts are off") ||
 		!strings.Contains(out, "DART_API_KEY is empty: Discord alerts of important watchlist filings from EDGAR only") ||
+		!strings.Contains(out, "KIS_APP_KEY or KIS_APP_SECRET is empty: the Discord breaking-news alerts are off") ||
 		strings.Contains(out, "8 am") || strings.Contains(out, token) || strings.Contains(out, channel) {
 		t.Fatalf("logged %q", out)
 	}
@@ -77,6 +78,18 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	}
 	if out := logged.String(); !strings.Contains(out, "Discord price and thesis alerts during the KRX and US regular sessions") ||
 		!strings.Contains(out, "Discord alerts of important watchlist filings from DART and EDGAR") || strings.Contains(out, dartKey) {
+		t.Fatalf("logged %q", out)
+	}
+
+	// KIS headlines start the breaking-news alerts.
+	const kisKey = "test-kis-key.not-real"
+	t.Setenv("KIS_APP_KEY", kisKey)
+	t.Setenv("KIS_APP_SECRET", "test-kis-secret")
+	logged.Reset()
+	if jobs := discordJobs(stocks.New(db), testOrigin); len(jobs) != 4 {
+		t.Fatalf("%d jobs with KIS, want 4: %q", len(jobs), logged.String())
+	}
+	if out := logged.String(); !strings.Contains(out, "Discord alerts of breaking watchlist news from KIS headlines") || strings.Contains(out, kisKey) {
 		t.Fatalf("logged %q", out)
 	}
 }

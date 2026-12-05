@@ -10,10 +10,10 @@ import (
 )
 
 // discordJobs are the Discord loops this server runs: the morning summary, the price and thesis
-// alerts and the important-filing alerts, each when it can run. None runs without a bot token and
-// channel (or with a malformed one) or without an owner; the summary also needs a valid
-// STOCKS_DISCORD_SUMMARY_TIME and the price alerts Toss quotes. Why one is off is logged by variable
-// name only.
+// alerts, the important-filing alerts and the breaking-news alerts, each when it can run. None runs
+// without a bot token and channel (or with a malformed one) or without an owner; the summary also
+// needs a valid STOCKS_DISCORD_SUMMARY_TIME, the price alerts Toss quotes and the news alerts KIS
+// headlines. Why one is off is logged by variable name only.
 func discordJobs(market *stocks.Server, publicURL string) []func(context.Context) {
 	bot, err := discord.New(os.Getenv("STOCKS_DISCORD_BOT_TOKEN"), os.Getenv("STOCKS_DISCORD_CHANNEL_ID"))
 	if err != nil {
@@ -48,5 +48,11 @@ func discordJobs(market *stocks.Server, publicURL string) []func(context.Context
 		log.Print("DART_API_KEY is empty: Discord alerts of important watchlist filings from EDGAR only")
 	}
 	jobs = append(jobs, filings)
+	if news, ok := market.NewsAlerts(publicURL, bot.Send); ok {
+		log.Print("Discord alerts of breaking watchlist news from KIS headlines")
+		jobs = append(jobs, news)
+	} else {
+		log.Print("KIS_APP_KEY or KIS_APP_SECRET is empty: the Discord breaking-news alerts are off")
+	}
 	return jobs
 }

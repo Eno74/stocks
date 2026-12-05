@@ -2,8 +2,8 @@
 -- Spec: docs/data-model.md. Timestamps are Unix milliseconds (UTC) unless a column says otherwise.
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
 -- stock_grade_archive, stock_theses, stock_price_alerts, stock_alert_settings); discord_summaries,
--- discord_summary_theses, discord_thesis_alerts and discord_filing_alerts record what the owner's
--- Discord messages said; every other table is market data shared by all accounts.
+-- discord_summary_theses, discord_thesis_alerts, discord_filing_alerts and discord_news_alerts record
+-- what the owner's Discord messages said; every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -450,6 +450,17 @@ CREATE TABLE IF NOT EXISTS discord_filing_alerts (
   sent_at   INTEGER NOT NULL,
   PRIMARY KEY (symbol, filing_id)
 ) STRICT, WITHOUT ROWID;
+
+-- Breaking headlines a Discord alert reported (stock_news_alerts.go), so each story is posted once.
+-- news_key: '<market>:<stock_news.id>' (KR or US). title_key: the title without its breaking tags,
+-- letters and digits only, lower case; a headline matching either is not posted again. sent_at: Unix
+-- ms; rows older than 7 days are pruned (only headlines of the last hour alert).
+CREATE TABLE IF NOT EXISTS discord_news_alerts (
+  news_key  TEXT    NOT NULL PRIMARY KEY,
+  title_key TEXT    NOT NULL,
+  sent_at   INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS discord_news_alerts_title ON discord_news_alerts (title_key);
 
 -- AI summaries of the watchlist's filings (filing_digest.go): one row per symbol and daily run that
 -- found filings no earlier summary covered. lines: at most three lines DeepSeek (model) wrote from the
