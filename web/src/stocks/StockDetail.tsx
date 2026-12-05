@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { getStockFundamentals, getStockQuotes } from './api.ts';
 import { caches } from '../lib/cache.ts';
 import type {
@@ -9,6 +9,7 @@ import type {
   StockDisclosureKind,
   StockFundamentals,
   StockInterval,
+  StockEvent,
   StockQuote,
 } from './model.ts';
 import { chartMarks, DEFAULT_DISCLOSURE_KINDS, periodReaching } from './disclosures.ts';
@@ -30,9 +31,12 @@ import {
   periodIntervals,
 } from './stocks.ts';
 import { liveLabelOf, useLive, useLiveSymbols, withLiveCandle, withLiveTick } from './live.ts';
-import { PageLayout } from '../layout/PageLayout.tsx';
-import { addDays, addSessions, kstToday } from './marketSchedule.ts';
-import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
+import { LayoutStatus, PageLayout } from '../layout/PageLayout.tsx';
+import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
+import type { GridPageId } from '../lib/layoutConfig.ts';
+import { pushHash, type StockSub, stocksHash } from '../lib/route.ts';
+import { addDays, addSessions, daysUntil, kstToday } from './marketSchedule.ts';
+import { EVENT_WARNING_DAYS, eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -41,7 +45,6 @@ import { FlashPrice, LiveLabel } from './StockChange.tsx';
 import { SignedChange } from './SignedChange.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, GradeChip, useSymbolGrade } from './Grades.tsx';
-import { MarketWeatherStrip } from './MarketWeather.tsx';
 import { FlowCard } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
@@ -73,6 +76,27 @@ const TOGGLES: readonly { id: keyof ChartShow; label: string }[] = [
 ];
 
 const CLOUD_TEXT = { above: '구름대 위', inside: '구름대 안', below: '구름대 아래' } as const;
+
+const SUB_TABS: readonly { id: StockSub; label: string }[] = [
+  { id: 'overview', label: '개요' },
+  { id: 'earnings', label: '실적' },
+  { id: 'value', label: '밸류' },
+  { id: 'flows', label: '수급' },
+  { id: 'filings', label: '공시·뉴스' },
+];
+
+const SUB_PAGE = {
+  overview: 'stockOverview',
+  earnings: 'stockEarnings',
+  value: 'stockValue',
+  flows: 'stockFlows',
+  filings: 'stockFilings',
+} as const satisfies Record<StockSub, GridPageId>;
+
+const TIMING_SHORT = { pre: '장 전', post: '장 마감 후' } as const;
+
+/** The filings sub-tab counts the filings of this many days, today included. */
+const RECENT_FILING_DAYS = 7;
 
 type FundamentalsState = { symbol: string; data: StockFundamentals | null; error: string | null };
 
@@ -138,8 +162,12 @@ function StatValue({ cell }: { cell: FundamentalCell }) {
   );
 }
 
-/** Stock tab: quote header, chart with signals, and the side cards, in the board-2 layout. */
-export function StockDetail({ accountId, symbol }: { accountId: number; symbol: string | null }) {
+/**
+ * Stock tab: the symbol's header with its sub-tabs over the sub-tab's cards (layoutConfig.ts). State
+ * shared by the sub-tabs (chart period, filing kinds, the focused filing date) lives here, so it stays
+ * while the sub-tabs change.
+ */
+export function StockDetail({ accountId, symbol, sub }: { accountId: number; symbol: string | null; sub: StockSub }) {
   const quotes = useCached(caches.stocksQuotes);
   const cachedQuote = symbol === null ? undefined : quotes.data?.find((q) => q.symbol === symbol);
   const [ownQuote, setOwnQuote] = useState<{ symbol: string; quote: StockQuote | null; error: string | null } | null>(null);
@@ -181,6 +209,13 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   const day = useCandles(accountId, symbol, 'day', 1, tick);
   const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, minuteDays, tick);
   const fundamentals = useFundamentals(symbol, tick);
+  // Set by a filing's date: scroll to the chart once the overview shows it.
+  const [chartPending, setChartPending] = useState(false);
+  useEffect(() => {
+    if (!chartPending || sub !== 'overview') return;
+    setChartPending(false);
+    document.querySelector('.layout-slot[data-slot="chart"]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [chartPending, sub]);
 
   if (symbol === null) {
     return (
@@ -239,7 +274,7 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
   });
 
   // Points the chart at a filing's date, widening the period when the shown bars start after it;
-  // the same entry again lets go.
+  // the same entry again lets go. The chart is on the overview, so another sub-tab switches there.
   const focusOn = (item: StockDisclosure) => {
     if (focusDate === item.date) {
       setFocus(null);
@@ -251,211 +286,250 @@ export function StockDetail({ accountId, symbol }: { accountId: number; symbol: 
       const target = lastDate === null ? null : periodReaching(lastDate, item.date);
       if (target !== null) pickPeriod(target);
     }
-    document.querySelector('.layout-slot[data-slot="chart"]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    pushHash(stocksHash('stock', symbol, 'overview'));
+    setChartPending(true);
   };
 
   const allowedIntervals = periodIntervals(periodId);
 
+  const upcomingEarnings = earningsDates.find((e) => e.date >= today) ?? null;
+  const earningsDays = upcomingEarnings === null ? null : daysUntil(today, upcomingEarnings.date);
+  const earningsText = upcomingEarnings === null || earningsDays === null
+    ? '—'
+    : `D-${earningsDays}${upcomingEarnings.timing === null ? '' : ` ${TIMING_SHORT[upcomingEarnings.timing]}`}${upcomingEarnings.estimated ? ' (예상)' : ''}`;
+  const recentFilings = disclosures?.kind === 'done'
+    ? disclosures.data.items.filter((item) => !item.estimated && item.date <= today && daysUntil(item.date, today) < RECENT_FILING_DAYS).length
+    : 0;
+  const badges: Partial<Record<StockSub, ReactNode>> = {
+    earnings: <EventBadge events={inWatchlist ? events?.events ?? [] : []} symbol={symbol} today={today} />,
+    filings: recentFilings > 0 && (
+      <span className="page-tab-badge" title={`최근 ${RECENT_FILING_DAYS}일 공시 ${recentFilings}건`}>{recentFilings}</span>
+    ),
+  };
+
   return (
     <>
-      <PageLayout
-        page="stocksDetail"
-        cards={{
-          weather: <MarketWeatherStrip />,
-          quote: (
-            <Card className="stocks-quote" aria-labelledby="stocks-quote-h">
-              <div className="stocks-quote-head">
-                <div className="stocks-quote-title">
-                  <h2 id="stocks-quote-h">{name}</h2>
-                  <span className="stocks-sub">{symbol} · {quote?.market ?? marketOf(symbol)}</span>
-                  {editor.known && (
-                    <button
-                      type="button"
-                      className="pill pill-quiet stocks-star"
-                      aria-pressed={inWatchlist}
-                      aria-label={inWatchlist ? `${name} 관심 종목에서 빼기` : `${name} 관심 종목에 추가`}
-                      title={inWatchlist ? '관심 종목에서 빼기' : '관심 종목에 추가'}
-                      disabled={editor.saving}
-                      onClick={() => void editor.commit(
-                        inWatchlist ? editor.symbols.filter((s) => s !== symbol) : [...editor.symbols, symbol],
-                      )}
-                    >
-                      {inWatchlist ? '★' : '☆'}
-                    </button>
+      <Card className="stocks-head" aria-labelledby="stocks-quote-h">
+        <div className="stocks-head-main">
+          <div className="stocks-head-name">
+            <div className="stocks-head-title">
+              <h2 id="stocks-quote-h">{name}</h2>
+              {editor.known && (
+                <button
+                  type="button"
+                  className="pill pill-quiet stocks-star"
+                  aria-pressed={inWatchlist}
+                  aria-label={inWatchlist ? `${name} 관심 종목에서 빼기` : `${name} 관심 종목에 추가`}
+                  title={inWatchlist ? '관심 종목에서 빼기' : '관심 종목에 추가'}
+                  disabled={editor.saving}
+                  onClick={() => void editor.commit(
+                    inWatchlist ? editor.symbols.filter((s) => s !== symbol) : [...editor.symbols, symbol],
                   )}
-                </div>
-                <div className="stocks-badges">
-                  {grade === undefined
-                    ? <span className="stocks-badge is-quiet">등급 없음</span>
-                    : <GradeChip grade={grade.grade} named strong={grade.strong} />}
-                  <EventWarning symbol={symbol} />
-                </div>
-              </div>
-              {quote !== null ? (
-                <p className="stocks-quote-line">
-                  <strong className="stocks-quote-price"><FlashPrice value={quote.price}>{price(quote.price)}</FlashPrice></strong>
-                  <SignedChange change={quote.change} rate={quote.changeRate} format={price} />
-                  {quote.at !== null && <span className="stocks-sub">{formatTime(Date.parse(quote.at))} 기준</span>}
-                  <LiveLabel label={liveLabel} />
-                </p>
-              ) : own?.error ? (
-                <CardState kind="error">{own.error}</CardState>
-              ) : own !== null ? (
-                <CardState kind="empty">시세 없음</CardState>
-              ) : (
-                <CardState kind="loading">시세를 불러오는 중입니다…</CardState>
+                >
+                  {inWatchlist ? '★' : '☆'}
+                </button>
               )}
-              <dl className="stocks-stats">
-                {FUNDAMENTAL_STATS.map(({ field, label }) => (
-                  <div key={field}><dt>{label}</dt><StatValue cell={cell(field)} /></div>
-                ))}
-                <div>
-                  <dt>52주 범위</dt>
-                  <dd>
-                    {yearRange !== null
-                      ? `${price(yearRange.low)} – ${price(yearRange.high)}`
-                      : day.kind === 'loading' ? '…' : '—'}
-                  </dd>
-                </div>
-                <div><dt>외국인 지분율</dt><StatValue cell={cell('foreignRate')} /></div>
-              </dl>
-              {statsLatest !== null && <p className="stocks-sub stocks-stats-note">{fundamentalsNote(statsLatest)}</p>}
-            </Card>
-          ),
-          chart: (
-            <Card
-              title="차트"
-              toolbar={
-                <>
-                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-                  <div className="stocks-segment" role="group" aria-label="기간">
-                    {PERIOD_IDS.map((id) => (
-                      <button key={id} type="button" aria-pressed={periodId === id} onClick={() => pickPeriod(id)}>
-                        {id}
-                      </button>
-                    ))}
-                  </div>
-                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-                  <div className="stocks-segment" role="group" aria-label="봉 간격">
-                    {INTERVALS.map((item) => (
+            </div>
+            <span className="stocks-sub">{symbol} · {quote?.market ?? market}</span>
+          </div>
+          <div className="stocks-head-quote">
+            {quote !== null ? (
+              <>
+                <strong className="stocks-quote-price"><FlashPrice value={quote.price}>{price(quote.price)}</FlashPrice></strong>
+                <SignedChange change={quote.change} rate={quote.changeRate} format={price} />
+                {liveLabel !== null
+                  ? <LiveLabel label={liveLabel} />
+                  : quote.at !== null && <span className="stock-live">{formatTime(Date.parse(quote.at))} 기준</span>}
+              </>
+            ) : own?.error ? (
+              <CardState kind="error">{own.error}</CardState>
+            ) : own !== null ? (
+              <CardState kind="empty">시세 없음</CardState>
+            ) : (
+              <CardState kind="loading">시세를 불러오는 중입니다…</CardState>
+            )}
+          </div>
+          <div className="stocks-head-grade">
+            {grade === undefined
+              ? <span className="stocks-badge is-quiet">등급 없음</span>
+              : <GradeChip grade={grade.grade} named strong={grade.strong} />}
+          </div>
+          <dl className="stocks-head-stats" title={statsLatest === null ? undefined : fundamentalsNote(statsLatest)}>
+            {FUNDAMENTAL_STATS.map(({ field, label }) => (
+              <div key={field}><dt>{label}</dt><StatValue cell={cell(field)} /></div>
+            ))}
+            <div>
+              <dt>52주</dt>
+              <dd>
+                {yearRange !== null
+                  ? `${price(yearRange.low)} – ${price(yearRange.high)}`
+                  : day.kind === 'loading' ? '…' : '—'}
+              </dd>
+            </div>
+            {market === 'KR' && <div><dt>외국인 지분율</dt><StatValue cell={cell('foreignRate')} /></div>}
+            <div>
+              <dt>다음 실적</dt>
+              <dd
+                className={earningsDays !== null && earningsDays <= EVENT_WARNING_DAYS ? 'is-soon' : undefined}
+                title={upcomingEarnings === null ? undefined : `${stockEventTitle(upcomingEarnings)} · ${upcomingEarnings.date}`}
+              >
+                {earningsText}
+              </dd>
+            </div>
+          </dl>
+          {earningsDays !== null && <span className="stocks-head-next">D-{earningsDays} 실적</span>}
+        </div>
+        <div className="stocks-subtabs-row">
+          <PageTabs
+            name="stock-sub"
+            label="종목 화면"
+            className="stocks-subtabs"
+            current={sub}
+            tabs={SUB_TABS.map((item) => ({ ...item, hash: stocksHash('stock', symbol, item.id), badge: badges[item.id] }))}
+          />
+          <LayoutStatus page={SUB_PAGE[sub]} count={false} />
+        </div>
+      </Card>
+      <PageTabPanel name="stock-sub" current={sub}>
+        <PageLayout
+          page={SUB_PAGE[sub]}
+          statusInHeader
+          cards={{
+            chart: (
+              <Card
+                title="차트"
+                toolbar={
+                  <>
+                    {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+                    <div className="stocks-segment" role="group" aria-label="기간">
+                      {PERIOD_IDS.map((id) => (
+                        <button key={id} type="button" aria-pressed={periodId === id} onClick={() => pickPeriod(id)}>
+                          {id}
+                        </button>
+                      ))}
+                    </div>
+                    {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+                    <div className="stocks-segment" role="group" aria-label="봉 간격">
+                      {INTERVALS.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={interval === item.id}
+                          disabled={!allowedIntervals.includes(item.id)}
+                          title={allowedIntervals.includes(item.id) ? undefined : `${periodId} 기간에는 쓸 수 없는 간격입니다`}
+                          onClick={() => setChartInterval(item.id)}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                }
+                actions={
+                  /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
+                  <div className="stocks-chart-toggles" role="group" aria-label="보조 지표">
+                    {TOGGLES.map((item) => (
                       <button
                         key={item.id}
                         type="button"
-                        aria-pressed={interval === item.id}
-                        disabled={!allowedIntervals.includes(item.id)}
-                        title={allowedIntervals.includes(item.id) ? undefined : `${periodId} 기간에는 쓸 수 없는 간격입니다`}
-                        onClick={() => setChartInterval(item.id)}
+                        className={`stocks-toggle-chip is-${item.id}`}
+                        aria-pressed={show[item.id]}
+                        onClick={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
                       >
                         {item.label}
                       </button>
                     ))}
                   </div>
-                </>
-              }
-              actions={
-                /* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */
-                <div className="stocks-chart-toggles" role="group" aria-label="보조 지표">
-                  {TOGGLES.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`stocks-toggle-chip is-${item.id}`}
-                      aria-pressed={show[item.id]}
-                      onClick={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              }
-            >
-              {chart.kind === 'loading' && <CardState kind="loading">차트를 불러오는 중입니다…</CardState>}
-              {chart.kind === 'failed' && <CardState kind="error">{chart.message}</CardState>}
-              {chart.kind === 'done' && chart.candles.length === 0 && <CardState kind="empty">표시할 시세가 없습니다.</CardState>}
-              {chart.kind === 'done' && chart.candles.length > 0 && (
-                <StockChart
-                  candles={candles}
-                  bars={bars}
-                  interval={interval}
-                  currency={currency}
-                  range={isMinuteInterval(interval) ? null : range}
-                  show={show}
-                  marks={marks}
-                  focus={focusDate}
-                />
-              )}
-              {daily !== null && <SignalChips daily={daily} currency={currency} />}
-            </Card>
-          ),
-          theses: <ThesesCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-          alerts: <PriceAlertsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-          flow: <FlowCard symbol={symbol} />,
-          reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-          news: <NewsCard symbol={symbol} title="뉴스" />,
-          disclosures: (
-            <DisclosuresCard
-              symbol={symbol}
-              state={disclosures}
-              kinds={kinds}
-              onToggle={toggleKind}
-              focus={focusDate}
-              onFocus={focusOn}
-              today={today}
-            />
-          ),
-          reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
-          surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
-          valuation: <ValuationCard symbol={symbol} tick={tick} />,
-          digest: <FilingDigestCard symbol={symbol} tick={tick} />,
-          insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
-          options: <OptionsCard symbol={symbol} tick={tick} />,
-          grade: <GradeCard symbol={symbol} state={gradeState} />,
-          range: (
-            <Card
-              title="1개월 예상 범위"
-              meta={
-                <span className="stocks-sub stocks-fan-hint" title={RANGE_TOOLTIP}>
-                  {RANGE_HORIZON}거래일 뒤 종가 · 추정 <span aria-hidden="true">ⓘ</span>
-                </span>
-              }
-            >
-              {range !== null ? (
-                <RangeCard
-                  range={range}
-                  current={quote?.price ?? range.close}
-                  currency={currency}
-                  earnings={nextEarnings}
-                />
-              ) : day.kind === 'loading' ? (
-                <CardState kind="loading">불러오는 중입니다…</CardState>
-              ) : day.kind === 'failed' ? (
-                <CardState kind="error">{day.message}</CardState>
-              ) : (
-                <CardState kind="empty">일봉이 61개보다 적어 계산할 수 없습니다.</CardState>
-              )}
-            </Card>
-          ),
-          events: (
-            <Card title="이 종목 일정">
-              <SymbolEvents symbol={symbol} />
-            </Card>
-          ),
-        }}
-      />
+                }
+              >
+                {chart.kind === 'loading' && <CardState kind="loading">차트를 불러오는 중입니다…</CardState>}
+                {chart.kind === 'failed' && <CardState kind="error">{chart.message}</CardState>}
+                {chart.kind === 'done' && chart.candles.length === 0 && <CardState kind="empty">표시할 시세가 없습니다.</CardState>}
+                {chart.kind === 'done' && chart.candles.length > 0 && (
+                  <StockChart
+                    candles={candles}
+                    bars={bars}
+                    interval={interval}
+                    currency={currency}
+                    range={isMinuteInterval(interval) ? null : range}
+                    show={show}
+                    marks={marks}
+                    focus={focusDate}
+                  />
+                )}
+                {daily !== null && <SignalChips daily={daily} currency={currency} />}
+              </Card>
+            ),
+            theses: <ThesesCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+            alerts: <PriceAlertsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+            flow: <FlowCard symbol={symbol} />,
+            reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+            news: <NewsCard symbol={symbol} title="뉴스" />,
+            disclosures: (
+              <DisclosuresCard
+                symbol={symbol}
+                state={disclosures}
+                kinds={kinds}
+                onToggle={toggleKind}
+                focus={focusDate}
+                onFocus={focusOn}
+                today={today}
+              />
+            ),
+            reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
+            surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
+            valuation: <ValuationCard symbol={symbol} tick={tick} />,
+            digest: <FilingDigestCard symbol={symbol} tick={tick} />,
+            insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
+            // Options are collected for US symbols only; a Korean symbol leaves the place empty.
+            options: market === 'US' ? <OptionsCard symbol={symbol} tick={tick} /> : null,
+            grade: <GradeCard symbol={symbol} state={gradeState} />,
+            range: (
+              <Card
+                title="1개월 예상 범위"
+                meta={
+                  <span className="stocks-sub stocks-fan-hint" title={RANGE_TOOLTIP}>
+                    {RANGE_HORIZON}거래일 뒤 종가 · 추정 <span aria-hidden="true">ⓘ</span>
+                  </span>
+                }
+              >
+                {range !== null ? (
+                  <RangeCard
+                    range={range}
+                    current={quote?.price ?? range.close}
+                    currency={currency}
+                    earnings={nextEarnings}
+                  />
+                ) : day.kind === 'loading' ? (
+                  <CardState kind="loading">불러오는 중입니다…</CardState>
+                ) : day.kind === 'failed' ? (
+                  <CardState kind="error">{day.message}</CardState>
+                ) : (
+                  <CardState kind="empty">일봉이 61개보다 적어 계산할 수 없습니다.</CardState>
+                )}
+              </Card>
+            ),
+            events: (
+              <Card title="이 종목 일정">
+                <SymbolEvents symbol={symbol} />
+              </Card>
+            ),
+          }}
+        />
+      </PageTabPanel>
       {editor.saving && <Toast>관심 종목을 서버에 저장하는 중입니다…</Toast>}
       <SaveMessage state={editor.state} />
     </>
   );
 }
 
-/** Badge for the symbol's nearest earnings, dividend or lock-up date within two weeks. */
-function EventWarning({ symbol }: { symbol: string }) {
-  const events = useCached(caches.stocksEvents).data?.events ?? [];
-  const warning = eventWarning(events, symbol, kstToday(new Date()));
-  if (warning === null) return <span className="stocks-badge is-quiet">2주 안 일정 없음</span>;
+/** Short D-day mark of the symbol's nearest earnings, dividend or lock-up date within two weeks, for the earnings sub-tab. */
+function EventBadge({ events, symbol, today }: { events: readonly StockEvent[]; symbol: string; today: string }) {
+  const warning = eventWarning(events, symbol, today);
+  if (warning === null) return null;
   return (
-    <span className="stocks-badge is-warning" title={stockEventTitle(warning.event)}>
-      {warning.label}{warning.event.estimated && ' (예상)'}
+    <span className="page-tab-badge is-warning" title={`${stockEventTitle(warning.event)} ${warning.label}`}>
+      D-{daysUntil(today, warning.event.date)}
     </span>
   );
 }

@@ -117,6 +117,24 @@ export function easternToKst(date: string, hour: number, minute: number): { date
   return { date: addDays(date, Math.floor(kstHour / 24)), time: `${pad(kstHour % 24)}:${pad(minute)}` };
 }
 
+/** The wall-clock date and minute of the day `offsetHours` from UTC. */
+function wallClock(now: Date, offsetHours: number): { date: string; minutes: number } {
+  const t = new Date(now.getTime() + offsetHours * 3600_000);
+  return { date: t.toISOString().slice(0, 10), minutes: t.getUTCHours() * 60 + t.getUTCMinutes() };
+}
+
+/**
+ * Whether a regular session is open at `now`: KRX 09:00–15:30 Seoul or NYSE 09:30–16:00 New York, on
+ * the days the calendars above keep open. Early closes count as full days.
+ */
+export function regularSessionOpen(now: Date): boolean {
+  const seoul = wallClock(now, 9);
+  if (isOpen(seoul.date, KRX_HOLIDAYS) && seoul.minutes >= 9 * 60 && seoul.minutes < 15 * 60 + 30) return true;
+  const winter = wallClock(now, -5);
+  const newYork = usDst(winter.date) ? wallClock(now, -4) : winter;
+  return isOpen(newYork.date, NYSE_HOLIDAYS) && newYork.minutes >= 9 * 60 + 30 && newYork.minutes < 16 * 60;
+}
+
 /** Today's date in Korea. */
 export function kstToday(now: Date): string {
   return new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);

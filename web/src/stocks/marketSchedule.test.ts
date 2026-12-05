@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ddayLabel, easternToKst, kstToday, marketEvents } from './marketSchedule.ts';
+import { ddayLabel, easternToKst, kstToday, marketEvents, regularSessionOpen } from './marketSchedule.ts';
 
 const find = (id: string) => marketEvents('2026-11-20', '2027-12-31').find((e) => e.id === id);
 
@@ -43,5 +43,25 @@ describe('kstToday and ddayLabel', () => {
     expect(kstToday(new Date('2026-11-20T15:30:00Z'))).toBe('2026-11-21');
     expect(ddayLabel('2026-11-21', '2026-11-21')).toBe('D-day');
     expect(ddayLabel('2026-11-21', '2026-12-10')).toBe('D-19');
+  });
+});
+
+describe('regularSessionOpen', () => {
+  const at = (iso: string) => regularSessionOpen(new Date(iso));
+  it('is open during either regular session and closed between them', () => {
+    expect(at('2026-12-07T00:00:00Z')).toBe(true); // Mon 09:00 Seoul
+    expect(at('2026-12-07T06:29:00Z')).toBe(true); // 15:29 Seoul
+    expect(at('2026-12-07T06:30:00Z')).toBe(false); // 15:30 Seoul, before New York opens
+    expect(at('2026-12-07T14:30:00Z')).toBe(true); // 09:30 New York in winter
+    expect(at('2026-12-07T21:00:00Z')).toBe(false); // 16:00 New York
+    expect(at('2027-06-07T13:30:00Z')).toBe(true); // 09:30 New York in summer
+    expect(at('2027-06-07T20:00:00Z')).toBe(false); // 16:00 New York in summer
+  });
+
+  it('is closed on weekends and listed holidays', () => {
+    expect(at('2026-12-05T01:00:00Z')).toBe(false); // Sat 10:00 Seoul
+    expect(at('2026-12-25T01:00:00Z')).toBe(false); // Christmas in Seoul
+    expect(at('2026-12-25T15:00:00Z')).toBe(false); // and in New York
+    expect(at('2026-12-31T15:00:00Z')).toBe(true); // KRX year-end close, New York open
   });
 });

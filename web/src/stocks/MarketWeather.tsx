@@ -4,7 +4,6 @@ import {
   formatSignalDate,
   formatSignalValue,
   SIGNAL_LABEL,
-  SIGNAL_SHORT,
   signalOf,
   signalRule,
   WEATHER_TEXT,
@@ -119,31 +118,5 @@ export function Us10yCard() {
         </>
       )}
     </li>
-  );
-}
-
-/** Stock tab: the verdict and the four values in one line; a risky value is highlighted. */
-export function MarketWeatherStrip() {
-  const cached = useCached(caches.stocksWeather);
-  const weather = cached.data;
-  const kind = weather?.weather ?? null;
-  return (
-    <section className="card stocks-weather-strip" aria-label="시장 날씨">
-      <strong>시장 날씨</strong>
-      {weather !== null && kind !== null ? (
-        <span className={`stocks-weather-badge is-${kind}`}>
-          <span aria-hidden="true">{WEATHER_TEXT[kind].icon}</span> {WEATHER_TEXT[kind].label} · 위험 {weather.risks}/{weather.signals.length}
-        </span>
-      ) : (
-        <span className="stocks-sub">{weather === null ? (cached.error === null ? EMPTY : '') : weatherNote(weather)}</span>
-      )}
-      {weather?.signals.map((s) => s.value !== null && (
-        <span key={s.id} className={`stocks-weather-item${s.risk ? ' is-risk' : ''}`} title={signalRule(s)}>
-          {SIGNAL_SHORT[s.id]} {formatSignalValue(s.id, s.value)}
-          {s.id === 'us10y' && ` (1개월 ${formatSignalChange(s.id, s.change)})`}
-        </span>
-      ))}
-      <CacheStatus cached={cached} label="시장 날씨" />
-    </section>
   );
 }

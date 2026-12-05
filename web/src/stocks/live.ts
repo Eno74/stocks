@@ -13,7 +13,7 @@ const SETTLE_MS = 200;
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
 /** A streamed symbol without a trade for this long is shown as quiet, not 실시간. */
-const FRESH_MS = 90_000;
+export const LIVE_FRESH_MS = 90_000;
 
 export interface LiveState {
   ticks: ReadonlyMap<string, LiveTick>;
@@ -183,7 +183,7 @@ export function withLiveCandle(candles: readonly StockCandle[], tick: LiveTick |
 export function liveLabel(mode: LiveMode | undefined, tick: LiveTick | undefined, delaySeconds: number | undefined, now: number): string | null {
   switch (mode) {
     case 'live':
-      return tick !== undefined && now - Date.parse(tick.at) < FRESH_MS ? '실시간' : null;
+      return tick !== undefined && now - Date.parse(tick.at) < LIVE_FRESH_MS ? '실시간' : null;
     case 'delayed':
       return delaySeconds === undefined || delaySeconds < 90 ? '지연' : `${Math.round(delaySeconds / 60)}분 지연`;
     case 'poll':

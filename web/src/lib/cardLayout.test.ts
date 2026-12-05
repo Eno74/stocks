@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { arrangeUnits, cardPrefsStore, moveUnit, NO_CARD_PREFS, parseCardPrefs, stepUnit, withMember } from './cardLayout.ts';
+import { arrangeUnits, cardPrefsStore, moveUnit, NO_CARD_PREFS, parseCardPrefs, rowSpans, stepUnit, withMember } from './cardLayout.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -44,7 +44,10 @@ describe('card preferences', () => {
   });
 
   it('drops stored preferences of the wrong shape', () => {
-    expect(parseCardPrefs({ order: ['a'], hidden: [], collapsed: ['b'] })).toEqual({ order: ['a'], hidden: [], collapsed: ['b'] });
+    // Prefs saved before phones folded cards by default have no `expanded` list.
+    expect(parseCardPrefs({ order: ['a'], hidden: [], collapsed: ['b'] })).toEqual({ order: ['a'], hidden: [], collapsed: ['b'], expanded: [] });
+    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: ['c'] })).toEqual({ order: [], hidden: [], collapsed: [], expanded: ['c'] });
+    expect(parseCardPrefs({ order: [], hidden: [], collapsed: [], expanded: 'c' })).toBeUndefined();
     expect(parseCardPrefs({ order: ['a'], hidden: [1], collapsed: [] })).toBeUndefined();
     expect(parseCardPrefs(['a'])).toBeUndefined();
   });
@@ -55,11 +58,28 @@ describe('card preferences', () => {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => { saved.set(key, value); },
     });
-    const home = cardPrefsStore('stocksHome');
+    const home = cardPrefsStore('stocksToday');
     expect(home.get()).toBe(NO_CARD_PREFS);
     home.set({ ...NO_CARD_PREFS, hidden: ['heatmap'] });
-    expect(cardPrefsStore('stocksHome').get().hidden).toEqual(['heatmap']);
-    expect(cardPrefsStore('stocksDetail').get()).toBe(NO_CARD_PREFS);
-    expect([...saved.keys()]).toEqual(['stocks:cards:stocksHome']);
+    expect(cardPrefsStore('stocksToday').get().hidden).toEqual(['heatmap']);
+    expect(cardPrefsStore('stockOverview').get()).toBe(NO_CARD_PREFS);
+    expect([...saved.keys()]).toEqual(['stocks:cards:stocksToday']);
+  });
+});
+
+describe('row spans', () => {
+  it('keeps the config sizes while every place shows a card', () => {
+    expect(rowSpans([8, 4], [true, true])).toEqual([8, 4]);
+    expect(rowSpans([6], [true])).toEqual([6]);
+  });
+
+  it('gives the columns of a missing place to the others in proportion', () => {
+    expect(rowSpans([8, 4], [true, false])).toEqual([12, null]);
+    expect(rowSpans([4, 4, 4], [true, false, true])).toEqual([6, null, 6]);
+    expect(rowSpans([6, 4], [false, true])).toEqual([null, 10]);
+  });
+
+  it('shows nothing for a row without cards', () => {
+    expect(rowSpans([8, 4], [false, false])).toEqual([null, null]);
   });
 });

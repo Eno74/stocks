@@ -20,25 +20,39 @@ export function pushHash(hash: string): void {
 
 export type StocksTab = 'home' | 'stock' | 'schedule';
 
-/** One tab; `symbol` is the stock tab's symbol, null for its default. */
-export type StocksView = { tab: StocksTab; symbol: string | null };
+/** Sub-tabs of the stock tab; the overview is the symbol's own hash, so links made before the sub-tabs open it. */
+export const STOCK_SUBS = ['overview', 'earnings', 'value', 'flows', 'filings'] as const;
+export type StockSub = (typeof STOCK_SUBS)[number];
+
+/** One tab; `symbol` is the stock tab's symbol, null for its default. `sub` is the stock tab's sub-tab. */
+export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub };
 
 export const HOME_HASH = '#/';
 
-/** '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol. Anything else falls back to home. */
+const isSub = (value: string | undefined): value is StockSub => (STOCK_SUBS as readonly string[]).includes(value ?? '');
+
+/**
+ * '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
+ * one of its other sub-tabs. An unknown sub-tab opens the overview; anything else falls back to home.
+ */
 export function stocksViewOf(hash: string): StocksView {
-  const [tab, symbol] = hash.slice(HOME_HASH.length).split('/');
-  if (!hash.startsWith(HOME_HASH) || (tab !== 'stock' && tab !== 'schedule')) return { tab: 'home', symbol: null };
-  if (tab !== 'stock' || !symbol) return { tab, symbol: null };
+  const [tab, symbol, sub] = hash.slice(HOME_HASH.length).split('/');
+  if (!hash.startsWith(HOME_HASH) || (tab !== 'stock' && tab !== 'schedule')) return { tab: 'home', symbol: null, sub: 'overview' };
+  if (tab !== 'stock' || !symbol) return { tab, symbol: null, sub: 'overview' };
+  const shownSub = isSub(sub) ? sub : 'overview';
   try {
-    return { tab, symbol: decodeURIComponent(symbol) };
+    return { tab, symbol: decodeURIComponent(symbol), sub: shownSub };
   } catch {
-    return { tab, symbol: null };
+    return { tab, symbol: null, sub: 'overview' };
   }
 }
 
-export function stocksHash(tab: StocksTab, symbol: string | null = null): string {
+/** The hash of a tab; a sub-tab needs a symbol, and the overview keeps the symbol's plain hash. */
+export function stocksHash(tab: StocksTab, symbol: string | null = null, sub: StockSub = 'overview'): string {
   if (tab === 'home') return HOME_HASH;
-  if (tab === 'stock' && symbol) return `${HOME_HASH}stock/${encodeURIComponent(symbol)}`;
+  if (tab === 'stock' && symbol) {
+    const base = `${HOME_HASH}stock/${encodeURIComponent(symbol)}`;
+    return sub === 'overview' ? base : `${base}/${sub}`;
+  }
   return `${HOME_HASH}${tab}`;
 }

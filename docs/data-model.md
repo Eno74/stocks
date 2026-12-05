@@ -67,7 +67,7 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `stocks:cache:stocksQuotes` | `Cached<StockQuote[]>` | 관심 종목 시세. 시세가 없거나 상장 중이 아닌 종목은 빠진다. |
 | `stocks:cache:stocksIndices` | `Cached<MarketIndex[]>` | 국내·미국 지수 5개와 항목별 연동 오류, 스파크라인 종가. `history`가 없는 이전 형식의 저장값은 버린다. |
 | `stocks:cache:stocksEvents` | `Cached<StockEventList>` | 관심 종목의 실적 발표·배당 기준일·보호예수 해제 일정과 출처 상태. 형식이 맞지 않는 저장값은 버린다. |
-| `stocks:cache:stocksWeather` | `Cached<MarketWeather>` | 시장 날씨(FRED 네 지표, 신호 수, 날씨, 수집 상태). 홈의 시장 날씨 카드·미국 10년물 카드와 종목 탭 상단 띠가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
+| `stocks:cache:stocksWeather` | `Cached<MarketWeather>` | 시장 날씨(FRED 네 지표, 신호 수, 날씨, 수집 상태). 홈의 시장 날씨 카드와 미국 10년물 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksGrades` | `Cached<StockGradeList>` | 세션 계정 추적 종목의 최신 등급. 관심 종목 순위·분포 막대, 종목 탭의 등급 배지·종합 등급 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:economy` | `Cached<EconomyIndicator[]>` | ECOS 100대 통계지표 전체. 홈 탭은 이름에 `기준금리`·`원/달러`·`소비자물가지수`·`국고채`가 들어간 첫 지표를 고른다. |
 
