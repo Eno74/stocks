@@ -1,6 +1,8 @@
 // Requests to the server that served this page (same origin, /api/...). Errors
 // carry only a fixed description and the HTTP status; the response body is
-// never read into an error or a log.
+// never read into an error or a log, except the plain-text reason this server
+// gives for refusing a request that asks for it (`withReason`), which the
+// trading panel shows.
 import { isNum, isRecord } from './guards.ts';
 import type { Account, RatePoint } from './model.ts';
 
@@ -15,14 +17,33 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
-/** A non-2xx answer from the server. The message is fixed text; the body is never kept. */
+/**
+ * A non-2xx answer from the server. The message is fixed text; `reason` is the server's own plain-text
+ * reason when the request asked for it (`withReason`), else null.
+ */
 export class ServerError extends Error {
   readonly status: number;
+  readonly reason: string | null;
 
-  constructor(status: number) {
+  constructor(status: number, reason: string | null = null) {
     super(`서버가 오류를 반환했습니다. (HTTP ${status})`);
     this.name = 'ServerError';
     this.status = status;
+    this.reason = reason;
+  }
+}
+
+/** The longest reason kept from a refusal; this server's own are one short line. */
+const MAX_REASON = 200;
+
+/** The plain-text body of a refusal (Go's http.Error), trimmed; null for any other body. */
+async function reasonOf(response: Response): Promise<string | null> {
+  if (!(response.headers.get('Content-Type') ?? '').startsWith('text/plain')) return null;
+  try {
+    const text = (await response.text()).trim();
+    return text === '' ? null : text.slice(0, MAX_REASON);
+  } catch {
+    return null;
   }
 }
 
@@ -48,7 +69,8 @@ function isRead(init: RequestInit): boolean {
   return init.method === undefined || init.method === 'GET' || init.method === 'HEAD';
 }
 
-export async function request(path: string, init: RequestInit): Promise<Response> {
+/** `withReason` keeps the server's plain-text reason of a refusal on the ServerError. */
+export async function request(path: string, init: RequestInit, withReason = false): Promise<Response> {
   const read = isRead(init);
   let response: Response;
   try {
@@ -72,7 +94,7 @@ export async function request(path: string, init: RequestInit): Promise<Response
     csrf = null;
     unauthorizedHandler?.();
   }
-  if (!response.ok) throw new ServerError(response.status);
+  if (!response.ok) throw new ServerError(response.status, withReason ? await reasonOf(response) : null);
   return response;
 }
 

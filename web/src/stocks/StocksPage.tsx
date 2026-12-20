@@ -29,6 +29,7 @@ import { MarketStrip } from './MarketStrip.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
+import { TradingPanel } from './TradingPanel.tsx';
 import { WatchRail } from './WatchRail.tsx';
 
 const MENU: readonly { id: StocksTab; label: string }[] = [
@@ -257,6 +258,7 @@ export function StocksPage() {
           {tab === 'filings' && <FilingsScreen key={account.id} scope={shownSymbol} item={view.item} onChartAt={openChartAt} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
           {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
+          <TradingPanel />
         </>
       )}
     </PageShell>

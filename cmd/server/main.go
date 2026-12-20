@@ -33,6 +33,7 @@ type server struct {
 	auth    *auth.Server   // /api/auth/* and the session check of every other route
 	stocks  *stocks.Server // /api/stocks/* and the market data collectors
 	trading *trading.API   // /api/trading/*
+	discord http.Handler   // the Discord slash commands; nil when off
 }
 
 func (s *server) routes() http.Handler {
@@ -53,6 +54,16 @@ func (s *server) routes() http.Handler {
 	// Bank of Korea ECOS figures of the home tab.
 	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))
 	mux.HandleFunc("GET /api/economy/usdkrw", authed(economy.GetUsdKrwHistory))
+
+	// The stocks bot's slash commands: Discord's servers post them, signed with the application's key,
+	// instead of a page. Without them the route answers 503.
+	commands := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "discord commands not configured", http.StatusServiceUnavailable)
+	})
+	if s.discord != nil {
+		commands = s.discord.ServeHTTP
+	}
+	mux.HandleFunc("POST "+auth.DiscordPath, s.auth.Discord(ratelimit.New(60, time.Minute), commands))
 
 	// The dashboard server's summary card: the owner's watchlist, read-only, behind the summary
 	// token instead of a session. No other route accepts that token.
@@ -115,11 +126,12 @@ func run() error {
 	}
 	// Errors from here name the variable, never its value.
 	signIn, err := auth.New(db, auth.Config{
-		PublicURL:    os.Getenv("STOCKS_PUBLIC_URL"),
-		ClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
-		ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
-		Allowed:      market.Allowed,
-		SummaryToken: os.Getenv("STOCKS_SUMMARY_TOKEN"),
+		PublicURL:        os.Getenv("STOCKS_PUBLIC_URL"),
+		ClientID:         os.Getenv("GOOGLE_CLIENT_ID"),
+		ClientSecret:     os.Getenv("GOOGLE_CLIENT_SECRET"),
+		Allowed:          market.Allowed,
+		SummaryToken:     os.Getenv("STOCKS_SUMMARY_TOKEN"),
+		DiscordPublicKey: os.Getenv("STOCKS_DISCORD_PUBLIC_KEY"),
 	})
 	if err != nil {
 		return fmt.Errorf("STOCKS_PUBLIC_URL: %w", err)
@@ -150,8 +162,9 @@ func run() error {
 		go engine.Run(ctx)
 	}
 
-	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market,
-		trading: trading.NewAPI(db, engine, alerts, webSession)}
+	api := trading.NewAPI(db, engine, alerts, webSession)
+	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market, trading: api,
+		discord: discordCommands(ctx, signIn, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
 	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,
 	// a first disclosure fetch; the live price stream sets its own deadline per event.
 	srv := &http.Server{

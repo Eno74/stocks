@@ -150,7 +150,8 @@
 .strip-quotes li { display: flex; align-items: baseline; gap: var(--space-6); }
 .strip-name { color: var(--ink2); font-weight: var(--weight-medium); }
 .strip-quotes .num { font-weight: var(--weight-medium); }
-.strip-later { display: flex; flex: none; align-items: center; gap: var(--space-12); margin-inline-start: auto; color: var(--ink3); }
+.strip-later { display: flex; flex: none; align-items: center; gap: var(--space-16); margin-inline-start: auto; color: var(--ink3); }
+.strip-later-soon { display: flex; align-items: center; gap: var(--space-12); }
 .strip-later ul { display: flex; gap: var(--space-12); margin: 0; padding: 0; list-style: none; }
 .strip-later li { text-decoration: line-through; text-decoration-color: var(--ink3); text-decoration-thickness: 1px; }
 .strip-later-year {
@@ -159,6 +160,30 @@
   border-radius: var(--radius-tag);
   color: var(--ink2);
   font-size: 11px;
+}
+
+/* The auto-trading state at the strip's end (ui/TradingStrip.tsx): a quiet button that opens the panel. */
+.strip-trading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  padding: 2px var(--space-6);
+  border: 1px solid transparent;
+  border-radius: var(--radius-tag);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.strip-trading:hover { border-color: var(--rule); background: var(--paper); }
+.strip-trading:focus-visible { outline-offset: -2px; }
+/* The halt state: plain when active, amber while reducing or halted (red and blue mean a rise and a fall). */
+.trading-halt { font-weight: var(--weight-semibold); }
+.trading-halt.is-reducing, .trading-halt.is-halted {
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-tag);
+  background: var(--note-soft);
+  color: var(--note);
 }
 
 /* The menu and the strip hide their scrollbars, so an edge with more to scroll to fades out. Where
@@ -514,8 +539,12 @@
   font-size: var(--size-aux);
 }
 .pill-danger:hover:not(:disabled) { border-color: var(--note); color: var(--note); }
-/* 긴급 정지 (ui/HaltButton.tsx): dashed while trading is off, so it reads as a place, not an action. */
+/* 긴급 정지 (ui/HaltButton.tsx): dashed while trading is off, so it reads as a place, not an action;
+   solid while the engine runs, amber once halted. */
 .pill-halt { border-style: dashed; }
+.pill-halt.is-armed, .pill-halt.is-halted { border-style: solid; }
+.pill-halt.is-armed:hover { border-color: var(--note); color: var(--note); }
+.pill-halt.is-halted { border-color: var(--note); background: var(--note-soft); color: var(--note); }
 .pill-halt svg { width: 12px; height: 12px; flex: none; }
 .actions {
   display: flex;
@@ -550,12 +579,68 @@
   background: var(--well);
 }
 .drawer > .card > .card-head { padding-inline-end: 32px; }
+/* The trading panel (stocks/TradingPanel.tsx) comes in from the end edge. */
+.drawer-end { inset: 0 0 0 auto; width: min(360px, calc(100vw - 56px)); }
+.drawer-end[open] { animation-name: drawer-in-end; }
 .drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-12); color: var(--card-control-hover); }
 /* The page behind does not scroll while the drawer is open. */
 html:has(.drawer[open]) { overflow: hidden; }
 @keyframes drawer-in {
   from { transform: translateX(-100%); }
 }
+@keyframes drawer-in-end {
+  from { transform: translateX(100%); }
+}
+
+/* ---- Trading panel (stocks/TradingPanel.tsx) ---- */
+.trading-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-6) var(--space-16);
+  margin: 0 0 var(--space-16);
+  font-size: var(--size-table);
+}
+.trading-facts dt { color: var(--ink2); }
+.trading-facts dd { margin: 0; overflow-wrap: anywhere; }
+.trading-action { padding-block: var(--space-12); border-top: 1px solid var(--rule); }
+.trading-action h3 { margin: 0 0 var(--space-6); font-size: var(--size-body); }
+.trading-action form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-8); margin-block: var(--space-8); }
+.trading-action label { display: flex; flex: 1 1 12rem; flex-direction: column; gap: var(--space-4); color: var(--ink2); font-size: var(--size-aux); }
+.trading-action input {
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--size-table);
+}
+.trading-note { margin: var(--space-6) 0; color: var(--ink2); font-size: var(--size-aux); }
+.trading-done { margin: 0 0 var(--space-12); font-weight: var(--weight-medium); }
+.trading-confirm {
+  min-width: 0;
+  margin: var(--space-8) 0;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--paper);
+}
+/* A floated legend sits inside the box instead of on its top edge. */
+.trading-confirm legend { float: left; width: 100%; margin: 0 0 var(--space-8); padding: 0; font-weight: var(--weight-medium); }
+.trading-confirm .actions { clear: both; }
+.trading-failure {
+  margin-block: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--note-soft);
+  color: var(--ink);
+  font-size: var(--size-table);
+}
+.trading-failure p { margin: 0 0 var(--space-6); }
+.trading-reason { color: var(--ink2); font-size: var(--size-aux); }
+.trading-reason code { overflow-wrap: anywhere; }
 
 /* ---- Sign-in card (ui/LoginPanel.tsx) ---- */
 .login-card {
@@ -565,5 +650,5 @@ html:has(.drawer[open]) { overflow: hidden; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawer[open] { animation: none; }
+  .drawer[open], .drawer-end[open] { animation: none; }
 }

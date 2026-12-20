@@ -133,6 +133,8 @@ type Engine struct {
 	busy chan struct{}
 	// seen is what the latest tick that read quotes saw, for the API.
 	seen atomic.Pointer[seenMarket]
+	// watch is the data and market checks' state after the latest tick, for the API (guard.go).
+	watch atomic.Pointer[watchState]
 
 	reconciled atomic.Bool
 	mismatch   bool                       // the latest reconciliation failed, logged and alerted once
@@ -246,6 +248,7 @@ func (e *Engine) step(ctx context.Context) error {
 		return err
 	}
 	defer func() { <-e.busy }()
+	defer e.publishWatch()
 	return e.tick(ctx)
 }
 

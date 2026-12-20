@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 
+	"stocks/internal/auth"
 	"stocks/internal/discord"
 	"stocks/internal/stocks"
 	"stocks/internal/trading"
@@ -75,4 +77,63 @@ func discordJobs(market *stocks.Server, publicURL string) []func(context.Context
 		log.Print("KIS_APP_KEY or KIS_APP_SECRET is empty: the Discord breaking-news alerts are off")
 	}
 	return jobs
+}
+
+// tradingPanelPath opens the page with its trading panel, where the owner resumes (web lib/route.ts).
+const tradingPanelPath = "/#trading"
+
+// discordCommands answers the stocks bot's slash commands /정지, /상태 and /오늘 (docs/trading.md 6)
+// through chat, replying with the trading channel's bot, and registers them in that channel's server in
+// the background. Nil, why logged by variable name only, without the application's public key, the
+// bot token or the trading channel. Without a valid STOCKS_DISCORD_OWNER_ID every command is refused.
+func discordCommands(ctx context.Context, signIn *auth.Server, chat *trading.Chat) http.Handler {
+	if !signIn.DiscordEnabled() {
+		log.Print("STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off")
+		return nil
+	}
+	bot, err := discord.NewChannel(os.Getenv("STOCKS_DISCORD_BOT_TOKEN"), os.Getenv("STOCKS_DISCORD_TRADE_CHANNEL_ID"),
+		"STOCKS_DISCORD_TRADE_CHANNEL_ID")
+	if err != nil {
+		log.Printf("%v: the Discord commands are off", err)
+		return nil
+	}
+	if bot == nil {
+		log.Print("STOCKS_DISCORD_BOT_TOKEN and STOCKS_DISCORD_TRADE_CHANNEL_ID are empty: the Discord commands are off")
+		return nil
+	}
+	owner := strings.TrimSpace(os.Getenv("STOCKS_DISCORD_OWNER_ID"))
+	if !discord.ValidUserID(owner) {
+		log.Print("STOCKS_DISCORD_OWNER_ID is empty or not a user ID: the Discord commands refuse everyone")
+		owner = ""
+	}
+	cmds := tradingCommands(chat)
+	go func() {
+		if err := bot.RegisterCommands(ctx, cmds); err != nil {
+			log.Printf("Discord commands: %v", err)
+			return
+		}
+		log.Print("Discord commands /정지 /상태 /오늘 registered in the trading channel's server")
+	}()
+	return discord.NewCommands(ctx, bot, owner, cmds)
+}
+
+// tradingCommands is the slash commands of chat. Discord cannot resume: that stays on the web.
+func tradingCommands(chat *trading.Chat) []discord.Command {
+	return []discord.Command{
+		{Name: "정지", Description: "자동투자를 바로 정지합니다. 재개는 웹에서만 합니다",
+			Option: &discord.Option{Name: "사유", Description: "정지 사유(감사 기록과 거래 알림에 남습니다)", MaxLength: 200},
+			Run:    chat.Halt},
+		{Name: "상태", Description: "엔진 모드, 정지 상태, 묶음별 평가액·오늘 손익, 미체결, 자동 정지 감시",
+			Run: func(ctx context.Context, _ string) string { return chat.Status(ctx) }},
+		{Name: "오늘", Description: "오늘의 판단·주문·체결·거절 요약",
+			Run: func(ctx context.Context, _ string) string { return chat.Today(ctx) }},
+	}
+}
+
+// tradingLink is the trading panel of the page at publicURL; "" without one.
+func tradingLink(publicURL string) string {
+	if publicURL == "" {
+		return ""
+	}
+	return strings.TrimSuffix(publicURL, "/") + tradingPanelPath
 }

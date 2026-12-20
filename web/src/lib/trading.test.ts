@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TradingStatus } from './model.ts';
+import {
+  getTradingStatus,
+  haltTrading,
+  isTradingStatus,
+  modeLabel,
+  modeShort,
+  reasonLabel,
+  RESUME_NEEDS_SIGN_IN,
+  resumeTrading,
+  tradingFailure,
+} from './trading.ts';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+// Made-up values throughout.
+const state = { mode: 'paper', halt: 'halted', reason: 'feed_down', changedAt: '2026-12-21T01:00:00Z', changedBy: 'auto' } as const;
+const status: TradingStatus = {
+  ...state, engineMode: 'paper', running: true, reconciled: true, tradingDay: '2026-12-21', quotesAt: null, usdKrw: null,
+  account: { capital: null, invested: 0, value: null, realized: 0, unrealized: null, dayPnl: null, drawdown: null, ordersToday: 0 },
+  sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 },
+};
+
+/** Answers /api/auth/me with a session and the trading route with answer, recording the trading request. */
+function server(answer: () => Response) {
+  const calls: { path: string; init: RequestInit | undefined }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path === '/api/auth/me') return Response.json({ id: 1, email: 'a@example.com', csrf: 'made-up-csrf' });
+    calls.push({ path, init });
+    return answer();
+  }));
+  return calls;
+}
+
+describe('trading requests', () => {
+  it('reads the status and refuses another shape', async () => {
+    server(() => Response.json(status));
+    expect((await getTradingStatus()).halt).toBe('halted');
+    server(() => Response.json({ ...status, halt: 'stopped' }));
+    await expect(getTradingStatus()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+  });
+
+  it('halts with the reason and the CSRF token', async () => {
+    const calls = server(() => Response.json({ changed: true, state }));
+    expect(await haltTrading('점검')).toEqual({ changed: true, state });
+    const sent = calls[0];
+    expect(sent?.path).toBe('/api/trading/halt');
+    expect(sent?.init?.method).toBe('POST');
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({ reason: '점검' });
+    const headers = sent?.init?.headers as Record<string, string> | undefined;
+    expect(headers?.['X-CSRF-Token']).toBe('made-up-csrf');
+  });
+
+  it('shows the server reason of a resume refused for an old sign-in, and asks to sign in again', async () => {
+    // What Go's http.Error sends: plain text, not JSON.
+    server(() => new Response('resume needs a recent sign-in\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    const error = await resumeTrading('').catch((err: unknown) => err);
+    expect(tradingFailure(error, 'resume')).toEqual({ message: RESUME_NEEDS_SIGN_IN, reason: 'resume needs a recent sign-in', signIn: true });
+  });
+
+  it('tells a refused CSRF token from an old sign-in', async () => {
+    server(() => new Response('missing or wrong CSRF token\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    const failure = tradingFailure(await resumeTrading('').catch((err: unknown) => err), 'resume');
+    expect(failure.signIn).toBe(false);
+    expect(failure.reason).toBe('missing or wrong CSRF token');
+  });
+
+  it('keeps no body that is not plain text, and names a resume before the reconciliation', async () => {
+    server(() => new Response('<html>proxy</html>', { status: 409, headers: { 'Content-Type': 'text/html' } }));
+    const failure = tradingFailure(await resumeTrading('').catch((err: unknown) => err), 'resume');
+    expect(failure.reason).toBeNull();
+    expect(failure.message).toContain('대사');
+  });
+});
+
+describe('trading words', () => {
+  it('names an automatic trigger and keeps the owner words', () => {
+    expect(reasonLabel(state)).toBe('시세 연결 끊김');
+    expect(reasonLabel({ ...state, changedBy: 'discord', reason: 'feed_down' })).toBe('feed_down');
+  });
+
+  it('says what the engine may do', () => {
+    expect(modeLabel(status)).toBe('페이퍼 · 실주문 잠김');
+    expect(modeLabel({ ...status, running: false, engineMode: 'off' })).toBe('꺼짐');
+    expect(modeLabel({ ...status, engineMode: 'live', mode: 'paper' })).toBe('실주문 허용 전');
+    expect(modeLabel({ ...status, engineMode: 'live', mode: 'live' })).toBe('실주문');
+    expect(modeShort(status)).toBe('페이퍼');
+    expect(modeShort({ ...status, engineMode: 'live', mode: 'paper' })).toBe('실주문 대기');
+  });
+
+  it('checks the status fields the page reads', () => {
+    expect(isTradingStatus(status)).toBe(true);
+    expect(isTradingStatus({ ...status, running: 'yes' })).toBe(false);
+  });
+});

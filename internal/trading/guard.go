@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -594,3 +595,25 @@ var flagText = map[string]string{
 	FlagTradingHalt: "임시 정지", FlagStall: "체결 멈춤(정지 추정)", FlagLiquidation: "정리매매", FlagOverheated: "단기과열",
 	FlagWarrants: "신주인수권", FlagUnknown: "상태를 읽지 못함",
 }
+
+// watchState is what the data and market checks hold after a tick: since when each input behind a
+// halt trigger has kept failing, the markets whose buys are held and why, and the symbols whose orders
+// are blocked with their flags.
+type watchState struct {
+	at      time.Time
+	failing map[HaltTrigger]time.Time
+	held    map[string]string
+	flagged map[string][]string
+}
+
+// publishWatch copies the checks' state for the API; it runs under busy at the end of each tick.
+func (e *Engine) publishWatch() {
+	w := &watchState{at: e.now(), failing: maps.Clone(e.failing), held: maps.Clone(e.held), flagged: map[string][]string{}}
+	for s, f := range e.flagged {
+		w.flagged[s] = slices.Clone(f.flags)
+	}
+	e.watch.Store(w)
+}
+
+// watched is the checks' state after the latest tick; nil before the first.
+func (e *Engine) watched() *watchState { return e.watch.Load() }

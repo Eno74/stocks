@@ -1,0 +1,203 @@
+// The auto-trading state and the owner's halt and resume (/api/trading/*, docs/trading.md 6, 8): the
+// requests, what the panel says about them, and one in-memory copy of the status that the top bar's
+// 긴급 정지 button, the market strip and the panel share. The status is not stored in the browser.
+import { useEffect, useSyncExternalStore } from 'react';
+import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from './api.ts';
+import { isRecord, isStrOrNull } from './guards.ts';
+import type { TradingActor, TradingHalt, TradingHaltResult, TradingMode, TradingState, TradingStatus } from './model.ts';
+
+const HALTS: readonly string[] = ['active', 'reducing', 'halted'];
+const MODES: readonly string[] = ['off', 'paper', 'mock', 'live'];
+const ACTORS: readonly string[] = ['web', 'discord', 'auto', ''];
+
+function isTradingState(v: unknown): v is TradingState {
+  return isRecord(v) && MODES.includes(v.mode as string) && HALTS.includes(v.halt as string) && typeof v.reason === 'string' &&
+    isStrOrNull(v.changedAt) && ACTORS.includes(v.changedBy as string);
+}
+
+/** The fields of GET /api/trading/status the page reads; the money is the server's to check. */
+export function isTradingStatus(v: unknown): v is TradingStatus {
+  return isRecord(v) && isTradingState(v) && MODES.includes(v.engineMode as string) && typeof v.running === 'boolean' &&
+    typeof v.reconciled === 'boolean' && typeof v.tradingDay === 'string' && isStrOrNull(v.quotesAt) &&
+    isRecord(v.account) && typeof v.account.ordersToday === 'number';
+}
+
+export async function getTradingStatus(): Promise<TradingStatus> {
+  const body = await readJson(await request('/api/trading/status', { headers: JSON_HEADERS }));
+  if (!isTradingStatus(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+async function changeHalt(path: string, reason: string): Promise<TradingHaltResult> {
+  const response = await request(path, { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify({ reason }) }, true);
+  const body = await readJson(response);
+  if (!isRecord(body) || typeof body.changed !== 'boolean' || !isTradingState(body.state)) throw new Error(BAD_SHAPE);
+  return { changed: body.changed, state: body.state };
+}
+
+/** POST /api/trading/halt: halts (the default of the route); any session. */
+export function haltTrading(reason: string): Promise<TradingHaltResult> {
+  return changeHalt('/api/trading/halt', reason);
+}
+
+/** POST /api/trading/resume: back to active; a sign-in within 15 minutes and a passed reconciliation. */
+export function resumeTrading(reason: string): Promise<TradingHaltResult> {
+  return changeHalt('/api/trading/resume', reason);
+}
+
+/** Why a halt or a resume failed: the page's words, the server's own reason, and whether signing in again helps. */
+export interface TradingFailure {
+  message: string;
+  reason: string | null;
+  signIn: boolean;
+}
+
+export const RESUME_NEEDS_SIGN_IN = '재개는 로그인한 지 15분 안에만 할 수 있습니다. 다시 로그인한 뒤 재개하세요.';
+
+export function tradingFailure(error: unknown, action: 'halt' | 'resume'): TradingFailure {
+  if (!(error instanceof ServerError)) {
+    return { message: error instanceof Error ? error.message : '요청하지 못했습니다.', reason: null, signIn: false };
+  }
+  const { status, reason } = error;
+  if (status === 401) return { message: '로그인이 끝났습니다. 다시 로그인하세요.', reason, signIn: true };
+  if (status === 403 && action === 'resume' && reason?.includes('recent sign-in')) {
+    return { message: RESUME_NEEDS_SIGN_IN, reason, signIn: true };
+  }
+  if (status === 403) return { message: '서버가 요청을 거절했습니다. 페이지를 새로 고친 뒤 다시 시도하세요.', reason, signIn: false };
+  if (status === 409 && action === 'resume') {
+    return { message: '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 1분쯤 뒤 다시 시도하세요.', reason, signIn: false };
+  }
+  if (status === 503) return { message: '이 서버에서 자동투자가 꺼져 있습니다.', reason, signIn: false };
+  return { message: error.message, reason, signIn: false };
+}
+
+// ---- words ----
+
+export const HALT_LABEL: Record<TradingHalt, string> = { active: '정상', reducing: '신규 매수 정지', halted: '정지' };
+export const ACTOR_LABEL: Record<TradingActor, string> = { web: '웹', discord: '디스코드', auto: '자동' };
+
+const TRIGGER_LABEL: Record<string, string> = {
+  daily_loss: '일 손실 한도', daily_orders: '일 주문 수 상한', stale_quotes: '시세 오래됨', drawdown: '기간 손실 한도',
+  reconcile_mismatch: '대사 불일치', unknown_order: '결과 모르는 주문', broker_errors: '증권사 오류 연속',
+  token_revoked: '토큰 폐기 반복', clock_skew: '시계 어긋남', feed_down: '시세 연결 끊김', quote_stall: '시세 멈춤',
+  price_jump: '가격 급변', price_invalid: '가격 이상(0원 이하)', fx_missing: '환율 누락', daily_stale: '일봉 수집 밀림',
+  kr_circuit_breaker: '국내 서킷브레이커(지수 급락 추정)', us_circuit_breaker: '미국 서킷브레이커(SPY 급락 추정)',
+};
+
+/** The reason of the saved state in words: an automatic halt's trigger named, the owner's words as written. */
+export function reasonLabel(state: TradingState): string {
+  if (state.changedBy === 'auto') return TRIGGER_LABEL[state.reason] ?? state.reason;
+  return state.reason;
+}
+
+const MODE_LABEL: Record<TradingMode, string> = { off: '꺼짐', paper: '페이퍼', mock: '모의', live: '실주문' };
+
+/** What this server's engine may do: its mode, and for a live engine whether the owner allowed live orders. */
+export function modeLabel(status: TradingStatus): string {
+  if (!status.running) return '꺼짐';
+  if (status.engineMode === 'live') return status.mode === 'live' ? '실주문' : '실주문 허용 전';
+  if (status.engineMode === 'paper') return '페이퍼 · 실주문 잠김';
+  return MODE_LABEL[status.engineMode];
+}
+
+/** modeLabel in a word or two, for the market strip. */
+export function modeShort(status: TradingStatus): string {
+  if (!status.running) return '꺼짐';
+  if (status.engineMode === 'live' && status.mode !== 'live') return '실주문 대기';
+  return MODE_LABEL[status.engineMode];
+}
+
+// ---- the shared status ----
+
+export interface TradingView {
+  status: TradingStatus | null;
+  /** The last refresh's failure; the last good status stays. */
+  error: string | null;
+}
+
+/** How often an open page reads the status again. */
+const STATUS_PERIOD_MS = 60_000;
+
+let view: TradingView = { status: null, error: null };
+const listeners = new Set<() => void>();
+let watchers = 0;
+let timer: number | null = null;
+let reading: Promise<void> | null = null;
+
+function setView(next: TradingView): void {
+  view = next;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** Reads the status again (one read at a time). */
+export function refreshTradingStatus(): Promise<void> {
+  reading ??= getTradingStatus()
+    .then((status) => setView({ status, error: null }), (error: unknown) =>
+      setView({ ...view, error: error instanceof Error ? error.message : '상태를 읽지 못했습니다.' }))
+    .finally(() => { reading = null; });
+  return reading;
+}
+
+/** Puts the state a halt or a resume answered with into the status at once; a read follows. */
+export function applyTradingState(state: TradingState): void {
+  if (view.status !== null) setView({ ...view, status: { ...view.status, ...state } });
+  void refreshTradingStatus();
+}
+
+/** Forgets the status: a sign-out. */
+export function clearTradingStatus(): void {
+  setView({ status: null, error: null });
+}
+
+/** The shared status, read now and every minute while the page is visible and something shows it. */
+export function useTradingStatus(): TradingView {
+  useEffect(() => {
+    watchers += 1;
+    if (watchers === 1) {
+      void refreshTradingStatus();
+      timer = window.setInterval(() => { if (!document.hidden) void refreshTradingStatus(); }, STATUS_PERIOD_MS);
+    }
+    return () => {
+      watchers -= 1;
+      if (watchers === 0 && timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+  }, []);
+  return useSyncExternalStore(subscribe, () => view);
+}
+
+// ---- the panel ----
+
+/** What the panel opens on: the halt's confirmation (긴급 정지), the resume form, or just the state. */
+export type PanelFocus = 'halt' | 'resume' | null;
+export type PanelRequest = { open: false } | { open: true; focus: PanelFocus };
+
+let panel: PanelRequest = { open: false };
+const panelListeners = new Set<() => void>();
+
+function setPanel(next: PanelRequest): void {
+  panel = next;
+  for (const listener of panelListeners) listener();
+}
+
+export function openTradingPanel(focus: PanelFocus): void {
+  setPanel({ open: true, focus });
+}
+
+export function closeTradingPanel(): void {
+  setPanel({ open: false });
+}
+
+export function useTradingPanel(): PanelRequest {
+  return useSyncExternalStore((listener) => {
+    panelListeners.add(listener);
+    return () => { panelListeners.delete(listener); };
+  }, () => panel);
+}
