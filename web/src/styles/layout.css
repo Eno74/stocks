@@ -130,8 +130,8 @@
 .top-tools { display: flex; flex: none; align-items: center; gap: var(--space-4); }
 .top-icon { min-width: 32px; padding: 0; }
 
-/* Strip under the top bar: market figures, then what arrives in 2027 at the far end. Like the menu
-   it scrolls sideways on its own. */
+/* Strip under the top bar: market figures, then the auto-trading state and screens at the far end.
+   Like the menu it scrolls sideways on its own. */
 .strip {
   display: flex;
   align-items: center;
@@ -150,17 +150,13 @@
 .strip-quotes li { display: flex; align-items: baseline; gap: var(--space-6); }
 .strip-name { color: var(--ink2); font-weight: var(--weight-medium); }
 .strip-quotes .num { font-weight: var(--weight-medium); }
-.strip-later { display: flex; flex: none; align-items: center; gap: var(--space-16); margin-inline-start: auto; color: var(--ink3); }
-.strip-later-soon { display: flex; align-items: center; gap: var(--space-12); }
-.strip-later ul { display: flex; gap: var(--space-12); margin: 0; padding: 0; list-style: none; }
-.strip-later li { text-decoration: line-through; text-decoration-color: var(--ink3); text-decoration-thickness: 1px; }
-.strip-later-year {
-  padding: 0 var(--space-4);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-tag);
-  color: var(--ink2);
-  font-size: 11px;
-}
+.strip-end { display: flex; flex: none; align-items: center; gap: var(--space-16); margin-inline-start: auto; }
+/* The screens of the trading record (ui/TradingStrip.tsx): quiet links, the one shown in ink. */
+.strip-trading-links { display: flex; gap: var(--space-12); margin: 0; padding: 0; list-style: none; }
+.strip-trading-links a { color: var(--ink2); text-decoration: none; }
+.strip-trading-links a:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule); }
+.strip-trading-links a[aria-current='page'] { color: var(--ink); font-weight: var(--weight-semibold); text-decoration: underline; text-decoration-color: var(--ink); }
+.strip-trading-links a:focus-visible { outline-offset: -2px; }
 
 /* The auto-trading state at the strip's end (ui/TradingStrip.tsx): a quiet button that opens the panel. */
 .strip-trading {

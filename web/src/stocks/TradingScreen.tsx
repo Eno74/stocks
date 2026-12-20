@@ -1,0 +1,587 @@
+import { useEffect, useRef, useState } from 'react';
+import { Grid } from '../layout/Grid.tsx';
+import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
+import { formatFixed, formatKrw, formatLargeAmount, formatPointChange, formatSigned, MISSING, toneAt } from '../lib/format.ts';
+import type {
+  TradingAuditEntry,
+  TradingBenchmark,
+  TradingCurve,
+  TradingIntent,
+  TradingLog,
+  TradingPerformance,
+  TradingSleeve,
+  TradingStatus,
+} from '../lib/model.ts';
+import { type TradingSub, tradingHash } from '../lib/route.ts';
+import {
+  ACTOR_LABEL,
+  getTradingLog,
+  getTradingPerformance,
+  HALT_LABEL,
+  modeLabel,
+  reasonLabel,
+  useTradingStatus,
+} from '../lib/trading.ts';
+import { Card, CardState } from '../ui/Card.tsx';
+import {
+  accountEquity,
+  auditText,
+  curveStats,
+  filterIntents,
+  intentOutcome,
+  type LogFilter,
+  logSpan,
+  OUTCOME_LABEL,
+  type Outcome,
+  percentText,
+  priceText,
+  seoulTime,
+  sleeveWeights,
+  strategyLabel,
+  timeline,
+  yardstick,
+} from './tradingReport.ts';
+
+const TABS: readonly { id: TradingSub; label: string }[] = [
+  { id: 'account', label: '계좌·보유' },
+  { id: 'strategy', label: '전략' },
+  { id: 'orders', label: '주문 내역·로그' },
+];
+
+/** A signed amount of won in its direction's colour: +4,800원, −900원; null is "—". */
+function Won({ value }: { value: number | null }) {
+  return <span className={`num stock-${toneAt(value, 0)}`}>{value === null ? MISSING : `${formatSigned(value, 0)}원`}</span>;
+}
+
+/** A signed rate (a fraction) as a percentage in its direction's colour. */
+function Rate({ value }: { value: number | null }) {
+  return <span className={`num stock-${toneAt(value === null ? null : value * 100, 2)}`}>
+    {value === null ? MISSING : `${formatSigned(value * 100, 2)}%`}
+  </span>;
+}
+
+const won = (value: number | null) => (value === null ? MISSING : formatKrw(value));
+
+/**
+ * The screens of the auto-trading record (docs/trading.md 8 '화면 API'), each its own hash that the
+ * market strip links: the account and each sleeve's holdings, the strategies against holding the S&P 500
+ * ETF, and the order log. They read the ledger through the server; nothing here orders.
+ */
+export function TradingScreen({ sub }: { sub: TradingSub }) {
+  const { status, error } = useTradingStatus();
+  const equity = status === null ? null : accountEquity(status);
+  const notes: Record<TradingSub, string> = {
+    account: equity === null ? '' : `자산 ${formatLargeAmount(equity, 'KRW')}`,
+    strategy: status === null ? '' : `묶음 ${status.sleeves.length}개`,
+    orders: status === null ? '' : `오늘 ${status.account.ordersToday}건`,
+  };
+  return (
+    <>
+      <div className="stocks-subtabs-row">
+        <PageTabs
+          name="trading-sub"
+          label="자동투자 화면"
+          className="stocks-subtabs"
+          current={sub}
+          tabs={TABS.map((t) => ({ ...t, hash: tradingHash(t.id), note: <small className="page-tab-note">{notes[t.id]}</small> }))}
+        />
+      </div>
+      <PageTabPanel name="trading-sub" current={sub}>
+        {status === null ? (
+          <Card title="자동투자">
+            {error === null ? <CardState kind="loading">상태를 읽는 중입니다…</CardState> : <CardState kind="error">{error}</CardState>}
+          </Card>
+        ) : sub === 'account' ? (
+          <AccountView status={status} />
+        ) : sub === 'strategy' ? (
+          <StrategyView status={status} />
+        ) : (
+          <OrdersView status={status} />
+        )}
+      </PageTabPanel>
+    </>
+  );
+}
+
+/** "페이퍼 · 실주문 잠김 · 정상 · 시세 12. 21. 14:03": what every screen reads from. */
+function stateMeta(status: TradingStatus): string {
+  return [modeLabel(status), HALT_LABEL[status.halt], status.quotesAt === null ? '시세 없음' : `시세 ${seoulTime(status.quotesAt)}`]
+    .join(' · ');
+}
+
+// ---- 계좌·보유 ----
+
+function AccountView({ status }: { status: TradingStatus }) {
+  const a = status.account;
+  const equity = accountEquity(status);
+  const empty = status.sleeves.length === 0;
+  return (
+    <Grid rows={[
+      [{ size: 'F', cards: {
+        account: (
+          <Card title="계좌 합계" meta={stateMeta(status)} summary={equity === null ? undefined : formatKrw(equity)}>
+            {empty && !status.running ? (
+              <CardState kind="empty">이 서버에서 자동투자가 꺼져 있고 원장에 체결이 없습니다.</CardState>
+            ) : (
+              <>
+                <dl className="stocks-stats trading-stats">
+                  <div><dt>평가 자산</dt><dd>{won(equity)}</dd></div>
+                  <div><dt>현금</dt><dd>{won(a.cash)}</dd></div>
+                  <div><dt>보유 평가액</dt><dd>{won(a.value)}</dd></div>
+                  <div><dt>평가 손익</dt><dd><Won value={a.unrealized} /></dd></div>
+                  <div><dt>실현 손익</dt><dd><Won value={a.realized} /></dd></div>
+                  <div><dt>오늘 손익</dt><dd><Won value={a.dayPnl} /></dd></div>
+                  <div><dt>고점 대비 손실</dt><dd>{a.drawdown === null ? MISSING : formatKrw(a.drawdown)}</dd></div>
+                  <div>
+                    <dt>S&amp;P 500 합산 노출</dt>
+                    <dd>
+                      {status.sp500.weight === null ? MISSING : percentText(status.sp500.weight)}
+                      <span className="stocks-stat-why">
+                        {status.sp500.parts.length === 0
+                          ? '든 종목 없음'
+                          : status.sp500.parts.map((p) => `${p.symbol}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${
+                            p.weight === null ? MISSING : percentText(p.weight)}`).join(' · ')}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+                <p className="stocks-sub trading-foot">
+                  운용 자금 {won(a.capital)}. 현금은 자금과 실현 손익에서 보유 원가를 뺀 값이고, 수수료·세금은 아직 0원으로 봅니다(페이퍼).
+                </p>
+              </>
+            )}
+          </Card>
+        ),
+      } }],
+      [{ size: 'F', cards: {
+        holdings: (
+          <Card title="묶음별 보유" meta={`묶음 ${status.sleeves.length}개`}>
+            {empty ? (
+              <CardState kind="empty">아직 묶음이 없습니다. 엔진이 묶음 설정으로 뜨면 묶음마다 자금과 보유가 여기에 보입니다.</CardState>
+            ) : (
+              status.sleeves.map((s) => <SleeveHoldings key={s.id} sleeve={s} />)
+            )}
+          </Card>
+        ),
+      } }],
+    ]} />
+  );
+}
+
+function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
+  return (
+    <section className="trading-sleeve" aria-label={`${s.id} 묶음`}>
+      <header className="trading-sleeve-head">
+        <h3>{s.id}<span className="stocks-sub"> {strategyLabel(s.strategy)}{s.weight === null ? ' · 설정에서 빠짐' : ` · ${percentText(s.weight)}`}</span></h3>
+        <dl>
+          <div><dt>자금</dt><dd>{won(s.capital)}</dd></div>
+          <div><dt>현금</dt><dd>{won(s.cash)}</dd></div>
+          <div><dt>평가액</dt><dd>{won(s.value)}</dd></div>
+          <div><dt>평가 손익</dt><dd><Won value={s.unrealized} /></dd></div>
+        </dl>
+      </header>
+      {s.holdings.length === 0 ? (
+        <p className="card-note">보유 없음{s.cash === null ? '' : ` · 모두 현금 ${formatKrw(s.cash)}`}</p>
+      ) : (
+        <div className="stocks-table-wrap">
+          <table className="stocks-table trading-table">
+            <thead>
+              <tr>
+                <th scope="col">종목</th>
+                <th scope="col">수량</th>
+                <th scope="col">평균단가</th>
+                <th scope="col">현재가</th>
+                <th scope="col">평가액</th>
+                <th scope="col">평가 손익</th>
+                <th scope="col">수익률</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.holdings.map((h) => (
+                <tr key={h.symbol}>
+                  <th scope="row">{h.symbol}</th>
+                  <td>{formatFixed(h.quantity, 0)}주</td>
+                  <td>{priceText(h.avgPrice, h.currency)}</td>
+                  <td>{h.price === null ? MISSING : priceText(h.price, h.currency)}</td>
+                  <td>{won(h.value)}</td>
+                  <td><Won value={h.unrealized} /></td>
+                  <td><Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---- 전략 ----
+
+type Loaded<T> = { key: string; value: T } | { key: string; error: string };
+
+/** The answer of read for key, read again whenever key changes; null while it is read. */
+function useRead<T>(key: string, read: () => Promise<T>, failed: string): Loaded<T> | null {
+  const [state, setState] = useState<Loaded<T> | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: key names everything read depends on
+  useEffect(() => {
+    let current = true;
+    read().then(
+      (value) => { if (current) setState({ key, value }); },
+      (err: unknown) => { if (current) setState({ key, error: err instanceof Error ? err.message : failed }); },
+    );
+    return () => { current = false; };
+  }, [key]);
+  return state;
+}
+
+function StrategyView({ status }: { status: TradingStatus }) {
+  // The latest quotes move the curves' last point: read again with each status.
+  const loaded = useRead(status.quotesAt ?? status.tradingDay, getTradingPerformance, '성과를 읽지 못했습니다.');
+  const perf = loaded !== null && 'value' in loaded ? loaded.value : null;
+  return (
+    <Grid rows={[
+      [{ size: 'F', cards: {
+        performance: (
+          <Card title="성과 비교" meta={perf?.start ? `${perf.start} 시작 · 같은 날 같은 금액의 S&P 500 ETF 보유와 비교` : undefined}>
+            {loaded === null ? (
+              <CardState kind="loading">성과를 읽는 중입니다…</CardState>
+            ) : 'error' in loaded ? (
+              <CardState kind="error">{loaded.error}</CardState>
+            ) : perf === null || perf.start === null || perf.account === null ? (
+              <CardState kind="empty">
+                페이퍼 엔진이 아직 시작하지 않았습니다. 처음 돈 거래일부터 계좌와 S&amp;P 500 ETF 보유의 곡선을 그립니다.
+              </CardState>
+            ) : (
+              <Performance account={perf.account} benchmark={perf.benchmark} />
+            )}
+          </Card>
+        ),
+      } }],
+      [{ size: 'F', cards: { weights: <WeightsCard status={status} perf={perf} /> } }],
+    ]} />
+  );
+}
+
+function Performance({ account, benchmark }: { account: TradingCurve; benchmark: TradingBenchmark | null }) {
+  const acc = curveStats(account.points, account.capital);
+  const bench = benchmark === null ? null : curveStats(benchmark.points, account.capital);
+  const days = account.points.filter((p) => p.kind === 'close').length;
+  const y = bench === null ? null : yardstick(acc, bench);
+  return (
+    <div className="trading-performance">
+      {account.points.length < 2 ? (
+        <CardState kind="empty">첫 거래일의 기록을 기다리는 중입니다. 장이 끝난 뒤 첫 확인이 그날을 적으면 곡선이 이어집니다.</CardState>
+      ) : (
+        <EquityChart account={account} benchmark={benchmark} />
+      )}
+      <div className="stocks-table-wrap">
+        <table className="stocks-table trading-table">
+          <thead>
+            <tr>
+              <th scope="col">비교</th>
+              <th scope="col">시작 금액</th>
+              <th scope="col">지금</th>
+              <th scope="col">누적 수익</th>
+              <th scope="col">최대 낙폭</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><span className="trading-key is-account" aria-hidden="true" />계좌</th>
+              <td>{formatKrw(account.capital)}</td>
+              <td>{formatKrw(account.points.at(-1)?.equity ?? account.capital)}</td>
+              <td><Rate value={acc.returnRate} /></td>
+              <td>{percentText(acc.maxDrawdown)}</td>
+            </tr>
+            <tr>
+              <th scope="row"><span className="trading-key is-benchmark" aria-hidden="true" />
+                {benchmark === null ? 'S&P 500 ETF 보유' : `${benchmark.symbol} 보유`}</th>
+              {benchmark === null || bench === null ? (
+                <td colSpan={4} className="is-left">비교할 종가가 없습니다(시작 전 종가, 정기 적립 묶음의 종목).</td>
+              ) : (
+                <>
+                  <td>{formatKrw(account.capital)}</td>
+                  <td>{formatKrw(benchmark.points.at(-1)?.equity ?? account.capital)}</td>
+                  <td><Rate value={bench.returnRate} /></td>
+                  <td>{percentText(bench.maxDrawdown)}</td>
+                </>
+              )}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="trading-memo">
+        <p>
+          <strong>판정 기준</strong> 최대 낙폭을 1%p 줄일 때마다 연수익 0.5%p까지 양보한다(소유자 결정, 백테스트와 같은 기준).
+          낙폭을 줄이지 못하면 수익이 높아도 통과로 보지 않는다.
+        </p>
+        {y !== null && y.meets !== null && (
+          <p>
+            지금: 낙폭 {formatPointChange(y.drawdownGain)} {y.drawdownGain >= 0 ? '개선' : '악화'} · 수익 차이{' '}
+            {formatPointChange(y.returnGap)} · 양보 한도 {formatFixed(y.allowed, 1)}%p
+            {y.meets ? ' → 기준 안' : ' → 기준 밖'}{days < 60 ? '(참고)' : ''}
+          </p>
+        )}
+        <p className="stocks-sub">
+          {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금 재투자를 반영한 종가입니다. `}
+          {days === 0 ? '아직 끝난 거래일이 없습니다. ' : `거래일 ${days}일치 기록입니다. `}
+          {days < 60 ? '몇 달 쌓이기 전에는 판정하지 않고 참고로만 봅니다.' : '연수익과 최대 낙폭으로 판정합니다.'}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+const CHART = { height: 200, top: 12, bottom: 24, left: 8, right: 52 } as const;
+
+/**
+ * The account's and the benchmark's return since the start, one point per curve point (not to time
+ * scale). The drawing is as wide as its box, so its type keeps the page's size.
+ */
+function EquityChart({ account, benchmark }: { account: TradingCurve; benchmark: TradingBenchmark | null }) {
+  const box = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(640);
+  useEffect(() => {
+    const figure = box.current;
+    if (figure === null) return;
+    const watch = new ResizeObserver(([entry]) => { if (entry !== undefined) setWidth(Math.max(240, Math.round(entry.contentRect.width))); });
+    watch.observe(figure);
+    return () => watch.disconnect();
+  }, []);
+  const rate = (equity: number) => equity / account.capital - 1;
+  const lines = [account.points.map((p) => rate(p.equity)), ...(benchmark === null ? [] : [benchmark.points.map((p) => rate(p.equity))])];
+  const all = lines.flat();
+  const lo = Math.min(0, ...all);
+  const hi = Math.max(0, ...all);
+  const pad = (hi - lo) * 0.1 || 0.005;
+  const [min, max] = [lo - pad, hi + pad];
+  const n = account.points.length;
+  const x = (i: number) => CHART.left + (width - CHART.left - CHART.right) * (n === 1 ? 0.5 : i / (n - 1));
+  const yOf = (v: number) => CHART.top + (CHART.height - CHART.top - CHART.bottom) * (max - v) / (max - min);
+  const path = (values: number[]) => values.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${yOf(v).toFixed(1)}`).join('');
+  const label = (i: number) => {
+    const p = account.points[i];
+    if (p === undefined) return '';
+    return p.kind === 'start' ? '시작' : p.kind === 'now' ? '지금' : p.date.slice(5);
+  };
+  // About six date labels whatever the length.
+  const every = Math.max(1, Math.ceil(n / 6));
+  const ticks = [max - pad, 0, min + pad].filter((v, i, list) => list.indexOf(v) === i);
+  return (
+    <figure className="trading-chart" ref={box}>
+      <figcaption className="trading-legend">
+        <span className="trading-legend-item"><span className="trading-key is-account" aria-hidden="true" />계좌</span>
+        {benchmark !== null && (
+          <span className="trading-legend-item"><span className="trading-key is-benchmark" aria-hidden="true" />{benchmark.symbol} 보유</span>
+        )}
+        <span className="stocks-sub">시작 대비 수익률, 거래일 끝과 지금</span>
+      </figcaption>
+      <svg viewBox={`0 0 ${width} ${CHART.height}`} width={width} height={CHART.height} role="img"
+        aria-label={`계좌 ${formatSigned((lines[0]?.at(-1) ?? 0) * 100, 2)}%${benchmark === null ? '' : `, 비교 ${formatSigned((lines[1]?.at(-1) ?? 0) * 100, 2)}%`}`}>
+        {ticks.map((v) => (
+          <g key={v}>
+            <line className={v === 0 ? 'trading-zero' : 'trading-grid'} x1={CHART.left} x2={width - CHART.right} y1={yOf(v)} y2={yOf(v)} />
+            <text className="trading-axis" x={width - CHART.right + 6} y={yOf(v) + 4}>{formatSigned(v * 100, 1)}%</text>
+          </g>
+        ))}
+        {account.points.map((p, i) => (i % every === 0 || i === n - 1) && (
+          <text key={`${p.kind}-${p.date}`} className="trading-axis" x={x(i)} y={CHART.height - 6}
+            textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{label(i)}</text>
+        ))}
+        {lines[1] !== undefined && <path className="trading-line is-benchmark" d={path(lines[1])} />}
+        <path className="trading-line is-account" d={path(lines[0] ?? [])} />
+        {(lines[0] ?? []).map((v, i) => (
+          <circle key={account.points[i]?.kind + String(i)} className="trading-dot" cx={x(i)} cy={yOf(v)} r={2.5} />
+        ))}
+      </svg>
+    </figure>
+  );
+}
+
+function WeightsCard({ status, perf }: { status: TradingStatus; perf: TradingPerformance | null }) {
+  const weights = sleeveWeights(status);
+  const curves = new Map((perf?.sleeves ?? []).map((c) => [c.id ?? '', c]));
+  return (
+    <Card title="묶음별 비중과 성과" meta="목표는 설정 비중, 실제는 보유 평가액 ÷ 계좌 자산">
+      {weights.length === 0 ? (
+        <CardState kind="empty">아직 묶음이 없습니다.</CardState>
+      ) : (
+        <div className="stocks-table-wrap">
+          <table className="stocks-table trading-table trading-weights">
+            <thead>
+              <tr>
+                <th scope="col">묶음</th>
+                <th scope="col" className="is-left">전략</th>
+                <th scope="col">목표</th>
+                <th scope="col">실제</th>
+                <th scope="col" className="trading-bar-cell"><span className="sr-only">비중 막대</span></th>
+                <th scope="col">누적 수익</th>
+                <th scope="col">최대 낙폭</th>
+              </tr>
+            </thead>
+            <tbody>
+              {weights.map((w) => {
+                const curve = curves.get(w.id);
+                const stats = curve === undefined ? null : curveStats(curve.points, curve.capital);
+                return (
+                  <tr key={w.id}>
+                    <th scope="row">{w.id}</th>
+                    <td className="is-left">{strategyLabel(w.strategy)}</td>
+                    <td>{w.target === null ? MISSING : percentText(w.target)}</td>
+                    <td>{w.actual === null ? MISSING : percentText(w.actual)}</td>
+                    <td className="trading-bar-cell">
+                      <span className="trading-bar" aria-hidden="true">
+                        {w.target !== null && <span className="trading-bar-target" style={{ width: `${Math.min(100, w.target * 100)}%` }} />}
+                        {w.actual !== null && <span className="trading-bar-actual" style={{ width: `${Math.min(100, w.actual * 100)}%` }} />}
+                      </span>
+                    </td>
+                    <td><Rate value={stats?.returnRate ?? null} /></td>
+                    <td>{stats === null ? MISSING : percentText(stats.maxDrawdown)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="stocks-sub trading-foot">
+        정기 적립은 자금을 12달에 나눠 넣으므로 처음 몇 달은 실제 비중이 목표보다 낮은 것이 규칙대로입니다. 남는 몫은 묶음에 현금으로
+        있습니다. 묶음의 누적 수익은 묶음 자금 대비입니다.
+      </p>
+    </Card>
+  );
+}
+
+// ---- 주문 내역·로그 ----
+
+const SPANS = [7, 30, 90] as const;
+const OUTCOMES: readonly Outcome[] = ['filled', 'open', 'canceled', 'risk', 'book', 'broker', 'unknown'];
+
+function OrdersView({ status }: { status: TradingStatus }) {
+  const [days, setDays] = useState<(typeof SPANS)[number]>(7);
+  const [filter, setFilter] = useState<LogFilter>({ sleeve: '', symbol: '', outcome: '' });
+  const { from, to } = logSpan(status.tradingDay, days);
+  // A new intent shows with the next status (the newest one changes).
+  const loaded = useRead(`${from}/${to}/${status.recentIntents[0]?.updatedAt ?? ''}`, () => getTradingLog(from, to),
+    '주문 기록을 읽지 못했습니다.');
+  const log: TradingLog | null = loaded !== null && 'value' in loaded ? loaded.value : null;
+  const sleeves = [...new Set([...status.sleeves.map((s) => s.id), ...(log?.intents ?? []).map((i) => i.sleeve)])];
+  const symbols = [...new Set((log?.intents ?? []).map((i) => i.symbol))].sort();
+  const shown = log === null ? [] : filterIntents(log.intents, filter);
+  const toolbar = (
+    <div className="trading-filters">
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+      <div className="stocks-segment" role="group" aria-label="기간">
+        {SPANS.map((d) => <button key={d} type="button" aria-pressed={days === d} onClick={() => setDays(d)}>{d}일</button>)}
+      </div>
+      <label>
+        <span className="sr-only">묶음</span>
+        <select value={filter.sleeve} onChange={(e) => setFilter({ ...filter, sleeve: e.target.value })}>
+          <option value="">묶음 전체</option>
+          {sleeves.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+      </label>
+      <label>
+        <span className="sr-only">종목</span>
+        <select value={filter.symbol} onChange={(e) => setFilter({ ...filter, symbol: e.target.value })}>
+          <option value="">종목 전체</option>
+          {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+      </label>
+      <label>
+        <span className="sr-only">결과</span>
+        <select value={filter.outcome} onChange={(e) => setFilter({ ...filter, outcome: e.target.value as Outcome | '' })}>
+          <option value="">결과 전체</option>
+          {OUTCOMES.map((o) => <option key={o} value={o}>{OUTCOME_LABEL[o]}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+  return (
+    <Grid rows={[[
+      { size: 'L', cards: {
+        timeline: (
+          <Card title="주문 타임라인" meta={`${from} ~ ${to} · 최신순`} toolbar={toolbar}>
+            {loaded === null ? (
+              <CardState kind="loading">주문 기록을 읽는 중입니다…</CardState>
+            ) : 'error' in loaded ? (
+              <CardState kind="error">{loaded.error}</CardState>
+            ) : shown.length === 0 ? (
+              <CardState kind="empty">
+                {log !== null && log.intents.length > 0
+                  ? `조건에 맞는 주문이 없습니다(이 기간 전체 ${log.intents.length}건).`
+                  : '이 기간에 주문 의도가 없습니다. 전략이 판단해 위험 검사까지 간 주문만 남습니다(쿨다운·호가 대기는 남지 않습니다).'}
+              </CardState>
+            ) : (
+              <ol className="trading-timeline">
+                {shown.map((intent, index) => <IntentItem key={intent.id} intent={intent} open={index < 8} />)}
+              </ol>
+            )}
+          </Card>
+        ),
+      } },
+      { size: 'S', cards: {
+        audit: (
+          <Card title="정지·재개 기록" meta={`${from} ~ ${to}`}>
+            {loaded === null ? (
+              <CardState kind="loading">기록을 읽는 중입니다…</CardState>
+            ) : log === null ? (
+              <CardState kind="error">{'error' in loaded ? loaded.error : ''}</CardState>
+            ) : log.audit.length === 0 ? (
+              <CardState kind="empty">이 기간에 정지·재개·한도 변경이 없습니다.</CardState>
+            ) : (
+              <ol className="trading-audit">{log.audit.map((e) => <AuditItem key={e.id} entry={e} />)}</ol>
+            )}
+          </Card>
+        ),
+      } },
+    ]]} />
+  );
+}
+
+function IntentItem({ intent, open }: { intent: TradingIntent; open: boolean }) {
+  const outcome = intentOutcome(intent);
+  const side = intent.side === 'buy' ? '매수' : '매도';
+  return (
+    <li className="trading-intent">
+      <details open={open}>
+        <summary className="trading-intent-head">
+          <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time>
+          <span className="trading-intent-what">
+            <strong>{intent.symbol}</strong> {side} {formatFixed(intent.quantity, 0)}주
+            {intent.limitPrice !== null && ` · 지정가 ${priceText(intent.limitPrice, intent.currency)}`}
+          </span>
+          <span className="stocks-sub">{intent.sleeve}</span>
+          <span className={`trading-outcome is-${outcome}`}>{OUTCOME_LABEL[outcome]}
+            {outcome === 'filled' || intent.filledQuantity === 0 ? '' : ` · ${formatFixed(intent.filledQuantity, 0)}주 체결`}</span>
+        </summary>
+        <ol className="trading-steps">
+          {timeline(intent).map((step) => (
+            <li key={`${step.kind}-${step.title}-${step.at ?? ''}`} className={`trading-step is-${step.tone}`}>
+              <div className="trading-step-head">
+                <span>{step.title}</span>
+                {step.at !== null && <time className="stocks-sub" dateTime={step.at}>{seoulTime(step.at)}</time>}
+              </div>
+              {step.lines.length > 0 && <p>{step.lines.join(' · ')}</p>}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </li>
+  );
+}
+
+function AuditItem({ entry }: { entry: TradingAuditEntry }) {
+  const { title, change, reason } = auditText(entry);
+  const why = reason === '' ? '' : reasonLabel({ changedBy: entry.actor, reason });
+  return (
+    <li className={`trading-audit-item is-${entry.action}`}>
+      <div className="trading-step-head">
+        <strong>{title}</strong>
+        <time className="stocks-sub" dateTime={entry.at}>{seoulTime(entry.at)}</time>
+      </div>
+      <p>{[change, ACTOR_LABEL[entry.actor], why].filter((s) => s !== '').join(' · ')}</p>
+    </li>
+  );
+}

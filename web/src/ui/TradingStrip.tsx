@@ -1,21 +1,33 @@
+import { stocksViewOf, type TradingSub, tradingHash, useShownHash } from '../lib/route.ts';
 import { useActiveAccount } from '../lib/session.ts';
 import { HALT_LABEL, modeLabel, modeShort, openTradingPanel, useTradingStatus } from '../lib/trading.ts';
 
-// The end of the market strip: the auto-trading state, which opens the trading panel, then what trading
-// adds in 2027 (docs/trading.md), struck through and unavailable (styles/layout.css .strip-later).
-const LATER = ['계좌·보유', '전략', '주문 내역·로그'] as const;
+// The end of the market strip: the auto-trading state, which opens the trading panel, then the screens
+// of the trading record (stocks/TradingScreen.tsx), the one shown marked.
+const SCREENS: readonly { id: TradingSub; label: string }[] = [
+  { id: 'account', label: '계좌·보유' },
+  { id: 'strategy', label: '전략' },
+  { id: 'orders', label: '주문 내역·로그' },
+];
 
 export function TradingStrip() {
   const { account } = useActiveAccount();
+  const view = stocksViewOf(useShownHash());
+  if (account === null) return null;
   return (
-    <div className="strip-later">
-      {account !== null && <TradingState />}
-      <div className="strip-later-soon" title="자동투자 화면은 2027년에 엽니다">
-        <span className="strip-later-year">2027</span>
-        <ul aria-label="2027년에 여는 메뉴">
-          {LATER.map((label) => <li key={label}>{label}</li>)}
+    <div className="strip-end">
+      <TradingState />
+      <nav aria-label="자동투자 화면">
+        <ul className="strip-trading-links">
+          {SCREENS.map((s) => (
+            <li key={s.id}>
+              <a href={tradingHash(s.id)} aria-current={view.tab === 'trading' && view.trading === s.id ? 'page' : undefined}>
+                {s.label}
+              </a>
+            </li>
+          ))}
         </ul>
-      </div>
+      </nav>
     </div>
   );
 }

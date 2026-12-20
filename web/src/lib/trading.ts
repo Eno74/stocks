@@ -3,13 +3,16 @@
 // 긴급 정지 button, the market strip and the panel share. The status is not stored in the browser.
 import { useEffect, useSyncExternalStore } from 'react';
 import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from './api.ts';
-import { isRecord, isStrOrNull } from './guards.ts';
+import { isNum, isRecord, isStrOrNull } from './guards.ts';
 import type {
   TradingActor,
+  TradingCurvePoint,
   TradingExposure,
   TradingHalt,
   TradingHaltResult,
+  TradingLog,
   TradingMode,
+  TradingPerformance,
   TradingState,
   TradingStatus,
 } from './model.ts';
@@ -34,6 +37,40 @@ export async function getTradingStatus(): Promise<TradingStatus> {
   const body = await readJson(await request('/api/trading/status', { headers: JSON_HEADERS }));
   if (!isTradingStatus(body)) throw new Error(BAD_SHAPE);
   return body;
+}
+
+const POINT_KINDS: readonly string[] = ['start', 'close', 'now'];
+
+function isCurvePoints(v: unknown): v is TradingCurvePoint[] {
+  return Array.isArray(v) && v.every((p) => isRecord(p) && typeof p.date === 'string' && POINT_KINDS.includes(p.kind as string) &&
+    isNum(p.equity));
+}
+
+const isCurve = (v: unknown) => isRecord(v) && isNum(v.capital) && isCurvePoints(v.points);
+
+/** The curves of GET /api/trading/performance; a curve's first point is its start. */
+export function isTradingPerformance(v: unknown): v is TradingPerformance {
+  return isRecord(v) && isStrOrNull(v.start) && (v.account === null || isCurve(v.account)) &&
+    Array.isArray(v.sleeves) && v.sleeves.every((s) => isCurve(s) && typeof s.id === 'string') &&
+    (v.benchmark === null || isRecord(v.benchmark) && typeof v.benchmark.symbol === 'string' && isCurvePoints(v.benchmark.points));
+}
+
+export async function getTradingPerformance(): Promise<TradingPerformance> {
+  const body = await readJson(await request('/api/trading/performance', { headers: JSON_HEADERS }));
+  if (!isTradingPerformance(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** The order log of the trading days from..to (YYYY-MM-DD, inclusive, at most 92 days). */
+export async function getTradingLog(from: string, to: string): Promise<TradingLog> {
+  const query = new URLSearchParams({ from, to });
+  const body = await readJson(await request(`/api/trading/log?${query}`, { headers: JSON_HEADERS }));
+  if (!isRecord(body) || typeof body.from !== 'string' || typeof body.to !== 'string' || !Array.isArray(body.intents) ||
+    !Array.isArray(body.audit) || !body.intents.every((i) => isRecord(i) && typeof i.id === 'number' &&
+      (i.events === undefined || Array.isArray(i.events)))) {
+    throw new Error(BAD_SHAPE);
+  }
+  return body as unknown as TradingLog;
 }
 
 async function changeHalt(path: string, reason: string): Promise<TradingHaltResult> {
@@ -110,7 +147,7 @@ export function sp500Label(e: TradingExposure): string | null {
 }
 
 /** The reason of the saved state in words: an automatic halt's trigger named, the owner's words as written. */
-export function reasonLabel(state: TradingState): string {
+export function reasonLabel(state: Pick<TradingState, 'changedBy' | 'reason'>): string {
   if (state.changedBy === 'auto') return TRIGGER_LABEL[state.reason] ?? state.reason;
   return state.reason;
 }

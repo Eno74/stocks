@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
-import { filingsHash, STOCK_SUBS, stocksHash, stocksViewOf } from './route.ts';
+import { filingsHash, STOCK_SUBS, stocksHash, stocksViewOf, TRADING_SUBS, tradingHash } from './route.ts';
 
-const view = (tab: string, symbol: string | null, sub = 'overview', item: string | null = null) => ({ tab, symbol, sub, item });
+const view = (tab: string, symbol: string | null, sub = 'overview', item: string | null = null, trading = 'account') =>
+  ({ tab, symbol, sub, item, trading });
 
 it('reads each tab back from its hash', () => {
   expect(stocksViewOf(stocksHash('home'))).toEqual(view('home', null));
@@ -65,4 +66,14 @@ it('falls back to home for anything it does not know', () => {
   }
   // A malformed escape opens the stock tab without a symbol instead of throwing.
   expect(stocksViewOf('#/stock/%E0%A4%A')).toEqual(view('stock', null));
+});
+
+it('reads each screen of the trading record, the account by default', () => {
+  for (const sub of TRADING_SUBS) {
+    expect(stocksViewOf(tradingHash(sub))).toEqual(view('trading', null, 'overview', null, sub));
+  }
+  expect(stocksViewOf('#/trading')).toEqual(view('trading', null));
+  expect(stocksViewOf('#/trading/unknown')).toEqual(view('trading', null));
+  // The panel's address is not the trading tab.
+  expect(stocksViewOf('#trading')).toEqual(view('home', null));
 });
