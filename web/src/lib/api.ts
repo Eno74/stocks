@@ -1,8 +1,8 @@
 // Requests to the server that served this page (same origin, /api/...). Errors
 // carry only a fixed description and the HTTP status; the response body is
 // never read into an error or a log.
-import { isNum, isNumOrNull, isRecord } from './guards.ts';
-import type { Account, EconomyIndicator, RatePoint } from './model.ts';
+import { isNum, isRecord } from './guards.ts';
+import type { Account, RatePoint } from './model.ts';
 
 export const TIMEOUT_MS = 10_000;
 export const LOGIN_PATH = '/api/auth/login';
@@ -125,26 +125,7 @@ export async function logout(): Promise<void> {
 
 // ---- Bank of Korea ECOS ----
 
-export const ECONOMY_NOT_CONFIGURED = '한국은행 ECOS API 키가 서버에 설정되지 않았습니다.';
-
-function isEconomyIndicator(v: unknown): v is EconomyIndicator {
-  return isRecord(v) && typeof v.category === 'string' && typeof v.name === 'string' && isNumOrNull(v.value) &&
-    typeof v.unit === 'string' && typeof v.period === 'string';
-}
-
-/** GET /api/economy/indicators: the latest ECOS key statistics. 503 when the server has no ECOS key. */
-export async function getEconomyIndicators(): Promise<EconomyIndicator[]> {
-  let response: Response;
-  try {
-    response = await request('/api/economy/indicators', { headers: JSON_HEADERS });
-  } catch (error) {
-    if (error instanceof ServerError && error.status === 503) throw new Error(ECONOMY_NOT_CONFIGURED);
-    throw error;
-  }
-  const body = await readJson(response);
-  if (!Array.isArray(body) || !body.every(isEconomyIndicator)) throw new Error(BAD_SHAPE);
-  return body.map(({ category, name, value, unit, period }) => ({ category, name, value, unit, period }));
-}
+const ECONOMY_NOT_CONFIGURED = '한국은행 ECOS API 키가 서버에 설정되지 않았습니다.';
 
 function isRatePoint(v: unknown): v is RatePoint {
   return isRecord(v) && typeof v.date === 'string' && isNum(v.value);

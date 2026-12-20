@@ -187,7 +187,7 @@ sudo bash deploy/switch-over.sh --rollback   # 대시보드로 되돌리기
 | `DATA_GO_KR_API_KEY` | 배당·옵션·VKOSPI | 안 씀 | 위와 같음 |
 | `ALPHAVANTAGE_API_KEY` | 미국 실적일·EPS 추정치·실적 서프라이즈 예상치 | 안 씀 | 위와 같음 |
 | `FRED_API_KEY` | 시장 날씨·변동성 지수 | 안 씀(시장 날씨·심리 지표가 `internal/stocks`에 있다) | 위와 같음 |
-| `ECOS_API_KEY` | 경제 지표·원/달러·반도체 물가 | **씀**: `internal/economy`의 `/api/economy/indicators`·`/api/economy/usdkrw`(경제 지표 위젯) | 안 된다. 양쪽에 둔다 |
+| `ECOS_API_KEY` | 경제 지표·원/달러·반도체 물가 | **씀**: `internal/economy`의 `/api/economy/usdkrw`(시장 날씨의 원/달러 선), `/api/economy/indicators`(화면은 쓰지 않음) | 안 된다. 양쪽에 둔다 |
 
 토큰을 폐기하는 것은 토스뿐이다(새 토큰이 앞의 것을 무효로 만든다). 한투는 키당 호출 한도를 나눠 쓰고, 나머지는 같은 키를 두 서버가 써도 한도만 같이 쓴다.
 

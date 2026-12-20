@@ -282,11 +282,6 @@ export function hysteresisText(grade: StockGrade): string {
   return parts.join(' · ');
 }
 
-/** How many grades fall in each step, best first. */
-export function gradeDistribution(grades: readonly StockGrade[]): { grade: StockGradeValue; count: number }[] {
-  return GRADE_VALUES.map((value) => ({ grade: value, count: grades.filter((g) => g.grade === value).length }));
-}
-
 /** Indices of the first point of each month after the first, with the month label. */
 export function monthTicks(points: readonly GradePoint[]): { index: number; label: string }[] {
   const out: { index: number; label: string }[] = [];

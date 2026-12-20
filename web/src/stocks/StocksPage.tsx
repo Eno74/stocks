@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
-import { PageLayout } from '../layout/PageLayout.tsx';
+import { Grid } from '../layout/Grid.tsx';
 import { PageMenu } from '../layout/PageMenu.tsx';
 import { PageShell } from '../layout/PageShell.tsx';
 import { useRailColumn } from '../layout/Workspace.tsx';
@@ -59,7 +59,7 @@ export function useDefaultSymbol(): string | null {
 /** Schedule tab (one card). */
 export function StocksScheduleLayout() {
   return (
-    <PageLayout page="stocksSchedule" cards={{ schedule: <Card title="일정"><MarketSchedule days={400} label="일정" /></Card> }} />
+    <Grid rows={[[{ size: 'F', cards: { schedule: <Card title="일정"><MarketSchedule days={400} label="일정" /></Card> } }]]} />
   );
 }
 

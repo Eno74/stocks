@@ -31,10 +31,9 @@ import {
   periodIntervals,
 } from './stocks.ts';
 import { liveLabelOf, useLive, useLiveSymbols, withLiveCandle, withLiveTick } from './live.ts';
-import { LayoutStatus, PageLayout } from '../layout/PageLayout.tsx';
+import { Grid, type Place } from '../layout/Grid.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { Workspace } from '../layout/Workspace.tsx';
-import type { GridPageId } from '../lib/layoutConfig.ts';
 import { type StockSub, stocksHash } from '../lib/route.ts';
 import { addDays, addSessions, daysUntil, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
@@ -110,13 +109,37 @@ const SUB_TABS: readonly { id: StockSub; label: string }[] = [
   { id: 'filings', label: '공시·뉴스' },
 ];
 
-const SUB_PAGE = {
-  overview: 'stockOverview',
-  earnings: 'stockEarnings',
-  value: 'stockValue',
-  flows: 'stockFlows',
-  filings: 'stockFilings',
-} as const satisfies Record<StockSub, GridPageId>;
+type SubCards = Readonly<Record<
+  | 'grade' | 'range' | 'events' | 'reaction' | 'surprise' | 'valuation' | 'reports' | 'summary' | 'financials' | 'flow' | 'insiders'
+  | 'institutions' | 'options' | 'foreign' | 'lending' | 'disclosures' | 'digest' | 'news',
+  ReactNode
+>>;
+
+/** Each sub-tab's cards in rows of the page grid. */
+function subRows(c: SubCards): Record<StockSub, Place[][]> {
+  return {
+    overview: [
+      [{ size: 'M', cards: { grade: c.grade } }, { size: 'M', cards: { range: c.range } }],
+      [{ size: 'M', cards: { events: c.events } }],
+    ],
+    earnings: [[{ size: 'L', cards: { reaction: c.reaction } }, { size: 'S', cards: { surprise: c.surprise, events: c.events } }]],
+    value: [
+      [{ size: 'L', cards: { valuation: c.valuation } }, { size: 'S', cards: { reports: c.reports, summary: c.summary } }],
+      [{ size: 'F', cards: { financials: c.financials } }],
+    ],
+    flows: [
+      [{ size: 'M', cards: { flow: c.flow } }, { size: 'M', cards: { insiders: c.insiders } }],
+      // US symbols: 13F holders and options. A Korean symbol has neither, so this row goes away and the
+      // foreign ownership and lending row below (domestic only) takes its place.
+      [{ size: 'M', cards: { institutions: c.institutions } }, { size: 'M', cards: { options: c.options } }],
+      [{ size: 'M', cards: { foreign: c.foreign } }, { size: 'M', cards: { lending: c.lending } }],
+    ],
+    filings: [
+      [{ size: 'L', cards: { disclosures: c.disclosures } }, { size: 'S', cards: { digest: c.digest } }],
+      [{ size: 'F', cards: { news: c.news } }],
+    ],
+  };
+}
 
 /** The filings sub-tab counts the filings of this many days, today included. */
 const RECENT_FILING_DAYS = 7;
@@ -177,7 +200,7 @@ function useFundamentals(symbol: string | null, tick: number | null): Fundamenta
 
 /**
  * Stock tab: the watchlist rail; the symbol's header, the chart and the sub-tabs over the sub-tab's cards
- * in the main column; trades, today's range, theses with alerts and holders on the right (layoutConfig.ts).
+ * in the main column; trades, today's range, theses with alerts and holders on the right.
  * State shared by the sub-tabs (chart period, filing kinds, the focused filing date) lives here, so it
  * stays while the sub-tabs and the symbol change.
  */
@@ -349,14 +372,19 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
     <Workspace
       rail={rail}
       aside={
-        <PageLayout
-          page="stockAside"
-          cards={{
-            trades: <TradesCard symbol={symbol} currency={currency} />,
-            quote: <DayQuoteCard symbol={symbol} quote={quote} daily={daily} currency={currency} loading={own === null && cachedQuote === undefined} />,
-            plans: <PlansCard key={symbol} symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-            holders: <HoldersCard symbol={symbol} tick={tick} />,
-          }}
+        // Live trades, today's range, the symbol's theses and alerts, then who holds and trades it. Below
+        // 900px these follow the sub-tab's cards; phones show today's range in the stock header instead.
+        <Grid
+          phoneHidden={['quote']}
+          rows={[[{
+            size: 'F',
+            cards: {
+              trades: <TradesCard symbol={symbol} currency={currency} />,
+              quote: <DayQuoteCard symbol={symbol} quote={quote} daily={daily} currency={currency} loading={own === null && cachedQuote === undefined} />,
+              plans: <PlansCard key={symbol} symbol={symbol} price={quote?.price ?? null} currency={currency} />,
+              holders: <HoldersCard symbol={symbol} tick={tick} />,
+            },
+          }]]}
         />
       }
     >
@@ -392,105 +420,108 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
           )}
         />
       </Card>
-      <PageLayout
-        page="stockChart"
-        cards={{
-          chart: (
-            <Card
-              aria-label="차트"
-              className={[
-                'stocks-chart-card',
-                chartMore && 'is-more',
-                large && 'is-large',
-              ].filter(Boolean).join(' ')}
-            >
-              <div className="stocks-chart-tools">
-                {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-                <div className="stocks-segment" role="group" aria-label="기간">
-                  {PERIOD_IDS.map((id) => (
-                    <button key={id} type="button" aria-pressed={periodId === id} onClick={() => pickPeriod(id)}>
-                      {PERIOD_LABEL[id]}
-                    </button>
-                  ))}
-                </div>
-                {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
-                <div className="stocks-segment" role="group" aria-label="봉 간격">
-                  {INTERVALS.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={isMinuteInterval(item.id) ? 'is-extra' : undefined}
-                      aria-pressed={interval === item.id}
-                      disabled={!allowedIntervals.includes(item.id)}
-                      title={allowedIntervals.includes(item.id) ? undefined : `${PERIOD_LABEL[periodId]} 기간에는 쓸 수 없는 간격입니다`}
-                      onClick={() => setChartInterval(item.id)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a row of checkboxes */}
-                <div className="stocks-chart-toggles" role="group" aria-label="지표와 표시">
-                  {TOGGLES.map((item) => (
-                    <label key={item.id} className={item.extra ? 'is-extra' : undefined}>
-                      <input
-                        type="checkbox"
-                        className="stocks-chart-check"
-                        checked={show[item.id]}
-                        onChange={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
-                      />
-                      {item.label}
-                    </label>
-                  ))}
-                </div>
-                <button type="button" className="pill pill-quiet stocks-chart-more" aria-expanded={chartMore}
-                  onClick={() => setChartMore((open) => !open)}>
-                  {chartMore ? '접기' : '더보기'}
-                </button>
-                <button type="button" className="pill pill-quiet stocks-chart-large" aria-pressed={large} onClick={() => setLarge((on) => !on)}>
-                  {large ? '작게 보기' : '크게 보기'}
-                </button>
-              </div>
-              <div className="stocks-plot">
-                <div className="stocks-draw" role="toolbar" aria-label="그리기 (준비 중)" aria-orientation="vertical">
-                  {DRAW_TOOLS.map((tool) => (
-                    <button key={tool.id} type="button" className="stocks-draw-tool" aria-disabled="true" aria-label={tool.label} title={`${tool.label} · 준비 중`}>
-                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d={tool.path} /></svg>
-                    </button>
-                  ))}
-                  <span className="stocks-draw-sep" aria-hidden="true" />
-                  <button type="button" className="stocks-draw-tool" aria-disabled="true" aria-label="그린 것 지우기" title="그린 것 지우기 · 준비 중">
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9" /></svg>
+      {/* The chart sits over the sub-tabs, so every sub-tab shows it. */}
+      <Grid
+        rows={[[{
+          size: 'F',
+          cards: {
+            chart: (
+              <Card
+                aria-label="차트"
+                className={[
+                  'stocks-chart-card',
+                  chartMore && 'is-more',
+                  large && 'is-large',
+                ].filter(Boolean).join(' ')}
+              >
+                <div className="stocks-chart-tools">
+                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+                  <div className="stocks-segment" role="group" aria-label="기간">
+                    {PERIOD_IDS.map((id) => (
+                      <button key={id} type="button" aria-pressed={periodId === id} onClick={() => pickPeriod(id)}>
+                        {PERIOD_LABEL[id]}
+                      </button>
+                    ))}
+                  </div>
+                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
+                  <div className="stocks-segment" role="group" aria-label="봉 간격">
+                    {INTERVALS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={isMinuteInterval(item.id) ? 'is-extra' : undefined}
+                        aria-pressed={interval === item.id}
+                        disabled={!allowedIntervals.includes(item.id)}
+                        title={allowedIntervals.includes(item.id) ? undefined : `${PERIOD_LABEL[periodId]} 기간에는 쓸 수 없는 간격입니다`}
+                        onClick={() => setChartInterval(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a row of checkboxes */}
+                  <div className="stocks-chart-toggles" role="group" aria-label="지표와 표시">
+                    {TOGGLES.map((item) => (
+                      <label key={item.id} className={item.extra ? 'is-extra' : undefined}>
+                        <input
+                          type="checkbox"
+                          className="stocks-chart-check"
+                          checked={show[item.id]}
+                          onChange={() => setShow((current) => ({ ...current, [item.id]: !current[item.id] }))}
+                        />
+                        {item.label}
+                      </label>
+                    ))}
+                  </div>
+                  <button type="button" className="pill pill-quiet stocks-chart-more" aria-expanded={chartMore}
+                    onClick={() => setChartMore((open) => !open)}>
+                    {chartMore ? '접기' : '더보기'}
+                  </button>
+                  <button type="button" className="pill pill-quiet stocks-chart-large" aria-pressed={large} onClick={() => setLarge((on) => !on)}>
+                    {large ? '작게 보기' : '크게 보기'}
                   </button>
                 </div>
-                <div className="stocks-plot-main">
-                  {chart.kind === 'loading' && <CardState kind="loading">차트를 불러오는 중입니다…</CardState>}
-                  {chart.kind === 'failed' && <CardState kind="error">{chart.message}</CardState>}
-                  {chart.kind === 'done' && chart.candles.length === 0 && <CardState kind="empty">표시할 시세가 없습니다.</CardState>}
-                  {chart.kind === 'done' && chart.candles.length > 0 && (
-                    <StockChart
-                      key={symbol}
-                      name={name}
-                      candles={candles}
-                      bars={bars}
-                      interval={interval}
-                      currency={currency}
-                      range={isMinuteInterval(interval) || !show.range ? null : range}
-                      show={show}
-                      marks={marks}
-                      focus={focusDate}
-                      reference={reference}
-                      large={large}
-                      filingsHref={stocksHash('stock', symbol, 'filings')}
-                      onOpenFilings={openFilings}
-                    />
-                  )}
-                  {daily !== null && <SignalChips daily={daily} currency={currency} />}
+                <div className="stocks-plot">
+                  <div className="stocks-draw" role="toolbar" aria-label="그리기 (준비 중)" aria-orientation="vertical">
+                    {DRAW_TOOLS.map((tool) => (
+                      <button key={tool.id} type="button" className="stocks-draw-tool" aria-disabled="true" aria-label={tool.label} title={`${tool.label} · 준비 중`}>
+                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d={tool.path} /></svg>
+                      </button>
+                    ))}
+                    <span className="stocks-draw-sep" aria-hidden="true" />
+                    <button type="button" className="stocks-draw-tool" aria-disabled="true" aria-label="그린 것 지우기" title="그린 것 지우기 · 준비 중">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9" /></svg>
+                    </button>
+                  </div>
+                  <div className="stocks-plot-main">
+                    {chart.kind === 'loading' && <CardState kind="loading">차트를 불러오는 중입니다…</CardState>}
+                    {chart.kind === 'failed' && <CardState kind="error">{chart.message}</CardState>}
+                    {chart.kind === 'done' && chart.candles.length === 0 && <CardState kind="empty">표시할 시세가 없습니다.</CardState>}
+                    {chart.kind === 'done' && chart.candles.length > 0 && (
+                      <StockChart
+                        key={symbol}
+                        name={name}
+                        candles={candles}
+                        bars={bars}
+                        interval={interval}
+                        currency={currency}
+                        range={isMinuteInterval(interval) || !show.range ? null : range}
+                        show={show}
+                        marks={marks}
+                        focus={focusDate}
+                        reference={reference}
+                        large={large}
+                        filingsHref={stocksHash('stock', symbol, 'filings')}
+                        onOpenFilings={openFilings}
+                      />
+                    )}
+                    {daily !== null && <SignalChips daily={daily} currency={currency} />}
+                  </div>
                 </div>
-              </div>
-            </Card>
-          ),
-        }}
+              </Card>
+            ),
+          },
+        }]]}
       />
       <div className="stocks-subtabs-row">
         <PageTabs
@@ -500,13 +531,10 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
           current={sub}
           tabs={SUB_TABS.map((item) => ({ ...item, hash: stocksHash('stock', symbol, item.id), badge: badges[item.id] }))}
         />
-        <LayoutStatus page={SUB_PAGE[sub]} count={false} />
       </div>
       <PageTabPanel name="stock-sub" current={sub}>
-        <PageLayout
-          page={SUB_PAGE[sub]}
-          statusInHeader
-          cards={{
+        <Grid
+          rows={subRows({
             flow: <FlowCard state={flows} />,
             reports: <ReportsCard symbol={symbol} price={quote?.price ?? null} currency={currency} />,
             news: <NewsCard symbol={symbol} title="뉴스" />,
@@ -564,7 +592,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
                 <SymbolEvents symbol={symbol} />
               </Card>
             ),
-          }}
+          })[sub]}
         />
       </PageTabPanel>
       {editor.saving && <Toast>관심 종목을 서버에 저장하는 중입니다…</Toast>}

@@ -1,8 +1,8 @@
 // Wires the page to its data. There is no background process on the web: the
 // open page itself refreshes the caches, on start and then on a timer while it
 // is visible. Each refresh runs on its own and records its own failure.
-import { getEconomyIndicators } from './lib/api.ts';
 import { caches, refreshCache } from './lib/cache.ts';
+import { removeStoredValues } from './lib/store.ts';
 import { isRefreshTargetActive, type RefreshTarget, type Refresher, registerRefreshers, requestRefresh } from './lib/refresh.ts';
 import {
   activeAccount,
@@ -44,10 +44,13 @@ async function refreshStocksMarket(): Promise<boolean> {
   return quotes && indices;
 }
 
-const SLOW_TARGETS: readonly RefreshTarget[] = ['stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures', 'economy'];
+const SLOW_TARGETS: readonly RefreshTarget[] = ['stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures'];
 
 /** Registers the refreshers and starts the periodic refresh. Returns a function that stops everything. */
 export function startApp(): () => void {
+  // Card layouts saved while cards could be moved, hidden and folded, and the cache of the ECOS card that
+  // is gone: nothing reads them any more.
+  removeStoredValues((key) => key.startsWith('stocks:cards:') || key === 'stocks:cache:economy');
   consumeLoginResult();
   const unwatchSession = watchSession();
   // Nothing is fetched for a browser that is not signed in.
@@ -58,7 +61,6 @@ export function startApp(): () => void {
     stocksWeather: guarded(() => refreshCache(caches.stocksWeather, getMarketWeather)),
     stocksGrades: guarded(() => refreshCache(caches.stocksGrades, getStockGrades)),
     stocksFigures: guarded(() => refreshCache(caches.stocksFigures, getWatchlistFigures)),
-    economy: guarded(() => refreshCache(caches.economy, getEconomyIndicators)),
   });
 
   const refreshActive = (targets: readonly RefreshTarget[]) => {

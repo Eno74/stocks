@@ -329,7 +329,6 @@
 .stocks-section-head { display: flex; align-items: baseline; gap: 10px; padding-top: var(--space-20); }
 .stocks-section-head h2 { margin: 0; font-size: var(--size-section); font-weight: var(--weight-semibold); letter-spacing: -0.015em; }
 .stocks-section-head .stocks-sub { font-size: var(--size-aux); }
-.stocks-section-head .layout-status { align-self: center; margin-inline-start: auto; }
 .stocks-section-short { display: none; }
 /* Home: the morning summary and the market weather over the two sections, a rule under them. */
 .stocks-lead { border-bottom: 1px solid var(--rule); }
@@ -404,14 +403,6 @@
 .stocks-grade-dir.is-up { color: var(--grade-teal); }
 .stocks-grade-dir.is-down { color: var(--grade-orange); }
 .stocks-grade-dir.is-same { color: var(--ink2); }
-.stocks-grade-dist { display: flex; gap: 2px; }
-.stocks-grade-dist .stocks-grade { flex-basis: 0; min-width: 0; border-radius: 0; overflow: hidden; white-space: nowrap; }
-.stocks-grade-dist .stocks-grade:first-child { border-radius: var(--radius-tag) 0 0 var(--radius-tag); }
-.stocks-grade-dist .stocks-grade:last-child { border-radius: 0 var(--radius-tag) var(--radius-tag) 0; }
-.stocks-grade-dist .stocks-grade:only-child { border-radius: var(--radius-tag); }
-.stocks-grade-ranking { display: flex; flex-direction: column; gap: 10px; }
-.stocks-grade-list .stocks-row { grid-template-columns: 1.5rem minmax(0, 1fr) auto auto; }
-.stocks-grade-rank { color: var(--ink2); font-size: 12px; text-align: right; }
 .stocks-grade-body { display: flex; flex-direction: column; gap: 12px; }
 .stocks-grade-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .stocks-grade-head .stocks-grade-chip { min-height: 44px; font-size: 18px; padding: 0 14px; }
@@ -921,7 +912,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .stocks-alert-head .pill { min-height: 26px; margin-left: auto; padding: 0 10px; font-size: 12px; }
 .stocks-alert.is-fired strong { color: var(--thesis-achieved); }
 
-/* Phones: card order comes from layoutConfig.ts. */
+/* Phones: one column of cards in the order each page writes. */
 @media (max-width: 640px) {
   .stocks-chart-more { display: inline-flex; }
   .stocks-chart-large { display: none; }
@@ -936,7 +927,6 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 
   .stocks-section-note { display: none; }
   .stocks-section-short { display: inline; }
-  .stocks-section-head .layout-reset:disabled { display: none; }
 
   .stocks-head-main { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; }
   .stocks-head-name { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 10px; }
@@ -1067,8 +1057,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
    The lead: the morning summary's headline as the page's biggest type, labelled lines under it, and the
    market weather behind a rule. Then 오늘: the treemap, the theses near target, the week strip, the news
    feed and the alerts. Colour stays with the data: red up, blue down, amber for what needs a look. */
-.brief:not(.is-collapsed) .card-title { font-size: var(--size-table); }
-.brief:not(.is-collapsed) .card-meta { gap: 0 var(--space-14); }
+.brief .card-title { font-size: var(--size-table); }
+.brief .card-meta { gap: 0 var(--space-14); }
 /* A quiet link or toggle after a section's meta: 장기 일정 보기, 알림 설정. */
 .card-meta-link {
   margin-inline-start: var(--space-8);
@@ -1104,7 +1094,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 
 @media (min-width: 900px) {
   @container layout (min-width: 600px) {
-    .stocks-weather:not(.is-collapsed) { padding-inline-start: var(--space-24); border-inline-start: 1px solid var(--rule); }
+    .stocks-weather { padding-inline-start: var(--space-24); border-inline-start: 1px solid var(--rule); }
   }
 }
 .weather-body { gap: var(--space-10); }

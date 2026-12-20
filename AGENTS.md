@@ -20,7 +20,7 @@
 - 인증·세션·CSRF·응답 헤더는 `internal/auth` 한 곳에만 둔다. 새 라우트는 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 세션 필요 목록에 넣는다.
 - 의존 방향: `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy`·`internal/discord` → `internal/store`·`internal/shared`. `auth`와 `stocks`, `stocks`와 `discord`는 서로 import하지 않는다. 자동투자 패키지(`internal/trading`, `internal/brokerapi`)는 `docs/trading.md` 3절의 방향을 따른다.
 - 웹 import 방향: `stocks` → `ui`·`layout` → `lib`. `lib`은 캐시 등록 지점(`lib/cache.ts`)에서만 `stocks`를 import한다. 자료를 가져오는 방법은 `bootstrap.ts`만 안다.
-- 카드 배치만 바꿀 때는 `web/src/lib/layoutConfig.ts`만 고친다.
+- 카드 배치(순서·폭)는 화면마다 `Grid`(`web/src/layout/Grid.tsx`)에 넘기는 행에 쓴다. 사용자가 바꾸는 배치는 두지 않는다.
 - 데이터 모델을 바꾸면 `docs/data-model.md`, `internal/store/schema.sql`, `web/src/stocks/model.ts`를 같이 고친다. 응답 모양을 바꾸면 dev 빌드의 예시 데이터(`internal/stocks/demo_dev.go`)도 맞춘다.
 - 식별자와 코드 주석은 영어, README와 문서는 한국어.
 
