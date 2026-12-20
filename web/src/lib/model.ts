@@ -66,7 +66,12 @@ export interface TradingHolding {
   price: number | null;
   value: number | null;
   unrealized: number | null;
+  /** The ETF's fund type (internal/trading config.go fundTypes); '' for a single stock or an ETF not listed there. */
+  fund: TradingFund;
 }
+
+/** How the account tax comparison (stocks/accountTax.ts) taxes a fund's trading gain. */
+export type TradingFund = 'domestic_equity' | 'foreign_equity' | 'bond' | 'commodity' | '';
 
 export interface TradingSleeve extends TradingBook {
   id: string;

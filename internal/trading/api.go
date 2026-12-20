@@ -158,6 +158,9 @@ type holdingJSON struct {
 	Price      *float64 `json:"price"`
 	Value      *float64 `json:"value"`
 	Unrealized *float64 `json:"unrealized"`
+	// Fund is the listing's fund type (Config.Funds), "" for one not named there: a single stock or
+	// an ETF outside the sleeves' lists.
+	Fund string `json:"fund"`
 }
 
 type sleeveJSON struct {
@@ -446,6 +449,11 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 			}
 		}
 		b, holdings := measure(sleevesOf(books, id), sleeveOpen, sleeveRows, quotes, usdkrw, now)
+		if a.engine != nil {
+			for i := range holdings {
+				holdings[i].Fund = a.engine.cfg.Funds[holdings[i].Symbol]
+			}
+		}
 		b.OrdersToday = counts[id]
 		s := sleeveJSON{ID: id, Holdings: holdings}
 		if c, ok := configured[id]; ok {

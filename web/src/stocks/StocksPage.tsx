@@ -20,6 +20,7 @@ import {
 import { signOut, useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
+import { AccountTaxScreen } from './AccountTaxScreen.tsx';
 import { FilingsScreen } from './FilingsScreen.tsx';
 import { HaltButton } from '../ui/HaltButton.tsx';
 import { LoginPanel } from '../ui/LoginPanel.tsx';
@@ -41,6 +42,7 @@ const MENU: readonly { id: StocksTab; label: string }[] = [
   { id: 'filings', label: '공시·리포트' },
   { id: 'schedule', label: '시장 일정' },
   { id: 'review', label: '주간 회고' },
+  { id: 'tax', label: '계좌 세금' },
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
@@ -189,6 +191,7 @@ export function StocksPage() {
     filings: filingsHash(filingsAll ? null : selected),
     schedule: stocksHash('schedule'),
     review: stocksHash('review'),
+    tax: stocksHash('tax'),
     trading: tradingHash(view.trading),
   };
 
@@ -264,6 +267,7 @@ export function StocksPage() {
           {tab === 'filings' && <FilingsScreen key={account.id} scope={shownSymbol} item={view.item} onChartAt={openChartAt} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
           {tab === 'review' && <WeeklyReviewScreen />}
+          {tab === 'tax' && <AccountTaxScreen />}
           {tab === 'trading' && <TradingScreen sub={view.trading} />}
           {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
           <TradingPanel />

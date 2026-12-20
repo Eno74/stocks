@@ -80,6 +80,7 @@ func drain(a *Alerts) []string {
 func TestAPIStatusShowsEachSleeveAndTheAccount(t *testing.T) {
 	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.55, Strategy: hold("A000001", 20)}, Sleeve{ID: "cash", Weight: 0.25})
 	a.e.cfg.SP500 = map[string]string{"A000001": "S&P 500", "A000009": "S&P 500"}
+	a.e.cfg.Funds = map[string]string{"A000001": fundForeignEquity}
 	a.startAndFill()
 	a.at("2026-12-21 10:04:00")
 	a.quote("A000001", 10_500, time.Second)
@@ -98,7 +99,8 @@ func TestAPIStatusShowsEachSleeveAndTheAccount(t *testing.T) {
 		*core.Value != 210_000 || *core.Unrealized != 10_000 || core.Realized != 0 || core.OrdersToday != 1 || len(core.Holdings) != 1 {
 		t.Fatalf("core = %+v", core)
 	}
-	if h := core.Holdings[0]; h.Symbol != "A000001" || h.Quantity != 20 || h.AvgPrice != 10_000 || *h.Price != 10_500 || *h.Unrealized != 10_000 {
+	if h := core.Holdings[0]; h.Symbol != "A000001" || h.Quantity != 20 || h.AvgPrice != 10_000 || *h.Price != 10_500 || *h.Unrealized != 10_000 ||
+		h.Fund != fundForeignEquity {
 		t.Fatalf("holding = %+v", h)
 	}
 	// Nothing measured yesterday: today's profit is the unrealized gain.

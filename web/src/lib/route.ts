@@ -18,7 +18,7 @@ export function pushHash(hash: string): void {
   if (location.hash !== hash) location.hash = hash;
 }
 
-export type StocksTab = 'home' | 'stock' | 'filings' | 'schedule' | 'review' | 'trading';
+export type StocksTab = 'home' | 'stock' | 'filings' | 'schedule' | 'review' | 'tax' | 'trading';
 
 /** Sub-tabs of the stock tab; the overview is the symbol's own hash, so links made before the sub-tabs open it. */
 export const STOCK_SUBS = ['overview', 'earnings', 'value', 'flows', 'filings'] as const;
@@ -58,7 +58,8 @@ const WATCHLIST_SCOPE = 'all';
 const isSub = (value: string | undefined): value is StockSub => (STOCK_SUBS as readonly string[]).includes(value ?? '');
 
 const isTab = (value: string | undefined): value is Exclude<StocksTab, 'home'> =>
-  value === 'stock' || value === 'filings' || value === 'schedule' || value === 'review' || value === 'trading';
+  value === 'stock' || value === 'filings' || value === 'schedule' || value === 'review' || value === 'tax' ||
+  value === 'trading';
 
 function decoded(segment: string | undefined): string | null {
   if (!segment) return null;
@@ -70,7 +71,7 @@ function decoded(segment: string | undefined): string | null {
 }
 
 /**
- * '#/' is home, '#/schedule' and '#/review' (the weekly reviews; the Discord review links it, cmd/server
+ * '#/' is home, '#/schedule', '#/tax' and '#/review' (the weekly reviews; the Discord review links it, cmd/server
  * weeklyReviewPath) tabs, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
  * one of its other sub-tabs. '#/filings' reads the whole watchlist's filings, '#/filings/005930' one
  * symbol's, and a further segment the item read ('#/filings/all/<item>' within the whole watchlist).
@@ -88,7 +89,7 @@ export function stocksViewOf(hash: string): StocksView {
   if (tab === 'filings') {
     return { ...none, tab, symbol: symbol === WATCHLIST_SCOPE ? null : decoded(symbol), item: decoded(third) };
   }
-  if (tab === 'schedule' || tab === 'review') return { ...none, tab };
+  if (tab === 'schedule' || tab === 'review' || tab === 'tax') return { ...none, tab };
   // The second segment of the trading tab is its screen.
   if (tab === 'trading') return { ...none, tab, trading: TRADING_SUBS.find((s) => s === symbol) ?? 'account' };
   const shown = decoded(symbol);
