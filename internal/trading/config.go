@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,10 +63,11 @@ const (
 	defaultSleeves         = "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"
 	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
 	defaultCashSymbol      = "153130"        // KODEX 단기채권
-	defaultMomentumSymbols = "069500,379800" // KODEX 200, KODEX 미국S&P500
+	defaultMomentumSymbols = "069500,379800" // KODEX 200, KODEX 미국S&P500 (the wider list is an option, docs/trading.md 9)
 	defaultDCADay          = 1
 	defaultDCAMonths       = 12
 	momentumMonths         = 12
+	momentumTop            = 1
 	driftHold              = 20
 	driftEntry             = 2
 )
@@ -179,7 +181,16 @@ func sleevesFrom(raw string) ([]Sleeve, []string) {
 				problems = append(problems, "STOCKS_TRADING_CASH_SYMBOL is not one symbol: the momentum sleeve is left out")
 				continue
 			}
-			s.Strategy = DualMomentum{Candidates: symbols, Cash: cash[0], Months: momentumMonths}
+			if slices.Contains(symbols, cash[0]) {
+				problems = append(problems, "STOCKS_TRADING_MOMENTUM_SYMBOLS names the cash symbol: the momentum sleeve is left out")
+				continue
+			}
+			top, ok := envInt("STOCKS_TRADING_MOMENTUM_TOP", min(momentumTop, len(symbols)), 1, len(symbols))
+			if !ok {
+				problems = append(problems, "STOCKS_TRADING_MOMENTUM_TOP is not 1 to the number of candidates: the momentum sleeve is left out")
+				continue
+			}
+			s.Strategy = DualMomentum{Candidates: symbols, Cash: cash[0], Months: momentumMonths, Top: top}
 		case "drift":
 			if symbols, ok = envSymbols("STOCKS_TRADING_DRIFT_SYMBOLS", ""); !ok {
 				problems = append(problems, "STOCKS_TRADING_DRIFT_SYMBOLS is not a symbol list: the drift sleeve is left out")

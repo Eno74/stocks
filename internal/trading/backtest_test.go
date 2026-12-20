@@ -88,7 +88,7 @@ func mixSleeves(wrap func(Strategy) Strategy) []Sleeve {
 		{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: wrap(Accumulate{Symbol: "9B0001", Day: 1, Months: 12})},
 		{ID: "cash", Weight: 0.25, PositionWeight: 1, Sweep: true, Strategy: wrap(Park{Symbol: "9B0002"})},
 		{ID: "momentum", Weight: 0.15, PositionWeight: 1,
-			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12})},
+			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12, Top: 1})},
 		{ID: "drift", Weight: 0.05, PositionWeight: 0.2, Strategy: wrap(EarningsDrift{Candidates: []string{"BTUS"}, Hold: 20, Entry: 2})},
 	}
 }

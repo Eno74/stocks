@@ -56,7 +56,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 			{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: Accumulate{Symbol: "0DTF01", Day: 1, Months: defaultDCAMonths}},
 			{ID: "cash", Weight: 0.25, PositionWeight: 1, Strategy: Park{Symbol: "0DTF02"}, Sweep: true},
 			{ID: "momentum", Weight: 0.15, PositionWeight: 1,
-				Strategy: DualMomentum{Candidates: []string{"0DTF03", "0DTF04"}, Cash: "0DTF02", Months: momentumMonths}},
+				Strategy: DualMomentum{Candidates: []string{"0DTF03", "0DTF04"}, Cash: "0DTF02", Months: momentumMonths, Top: momentumTop}},
 			{ID: "drift", Weight: 0.05, PositionWeight: 0.2,
 				Strategy: EarningsDrift{Candidates: []string{"ACM1"}, Hold: driftHold, Entry: driftEntry}},
 		},
