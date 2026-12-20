@@ -59,7 +59,7 @@
 
 ### 필요 없는 것
 
-슬래시 명령과 게이트웨이를 쓰지 않으므로 **애플리케이션 ID, 퍼블릭 키, 서버(guild) ID, Interactions Endpoint URL, Privileged Gateway Intents는 필요 없다.** 환경변수로 넣지 않는다. 애플리케이션 ID는 아래 2의 초대 주소를 만들 때 개발자 포털이 알아서 넣는다.
+아침 요약과 알림은 슬래시 명령과 게이트웨이를 쓰지 않으므로 **애플리케이션 ID, 서버(guild) ID, Privileged Gateway Intents는 필요 없다.** 환경변수로 넣지 않는다. 자동투자의 슬래시 명령(`/정지`·`/상태`·`/오늘`)을 켤 때만 퍼블릭 키, 소유자 사용자 ID, Interactions Endpoint URL이 필요하다(`trading.md` 6절 '디스코드 명령'). 애플리케이션 ID는 아래 2의 초대 주소를 만들 때 개발자 포털이 알아서 넣는다.
 
 ### 1. 봇 만들기 (브라우저)
 

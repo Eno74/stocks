@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useRef } from 'react';
 interface Props {
   /** Names the drawer and its close button. */
   label: string;
+  /** The edge it slides in from: the start (the watchlist) by default, or the end (the trading panel). */
+  side?: 'start' | 'end';
   onClose(): void;
   children: ReactNode;
 }
@@ -10,11 +12,11 @@ interface Props {
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /**
- * A modal panel sliding in from the left edge (styles/layout.css), shown while it is mounted. The page
+ * A modal panel sliding in from the left (or right) edge (styles/layout.css), shown while it is mounted. The page
  * behind it is inert and Tab wraps around inside it, so focus stays in the drawer; Escape, the close
  * button and a press on the dimmed page close it, and focus goes back to the control that opened it.
  */
-export function Drawer({ label, onClose, children }: Props) {
+export function Drawer({ label, side = 'start', onClose, children }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   // A press counts as one on the backdrop only when it also started there (not a drag out of the panel).
   const pressedBackdrop = useRef(false);
@@ -35,7 +37,7 @@ export function Drawer({ label, onClose, children }: Props) {
   return (
     <dialog
       ref={dialog}
-      className="drawer"
+      className={side === 'end' ? 'drawer drawer-end' : 'drawer'}
       aria-label={label}
       // A close from an effect re-run (StrictMode) arrives after the drawer opened again.
       onClose={() => { if (dialog.current?.open !== true) onClose(); }}

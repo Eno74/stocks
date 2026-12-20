@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -274,41 +275,45 @@ func measure(ps []*positions, open []Intent, rows []DailyPnL, quotes map[string]
 }
 
 func (a *API) getStatus(w http.ResponseWriter, r *http.Request, _ int64) {
-	ctx, now, broker := r.Context(), a.now(), a.broker()
+	out, _, err := a.status(r.Context())
+	if err != nil {
+		shared.InternalError(w, "read trading status", err)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// status is the trading state with each sleeve's money as GET /api/trading/status shows it, and the
+// intents in flight at the engine's broker, oldest first.
+func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
+	now, broker := a.now(), a.broker()
 	st, err := a.ledger.State(ctx)
 	if err != nil {
-		shared.InternalError(w, "read trading state", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("state: %w", err)
 	}
 	saved, err := a.ledger.Limits(ctx)
 	if err != nil {
-		shared.InternalError(w, "read trading limits", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("limits: %w", err)
 	}
 	fills, err := a.ledger.fills(ctx, broker)
 	if err != nil {
-		shared.InternalError(w, "read trading fills", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("fills: %w", err)
 	}
 	inFlight, err := a.ledger.OpenIntents(ctx)
 	if err != nil {
-		shared.InternalError(w, "read open intents", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("open intents: %w", err)
 	}
 	rows, err := a.ledger.PnL(ctx, broker, "", tradingDay(now))
 	if err != nil {
-		shared.InternalError(w, "read daily profit", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("daily profit: %w", err)
 	}
 	counts, err := a.ledger.passedSince(ctx, broker, dayStart(now))
 	if err != nil {
-		shared.InternalError(w, "count orders", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("count orders: %w", err)
 	}
 	recent, err := a.ledger.RecentIntents(ctx, recentIntents)
 	if err != nil {
-		shared.InternalError(w, "read recent intents", err)
-		return
+		return statusJSON{}, nil, fmt.Errorf("recent intents: %w", err)
 	}
 	books := replay(fills)
 	var open []Intent
@@ -389,7 +394,7 @@ func (a *API) getStatus(w http.ResponseWriter, r *http.Request, _ int64) {
 	for _, in := range recent {
 		out.Recent = append(out.Recent, intentOut(in, books[in.Sleeve].filledShares(in.ID)))
 	}
-	shared.WriteJSON(w, http.StatusOK, out)
+	return out, open, nil
 }
 
 // ---- halt and resume ----

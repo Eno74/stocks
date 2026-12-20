@@ -32,6 +32,12 @@ export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub;
 
 export const HOME_HASH = '#/';
 
+/**
+ * Opens home with the trading panel, where the owner resumes (ui/TradingPanel.tsx); the Discord /상태
+ * reply links it (cmd/server tradingPanelPath). The panel takes it off the address once it opened.
+ */
+export const TRADING_HASH = '#trading';
+
 /** The dashboard showed these views under '#/stocks…'; its links and old bookmarks open the same view here. */
 const DASHBOARD_PREFIX = '#/stocks';
 

@@ -1,7 +1,7 @@
 import { caches } from '../lib/cache.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Change, Num } from '../ui/Figure.tsx';
-import { TradingLater } from '../ui/TradingLater.tsx';
+import { TradingStrip } from '../ui/TradingStrip.tsx';
 import { LIVE_FRESH_MS, useLive } from './live.ts';
 import { useUsdKrw, vixOf } from './MarketWeather.tsx';
 import { formatSignalValue, signalOf } from './marketWeather.ts';
@@ -28,7 +28,8 @@ function Quote({ label, value, change, unit = '%' }: { label: string; value: str
 
 /**
  * The strip under the top bar on every view: the indices, the won-dollar rate, VIX and the US 10-year
- * yield with their day's change, the time of the newest quote, then what trading adds in 2027. It
+ * yield with their day's change, the time of the newest quote, then the auto-trading state (a press opens
+ * the trading panel) and what trading adds in 2027. It
  * scrolls sideways on its own when the screen is too narrow, so it takes focus for the arrow keys.
  */
 export function MarketStrip() {
@@ -55,7 +56,7 @@ export function MarketStrip() {
           change={us10y?.value == null || us10yBefore === undefined ? null : us10y.value - us10yBefore} unit="%p" />
       </ul>
       <QuoteTime />
-      <TradingLater />
+      <TradingStrip />
     </section>
   );
 }

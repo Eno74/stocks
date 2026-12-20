@@ -3,6 +3,7 @@ import { getAccount, isAccount, logout, setUnauthorizedHandler } from './api.ts'
 import { clearAccountCaches } from './cache.ts';
 import type { Account } from './model.ts';
 import { defineStore, type Store } from './store.ts';
+import { clearTradingStatus } from './trading.ts';
 import { useStore } from './useCached.ts';
 
 export type Session =
@@ -46,6 +47,7 @@ export function canRefresh(): boolean {
 
 function clearAccountData(): void {
   clearAccountCaches();
+  clearTradingStatus();
   accountStore.set(null);
 }
 

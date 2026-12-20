@@ -1,7 +1,7 @@
 // Package discord posts messages to one Discord channel through the REST API with a bot token
-// (POST /channels/{id}/messages). It only sends: no gateway connection, no commands, and nothing of
-// an answer is read but its status and Discord's numeric error code. The token is never logged or
-// put in an error.
+// (POST /channels/{id}/messages) and answers the owner's slash commands that Discord delivers to the
+// interactions endpoint (commands.go). There is no gateway connection. Of an answer to a send only its
+// status and Discord's numeric error code are read. The token is never logged or put in an error.
 package discord
 
 import (
@@ -34,8 +34,8 @@ const (
 	maxBody       = 64 << 10
 )
 
-// channelRe is a Discord snowflake: the channel ID copied from the client.
-var channelRe = regexp.MustCompile(`^[0-9]{17,20}$`)
+// snowflakeRe is a Discord ID: a channel, a user, an application.
+var snowflakeRe = regexp.MustCompile(`^[0-9]{17,20}$`)
 
 // Client sends to one channel.
 type Client struct {
@@ -64,7 +64,7 @@ func NewChannel(token, channel, channelVar string) (*Client, error) {
 		return nil, errors.New(channelVar + " is empty")
 	case strings.ContainsAny(token, " \t\r\n"):
 		return nil, errors.New("STOCKS_DISCORD_BOT_TOKEN is malformed")
-	case !channelRe.MatchString(channel):
+	case !snowflakeRe.MatchString(channel):
 		return nil, errors.New(channelVar + " is not a channel ID")
 	}
 	return &Client{
@@ -80,26 +80,31 @@ func NewChannel(token, channel, channelVar string) (*Client, error) {
 // long as Discord asks (up to maxRetryAfter), a 5xx or a failed connection waits gap, 2×gap; any
 // other answer than 2xx ends it. The error carries the HTTP status and Discord's error code only.
 func (c *Client) Send(ctx context.Context, body []byte) error {
-	target := c.base + "/channels/" + c.channel + "/messages"
+	_, err := c.call(ctx, http.MethodPost, "/channels/"+c.channel+"/messages", body, true)
+	return err
+}
+
+// call sends one request to path under the API base, retried as Send describes, and returns the body
+// of its 2xx answer. bot adds the bot token; the interaction webhooks take none. Neither the token nor
+// the path (an interaction webhook's holds its token) gets into the error.
+func (c *Client) call(ctx context.Context, method, path string, body []byte, bot bool) ([]byte, error) {
 	wait := c.gap
-	var err error
 	for attempt := 1; ; attempt++ {
-		var retryAfter time.Duration
-		retryAfter, err = c.post(ctx, target, body)
+		data, retryAfter, err := c.once(ctx, method, c.base+path, body, bot)
 		if err == nil {
-			return nil
+			return data, nil
 		}
 		var final finalError
 		if errors.As(err, &final) || attempt == attempts {
-			return err
+			return nil, err
 		}
 		if retryAfter < 0 {
 			retryAfter, wait = wait, wait*2
 		} else if retryAfter > maxRetryAfter {
-			return err
+			return nil, err
 		}
 		if sleep(ctx, retryAfter) != nil {
-			return errors.Join(err, ctx.Err())
+			return nil, errors.Join(err, ctx.Err())
 		}
 	}
 }
@@ -107,28 +112,36 @@ func (c *Client) Send(ctx context.Context, body []byte) error {
 // finalError is an answer that another attempt will not change (a 4xx other than 429).
 type finalError struct{ error }
 
-// post sends once. retryAfter is Discord's wait for a 429 and -1 for any other failure.
-func (c *Client) post(ctx context.Context, target string, body []byte) (retryAfter time.Duration, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return -1, finalError{err}
+// once sends once. retryAfter is Discord's wait for a 429 and -1 for any other failure.
+func (c *Client) once(ctx context.Context, method, target string, body []byte, bot bool) (data []byte, retryAfter time.Duration, err error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
 	}
-	req.Header.Set("Authorization", "Bot "+c.token)
-	req.Header.Set("Content-Type", "application/json")
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
+	if err != nil {
+		return nil, -1, finalError{errors.New("discord: bad request")}
+	}
+	if bot {
+		req.Header.Set("Authorization", "Bot "+c.token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// The URL holds no secret, but the request error is enough.
+		// The URL of an interaction webhook holds its token: keep the request error only.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return -1, fmt.Errorf("discord: %w", err)
+		return nil, -1, fmt.Errorf("discord: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	data, _ = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if resp.StatusCode/100 == 2 {
-		return 0, nil
+		return data, 0, nil
 	}
 	var answer struct {
 		Code       int     `json:"code"`
@@ -142,11 +155,11 @@ func (c *Client) post(ctx context.Context, target string, body []byte) (retryAft
 		if v, perr := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64); perr == nil && v > seconds {
 			seconds = v
 		}
-		return time.Duration(seconds * float64(time.Second)), err
+		return nil, time.Duration(seconds * float64(time.Second)), err
 	case resp.StatusCode >= 500:
-		return -1, err
+		return nil, -1, err
 	default:
-		return -1, finalError{err}
+		return nil, -1, finalError{err}
 	}
 }
 

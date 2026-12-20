@@ -6,6 +6,7 @@ package auth
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -67,6 +68,9 @@ type Config struct {
 	// SummaryToken is the bearer token of GET /api/summary, shared with the dashboard server.
 	// Empty or shorter than summaryTokenMin: that route is off.
 	SummaryToken string
+	// DiscordPublicKey is the public key (hex) of the stocks bot's Discord application, which signs the
+	// slash commands posted to DiscordPath. Empty or malformed: that route is off (discord.go).
+	DiscordPublicKey string
 }
 
 // Server signs accounts in and resolves sessions.
@@ -77,6 +81,8 @@ type Server struct {
 	google *http.Client
 	// summary is the SHA-256 of the summary token; nil: the summary route is off (summary.go).
 	summary []byte
+	// discord is the Discord application's public key; nil: the interactions route is off (discord.go).
+	discord ed25519.PublicKey
 }
 
 // devRoutes is set by dev.go, which only a build with the "dev" tag contains. In every other
@@ -102,6 +108,7 @@ func New(db *sql.DB, cfg Config) (*Server, error) {
 		db:      db,
 		cfg:     cfg,
 		summary: summary,
+		discord: discordKey(cfg.DiscordPublicKey),
 		origin:  u.Scheme + "://" + u.Host,
 		// No redirects: the token request carries the client secret.
 		google: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
@@ -422,7 +429,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // Guard sets the response headers every answer carries and refuses a state-changing request
-// that does not come from the service's own page.
+// that does not come from the service's own page, except Discord's signed posts to DiscordPath.
 func (s *Server) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -444,8 +451,10 @@ func (s *Server) Guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		switch {
+		case r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions:
+		// Discord's servers post here, not a page; the route checks Discord's signature instead (Discord).
+		case r.Method == http.MethodPost && r.URL.Path == DiscordPath:
 		default:
 			if !s.sameOrigin(r) {
 				http.Error(w, "cross-origin request rejected", http.StatusForbidden)
