@@ -97,6 +97,7 @@
   - 실패: 상위 오류(상태 코드만), 빈 답, 시간 초과는 로그 한 줄(`filing digests: deepseek: status 500`)을 남기고 그 종목을 건너뛴다. 그 공시는 덮이지 않은 채로 남아 7일 안이면 다음 날 다시 시도한다. 끝나면 `filing digests: 2 written, 1 failed, 0 over the daily cap (3 calls, 2140 tokens)`처럼 건수만 남긴다. 종목·제목·답은 로그에 남기지 않는다.
   - 틀린 요약: 요약은 고치거나 지우는 길 없이 그대로 두고, 화면과 디스코드에 'AI 요약'·'DeepSeek이 제목만 보고 쓴 요약이라 틀릴 수 있음'을 적고 요약한 공시의 원문 링크를 같이 보여 준다. 판단의 근거는 원문이다.
   - 저장: `filing_digests`(종목·시각·모델·줄·덮은 공시의 id·날짜·제목·양식·원문 주소)와 `filing_digest_runs`(날짜별 호출·토큰)를 90일 둔다. 웹은 종목 탭 'AI 요약' 카드(`FilingDigestCard.tsx`, `GET /api/stocks/filing-digests`)가 최근 10개를 원문 링크(요약마다 5개, 나머지는 건수)와 함께 보여 준다. 디스코드 아침 요약은 지난 요약 뒤에 쓴 요약을 'AI 공시 요약' 칸으로 붙인다(`discord-summary.md`).
+- 주간 회고(`weekly_review.go`)는 일요일 저녁(`STOCKS_WEEKLY_REVIEW_TIME`, 기본 20:00 서울) 지난 한 주의 페이퍼 결과(`trading.API.Week`를 `cmd/server`가 함수로 넘긴다: `internal/stocks`는 `internal/trading`을 import하지 않는다)·주문·보류·거절·자동 정지, 가설 판정, 다음 주 일정(`market_schedule.go`)을 모아 `weekly_reviews`에 남기고 거래 채널로 보낸다. S&P 500 단순 보유의 비교 종목 `360750`은 소유자가 있으면 늘 일봉 수집에 들어간다. DeepSeek 해석 문장은 집계의 비율·건수만 보내고 숫자가 든 문장은 버리며, 달 1,000원 예산(토큰 사용량으로 계산) 안에서만 부른다. 일정·놓친 주·예산·기록은 `discord-summary.md` '주간 회고'가 기준이다.
 - 등급 백테스트(`stock_backtest.go`, dashboard#15)는 `GET /api/stocks/grades/backtest` 요청마다 세션 계정 추적 종목의 저장된 일봉 전체로 워크포워드 검증을 계산한다. 외부 API를 부르지 않고 결과를 저장하지 않는다.
   - 매 거래일을 그날까지의 일봉만으로 등급 계산과 같은 `scoreDay`·히스테리시스로 매긴다(미래 정보 없음). 21거래일마다 등급이 있는 종목을 다음 거래일 종가에 사서 21·42·63거래일(약 1·2·3개월) 보유한 수익률을 등급별로 모은다. '그냥 보유'는 같은 날 등급이 있는 종목 전부를 같은 비중으로 보유한 수익률이고, 초과 수익은 그 차이다.
   - 판정은 통계로 한다(엄격한 순서 판정은 참값이 직선이어도 12~37%만 통과해 버렸다). 매수일마다 등급과 선행 수익률의 순위 상관(IC, 종목 10개 이상인 날)과 +2 평균 − −2 평균(상하위 차)을 구해 매수일 평균, Newey-West t(보유 기간이 겹치는 만큼 시차 0·1·2), 블록 부트스트랩 95% 구간(연속 3개 매수일 블록, 2,000번, 고정 시드)을 낸다. 등급별 초과에도 날짜별 t를 붙이고, 등급과 등급별 초과의 순위 상관(`order`)을 함께 낸다. 매수일 20번 미만이면 t와 구간이 없다. `verdict`: 세 기간 중 둘 이상에서 IC의 t가 2 이상이면 `ranked`, 아니면 상하위 차의 t가 그러면 `ends`, 둘 다 아니면 `none`, t가 하나도 없으면 `insufficient`.
@@ -244,6 +245,7 @@
 | PUT | `/api/stocks/alerts/settings` | `{ thesisNear }`만, 0~20 | 204. 형식·범위 오류 400 |
 | POST | `/api/stocks/alerts` | `{ symbol, price }`만(다른 필드는 거부), `price > 0` | 201 `PriceAlert`. 방향은 서버의 토스 현재가로 정한다(높으면 `above`, 낮으면 `below`). 현재가와 같은 가격·형식 오류·계정당 50개 초과 400, 토스에 없는 종목 404, 토스 미설정 503, 상위 실패 502 |
 | DELETE | `/api/stocks/alerts/{id}` | 없음 | 204. 세션 계정의 알림이 아니면 404 |
+| GET | `/api/stocks/weekly-reviews` | 없음 | 200 `WeeklyReviews { on, time, discord, ai, budgetKrw, monthCostKrw, items }`. 이 서버가 주간 회고를 만드는지(`on`, 루프가 시작했을 때만 참)와 그 일요일 시각(`time`, 서울 `HH:MM`), 거래 채널로 보내는지(`discord`), DeepSeek 해석을 붙이는지(`ai`), 해석의 달 예산과 이번 달 비용(원), 최근 26주 회고(`weekly_reviews`, 최신 주부터). 회고에는 비율과 건수만 있고 원화 금액·보유는 없다. 프롬프트와 답 원문은 돌려주지 않는다(`discord-summary.md` '주간 회고') |
 | GET | `/api/stocks/morning-summary` | 없음 | 200 `MorningSummaryStatus { on, time, sentAt }`. 이 서버가 디스코드 아침 요약을 보내는지(`on`, 서버가 요약 루프를 시작했을 때만 참)와 그 시각(`time`, 서울 `HH:MM`, 꺼져 있으면 `null`), 마지막으로 보낸 시각(`sentAt`, `discord_summaries`의 가장 최근 행, RFC 3339, 없으면 `null`). 홈 '아침 요약' 카드의 머리줄이다. 메시지 내용은 저장하지 않으므로 돌려주지 않는다 |
 | GET | `/api/economy/indicators` | 없음 | 200 `EconomyIndicator[]` ECOS 100대 통계지표 순서대로. 지금 화면은 쓰지 않는다. 서버가 1시간(실패 2분) 캐시한다. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과 포함) 502 |
 | GET | `/api/economy/usdkrw` | 없음 | 200 `RatePoint[]` ECOS 731Y001(주요국 통화의 대원화환율, 일별) 원/미국달러 매매기준율의 최근 92일, 오래된 것부터. 값이 빈 날은 뺀다. 서버가 1시간(실패 2분) 캐시한다. 주식 홈 '시장 날씨' 카드 '자세히'의 원/달러 추이 선. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과·형식 오류 포함) 502 |
@@ -280,8 +282,9 @@
 | `STOCKS_DISCORD_PUBLIC_KEY` | 선택. 주식 봇 디스코드 애플리케이션의 Public Key(16진수 64자, 개발자 포털 General Information). 슬래시 명령 `/정지`·`/상태`·`/오늘`(`trading.md` 6절 '디스코드 명령')의 서명을 검사한다. 비밀값은 아니다. 비우거나 형식이 틀리면 명령 경로가 503으로 꺼지고 변수 이름만 로그에 남긴다. `STOCKS_DISCORD_BOT_TOKEN`과 `STOCKS_DISCORD_TRADE_CHANNEL_ID`도 있어야 켜진다 |
 | `STOCKS_DISCORD_OWNER_ID` | 선택. 디스코드 명령을 받을 소유자의 디스코드 사용자 ID(숫자). 비우거나 숫자가 아니면 모든 명령을 거절한다 |
 | `STOCKS_DISCORD_SUMMARY_TIME` | 선택. 아침 요약을 보내는 서울 시각 `HH:MM`, 기본 `08:30`. 형식이 틀리면 요약만 꺼지고 알림은 그대로 돈다 |
-| `STOCKS_DEEPSEEK_API_KEY` | 선택. 공시 AI 요약(2절)의 DeepSeek API 키. 이 기능 전용으로 따로 만든다. 비우면 요약이 꺼지고(저장된 요약은 그대로 보인다) 나머지는 그대로 돈다 |
-| `STOCKS_DEEPSEEK_MODEL` | 선택. 요약에 쓸 DeepSeek 모델 이름, 기본 `deepseek-flash`. 생각 모드는 늘 끈다 |
+| `STOCKS_WEEKLY_REVIEW_TIME` | 선택. 주간 회고(`discord-summary.md` '주간 회고')를 만들어 거래 채널로 보내는 일요일 서울 시각 `HH:MM`, 기본 `20:00`. 형식이 틀리면 회고만 꺼진다. 거래 채널이 없으면 웹에만 남긴다 |
+| `STOCKS_DEEPSEEK_API_KEY` | 선택. 공시 AI 요약(2절)과 주간 회고의 해석 문장(`discord-summary.md` '주간 회고', 달 1,000원 한도)의 DeepSeek API 키. 이 기능들 전용으로 따로 만든다. 비우면 요약과 해석이 꺼지고(저장된 요약은 그대로 보인다, 회고는 숫자만 간다) 나머지는 그대로 돈다 |
+| `STOCKS_DEEPSEEK_MODEL` | 선택. 요약과 회고 해석에 쓸 DeepSeek 모델 이름, 기본 `deepseek-flash`. 생각 모드는 늘 끈다. 회고의 비용은 기본 모델의 단가로 계산한다 |
 | `STOCKS_DEEPSEEK_DAILY_CALLS`, `STOCKS_DEEPSEEK_DAILY_TOKENS` | 선택. 공시 AI 요약의 하루 한도: DeepSeek 호출 수(기본 20)와 프롬프트·답을 합친 토큰(기본 100,000). 양의 정수가 아니면 요약이 꺼지고 변수 이름만 로그에 남는다 |
 | `STOCKS_TRADING_MODE` | 선택. 자동투자 모드: 비우거나 `off`(기본)면 꺼져 있고, `paper`면 서버 안의 페이퍼 브로커로 엔진이 돈다(`trading.md` 5절, 토스 키 필요). `live`는 토스 실계좌에 주문하는 모드의 첫 잠금일 뿐이다: 아래 두 변수와 웹의 허용·재개가 더 있어야 주문하고, 하나라도 빠지면 `paper`로 내려가지 않고 꺼진 채 뜬다. 그 밖의 값(`mock`)은 받지 않아 꺼진 채 뜨고 변수 이름만 로그에 남긴다. 엔진은 정지 상태로 뜨고 대사가 맞으면 저장된 정지 상태로 돈다. 페이퍼는 처음 켜면 정지로 저장되어 소유자가 재개해야 움직인다 |
 | `STOCKS_TRADING_LIVE_ACK` | `live`에서만. 소유자가 이 서버의 실주문을 확인한 서울 날짜(`YYYY-MM-DD`). 없거나, 미래이거나, 서버가 뜨는 날보다 30일 넘게 오래됐으면 꺼진 채 뜬다(`trading.md` 5절 '실주문 잠금') |

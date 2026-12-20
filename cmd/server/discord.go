@@ -79,6 +79,66 @@ func discordJobs(market *stocks.Server, publicURL string) []func(context.Context
 	return jobs
 }
 
+// weeklyReviewPath opens the page's weekly review tab (web lib/route.ts).
+const weeklyReviewPath = "/#/review"
+
+// weeklyReview is the weekly review loop (stocks.RunWeeklyReview) over api's ledger, posting each
+// review to the trading channel (STOCKS_DISCORD_TRADE_CHANNEL_ID) with the stocks bot; without that
+// channel or bot token the reviews are stored for the page only. Nil without an owner or with a
+// malformed STOCKS_WEEKLY_REVIEW_TIME; why is logged by variable name only.
+func weeklyReview(market *stocks.Server, api *trading.API, publicURL string) func(context.Context) {
+	if !market.Enabled() {
+		log.Print("STOCKS_OWNER_EMAIL is empty: the weekly review is off")
+		return nil
+	}
+	at, err := stocks.ParseWeeklyTime(os.Getenv("STOCKS_WEEKLY_REVIEW_TIME"))
+	if err != nil {
+		log.Printf("%v: the weekly review is off", err)
+		return nil
+	}
+	var post func(context.Context, []byte) error
+	bot, err := discord.NewChannel(os.Getenv("STOCKS_DISCORD_BOT_TOKEN"), os.Getenv("STOCKS_DISCORD_TRADE_CHANNEL_ID"),
+		"STOCKS_DISCORD_TRADE_CHANNEL_ID")
+	switch {
+	case err != nil:
+		log.Printf("%v: the weekly review is stored for the page only", err)
+	case bot == nil:
+		log.Print("STOCKS_DISCORD_BOT_TOKEN and STOCKS_DISCORD_TRADE_CHANNEL_ID are empty: the weekly review is stored for the page only")
+	default:
+		post = bot.Send
+		log.Printf("Discord weekly review on Sundays at %s (Seoul) in the trading channel", at)
+	}
+	link := ""
+	if publicURL != "" {
+		link = strings.TrimSuffix(publicURL, "/") + weeklyReviewPath
+	}
+	return func(ctx context.Context) { market.RunWeeklyReview(ctx, at, link, post, weeklyTrading(api)) }
+}
+
+// weeklyTrading reads the weekly review's trading part from api's ledger (trading.API.Week).
+func weeklyTrading(api *trading.API) stocks.WeeklyTradingFunc {
+	counts := func(cs []trading.WeekCount) []stocks.WeeklyCount {
+		out := make([]stocks.WeeklyCount, len(cs))
+		for i, c := range cs {
+			out[i] = stocks.WeeklyCount(c)
+		}
+		return out
+	}
+	return func(ctx context.Context, from, to string) (stocks.WeeklyTrading, error) {
+		w, err := api.Week(ctx, from, to)
+		if err != nil {
+			return stocks.WeeklyTrading{}, err
+		}
+		out := stocks.WeeklyTrading{Running: w.Running, Mode: string(w.Mode), Sleeves: make([]stocks.WeeklyBook, len(w.Sleeves)),
+			Account: stocks.WeeklyBook(w.Account), SP500: w.SP500, Orders: counts(w.Orders), Held: counts(w.Held),
+			Rejected: counts(w.Rejected), Halts: counts(w.Halts)}
+		for i, b := range w.Sleeves {
+			out.Sleeves[i] = stocks.WeeklyBook(b)
+		}
+		return out, nil
+	}
+}
+
 // tradingPanelPath opens the page with its trading panel, where the owner resumes (web lib/route.ts).
 const tradingPanelPath = "/#trading"
 

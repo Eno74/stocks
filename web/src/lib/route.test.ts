@@ -7,6 +7,8 @@ const view = (tab: string, symbol: string | null, sub = 'overview', item: string
 it('reads each tab back from its hash', () => {
   expect(stocksViewOf(stocksHash('home'))).toEqual(view('home', null));
   expect(stocksViewOf(stocksHash('schedule'))).toEqual(view('schedule', null));
+  expect(stocksHash('review')).toBe('#/review');
+  expect(stocksViewOf('#/review')).toEqual(view('review', null));
   expect(stocksViewOf(stocksHash('stock'))).toEqual(view('stock', null));
   expect(stocksViewOf(stocksHash('stock', '005930'))).toEqual(view('stock', '005930'));
   expect(stocksViewOf(stocksHash('stock', 'BRK.B'))).toEqual(view('stock', 'BRK.B'));

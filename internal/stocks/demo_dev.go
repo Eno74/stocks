@@ -44,7 +44,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		"ALPHAVANTAGE_API_KEY": "demo", "ALPHAVANTAGE_BASE_URL": up.url + "/none",
 		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
 		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none",
-		"STOCKS_DEEPSEEK_API_KEY": "demo", "DEEPSEEK_BASE_URL": up.url + "/none",
+		"STOCKS_DEEPSEEK_API_KEY": "demo", "DEEPSEEK_BASE_URL": up.url + "/deepseek",
 		institutionEnv: demoManagerCIKs(),
 	} {
 		if err := os.Setenv(key, value); err != nil {
@@ -150,7 +150,65 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	if err := s.seedDemoAlerts(ctx, uid, up, now); err != nil {
 		return err
 	}
+	if err := s.seedDemoWeekly(ctx, now); err != nil {
+		return err
+	}
 	return s.seedDemoOptions(ctx, up, now)
+}
+
+// demoWeeks are the made-up trading weeks of the two reviews before the latest one due, newest first.
+var demoWeeks = []WeeklyTrading{
+	{Running: true, Mode: "paper", Account: WeeklyBook{Return: new(0.0041), Drawdown: new(0.0032)}, Benchmark: new(0.0068), SP500: new(0.512),
+		Sleeves: []WeeklyBook{{ID: "dca", Return: new(0.0063), Drawdown: new(0.0041)}, {ID: "cash", Return: new(0.0006), Drawdown: new(0.0)},
+			{ID: "momentum", Return: new(0.0021), Drawdown: new(0.0087)}, {ID: "drift", Return: new(-0.0114), Drawdown: new(0.0162)}},
+		Orders: []WeeklyCount{{"체결", 4}, {"취소", 1}}, Held: []WeeklyCount{{"호가 간격", 1}},
+		Rejected: []WeeklyCount{{"가격 범위", 2}, {"재주문 간격", 1}}, Halts: []WeeklyCount{}},
+	{Running: true, Mode: "paper", Account: WeeklyBook{Return: new(-0.0027), Drawdown: new(0.0058)}, Benchmark: new(-0.0091), SP500: new(0.498),
+		Sleeves: []WeeklyBook{{ID: "dca", Return: new(-0.0049), Drawdown: new(0.0072)}, {ID: "cash", Return: new(0.0005), Drawdown: new(0.0)},
+			{ID: "momentum", Return: new(-0.0012), Drawdown: new(0.0064)}, {ID: "drift", Return: new(0.0035), Drawdown: new(0.0021)}},
+		Orders: []WeeklyCount{{"체결", 3}}, Held: []WeeklyCount{},
+		Rejected: []WeeklyCount{{"운용 자금 한도", 1}}, Halts: []WeeklyCount{{"시세 멈춤", 1}}},
+}
+
+// demoWeekLines are what the demo's AI would have written of demoWeeks.
+var demoWeekLines = [][]string{
+	{"계좌는 이번 주 올랐지만 S&P 500 단순 보유보다는 조금 뒤졌습니다.",
+		"실적 드리프트 묶음의 하락과 낙폭이 가장 컸으니 그 묶음의 체결과 보유를 먼저 확인하면 됩니다.",
+		"거절은 가격 범위 검사에 몰려 있어 주문 시점의 시세 움직임을 보면 원인을 좁힐 수 있습니다."},
+	{"계좌는 소폭 내렸지만 S&P 500 단순 보유보다는 덜 내렸습니다.",
+		"시세 멈춤으로 한 번 자동 정지가 있었으니 그날의 시세 수집 기록을 확인할 만합니다."},
+}
+
+// seedDemoWeekly stores the reviews of the two weeks before the latest one due as made and posted on
+// time, with made-up trading weeks and AI sentences (and made-up misses when no demo thesis was decided
+// then); the review loop makes the latest one itself. Nothing is posted anywhere.
+func (s *Server) seedDemoWeekly(ctx context.Context, now time.Time) error {
+	at, _ := ParseWeeklyTime("")
+	week, sunday, due := weeklyDue(now, at)
+	for i := range demoWeeks {
+		back := -7 * (i + 1)
+		made := due.AddDate(0, 0, back)
+		rep, err := s.weeklyReport(ctx, addDate(week, back), addDate(sunday, back), made, nil)
+		if err != nil {
+			return err
+		}
+		rep.Trading = &demoWeeks[i]
+		if rep.Theses.Achieved+rep.Theses.Missed == 0 {
+			l := demoListings[2+i]
+			rep.Theses.Achieved, rep.Theses.Missed = 1, 1
+			rep.Theses.Misses = []WeeklyMiss{{Symbol: l.symbol, Name: l.name, Currency: "KRW", Direction: "up", Start: 41_200, Target: 46_000,
+				Deadline: addDate(rep.To, -2), Date: new(addDate(rep.To, -2)), Close: new(42_850.0)}}
+		}
+		if _, err := s.claimWeekly(ctx, rep, made, false); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE weekly_reviews SET ai_status = 'ok', ai_model = 'demo', ai_lines = ?,
+			ai_input_tokens = 620, ai_output_tokens = 140, ai_cost_krw = ?, sent_at = ? WHERE week = ?`,
+			strings.Join(demoWeekLines[i], "\n"), weeklyCost(620, 140), made.Add(time.Minute).UnixMilli(), rep.Week); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // seedDemoOptions stores a year of made-up option metrics per US company on the settled demo closes:

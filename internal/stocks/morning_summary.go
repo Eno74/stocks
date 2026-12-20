@@ -59,12 +59,17 @@ var morningTimeRe = regexp.MustCompile(`^([01]?[0-9]|2[0-3]):([0-5][0-9])$`)
 
 // ParseMorningTime reads STOCKS_DISCORD_SUMMARY_TIME: "HH:MM" (24-hour, Seoul), empty for 08:30.
 func ParseMorningTime(v string) (MorningTime, error) {
+	return parseClock(v, morningDefaultTime, "STOCKS_DISCORD_SUMMARY_TIME")
+}
+
+// parseClock reads the Seoul time of day of the variable name: "HH:MM" (24-hour), empty for fallback.
+func parseClock(v, fallback, name string) (MorningTime, error) {
 	if v = strings.TrimSpace(v); v == "" {
-		v = morningDefaultTime
+		v = fallback
 	}
 	parts := morningTimeRe.FindStringSubmatch(v)
 	if parts == nil {
-		return MorningTime{}, errors.New("STOCKS_DISCORD_SUMMARY_TIME is not HH:MM")
+		return MorningTime{}, errors.New(name + " is not HH:MM")
 	}
 	hour, _ := strconv.Atoi(parts[1])
 	minute, _ := strconv.Atoi(parts[2])

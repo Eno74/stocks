@@ -33,12 +33,14 @@ import { StocksHome } from './StocksHome.tsx';
 import { TradingPanel } from './TradingPanel.tsx';
 import { TradingScreen } from './TradingScreen.tsx';
 import { WatchRail } from './WatchRail.tsx';
+import { WeeklyReviewScreen } from './WeeklyReview.tsx';
 
 const MENU: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
   { id: 'stock', label: '종목 분석' },
   { id: 'filings', label: '공시·리포트' },
   { id: 'schedule', label: '시장 일정' },
+  { id: 'review', label: '주간 회고' },
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
@@ -70,9 +72,9 @@ export function StocksScheduleLayout() {
 
 /**
  * The page: the top bar (menu, search, theme, 긴급 정지), the market strip, then home, one symbol's
- * detail, the filings and reports, the schedule or the trading record (the strip links its screens). Each view (each sub-tab of the stock view, each entry
- * of the filings view) is its own hash (lib/route.ts), so a link opens it directly and the browser's back
- * button walks back through them.
+ * detail, the filings and reports, the schedule, the weekly reviews or the trading record (the strip
+ * links its screens). Each view (each sub-tab of the stock view, each entry of the filings view) is its
+ * own hash (lib/route.ts), so a link opens it directly and the browser's back button walks back through them.
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
@@ -186,6 +188,7 @@ export function StocksPage() {
     stock: stocksHash('stock', menuSymbol, selectedSub),
     filings: filingsHash(filingsAll ? null : selected),
     schedule: stocksHash('schedule'),
+    review: stocksHash('review'),
     trading: tradingHash(view.trading),
   };
 
@@ -260,6 +263,7 @@ export function StocksPage() {
           )}
           {tab === 'filings' && <FilingsScreen key={account.id} scope={shownSymbol} item={view.item} onChartAt={openChartAt} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
+          {tab === 'review' && <WeeklyReviewScreen />}
           {tab === 'trading' && <TradingScreen sub={view.trading} />}
           {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
           <TradingPanel />

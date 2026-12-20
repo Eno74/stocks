@@ -199,6 +199,15 @@ func startDemoUpstream() (*demoUpstream, error) {
 	})
 	mux.HandleFunc("GET /ecos/api/KeyStatisticList/", u.ecosKeyStatistics)
 	mux.HandleFunc("GET /ecos/api/StatisticSearch/", u.ecosUsdKrw)
+	// The weekly review's AI sentences: a fixed made-up answer whatever the numbers.
+	mux.HandleFunc("POST /deepseek/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": "이번 주 주문은 정기 적립과 현금 묶음에 몰렸고 거절은 가격 범위 검사 하나뿐이었습니다.\n" +
+				"묶음 사이 수익률 차이가 크지 않아 특별히 먼저 볼 묶음은 없습니다.\n다음 주 휴장일과 지표 발표일의 주문 계획을 미리 확인하면 됩니다."}}},
+			"usage": map[string]int{"prompt_tokens": 640, "completion_tokens": 120, "total_tokens": 760},
+		})
+	})
 	go func() { _ = http.Serve(listener, mux) }()
 	return u, nil
 }

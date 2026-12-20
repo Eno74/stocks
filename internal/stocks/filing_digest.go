@@ -76,8 +76,8 @@ type filingDigester struct {
 // newFilingDigester reads the DeepSeek settings. Off (nil) without a key or with a malformed cap;
 // the log names the variable, never a value but the model.
 func newFilingDigester(s *Server) *filingDigester {
-	key := strings.TrimSpace(os.Getenv("STOCKS_DEEPSEEK_API_KEY"))
-	if key == "" {
+	ai := newDeepseekClient()
+	if ai == nil {
 		log.Print("stocks: STOCKS_DEEPSEEK_API_KEY is empty: AI filing summaries are off")
 		return nil
 	}
@@ -85,17 +85,8 @@ func newFilingDigester(s *Server) *filingDigester {
 	if err == nil {
 		var tokens int
 		if tokens, err = digestCap("STOCKS_DEEPSEEK_DAILY_TOKENS", digestDefaultTokens); err == nil {
-			model := strings.TrimSpace(os.Getenv("STOCKS_DEEPSEEK_MODEL"))
-			if model == "" {
-				model = digestDefaultModel
-			}
-			log.Printf("stocks: AI filing summaries with DeepSeek %s, at most %d calls and %d tokens a day", model, calls, tokens)
-			return &filingDigester{
-				s:      s,
-				ai:     &deepseekClient{base: shared.EnvOr("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), key: key, model: model},
-				calls:  calls,
-				tokens: tokens,
-			}
+			log.Printf("stocks: AI filing summaries with DeepSeek %s, at most %d calls and %d tokens a day", ai.model, calls, tokens)
+			return &filingDigester{s: s, ai: ai, calls: calls, tokens: tokens}
 		}
 	}
 	log.Printf("stocks: %v: AI filing summaries are off", err)
@@ -204,7 +195,8 @@ func (g *filingDigester) digest(ctx context.Context, today string, now time.Time
 			r.capped++
 			continue
 		}
-		answer, tokens, err := g.ai.complete(ctx, digestSystem, user, digestMaxOutput)
+		answer, usage, err := g.ai.complete(ctx, digestSystem, user, digestMaxOutput)
+		tokens := usage.TotalTokens
 		if tokens <= 0 {
 			tokens = estimate
 		}

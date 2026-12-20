@@ -1214,3 +1214,115 @@ export interface MorningSummaryStatus {
   time: string | null;
   sentAt: string | null;
 }
+
+/** One sleeve's week (or the account's, id ''): fractions over the day-end snapshots, null without them. */
+export interface WeeklyBook {
+  id: string;
+  return: number | null;
+  drawdown: number | null;
+}
+
+/** How many of the week's decisions had one reason. */
+export interface WeeklyCount {
+  reason: string;
+  count: number;
+}
+
+/**
+ * The trading part of a weekly review: `benchmark` is the S&P 500 held as it is over the same week,
+ * `sp500` the account's S&P 500 exposure when the review was made (fractions). Counts have no won amount.
+ */
+export interface WeeklyTrading {
+  running: boolean;
+  mode: string;
+  sleeves: WeeklyBook[];
+  account: WeeklyBook;
+  benchmark: number | null;
+  sp500: number | null;
+  orders: WeeklyCount[];
+  held: WeeklyCount[];
+  rejected: WeeklyCount[];
+  halts: WeeklyCount[];
+}
+
+/** An expired thesis of the week: `close` is its deciding close on `date`, null when it had none. */
+export interface WeeklyMiss {
+  symbol: string;
+  name: string;
+  currency: 'KRW' | 'USD';
+  direction: ThesisDirection;
+  start: number;
+  target: number;
+  deadline: string;
+  date: string | null;
+  close: number | null;
+}
+
+/** The theses decided (and canceled) in the week, and the scorecard's total so far. */
+export interface WeeklyTheses {
+  achieved: number;
+  missed: number;
+  canceled: number;
+  misses: WeeklyMiss[];
+  judged: number;
+  hitRate: number | null;
+}
+
+/** One item of next week: `time` in Seoul (HH:MM) or the earnings timing ('장 전', '장 후'), `symbol` for earnings. */
+export interface WeeklyScheduleItem {
+  date: string;
+  time: string | null;
+  market: 'KR' | 'US';
+  title: string;
+  symbol: string | null;
+  estimated: boolean;
+}
+
+export interface WeeklySchedule {
+  from: string;
+  to: string;
+  earnings: WeeklyScheduleItem[];
+  indicators: WeeklyScheduleItem[];
+  closures: WeeklyScheduleItem[];
+  expiries: WeeklyScheduleItem[];
+}
+
+export type WeeklyAIStatus = 'ok' | 'off' | 'over_budget' | 'failed' | 'rejected' | 'pending';
+
+/** What DeepSeek added to a review: the sentences kept, and the call's cost in won. */
+export interface WeeklyAI {
+  status: WeeklyAIStatus;
+  model: string | null;
+  lines: string[];
+  costKrw: number;
+}
+
+/**
+ * One weekly review, Monday `week` to Sunday `to`: `trading` is null when the ledger was not read,
+ * `late` when it was made after its Sunday's time (the server was off), `sentAt` when Discord got it.
+ */
+export interface WeeklyReview {
+  week: string;
+  to: string;
+  trading: WeeklyTrading | null;
+  theses: WeeklyTheses;
+  schedule: WeeklySchedule;
+  createdAt: string;
+  late: boolean;
+  sentAt: string | null;
+  ai: WeeklyAI;
+}
+
+/**
+ * GET /api/stocks/weekly-reviews: whether this server makes reviews (Sundays at `time`, Seoul), posts them
+ * to Discord and adds AI sentences, the month's AI budget and cost in won, and the newest reviews first.
+ */
+export interface WeeklyReviews {
+  on: boolean;
+  time: string | null;
+  discord: boolean;
+  ai: boolean;
+  budgetKrw: number;
+  monthCostKrw: number;
+  items: WeeklyReview[];
+}
