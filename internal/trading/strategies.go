@@ -2,7 +2,9 @@ package trading
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +14,8 @@ import (
 )
 
 // The strategies of the first sleeve mix (docs/trading.md 9): monthly accumulation of a broad stock
-// ETF, a cash sleeve parked in a won ultra-short bond ETF, dual momentum between a domestic and a US
-// stock ETF, and the drift after an earnings surprise. Each buys at cost up to a won budget, so a price
+// ETF, a cash sleeve parked in a won ultra-short bond ETF, dual momentum among domestic listings of
+// stock, gold and bond ETFs, and the drift after an earnings surprise. Each buys at cost up to a won budget, so a price
 // move never makes it trade on its own, and sells only when its rule says so.
 
 const (
@@ -183,21 +185,26 @@ func (p Park) Decide(s Snapshot) Decision {
 	return Decision{Targets: []Target{*t}}
 }
 
-// DualMomentum holds the one of Candidates with the highest total return in won over the Months before
-// the latest month end (KRX's last session of the month before now), and nothing when that return is
-// not above Cash's over the same span (the cash return; 1위가 현금 수익보다 낮으면 쉼). The signal holds
-// for the month: it buys the leader up to the sleeve's capital at cost and sells the others. The
-// returns come from total-return daily closes; candidates must be priced in won (a domestic listing of
-// a foreign index carries the exchange rate in its price), as no USD/KRW history is stored. Without
-// the month end's close or the lookback's for every symbol it holds still.
+// DualMomentum holds the Top of Candidates with the highest total return in won over the Months before
+// the latest month end (KRX's last session of the month before now), each in an equal slot of the
+// sleeve's capital (상대 모멘텀 상위 N개 균등). A slot whose candidate's return is not above Cash's over
+// the same span (the cash return, 절대 모멘텀) holds Cash, the cash ETF, instead. The signal holds for
+// the month: it buys the picks up to their slots at cost, sells the candidates it does not pick, and
+// trims Cash to its slots. Only candidates with a close on or before the lookback's start compete (a
+// later listing, or one whose history is not collected yet, is left out), so a backtest never ranks an
+// ETF before it existed; with none left it holds still. The returns come from total-return daily
+// closes; candidates must be priced in won (a domestic listing of a foreign index carries the exchange
+// rate in its price), as no USD/KRW history is stored. Without the month end's close or the lookback's
+// of a competing candidate or of Cash it holds still.
 type DualMomentum struct {
 	Candidates []string
 	Cash       string
 	Months     int
+	Top        int
 }
 
 func (m DualMomentum) Name() string { return "dual_momentum" }
-func (m DualMomentum) Version() int { return 1 }
+func (m DualMomentum) Version() int { return 2 }
 func (m DualMomentum) Symbols() []string {
 	return append(append([]string{}, m.Candidates...), m.Cash)
 }
@@ -237,18 +244,14 @@ func totalReturn(closes []Close, from, end time.Time) (float64, bool) {
 	return last.Close/first.Close - 1, true
 }
 
+// listedBy reports whether closes has one on or before from: the symbol traded at the lookback's start.
+func listedBy(closes []Close, from time.Time) bool {
+	return len(closes) > 0 && closes[0].Date <= from.Format(shared.DateLayout)
+}
+
 func (m DualMomentum) Decide(s Snapshot) Decision {
-	if len(m.Candidates) == 0 || m.Cash == "" || m.Months < 1 {
-		return Decision{Rest: "no candidates or cash symbol"}
-	}
-	for _, c := range m.Candidates {
-		q, ok := s.Quotes[c]
-		if !ok {
-			return Decision{Rest: "no quote", Partial: true}
-		}
-		if q.Currency != "KRW" {
-			return Decision{Rest: "a candidate is not priced in won and no USD/KRW history is stored"}
-		}
+	if len(m.Candidates) == 0 || m.Cash == "" || m.Months < 1 || m.Top < 1 {
+		return Decision{Rest: "no candidates, cash symbol or number of picks"}
 	}
 	end, ok := monthEnd(s.Calendar, s.Now)
 	if !ok {
@@ -261,42 +264,93 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 		return Decision{Rest: "no month-end or lookback close of the cash symbol"}
 	}
 	ev["cash_return"] = cash
-	best, bestReturn := "", math.Inf(-1)
+	type ranked struct {
+		symbol string
+		ret    float64
+	}
+	var field []ranked
 	for _, c := range m.Candidates {
+		if !listedBy(s.Daily[c], from) {
+			continue
+		}
+		q, ok := s.Quotes[c]
+		if !ok {
+			return Decision{Rest: "no quote", Partial: true}
+		}
+		if q.Currency != "KRW" {
+			return Decision{Rest: "a candidate is not priced in won and no USD/KRW history is stored"}
+		}
 		r, ok := totalReturn(s.Daily[c], from, end)
 		if !ok {
 			return Decision{Rest: "no month-end or lookback close of a candidate"}
 		}
 		ev["return_"+c] = r
-		if r > bestReturn {
-			best, bestReturn = c, r
+		field = append(field, ranked{c, r})
+	}
+	if len(field) == 0 {
+		return Decision{Rest: "no candidate has a close back to the lookback start"}
+	}
+	ev["candidates"] = float64(len(field))
+	// The configured order breaks ties.
+	sort.SliceStable(field, func(i, j int) bool { return field[i].ret > field[j].ret })
+	var picks []string
+	picked := map[string]bool{}
+	for _, f := range field[:min(m.Top, len(field))] {
+		if f.ret > cash {
+			picks = append(picks, f.symbol)
+			picked[f.symbol] = true
 		}
 	}
 	var d Decision
-	if bestReturn <= cash {
-		best = ""
-		d.Rest = "the best candidate's return is not above cash"
+	if len(picks) == 0 {
+		d.Rest = "the best candidate's return is not above cash: every slot holds the cash symbol"
 	}
-	keep := map[string]bool{}
+	keep := map[string]bool{m.Cash: true}
 	for _, c := range m.Candidates {
 		keep[c] = true
-		if c != best && s.Holdings[c] > 0 {
+		if !picked[c] && s.Holdings[c] > 0 {
 			d.Targets = append(d.Targets, sell(c, ev))
 		}
 	}
 	d.Targets = append(d.Targets, sellOthers(s, keep)...)
-	if best == "" {
-		return d
+	slot := s.Capital / float64(m.Top)
+	parked := slot * float64(m.Top-len(picks))
+	ev["picks"] = float64(len(picks))
+	if held, cost := s.Holdings[m.Cash], s.Cost[m.Cash]; held > 0 && cost > parked {
+		// Trim Cash to its slots in whole shares at average cost; all of it when no slot is left.
+		over := held
+		if len(picks) < m.Top {
+			over = math.Floor((cost - parked) / (cost / held))
+		}
+		if over >= 1 {
+			d.Targets = append(d.Targets, Target{Symbol: m.Cash, Kind: TargetQuantity, Value: held - over, Evidence: ev})
+		}
 	}
-	ev["pick"] = 1
-	t, leftover, ok := topUp(s, best, s.Capital-(s.sleeveCost()-s.Cost[best]), ev)
-	if !ok {
-		return Decision{Rest: "no quote", Partial: true}
+	// Buys are in rank order and then Cash, within the capital the sleeve's holdings leave (a sale of
+	// this decision frees its part once it fills).
+	room := s.Capital - s.sleeveCost()
+	buys := picks
+	if parked > 0 {
+		buys = append(slices.Clone(picks), m.Cash)
 	}
-	if t != nil {
-		d.Targets = append(d.Targets, *t)
+	for _, symbol := range buys {
+		want := slot
+		if symbol == m.Cash {
+			want = parked
+		}
+		t, leftover, ok := topUp(s, symbol, math.Min(want, s.Cost[symbol]+math.Max(0, room)), maps.Clone(ev))
+		if !ok {
+			return Decision{Rest: "no quote", Partial: true}
+		}
+		if t != nil {
+			price, _ := s.wonPrice(symbol)
+			room -= (t.Value - s.Holdings[symbol]) * price
+			d.Targets = append(d.Targets, *t)
+		}
+		d.Leftover += leftover
 	}
-	d.Leftover = leftover
+	// Slots cut short by the room share what is left of it: count it once.
+	d.Leftover = math.Min(d.Leftover, math.Max(0, room))
 	return d
 }
 

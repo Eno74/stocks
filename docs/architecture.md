@@ -286,7 +286,7 @@
 | `STOCKS_TRADING_SLEEVES` | 선택. 페이퍼 묶음 조합, `종류:비중[:묶음 안 종목 비중 상한]`을 쉼표나 공백으로 나눈다(종류 `dca`·`cash`·`momentum`·`drift`). 비우면 `dca:0.55,cash:0.25,momentum:0.15,drift:0.05`, 상한 기본은 `drift`만 0.2이고 나머지는 1이다(`trading.md` 9절). 읽을 수 없거나 비중 합이 1을 넘으면 묶음 없이 돌고 변수 이름만 로그에 남긴다 |
 | `STOCKS_TRADING_DCA_SYMBOL`, `STOCKS_TRADING_DCA_DAY`, `STOCKS_TRADING_DCA_MONTHS`, `STOCKS_TRADING_DCA_START` | 선택. 정기 적립 묶음의 종목(기본 `360750`), 매달 사는 날(1~31, 기본 1), 나눠 사는 달 수(1~120, 기본 12), 첫 달(`YYYY-MM`, 비우면 엔진이 처음 돈 달). 읽을 수 없으면 그 묶음만 빠진다 |
 | `STOCKS_TRADING_CASH_SYMBOL` | 선택. 현금 묶음의 원화 초단기채 ETF이자 듀얼 모멘텀의 현금 수익 비교 종목(기본 `153130`) |
-| `STOCKS_TRADING_MOMENTUM_SYMBOLS` | 선택. 듀얼 모멘텀 후보(쉼표나 공백, 원화 종목만, 기본 `069500,379800`) |
+| `STOCKS_TRADING_MOMENTUM_SYMBOLS`, `STOCKS_TRADING_MOMENTUM_TOP` | 선택. 듀얼 모멘텀 후보(쉼표나 공백, 원화 종목만, 현금 종목은 안 된다, 기본 `069500,379800`)와 매달 드는 후보 수(1~후보 수, 기본 1, 묶음 자금을 똑같이 나눈다). 7개 확대안은 `trading.md` 9절. 읽을 수 없으면 그 묶음만 빠진다 |
 | `STOCKS_TRADING_DRIFT_SYMBOLS` | 선택. 실적 드리프트 후보(미국 종목, 기본 없음: 그 묶음은 쉰다). 저장된 실적 서프라이즈가 있는 관심 종목만 쓸모가 있다 |
 | `STOCKS_13F_MANAGERS` | 선택. 13F 기관 보유(2절)에서 따를 기관의 SEC CIK를 쉼표나 공백으로 나눠 최대 10개(앞의 0은 있어도 된다). 변수가 없으면 버크셔 해서웨이(`1067983`) 하나를 따르고, 빈 값으로 두면 기능이 꺼진다(카드는 꺼졌다고 알린다). CIK가 아닌 값은 건너뛰고 개수만 로그에 남긴다. 키가 필요 없다 |
 | `STOCKS_ADDR` | 선택. 대기 주소, 기본 `127.0.0.1:8092`. 같은 호스트의 터널이 이 주소로 연결한다 |

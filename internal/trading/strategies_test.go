@@ -154,6 +154,8 @@ func TestMonthEnd(t *testing.T) {
 	}
 }
 
+const belowCash = "the best candidate's return is not above cash: every slot holds the cash symbol"
+
 // series is a made-up total-return series: dates and closes in pairs.
 func series(v ...any) []Close {
 	var out []Close
@@ -164,9 +166,9 @@ func series(v ...any) []Close {
 }
 
 // Dual momentum holds the leader of the 12-month total returns to the latest month end, sells the
-// others, and holds nothing when the leader is not above cash; without the closes it holds still.
+// others, and holds the cash ETF when the leader is not above cash; without the closes it holds still.
 func TestDualMomentum(t *testing.T) {
-	m := DualMomentum{Candidates: []string{"A000001", "A000002"}, Cash: "C000001", Months: 12}
+	m := DualMomentum{Candidates: []string{"A000001", "A000002"}, Cash: "C000001", Months: 12, Top: 1}
 	daily := func(a, b, cash []Close) map[string][]Close {
 		return map[string][]Close{"A000001": a, "A000002": b, "C000001": cash}
 	}
@@ -190,11 +192,12 @@ func TestDualMomentum(t *testing.T) {
 			targets: map[string]float64{"A000001": 0, "A000002": 11}, leftover: 10_000},
 		{name: "holds the leader", daily: daily(a, b, cash), held: map[string]float64{"A000001": 18},
 			cost: map[string]float64{"A000001": 720_000}, targets: none, leftover: 30_000},
-		{name: "below cash rests in cash", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 125)),
+		// The sale frees the slot for the cash ETF once it fills; until then what is left of it is the leftover.
+		{name: "below cash moves to the cash ETF", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 125)),
 			held: map[string]float64{"A000001": 18}, cost: map[string]float64{"A000001": 720_000},
-			targets: map[string]float64{"A000001": 0}, rest: "the best candidate's return is not above cash"},
-		{name: "equal to cash rests", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 120)),
-			targets: none, rest: "the best candidate's return is not above cash"},
+			targets: map[string]float64{"A000001": 0}, leftover: 30_000, rest: belowCash},
+		{name: "equal to cash holds the cash ETF", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 120)),
+			targets: map[string]float64{"C000001": 7}, leftover: 50_000, rest: belowCash},
 		{name: "a position no candidate names ends", daily: daily(a, b, cash), held: map[string]float64{"A000009": 3},
 			cost: map[string]float64{"A000009": 90_000}, targets: map[string]float64{"A000009": 0, "A000001": 16}, leftover: 20_000},
 		{name: "no month-end close", daily: daily(series("2026-01-29", 100, "2027-01-28", 120), b, cash),
@@ -211,7 +214,7 @@ func TestDualMomentum(t *testing.T) {
 		s := Snapshot{Now: seoul(t, "2027-02-03 10:00:00"), Quotes: tc.quotes, Holdings: tc.held, Cost: tc.cost,
 			Capital: 750_000, PositionWeight: 1, Daily: tc.daily}
 		if s.Quotes == nil {
-			s.Quotes = map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000)}
+			s.Quotes = map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000), "C000001": krQuote(100_000)}
 		}
 		if s.Holdings == nil {
 			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
@@ -224,6 +227,67 @@ func TestDualMomentum(t *testing.T) {
 				t.Errorf("evidence = %v", ev)
 			}
 		}
+	}
+}
+
+// With more candidates the top ones hold equal slots, a slot whose candidate is not above cash holds
+// the cash ETF, and only candidates with a close back to the lookback start compete.
+func TestDualMomentumTop(t *testing.T) {
+	m := DualMomentum{Candidates: []string{"A000001", "A000002", "A000003"}, Cash: "C000001", Months: 12, Top: 2}
+	a := series("2026-01-29", 100, "2027-01-29", 120)      // +20%
+	b := series("2026-01-29", 100, "2027-01-29", 110)      // +10%
+	c := series("2026-01-29", 100, "2027-01-29", 105)      // +5%
+	late := series("2026-06-01", 100, "2027-01-29", 160)   // +60%, listed after the lookback start
+	cash := series("2026-01-29", 100, "2027-01-29", 103)   // +3%
+	cash15 := series("2026-01-29", 100, "2027-01-29", 115) // +15%
+	daily := func(a1, a2, a3, c1 []Close) map[string][]Close {
+		return map[string][]Close{"A000001": a1, "A000002": a2, "A000003": a3, "C000001": c1}
+	}
+	quotes := map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000), "A000003": krQuote(40_000),
+		"C000001": krQuote(100_000)}
+	none := map[string]float64{}
+	for _, tc := range []struct {
+		name     string
+		daily    map[string][]Close
+		quotes   map[string]Quote
+		held     map[string]float64
+		cost     map[string]float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+	}{
+		{name: "the two leaders in equal slots", daily: daily(a, b, c, cash),
+			targets: map[string]float64{"A000001": 9, "A000002": 9}, leftover: 30_000},
+		{name: "a slot below cash holds the cash ETF", daily: daily(a, b, c, cash15),
+			targets: map[string]float64{"A000001": 9, "C000001": 3}, leftover: 90_000},
+		{name: "every slot below cash", daily: daily(a, b, c, series("2026-01-29", 100, "2027-01-29", 130)),
+			held: map[string]float64{"A000003": 9}, cost: map[string]float64{"A000003": 360_000},
+			targets: map[string]float64{"A000003": 0, "C000001": 3}, leftover: 90_000, rest: belowCash},
+		{name: "the cash ETF goes once both slots are picks", daily: daily(a, b, c, cash),
+			held: map[string]float64{"C000001": 7}, cost: map[string]float64{"C000001": 700_000},
+			targets: map[string]float64{"C000001": 0, "A000001": 1}, leftover: 10_000},
+		{name: "the cash ETF is trimmed to its slot", daily: daily(a, b, c, cash15),
+			held: map[string]float64{"C000001": 7}, cost: map[string]float64{"C000001": 700_000},
+			targets: map[string]float64{"C000001": 4, "A000001": 1}, leftover: 10_000},
+		{name: "the slots hold", daily: daily(b, a, c, cash),
+			held: map[string]float64{"A000001": 9, "A000002": 9}, cost: map[string]float64{"A000001": 350_000, "A000002": 370_000},
+			targets: none, leftover: 30_000},
+		{name: "a later listing does not compete", daily: daily(a, late, c, cash),
+			quotes:  map[string]Quote{"A000001": krQuote(40_000), "A000003": krQuote(40_000), "C000001": krQuote(100_000)},
+			targets: map[string]float64{"A000001": 9, "A000003": 9}, leftover: 30_000},
+		{name: "no candidate listed by the lookback start", daily: daily(late, late, late, cash),
+			targets: none, rest: "no candidate has a close back to the lookback start"},
+	} {
+		s := Snapshot{Now: seoul(t, "2027-02-03 10:00:00"), Quotes: tc.quotes, Holdings: tc.held, Cost: tc.cost,
+			Capital: 750_000, PositionWeight: 1, Daily: tc.daily}
+		if s.Quotes == nil {
+			s.Quotes = quotes
+		}
+		if s.Holdings == nil {
+			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
+		}
+		got := m.Decide(s)
+		checkDecision(t, tc.name, got, tc.targets, tc.leftover, tc.rest, false)
 	}
 }
 
@@ -304,7 +368,8 @@ func TestEarningsDrift(t *testing.T) {
 
 func clearSleeveEnv(t *testing.T) {
 	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
-		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_DRIFT_SYMBOLS"} {
+		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_MOMENTUM_TOP",
+		"STOCKS_TRADING_DRIFT_SYMBOLS"} {
 		t.Setenv(v, "")
 	}
 }
@@ -347,6 +412,10 @@ func TestSleevesFromEnv(t *testing.T) {
 			"STOCKS_TRADING_DCA_DAY": "32"}, want: []sleeve{{"cash", 0.5, 1, true, []string{"153130"}}}, problems: 1},
 		{name: "a bad start month leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.5",
 			"STOCKS_TRADING_DCA_START": "March"}, problems: 1},
+		{name: "more picks than candidates leave the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
+			"STOCKS_TRADING_MOMENTUM_TOP": "3"}, problems: 1},
+		{name: "the cash symbol as a candidate leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
+			"STOCKS_TRADING_MOMENTUM_SYMBOLS": "069500,153130"}, problems: 1},
 	} {
 		clearSleeveEnv(t)
 		for k, v := range tc.env {
@@ -370,6 +439,15 @@ func TestSleevesFromEnv(t *testing.T) {
 	got, _ := sleevesFromEnv()
 	if a := got[0].Strategy.(Accumulate); a.Day != 15 || a.Months != 12 || !a.Start.Equal(seoul(t, "2027-03-01 00:00:00")) {
 		t.Fatalf("dca = %+v", a)
+	}
+	if m := got[2].Strategy.(DualMomentum); m.Top != 1 {
+		t.Fatalf("momentum = %+v", m)
+	}
+	t.Setenv("STOCKS_TRADING_MOMENTUM_SYMBOLS", "069500 379800 133690")
+	t.Setenv("STOCKS_TRADING_MOMENTUM_TOP", "2")
+	got, _ = sleevesFromEnv()
+	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 {
+		t.Fatalf("momentum = %+v", m)
 	}
 }
 
