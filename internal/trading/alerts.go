@@ -126,6 +126,9 @@ var triggerText = map[string]string{
 	string(TriggerDailyLoss): "일 손실 한도", string(TriggerDailyOrders): "일 주문 수 상한", string(TriggerStaleQuotes): "시세 오래됨",
 	string(TriggerDrawdown): "기간 손실 한도", string(TriggerMismatch): "대사 불일치", string(TriggerUnknownOrder): "결과 모르는 주문",
 	string(TriggerBrokerErrors): "증권사 오류 연속", string(TriggerTokenRevoked): "토큰 폐기 반복", string(TriggerClockSkew): "시계 어긋남",
+	string(TriggerFeedDown): "시세 연결 끊김", string(TriggerQuoteStall): "시세 멈춤", string(TriggerPriceJump): "가격 급변",
+	string(TriggerBadPrice): "가격 이상(0원 이하)", string(TriggerNoFX): "환율 누락", string(TriggerDailyStale): "일봉 수집 밀림",
+	string(TriggerKRBreaker): "국내 서킷브레이커(지수 급락 추정)", string(TriggerUSBreaker): "미국 서킷브레이커(SPY 급락 추정)",
 }
 
 // priceText is a price in its currency: whole won with separators, or dollars and cents.
@@ -205,6 +208,36 @@ func (a *Alerts) liveAllowed(now time.Time) {
 func (a *Alerts) hoursDisagree(market string, now time.Time) {
 	a.send("장 운영 시간 불일치", fmt.Sprintf("증권사의 %s 장 운영 시간이 휴장일 표와 맞지 않거나 읽히지 않습니다. 맞을 때까지 이 시장에는 주문하지 않습니다.", market),
 		colorReject, now, false)
+}
+
+// symbolFlagged alerts that symbol's orders are blocked for flags (all orders or buys, as the flags
+// say), or no longer blocked (no flags).
+func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
+	if len(flags) == 0 {
+		a.send("종목 주문 금지 해제", "**"+symbol+"**: 조건이 풀려 다시 주문할 수 있습니다.", colorResume, now, false)
+		return
+	}
+	title := "종목 매수 금지"
+	for _, f := range flags {
+		if flagStopsAll[f] {
+			title = "종목 주문 금지"
+		}
+	}
+	a.send(title, "**"+symbol+"**: "+flagsText(flags)+". 풀리면 저절로 다시 주문합니다.", colorReject, now, false)
+}
+
+// buysHeld alerts that market's buys are held for reason ("sidecar", "unknown"), or no longer ("").
+func (a *Alerts) buysHeld(market, reason string, now time.Time) {
+	switch reason {
+	case "":
+		a.send("신규 매수 보류 해제", market+" 시장의 신규 매수를 다시 합니다.", colorResume, now, false)
+	case "sidecar":
+		a.send("신규 매수 보류", market+" 시장: 지수가 전일 종가에서 크게 움직여 사이드카로 추정합니다. 풀릴 때까지 신규 매수를 하지 않습니다.",
+			colorReject, now, false)
+	default:
+		a.send("신규 매수 보류", market+" 시장: 서킷브레이커·사이드카 판단에 쓰는 지수를 읽지 못했습니다. 읽힐 때까지 신규 매수를 하지 않습니다.",
+			colorReject, now, false)
+	}
 }
 
 // mismatch alerts a reconciliation with broker that failed: the engine halts until it passes.

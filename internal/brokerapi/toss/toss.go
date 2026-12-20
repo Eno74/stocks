@@ -136,13 +136,17 @@ var marketPaths = map[string]bool{
 	"/api/v1/market-calendar/US":       true,
 }
 
-var indicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
+var (
+	indicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
+	// stockWarningsRe is a symbol's buy cautions and VI (the trading engine's market checks).
+	stockWarningsRe = regexp.MustCompile(`^/api/v1/stocks/[0-9A-Za-z][0-9A-Za-z.\-]*/warnings$`)
+)
 
 // ErrPathNotAllowed is a call outside the capability's allowlist.
 var ErrPathNotAllowed = errors.New("toss call is outside the capability's allowlist")
 
 func marketPath(path string) bool {
-	return marketPaths[path] || indicatorCandlesRe.MatchString(path)
+	return marketPaths[path] || indicatorCandlesRe.MatchString(path) || stockWarningsRe.MatchString(path)
 }
 
 // call is one API request of a capability, which checked it against its allowlist.

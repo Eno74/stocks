@@ -3,7 +3,11 @@ package stocks
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"slices"
+	"strings"
+
+	kisapi "stocks/internal/brokerapi/kis"
 )
 
 // The inputs of the auto-trading strategies (docs/trading.md 9): cmd/server hands these readers to
@@ -175,4 +179,115 @@ func (s *Server) TradingDividends(ctx context.Context, symbols []string, to stri
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// TradingIndexBars reads, for a backtest's market checks, every stored daily index series (KOSPI and
+// KOSDAQ from Toss, SPX, COMP and DJI from KIS) up to the date to (inclusive), oldest first, by index.
+func (s *Server) TradingIndexBars(ctx context.Context, to string) (map[string][]PriceBar, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, open, close FROM stock_daily_candles
+		WHERE kind = 'index' AND date <= ? ORDER BY symbol, date`, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]PriceBar{}
+	for rows.Next() {
+		var symbol string
+		var b PriceBar
+		if err := rows.Scan(&symbol, &b.Date, &b.Open, &b.Close); err != nil {
+			return nil, err
+		}
+		out[symbol] = append(out[symbol], b)
+	}
+	return out, rows.Err()
+}
+
+// CollectedDates are the market-local dates of a symbol's newest stored daily bars: Toss's daily
+// candles and Yahoo's history ("" for none).
+type CollectedDates struct {
+	Toss, Yahoo string
+}
+
+// CollectedThrough reads the newest stored daily bars of symbols, which the trading engine checks to
+// see the daily collections failing. A symbol with none in either store is missing.
+func (s *Server) CollectedThrough(ctx context.Context, symbols []string) (map[string]CollectedDates, error) {
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, MAX(date), 'toss' FROM stock_daily_candles
+		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1)) GROUP BY symbol
+		UNION ALL
+		SELECT symbol, MAX(date), 'yahoo' FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1)) GROUP BY symbol`,
+		string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]CollectedDates{}
+	for rows.Next() {
+		var symbol, date, source string
+		if err := rows.Scan(&symbol, &date, &source); err != nil {
+			return nil, err
+		}
+		d := out[symbol]
+		if source == "toss" {
+			d.Toss = date
+		} else {
+			d.Yahoo = date
+		}
+		out[symbol] = d
+	}
+	return out, rows.Err()
+}
+
+// HasKIS reports whether the server reads KIS quotations (KIS_APP_KEY): SymbolStatus needs them.
+func (s *Server) HasKIS() bool { return s.stocks != nil && s.stocks.kis != nil }
+
+// KRXState is a domestic symbol's state in KIS's current price quotation (주식현재가 시세): designated
+// 관리종목 (mang_issu_cls_code), stopped for now (temp_stop_yn), in a delisting trade (sltr_yn),
+// designated 단기과열 (short_over_yn), and its market warning code (mrkt_warn_cls_code: "00" none, "01"
+// 투자주의, "02" 투자경고, "03" 투자위험).
+type KRXState struct {
+	Managed, Halted, Liquidation, Overheated bool
+	Warning                                  string
+}
+
+// SymbolStatus reads the KRXState of domestic symbols from KIS, one quotation per symbol; any that
+// fails fails the read. A yes-or-no field counts as yes unless it is blank, "N" or "0".
+func (s *Server) SymbolStatus(ctx context.Context, symbols []string) (map[string]KRXState, error) {
+	if !s.HasKIS() {
+		return nil, errStockNotConfigured
+	}
+	yes := func(v string) bool {
+		switch strings.TrimSpace(v) {
+		case "", "N", "0", "00":
+			return false
+		}
+		return true
+	}
+	out := make(map[string]KRXState, len(symbols))
+	for _, symbol := range symbols {
+		data, err := s.stocks.kis.call(ctx, kisapi.DomesticPricePath, kisDomesticPriceTR,
+			url.Values{"FID_COND_MRKT_DIV_CODE": {"J"}, "FID_INPUT_ISCD": {symbol}})
+		if err != nil {
+			return nil, err
+		}
+		var body struct {
+			Output *struct {
+				Managed     string `json:"mang_issu_cls_code"`
+				Halted      string `json:"temp_stop_yn"`
+				Liquidation string `json:"sltr_yn"`
+				Overheated  string `json:"short_over_yn"`
+				Warning     string `json:"mrkt_warn_cls_code"`
+			} `json:"output"`
+		}
+		if json.Unmarshal(data, &body) != nil || body.Output == nil {
+			return nil, badKis(kisapi.DomesticPricePath)
+		}
+		o := body.Output
+		out[symbol] = KRXState{Managed: yes(o.Managed), Halted: yes(o.Halted), Liquidation: yes(o.Liquidation),
+			Overheated: yes(o.Overheated), Warning: strings.TrimSpace(o.Warning)}
+	}
+	return out, nil
 }

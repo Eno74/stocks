@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	kisapi "stocks/internal/brokerapi/kis"
 )
 
 // The symbols the strategies read join the daily collections of their market, and the readers answer
@@ -90,5 +92,56 @@ func TestTradingInputs(t *testing.T) {
 	dividends, err := s.TradingDividends(ctx, []string{"ZZZZ"}, "2027-01-29")
 	if err != nil || !reflect.DeepEqual(dividends, []Distribution{{"ZZZZ", "2026-02-10", 0.5}}) {
 		t.Fatalf("dividends = %+v (%v)", dividends, err)
+	}
+}
+
+// The engine's data checks read the newest stored bar of each source, and a backtest every stored index.
+func TestTradingCollectedAndIndexBars(t *testing.T) {
+	ctx := context.Background()
+	s, _ := thesesTestServer(t)
+	for _, q := range []string{
+		`('stock', '9Z0001', '2026-12-17', 1, 0, 0, 2, 0)`, `('stock', '9Z0001', '2026-12-18', 1, 0, 0, 2, 0)`,
+		`('stock', '9Z0002', '2026-12-16', 1, 0, 0, 2, 0)`, `('index', 'KOSPI', '2026-12-17', 100, 0, 0, 101, 0)`,
+		`('index', 'KOSPI', '2026-12-18', 102, 0, 0, 103, 0)`, `('index', 'SPX', '2026-12-18', 500, 0, 0, 501, 0)`,
+		`('index', 'SPX', '2026-12-21', 510, 0, 0, 511, 0)`,
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume) VALUES ` + q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume)
+		VALUES ('9Z0001', '2026-12-17', 1, 1, 1, 1, 1, 1), ('9Z0003', '2026-12-18', 1, 1, 1, 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CollectedThrough(ctx, []string{"9Z0001", "9Z0002", "9Z0003", "9Z0004"})
+	want := map[string]CollectedDates{"9Z0001": {"2026-12-18", "2026-12-17"}, "9Z0002": {"2026-12-16", ""}, "9Z0003": {"", "2026-12-18"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("collected = %+v (%v)", got, err)
+	}
+	bars, err := s.TradingIndexBars(ctx, "2026-12-18")
+	wantBars := map[string][]PriceBar{"KOSPI": {{"2026-12-17", 100, 101}, {"2026-12-18", 102, 103}}, "SPX": {{"2026-12-18", 500, 501}}}
+	if err != nil || !reflect.DeepEqual(bars, wantBars) {
+		t.Fatalf("index bars = %+v (%v)", bars, err)
+	}
+}
+
+// SymbolStatus reads the designations of KIS's current price quotation, one call per symbol.
+func TestSymbolStatus(t *testing.T) {
+	s, _, _, kis := stocksTestServer(t, false, true)
+	if !s.HasKIS() {
+		t.Fatal("no KIS")
+	}
+	got, err := s.SymbolStatus(context.Background(), []string{"005930", "000660", "035720"})
+	want := map[string]KRXState{
+		"005930": {Warning: "00"},
+		"000660": {Managed: true, Overheated: true, Warning: "02"},
+		"035720": {},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) || kis.callCount(kisapi.DomesticPricePath) != 3 {
+		t.Fatalf("status = %+v (%v), %d calls", got, err, kis.callCount(kisapi.DomesticPricePath))
+	}
+	none, _, _, _ := stocksTestServer(t, false, false)
+	if _, err := none.SymbolStatus(context.Background(), []string{"005930"}); none.HasKIS() || err == nil {
+		t.Fatalf("without KIS: %v", err)
 	}
 }

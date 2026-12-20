@@ -20,6 +20,15 @@ const (
 	TriggerBrokerErrors HaltTrigger = "broker_errors"      // broker calls failed in a row
 	TriggerTokenRevoked HaltTrigger = "token_revoked"      // the broker token was revoked again and again
 	TriggerClockSkew    HaltTrigger = "clock_skew"         // the server clock is off the broker's
+	// The data and market checks (guard.go, docs/trading.md 6 '데이터 이상과 시장 조치').
+	TriggerFeedDown   HaltTrigger = "feed_down"          // quote reads kept failing (Guard.FeedDownMin)
+	TriggerQuoteStall HaltTrigger = "quote_stall"        // no symbol of a market traded (Guard.QuoteStallMin)
+	TriggerPriceJump  HaltTrigger = "price_jump"         // a price jumped within a session (Guard.PriceJump)
+	TriggerBadPrice   HaltTrigger = "price_invalid"      // a price at or below zero
+	TriggerNoFX       HaltTrigger = "fx_missing"         // the USD/KRW rate kept failing (Guard.FXMissingMin)
+	TriggerDailyStale HaltTrigger = "daily_stale"        // stored daily bars fell behind (Guard.DailyLagSessions)
+	TriggerKRBreaker  HaltTrigger = "kr_circuit_breaker" // KOSPI or KOSDAQ fell to a KRX circuit breaker (estimated)
+	TriggerUSBreaker  HaltTrigger = "us_circuit_breaker" // SPY fell to a US market-wide circuit breaker (estimated)
 )
 
 // Halt is the state t calls for: REDUCING for the daily loss, the daily order count and stale quotes,
