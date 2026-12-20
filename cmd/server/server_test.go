@@ -43,7 +43,7 @@ func newTestServerWithSummaryToken(t *testing.T, webDir, summaryToken string) (*
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	market := stocks.New(db, marketBrokers())
+	market := stocks.New(db, newBrokerClients().market())
 	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: market.Allowed, SummaryToken: summaryToken})
 	if err != nil {
 		t.Fatal(err)

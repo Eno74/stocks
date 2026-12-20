@@ -13,7 +13,7 @@ import (
 // riskLimits are made-up limits under which riskOrder passes.
 func riskLimits() Limits {
 	return Limits{
-		LimitCapitalKRW: 10_000_000, LimitOrderAmountKRW: 1_000_000, LimitCapitalUSD: 10_000, LimitOrderAmountUSD: 1_000,
+		LimitCapitalKRW: 10_000_000, LimitOrderAmountKRW: 1_000_000,
 		LimitPositionWeight: 0.2, LimitPriceBand: 0.02, LimitDailyLoss: 0.02, LimitDrawdown: 0.08,
 		LimitDailyOrders: 20, LimitCooldownMin: 30, LimitQuoteAgeSec: 10, LimitMarketOrders: 0,
 		LimitWindowOpenMin: 5, LimitWindowCloseMin: 5,
@@ -28,15 +28,16 @@ func riskOrder() Order {
 
 func riskBook() Book {
 	return Book{
-		Now: riskNow, Halt: HaltActive, LastPrice: 10_000, QuoteAt: riskNow.Add(-2 * time.Second),
+		Now: riskNow, Halt: HaltActive, LastPrice: 10_000, QuoteAt: riskNow.Add(-2 * time.Second), FX: 1,
 		Universe: map[string]bool{"A000001": true}, Invested: 1_000_000,
 	}
 }
 
+// usOrder makes the order a dollar one at 1,400 won per dollar: two shares of 100 dollars are 280,000 won.
 func usOrder(o *Order, b *Book, at time.Time) {
 	o.Symbol, o.Market, o.Currency, o.Quantity, o.LimitPrice = "ZZZZ", "US", "USD", 2, 100
 	b.Universe = map[string]bool{"ZZZZ": true}
-	b.Now, b.LastPrice, b.QuoteAt, b.Invested = at, 100, at.Add(-time.Second), 1_000
+	b.Now, b.LastPrice, b.QuoteAt, b.FX = at, 100, at.Add(-time.Second), 1_400
 }
 
 func TestCheckOrder(t *testing.T) {
@@ -113,10 +114,19 @@ func TestCheckOrder(t *testing.T) {
 		{name: "no quote", edit: func(_ *Order, b *Book, _ Limits) { b.LastPrice = 0 }, outcome: RiskReject, failed: []string{"order"}},
 		{name: "US session", edit: func(o *Order, b *Book, _ Limits) { usOrder(o, b, newYork("2026-11-27 12:54")) }, outcome: RiskPass, quantity: 2},
 		{name: "US early close", edit: func(o *Order, b *Book, _ Limits) { usOrder(o, b, newYork("2026-11-27 12:55")) }, outcome: RiskReject, failed: []string{"session"}},
-		{name: "US limits are in dollars", edit: func(o *Order, b *Book, _ Limits) {
+		{name: "US orders count in won", edit: func(o *Order, b *Book, _ Limits) {
 			usOrder(o, b, newYork("2026-12-21 11:00"))
-			o.Quantity = 11
+			o.Quantity = 8 // 1,120,000 won
 		}, outcome: RiskReject, failed: []string{"order_amount"}},
+		{name: "US capital trims in won", edit: func(o *Order, b *Book, _ Limits) {
+			usOrder(o, b, newYork("2026-12-21 11:00"))
+			o.Quantity, b.Invested = 7, 9_700_000 // 300,000 won of room: two shares
+		}, outcome: RiskPass, quantity: 2},
+		{name: "dollar order without a rate", edit: func(o *Order, b *Book, _ Limits) {
+			usOrder(o, b, newYork("2026-12-21 11:00"))
+			b.FX = 0
+		}, outcome: RiskReject, failed: []string{"order"}},
+		{name: "won order at a dollar rate", edit: func(_ *Order, b *Book, _ Limits) { b.FX = 1_400 }, outcome: RiskReject, failed: []string{"order"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, b, lim := riskOrder(), riskBook(), riskLimits()
@@ -168,5 +178,41 @@ func TestRiskResultInLedger(t *testing.T) {
 	}
 	if back.Outcome != RiskReject {
 		t.Fatalf("outcome = %s", back.Outcome)
+	}
+}
+
+// A sleeve's order passes only when its sleeve and the account both let it, with the smaller
+// quantity; only the account moves the halt state.
+func TestCheckSleeveOrder(t *testing.T) {
+	sleeveLim := SleeveLimits(riskLimits(), "swing", 0.15, nil) // 1,500,000 won of capital
+	sleeve, account := riskBook(), riskBook()
+	sleeve.Invested = 1_450_000 // room for five shares
+	v := CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits())
+	if v.Outcome != RiskPass || v.Quantity != 5 || v.Sleeve.Quantity != 5 || v.Account.Quantity != 10 || v.Escalate != "" {
+		t.Fatalf("trimmed by the sleeve: %+v", v)
+	}
+
+	// The sleeve's own daily loss refuses its buy and leaves the halt state alone.
+	sleeve.Invested, sleeve.DayPnL = 0, -40_000 // 2.7% of the sleeve, 0.4% of the account
+	v = CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits())
+	if v.Outcome != RiskReject || v.Quantity != 0 || v.Sleeve.Escalate != HaltReducing || v.Escalate != "" {
+		t.Fatalf("sleeve at its daily loss: %+v", v)
+	}
+
+	// The account's daily loss calls for REDUCING whatever the sleeve.
+	sleeve.DayPnL, account.DayPnL = 0, -250_000
+	v = CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits())
+	if v.Outcome != RiskReject || v.Escalate != HaltReducing || v.Trigger != TriggerDailyLoss {
+		t.Fatalf("account at its daily loss: %+v", v)
+	}
+
+	// A wait of either waits; a rejection of either outranks it.
+	account.DayPnL, sleeve.LastOrderAt = 0, riskNow.Add(-time.Minute)
+	if v = CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits()); v.Outcome != RiskWait || v.Quantity != 0 {
+		t.Fatalf("sleeve cooling down: %+v", v)
+	}
+	account.Halt = HaltHalted
+	if v = CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits()); v.Outcome != RiskReject {
+		t.Fatalf("halted account: %+v", v)
 	}
 }

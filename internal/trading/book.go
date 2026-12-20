@@ -1,0 +1,199 @@
+package trading
+
+import (
+	"math"
+	"sort"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// dayStartHour is when a trading day starts in Seoul: after the NYSE session of the day before ends
+// (06:00 Seoul, 05:00 in New York summer time) and before NXT opens (08:00).
+const dayStartHour = 7
+
+// tradingDay is the trading day of t (docs/trading.md 8): the Seoul date of the 07:00–07:00 span it
+// falls in, which holds that date's KRX session and the NYSE session of the same New York date.
+func tradingDay(t time.Time) string {
+	return t.In(shared.Seoul).Add(-dayStartHour * time.Hour).Format(shared.DateLayout)
+}
+
+// dayStart is when the trading day of t began.
+func dayStart(t time.Time) time.Time {
+	day, _ := time.ParseInLocation(shared.DateLayout, tradingDay(t), shared.Seoul)
+	return day.Add(dayStartHour * time.Hour)
+}
+
+// wonPer is the won per unit of currency at the USD/KRW rate usdkrw (0 when that rate is unknown).
+func wonPer(currency string, usdkrw float64) float64 {
+	if currency == "USD" {
+		return usdkrw
+	}
+	return 1
+}
+
+// fill is one fill of an order: quantity shares at price in its currency, booked at fx won per unit.
+type fill struct {
+	intentID         int64 // the ledger's intent, 0 for the paper broker's own record
+	sleeve           string
+	symbol, currency string
+	side             string
+	quantity, price  float64
+	fx               float64
+	at               time.Time
+}
+
+// lot is the holding of one symbol: shares, their cost in won and in the symbol's currency.
+type lot struct {
+	currency         string
+	qty, cost, local float64
+}
+
+// avg is the average price in the symbol's currency.
+func (l *lot) avg() float64 {
+	if l.qty <= 0 {
+		return 0
+	}
+	return l.local / l.qty
+}
+
+// positions are one sleeve's holdings and realized profit, replayed from its fills in order on the
+// average cost method: a buy adds its cost, a sell realizes its won proceeds against the average won
+// cost.
+type positions struct {
+	lots     map[string]*lot    // symbol → lot
+	realized map[string]float64 // trading day → realized profit in won
+	filled   map[int64]float64  // intent → shares filled
+}
+
+// replay is the positions of each sleeve of fills, by sleeve.
+func replay(fills []fill) map[string]*positions {
+	out := map[string]*positions{}
+	for _, f := range fills {
+		p := out[f.sleeve]
+		if p == nil {
+			p = &positions{lots: map[string]*lot{}, realized: map[string]float64{}, filled: map[int64]float64{}}
+			out[f.sleeve] = p
+		}
+		l := p.lots[f.symbol]
+		if l == nil {
+			l = &lot{currency: f.currency}
+			p.lots[f.symbol] = l
+		}
+		p.filled[f.intentID] += f.quantity
+		if f.side == SideBuy {
+			l.qty += f.quantity
+			l.cost += f.quantity * f.price * f.fx
+			l.local += f.quantity * f.price
+			continue
+		}
+		share, local := l.cost/l.qty, l.avg()
+		p.realized[tradingDay(f.at)] += (f.price*f.fx - share) * f.quantity
+		l.qty -= f.quantity
+		l.cost -= share * f.quantity
+		l.local -= local * f.quantity
+		if l.qty == 0 {
+			l.cost, l.local = 0, 0
+		}
+	}
+	return out
+}
+
+// held is the shares of symbol held.
+func (p *positions) held(symbol string) float64 {
+	if p == nil || p.lots[symbol] == nil {
+		return 0
+	}
+	return p.lots[symbol].qty
+}
+
+// pnl is the profit of the sleeves ps in won at now (docs/trading.md 5), measured against rows, those
+// sleeves' daily rows. day is the trading day's profit: realized today plus the unrealized now less the
+// unrealized of the latest day before today. drawdown is how far the equity now (realized to date plus
+// unrealized) is below the highest equity at the end of a day, or below 0, as a positive amount. ok is
+// false while a holding has no quote, or a dollar holding no USD/KRW rate. Fees and taxes are not
+// counted.
+func pnl(ps []*positions, now time.Time, quotes map[string]Quote, usdkrw float64, rows []DailyPnL) (day, drawdown float64, ok bool) {
+	unrealized, realizedToday := 0.0, 0.0
+	today := tradingDay(now)
+	for _, p := range ps {
+		for symbol, l := range p.lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, quoted := quotes[symbol]
+			rate := wonPer(l.currency, usdkrw)
+			if !quoted || q.Price <= 0 || rate <= 0 {
+				return 0, 0, false
+			}
+			unrealized += l.qty*q.Price*rate - l.cost
+		}
+		realizedToday += p.realized[today]
+	}
+	realizedTo := func(date string) float64 {
+		sum := 0.0
+		for _, p := range ps {
+			for d, v := range p.realized {
+				if d <= date {
+					sum += v
+				}
+			}
+		}
+		return sum
+	}
+	byDate := map[string]float64{}
+	for _, r := range rows {
+		if r.Date < today {
+			byDate[r.Date] += r.Unrealized
+		}
+	}
+	last, peak := "", 0.0
+	for date, u := range byDate {
+		last = max(last, date)
+		peak = math.Max(peak, realizedTo(date)+u)
+	}
+	day = realizedToday + unrealized - byDate[last]
+	return day, math.Max(0, peak-realizedTo(today)-unrealized), true
+}
+
+// invested is the won cost of the holdings of ps plus the part of each open buy among open that has not
+// filled, at its expected price; open holds those sleeves' intents in flight.
+func invested(ps []*positions, open []Intent, usdkrw float64) float64 {
+	sum := 0.0
+	filled := map[int64]float64{}
+	for _, p := range ps {
+		for _, l := range p.lots {
+			sum += l.cost
+		}
+		for id, q := range p.filled {
+			filled[id] += q
+		}
+	}
+	for _, in := range open {
+		if in.Side == SideBuy {
+			sum += (in.Quantity - filled[in.ID]) * in.ExpectedAmount / in.Quantity * wonPer(in.Currency, usdkrw)
+		}
+	}
+	return sum
+}
+
+// sleevesOf is the positions of sleeves in books, the ones without fills left out.
+func sleevesOf(books map[string]*positions, sleeves ...string) []*positions {
+	var out []*positions
+	for _, s := range sleeves {
+		if p := books[s]; p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// allSleeves is every sleeve of books, in order.
+func allSleeves(books map[string]*positions) []string {
+	out := make([]string, 0, len(books))
+	for s := range books {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}

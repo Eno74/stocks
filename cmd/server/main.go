@@ -98,7 +98,7 @@ func run() error {
 	}
 	defer db.Close()
 
-	market, startCollectors, err := newMarket(db)
+	market, startCollectors, clients, err := newMarket(db)
 	if err != nil {
 		return err
 	}
@@ -123,6 +123,7 @@ func run() error {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
+	tradingLoop := tradingJob(db, clients.toss)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -130,6 +131,9 @@ func run() error {
 	go runDailyBackups(db, envOr("STOCKS_BACKUP_DIR", filepath.Join(filepath.Dir(path), "backups")))
 	for _, loop := range discordLoops {
 		go loop(ctx)
+	}
+	if tradingLoop != nil {
+		go tradingLoop(ctx)
 	}
 
 	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market}

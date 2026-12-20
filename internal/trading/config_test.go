@@ -1,0 +1,112 @@
+package trading
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"stocks/internal/brokerapi/toss"
+)
+
+func TestModeFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		mode  Mode
+		ok    bool
+	}{
+		{"", ModeOff, true},
+		{"off", ModeOff, true},
+		{" paper ", ModePaper, true},
+		{"Paper", ModeOff, false},
+		{"mock", ModeOff, false},
+		{"live", ModeOff, false},
+	} {
+		t.Setenv("STOCKS_TRADING_MODE", tc.value)
+		mode, err := ModeFromEnv()
+		if mode != tc.mode || (err == nil) != tc.ok {
+			t.Errorf("%q: %q, %v", tc.value, mode, err)
+		}
+	}
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	for key := range limitKeys {
+		t.Setenv(capEnv(key), "")
+	}
+	t.Setenv("STOCKS_TRADING_MAX_CAPITAL_KRW", " 3000000 ")
+	t.Setenv("STOCKS_TRADING_MAX_DAILY_LOSS", "two percent")
+	t.Setenv("STOCKS_TRADING_MAX_ORDER_AMOUNT_KRW", "-1")
+	t.Setenv("STOCKS_TRADING_MAX_COOLDOWN_MIN", "45")
+	t.Setenv("STOCKS_TRADING_SYMBOLS", "A000001, ZZZZ,,bad!symbol BRK.B")
+	cfg, problems := ConfigFromEnv()
+	if want := map[string]float64{LimitCapitalKRW: 3_000_000, LimitCooldownMin: 45}; !reflect.DeepEqual(cfg.Caps, want) {
+		t.Fatalf("caps = %v, want %v", cfg.Caps, want)
+	}
+	if want := map[string]bool{"A000001": true, "ZZZZ": true, "BRK.B": true}; !reflect.DeepEqual(cfg.Universe, want) {
+		t.Fatalf("universe = %v", cfg.Universe)
+	}
+	want := []string{
+		"STOCKS_TRADING_MAX_DAILY_LOSS is not a non-negative number: that limit is unset",
+		"STOCKS_TRADING_MAX_ORDER_AMOUNT_KRW is not a non-negative number: that limit is unset",
+		"STOCKS_TRADING_SYMBOLS: 1 entries are not symbols and are skipped",
+	}
+	if !reflect.DeepEqual(problems, want) {
+		t.Fatalf("problems = %q", problems)
+	}
+}
+
+// TossQuotes reads a symbol's last trade and listing state, and leaves out what it cannot quote.
+func TestTossQuotes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			fmt.Fprint(w, `{"access_token":"made-up","expires_in":3600}`)
+		case "/api/v1/prices":
+			fmt.Fprint(w, `{"result":[
+				{"symbol":"A000001","timestamp":"2026-12-21T10:00:01+09:00","lastPrice":"72000","currency":"KRW"},
+				{"symbol":"ZZZZ","timestamp":null,"lastPrice":"600.5","currency":"USD"},
+				{"symbol":"A000002","timestamp":null,"lastPrice":"1000","currency":"KRW"},
+				{"symbol":"YYYY","timestamp":null,"lastPrice":"10","currency":"JPY"},
+				{"symbol":"GONE","timestamp":null,"lastPrice":"5","currency":"KRW"}]}`)
+		case "/api/v1/stocks":
+			fmt.Fprint(w, `{"result":[
+				{"symbol":"A000001","status":"ACTIVE","koreanMarketDetail":{"liquidationTrading":false,"krxTradingSuspended":true}},
+				{"symbol":"ZZZZ","status":"ACTIVE","koreanMarketDetail":null},
+				{"symbol":"A000002","status":"ACTIVE","koreanMarketDetail":{"liquidationTrading":true,"krxTradingSuspended":false}},
+				{"symbol":"YYYY","status":"ACTIVE"}]}`)
+		case "/api/v1/exchange-rate":
+			fmt.Fprint(w, `{"result":{"baseCurrency":"USD","quoteCurrency":"KRW","midRate":"1392.5"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := toss.New("made-up-id", "made-up-secret", srv.URL).Market()
+	got, err := TossQuotes(m)(context.Background(), []string{"A000001", "ZZZZ", "A000002", "YYYY", "GONE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 21, 1, 0, 1, 0, time.UTC)
+	want := map[string]Quote{
+		"A000001": {Market: "KR", Currency: "KRW", Price: 72_000, Suspended: true},
+		"ZZZZ":    {Market: "US", Currency: "USD", Price: 600.5},
+		"A000002": {Market: "KR", Currency: "KRW", Price: 1_000, BuyWarning: true},
+	}
+	if len(got) != len(want) || !got["A000001"].At.Equal(at) {
+		t.Fatalf("quotes = %+v", got)
+	}
+	for symbol, q := range want {
+		g := got[symbol]
+		g.At = time.Time{}
+		if g != q {
+			t.Errorf("%s = %+v, want %+v", symbol, got[symbol], q)
+		}
+	}
+	if rate, err := TossUSDKRW(m)(context.Background()); err != nil || rate != 1392.5 {
+		t.Fatalf("USD/KRW = %v, %v", rate, err)
+	}
+}

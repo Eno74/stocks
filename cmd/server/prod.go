@@ -14,10 +14,12 @@ import (
 // prepareBuild has nothing to prepare in a production build.
 func prepareBuild(string) error { return nil }
 
-// newMarket is the stocks server on the real providers and the function that starts its collectors.
-func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), error) {
-	market := stocks.New(db, marketBrokers())
-	return market, market.Start, nil
+// newMarket is the stocks server on the real providers, the function that starts its collectors and
+// the broker clients it uses.
+func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients, error) {
+	clients := newBrokerClients()
+	market := stocks.New(db, clients.market())
+	return market, market.Start, clients, nil
 }
 
 // checkBuild refuses to start a production build that could not sign anyone in.

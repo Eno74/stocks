@@ -599,9 +599,14 @@ CREATE TABLE IF NOT EXISTS filing_digest_runs (
 -- Auto-trading ledger (internal/trading/ledger.go, docs/trading.md 8): the owner's bot orders and the
 -- state that gates them, not per account. No account number, balance or broker credential is stored.
 -- broker 'paper' (the in-server simulator), 'kis-mock' (KIS mock trading) or 'toss' (the real account);
--- mode 'paper', 'mock' or 'live', each tied to its broker. Amounts are in the row's currency. Signals,
--- intents, order events and the audit are never deleted; signals, order events and the audit are
--- append-only, an intent only moves its state.
+-- mode 'paper', 'mock' or 'live', each tied to its broker. sleeve: the part of the trading capital the
+-- row belongs to, each run by one strategy (docs/trading.md 5), named by the owner. Prices and order
+-- amounts are in the row's currency; the capital, costs and profits are in won, a dollar fill changed at
+-- its fx. date: the trading day, the Seoul date of 07:00 Seoul to 07:00 the next day (a KRX session and
+-- the NYSE session of the same New York date). Signals, intents, order events and the audit are never
+-- deleted; signals, order events and the audit are append-only, an intent only moves its state. The
+-- sleeve and won columns came after the tables shipped (still empty); store.Open drops an empty table
+-- without its sleeve column so this schema creates it anew (internal/store/store.go).
 
 -- The saved trading state, one row (id 1): mode as the web set it ('off' .. 'live', never above the
 -- STOCKS_TRADING_MODE cap), halt 'active', 'reducing' (no new buys, only sells and cancels) or 'halted'
@@ -616,20 +621,25 @@ CREATE TABLE IF NOT EXISTS trading_state (
   changed_by TEXT    NOT NULL CHECK (changed_by IN ('web', 'discord', 'auto'))
 ) STRICT;
 
--- Risk limits tightened under their STOCKS_TRADING_MAX_* caps: key -> value in the limit's unit,
--- changed_at Unix ms. No row: the cap applies. Each change appends a trading_audit row.
+-- Risk limits set by the owner: key -> value in the limit's unit for the whole account (sleeve '') or
+-- one sleeve, changed_at Unix ms. An account row only tightens a STOCKS_TRADING_MAX_* cap and replaces
+-- a paper default; a sleeve row only tightens what the sleeve inherits (docs/trading.md 5). No row: the
+-- cap, default or inherited value applies. Each change appends a trading_audit row.
 CREATE TABLE IF NOT EXISTS trading_limits (
-  key        TEXT    NOT NULL PRIMARY KEY,
+  sleeve     TEXT    NOT NULL,
+  key        TEXT    NOT NULL,
   value      REAL    NOT NULL CHECK (value >= 0),
-  changed_at INTEGER NOT NULL
+  changed_at INTEGER NOT NULL,
+  PRIMARY KEY (sleeve, key)
 ) STRICT, WITHOUT ROWID;
 
--- Targets a strategy run produced, one row per symbol: strategy name and version, the mode it ran
--- under, as_of (Unix ms) the time of the data it judged. target_kind 'quantity' (shares) or 'weight'
--- (fraction of the trading capital, 0..1). evidence: JSON object of the indicator values it used.
--- created_at Unix ms. Append-only.
+-- Targets a strategy run produced, one row per symbol: the sleeve, strategy name and version, the mode
+-- it ran under, as_of (Unix ms) the time of the data it judged. target_kind 'quantity' (shares) or
+-- 'weight' (fraction of the sleeve's capital, 0..1). evidence: JSON object of the indicator values it
+-- used. created_at Unix ms. Append-only.
 CREATE TABLE IF NOT EXISTS trade_signals (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  sleeve      TEXT    NOT NULL CHECK (sleeve <> ''),
   strategy    TEXT    NOT NULL,
   version     INTEGER NOT NULL,
   mode        TEXT    NOT NULL CHECK (mode IN ('paper', 'mock', 'live')),
@@ -657,17 +667,20 @@ BEGIN
 END;
 
 -- Orders the executor decided, written (and committed) before anything is sent. client_order_id: the
--- unique key sent to the broker (Toss clientOrderId). signal_id: the signal behind it, NULL for none.
+-- unique key sent to the broker (Toss clientOrderId). sleeve: the sleeve that decided it. signal_id:
+-- the signal behind it, NULL for none.
 -- market 'KR' (KRW) or 'US' (USD); side 'buy' or 'sell'; order_type 'limit' (limit_price set) or
 -- 'market'; expected_amount the estimated order value. risk_passed and risk: the risk check's verdict
 -- and its JSON (the values and limits it compared); a failed check is stored 'rejected' and never sent.
 -- state 'submitting' .. 'stuck' (docs/trading.md 7); 'filled', 'canceled' and 'rejected' are final.
 -- broker_order_id: the broker's order id once known, then fixed. created_at, updated_at Unix ms.
 -- The terms never change; one intent per broker and symbol is in flight (submitting, accepted,
--- partially_filled, unknown or stuck).
+-- partially_filled, unknown or stuck), whatever its sleeve: two sleeves' orders of a symbol go one
+-- after the other, never netted.
 CREATE TABLE IF NOT EXISTS trade_intents (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   client_order_id TEXT    NOT NULL UNIQUE,
+  sleeve          TEXT    NOT NULL CHECK (sleeve <> ''),
   signal_id       INTEGER REFERENCES trade_signals (id),
   broker          TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
   mode            TEXT    NOT NULL CHECK (mode IN ('paper', 'mock', 'live')),
@@ -697,8 +710,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS trade_intents_in_flight ON trade_intents (brok
 CREATE INDEX IF NOT EXISTS trade_intents_created ON trade_intents (created_at);
 
 CREATE TRIGGER IF NOT EXISTS trade_intents_terms_fixed
-BEFORE UPDATE OF id, client_order_id, signal_id, broker, mode, symbol, market, currency, side, order_type,
-  quantity, limit_price, expected_amount, risk_passed, risk, created_at
+BEFORE UPDATE OF id, client_order_id, sleeve, signal_id, broker, mode, symbol, market, currency, side,
+  order_type, quantity, limit_price, expected_amount, risk_passed, risk, created_at
 ON trade_intents
 BEGIN
   SELECT RAISE(ABORT, 'trade intent terms are fixed');
@@ -729,17 +742,20 @@ BEGIN
   SELECT RAISE(ABORT, 'trade intents are never deleted');
 END;
 
--- What happened to an intent, in order (id). at: Unix ms. kind 'sent' (the request went out),
--- 'accepted', 'partially_filled', 'filled', 'rejected', 'canceled', 'unknown' (an answer that did not
--- settle the outcome), 'stuck' (the outcome cannot be settled; the symbol waits for the owner) or
--- 'reconciled' (a check against the broker that changed nothing). filled_quantity and avg_price: the
--- intent's cumulative fills and their average price as of the event, NULL when it reports none.
+-- What happened to an intent, in order (id). sleeve: the intent's. at: Unix ms. kind 'sent' (the
+-- request went out), 'accepted', 'partially_filled', 'filled', 'rejected', 'canceled', 'unknown' (an
+-- answer that did not settle the outcome), 'stuck' (the outcome cannot be settled; the symbol waits for
+-- the owner) or 'reconciled' (a check against the broker that changed nothing). filled_quantity and
+-- avg_price: the intent's cumulative fills and their average price as of the event, NULL when it
+-- reports none.
 -- broker_order_id: the broker's order id the event carried; request_id: the broker's request id (Toss
--- requestId, for inquiries); error_code: the broker's error code (Toss error.code, KIS msg_cd).
--- Append-only.
+-- requestId, for inquiries); error_code: the broker's error code (Toss error.code, KIS msg_cd). fx: the
+-- won per unit of the intent's currency the event's fills are booked at (1 for KRW, the USD/KRW rate
+-- for USD), NULL when it reports none. Append-only.
 CREATE TABLE IF NOT EXISTS trade_order_events (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   intent_id       INTEGER NOT NULL REFERENCES trade_intents (id),
+  sleeve          TEXT    NOT NULL,
   at              INTEGER NOT NULL,
   kind            TEXT    NOT NULL CHECK (kind IN ('sent', 'accepted', 'partially_filled', 'filled', 'rejected',
                                                    'canceled', 'unknown', 'stuck', 'reconciled')),
@@ -748,11 +764,20 @@ CREATE TABLE IF NOT EXISTS trade_order_events (
   broker_order_id TEXT,
   request_id      TEXT,
   error_code      TEXT,
+  fx              REAL    CHECK (fx > 0),
   CHECK (kind NOT IN ('partially_filled', 'filled') OR filled_quantity > 0),
-  CHECK ((coalesce(filled_quantity, 0) > 0) = (avg_price IS NOT NULL))
+  CHECK ((coalesce(filled_quantity, 0) > 0) = (avg_price IS NOT NULL)),
+  CHECK ((coalesce(filled_quantity, 0) > 0) = (fx IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS trade_order_events_intent ON trade_order_events (intent_id, id);
+
+CREATE TRIGGER IF NOT EXISTS trade_order_events_sleeve
+BEFORE INSERT ON trade_order_events
+WHEN NEW.sleeve IS NOT (SELECT sleeve FROM trade_intents WHERE id = NEW.intent_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an order event''s sleeve is its intent''s');
+END;
 
 CREATE TRIGGER IF NOT EXISTS trade_order_events_no_update
 BEFORE UPDATE ON trade_order_events
@@ -766,33 +791,38 @@ BEGIN
   SELECT RAISE(ABORT, 'trade order events are append-only');
 END;
 
--- The bot's holdings at a market's close, one snapshot per market-local trading day, broker and
--- currency (written whole): quantity and avg_price (average cost) of each symbol held, close its
--- closing price. Rows of symbols not held are not written.
+-- A sleeve's holdings at the end of a trading day, one snapshot per day, broker and sleeve (written
+-- whole): of each symbol it holds, the shares, avg_price their average price in the symbol's currency,
+-- cost their cost in won, close the last trade at the end of the day and fx the won per unit of the
+-- currency then (1 for KRW). Rows of symbols not held are not written.
 CREATE TABLE IF NOT EXISTS trade_positions_daily (
   date      TEXT NOT NULL,
   broker    TEXT NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  sleeve    TEXT NOT NULL CHECK (sleeve <> ''),
   symbol    TEXT NOT NULL,
   currency  TEXT NOT NULL CHECK (currency IN ('KRW', 'USD')),
   quantity  REAL NOT NULL CHECK (quantity > 0),
   avg_price REAL NOT NULL CHECK (avg_price > 0),
+  cost      REAL NOT NULL CHECK (cost > 0),
   close     REAL NOT NULL CHECK (close > 0),
-  PRIMARY KEY (date, broker, symbol)
+  fx        REAL NOT NULL CHECK (fx > 0),
+  PRIMARY KEY (date, broker, sleeve, symbol)
 ) STRICT, WITHOUT ROWID;
 
--- Daily profit and loss per market-local trading day, broker and currency: realized (sells against
--- their average cost), fees and taxes of the day, unrealized at the close, capital the trading capital
--- it is measured against. Rewritten when the day is recomputed.
+-- A sleeve's profit and loss of a trading day in won, per broker: realized (sells against their average
+-- won cost), fees and taxes of the day, unrealized at the end of the day, capital the sleeve's capital
+-- it is measured against. The account's is the sum of its sleeves'. Rewritten when the day is
+-- recomputed.
 CREATE TABLE IF NOT EXISTS trade_pnl_daily (
   date       TEXT NOT NULL,
   broker     TEXT NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
-  currency   TEXT NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  sleeve     TEXT NOT NULL CHECK (sleeve <> ''),
   realized   REAL NOT NULL,
   unrealized REAL NOT NULL,
   fees       REAL NOT NULL CHECK (fees >= 0),
   taxes      REAL NOT NULL CHECK (taxes >= 0),
   capital    REAL NOT NULL CHECK (capital > 0),
-  PRIMARY KEY (date, broker, currency)
+  PRIMARY KEY (date, broker, sleeve)
 ) STRICT, WITHOUT ROWID;
 
 -- Changes to the trading state, limits and stuck symbols, in order (id): at Unix ms, actor 'web' (a
@@ -821,3 +851,30 @@ BEFORE DELETE ON trading_audit
 BEGIN
   SELECT RAISE(ABORT, 'the trading audit is append-only');
 END;
+
+-- The paper broker's orders (internal/trading/paper.go, docs/trading.md 4): the in-server simulator's
+-- own account, kept apart from the ledger so a restart reconciles the two as it would with a broker.
+-- client_order_id: the ledger intent's key; sent again with the same terms it answers the same row.
+-- symbol .. limit_price as in trade_intents. state 'open', 'filled' (whole, at avg_price, by the trade
+-- of filled_at Unix ms) or 'canceled' (by the engine or at the end of the session it was placed in).
+-- created_at Unix ms. The holdings are the filled rows replayed in fill order. No cash is kept.
+CREATE TABLE IF NOT EXISTS paper_orders (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_order_id TEXT    NOT NULL UNIQUE,
+  symbol          TEXT    NOT NULL,
+  market          TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  currency        TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  side            TEXT    NOT NULL CHECK (side IN ('buy', 'sell')),
+  order_type      TEXT    NOT NULL CHECK (order_type IN ('limit', 'market')),
+  quantity        REAL    NOT NULL CHECK (quantity > 0),
+  limit_price     REAL    CHECK (limit_price > 0),
+  state           TEXT    NOT NULL CHECK (state IN ('open', 'filled', 'canceled')),
+  avg_price       REAL    CHECK (avg_price > 0),
+  filled_at       INTEGER,
+  created_at      INTEGER NOT NULL,
+  CHECK ((order_type = 'limit') = (limit_price IS NOT NULL)),
+  CHECK ((market = 'KR') = (currency = 'KRW')),
+  CHECK ((state = 'filled') = (avg_price IS NOT NULL AND filled_at IS NOT NULL))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS paper_orders_open ON paper_orders (state) WHERE state = 'open';

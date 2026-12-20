@@ -58,20 +58,22 @@ func prepareBuild(addr string) error {
 }
 
 // newMarket is the demo market with STOCKS_DEMO=1, the real providers otherwise. Either way the
-// dev login signs in as the owner.
-func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), error) {
+// dev login signs in as the owner. The demo hands out no broker client, so nothing else reaches a
+// provider (paper trading stays off).
+func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients, error) {
 	if demo() {
 		log.Print("DEMO: every price, filing and figure is made up; no provider is called.")
 		market, err := stocks.NewDemo(db)
 		if err != nil {
-			return nil, nil, fmt.Errorf("demo: %w", err)
+			return nil, nil, brokerClients{}, fmt.Errorf("demo: %w", err)
 		}
 		auth.DevAccount = stocks.DemoAccount
-		return market, market.StartDemo, nil
+		return market, market.StartDemo, brokerClients{}, nil
 	}
 	auth.DevAccount = strings.TrimSpace(os.Getenv("STOCKS_OWNER_EMAIL"))
-	market := stocks.New(db, marketBrokers())
-	return market, market.Start, nil
+	clients := newBrokerClients()
+	market := stocks.New(db, clients.market())
+	return market, market.Start, clients, nil
 }
 
 // checkBuild lets a dev build start without a Google client; the dev login replaces it.
