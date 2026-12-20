@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	_ "time/tzdata" // America/New_York and Asia/Seoul even where the OS has no zone database
 	"unicode/utf8"
 
 	"stocks/internal/brokerapi"
@@ -40,7 +39,7 @@ const (
 	stockUpstream        = "upstream"
 )
 
-var newYork, _ = time.LoadLocation("America/New_York")
+var newYork = shared.NewYork
 
 // stockClient never follows redirects, so a request's cookies and keys never reach another host. A
 // 3xx is treated as an upstream failure.
