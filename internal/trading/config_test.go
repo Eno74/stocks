@@ -96,6 +96,45 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
+// The decision ledger keeps 90 days within 256 MB unless the owner says otherwise; 0 days keeps none.
+func TestDecisionRetentionFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		days, mb string
+		want     DecisionRetention
+		problems int
+	}{
+		{"", "", DecisionRetention{Days: 90, MaxBytes: 256 << 20}, 0},
+		{"30", "64", DecisionRetention{Days: 30, MaxBytes: 64 << 20}, 0},
+		{"0", "", DecisionRetention{Off: true, MaxBytes: 256 << 20}, 0},
+		{"-1", "0", DecisionRetention{}, 2},
+		{"a year", "1.5", DecisionRetention{}, 2},
+	} {
+		t.Setenv("STOCKS_TRADING_DECISIONS_DAYS", tc.days)
+		t.Setenv("STOCKS_TRADING_DECISIONS_MB", tc.mb)
+		got, problems := DecisionRetentionFromEnv()
+		if got != tc.want || len(problems) != tc.problems {
+			t.Errorf("%q %q: %+v %v", tc.days, tc.mb, got, problems)
+		}
+	}
+}
+
+// The environment hash names the decision settings: not their order, empty values or the live
+// acknowledgement's date.
+func TestEnvHash(t *testing.T) {
+	base := envHash([]string{"STOCKS_TRADING_SLEEVES=dca:1", "STOCKS_TRADING_MODE=paper", "PATH=/bin"})
+	for _, same := range [][]string{
+		{"STOCKS_TRADING_MODE=paper", "STOCKS_TRADING_SLEEVES=dca:1"},
+		{"STOCKS_TRADING_SLEEVES=dca:1", "STOCKS_TRADING_MODE=paper", "STOCKS_TRADING_LIVE_ACK=2026-12-21", "STOCKS_TRADING_DCA_DAY="},
+	} {
+		if got := envHash(same); got != base {
+			t.Errorf("%v: %s, want %s", same, got, base)
+		}
+	}
+	if got := envHash([]string{"STOCKS_TRADING_SLEEVES=dca:1", "STOCKS_TRADING_MODE=paper", "STOCKS_TRADING_DCA_DAY=2"}); got == base {
+		t.Error("a decision setting does not change the hash")
+	}
+}
+
 // TossQuotes reads a symbol's last trade and listing state, and leaves out what it cannot quote.
 func TestTossQuotes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

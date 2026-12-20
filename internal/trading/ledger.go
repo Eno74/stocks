@@ -165,10 +165,10 @@ type AuditEntry struct {
 
 // Limit is one risk limit the owner set, for the whole account (Sleeve "") or one sleeve.
 type Limit struct {
-	Sleeve    string
-	Key       string
-	Value     float64
-	ChangedAt time.Time
+	Sleeve    string    `json:"sleeve,omitempty"`
+	Key       string    `json:"key"`
+	Value     float64   `json:"value"`
+	ChangedAt time.Time `json:"changedAt"`
 }
 
 // Signal is one target a sleeve's strategy run produced.

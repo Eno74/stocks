@@ -20,13 +20,13 @@ import (
 // halted on KRX); BuyWarning that buying it calls for caution (a delisting trade). ETF marks an ETF or
 // ETN, which KRX quotes in ticks of their own (tickSize).
 type Quote struct {
-	Market     string // "KR" or "US"
-	Currency   string // "KRW" or "USD"
-	Price      float64
-	At         time.Time
-	Suspended  bool
-	BuyWarning bool
-	ETF        bool
+	Market     string    `json:"market"`   // "KR" or "US"
+	Currency   string    `json:"currency"` // "KRW" or "USD"
+	Price      float64   `json:"price"`
+	At         time.Time `json:"at"`
+	Suspended  bool      `json:"suspended,omitempty"`
+	BuyWarning bool      `json:"buyWarning,omitempty"`
+	ETF        bool      `json:"etf,omitempty"`
 }
 
 // QuoteFunc reads the quotes of symbols; a symbol it cannot quote is missing from the answer.

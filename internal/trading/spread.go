@@ -15,9 +15,11 @@ import (
 // Orderbook is the top of a symbol's order book: the best bid and ask in the symbol's currency, the
 // shares quoted at each, and when the broker took it (zero when it did not say).
 type Orderbook struct {
-	At                   time.Time
-	Bid, Ask             float64
-	BidVolume, AskVolume float64
+	At        time.Time `json:"at,omitzero"`
+	Bid       float64   `json:"bid"`
+	Ask       float64   `json:"ask"`
+	BidVolume float64   `json:"bidVolume"`
+	AskVolume float64   `json:"askVolume"`
 }
 
 // OrderbookFunc reads the top of the order book of one symbol.
