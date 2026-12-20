@@ -18,41 +18,52 @@ export function pushHash(hash: string): void {
   if (location.hash !== hash) location.hash = hash;
 }
 
-export type StocksTab = 'home' | 'stock' | 'schedule';
+export type StocksTab = 'home' | 'stock' | 'filings' | 'schedule';
 
 /** Sub-tabs of the stock tab; the overview is the symbol's own hash, so links made before the sub-tabs open it. */
 export const STOCK_SUBS = ['overview', 'earnings', 'value', 'flows', 'filings'] as const;
 export type StockSub = (typeof STOCK_SUBS)[number];
 
-/** One tab; `symbol` is the stock tab's symbol, null for its default. `sub` is the stock tab's sub-tab. */
-export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub };
+/**
+ * One tab. `symbol` is the stock tab's symbol (null for its default) or the filings tab's one (null for the
+ * whole watchlist). `sub` is the stock tab's sub-tab, `item` the entry the filings tab reads (null: none picked).
+ */
+export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub; item: string | null };
 
 export const HOME_HASH = '#/';
 
+/** The filings tab's segment for the whole watchlist before an item; symbols are upper case, so it is never one. */
+const WATCHLIST_SCOPE = 'all';
+
 const isSub = (value: string | undefined): value is StockSub => (STOCK_SUBS as readonly string[]).includes(value ?? '');
 
-/**
- * '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
- * one of its other sub-tabs. An unknown sub-tab opens the overview; anything else falls back to home.
- */
-export function stocksViewOf(hash: string): StocksView {
-  const [tab, symbol, sub] = hash.slice(HOME_HASH.length).split('/');
-  if (!hash.startsWith(HOME_HASH) || (tab !== 'stock' && tab !== 'schedule')) return { tab: 'home', symbol: null, sub: 'overview' };
-  if (tab !== 'stock' || !symbol) return { tab, symbol: null, sub: 'overview' };
-  const shownSub = isSub(sub) ? sub : 'overview';
+const isTab = (value: string | undefined): value is Exclude<StocksTab, 'home'> =>
+  value === 'stock' || value === 'filings' || value === 'schedule';
+
+function decoded(segment: string | undefined): string | null {
+  if (!segment) return null;
   try {
-    return { tab, symbol: decodeURIComponent(symbol), sub: shownSub };
+    return decodeURIComponent(segment);
   } catch {
-    return { tab, symbol: null, sub: 'overview' };
+    return null;
   }
 }
 
-/** Items of the top menu. 공시·리포트 opens the stock tab's filings sub-tab, so it is the stock tab's own item there. */
-export type StocksMenu = 'home' | 'stock' | 'filings' | 'schedule';
-
-/** The menu item a view belongs to. */
-export function stocksMenuOf(view: StocksView): StocksMenu {
-  return view.tab === 'stock' && view.sub === 'filings' ? 'filings' : view.tab;
+/**
+ * '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
+ * one of its other sub-tabs. '#/filings' reads the whole watchlist's filings, '#/filings/005930' one
+ * symbol's, and a further segment the item read ('#/filings/all/<item>' within the whole watchlist).
+ * An unknown sub-tab opens the overview; anything else falls back to home.
+ */
+export function stocksViewOf(hash: string): StocksView {
+  const [tab, symbol, third] = hash.slice(HOME_HASH.length).split('/');
+  if (!hash.startsWith(HOME_HASH) || !isTab(tab)) return { tab: 'home', symbol: null, sub: 'overview', item: null };
+  if (tab === 'filings') {
+    return { tab, symbol: symbol === WATCHLIST_SCOPE ? null : decoded(symbol), sub: 'overview', item: decoded(third) };
+  }
+  if (tab === 'schedule') return { tab, symbol: null, sub: 'overview', item: null };
+  const shown = decoded(symbol);
+  return { tab, symbol: shown, sub: shown !== null && isSub(third) ? third : 'overview', item: null };
 }
 
 /** The hash of a tab; a sub-tab needs a symbol, and the overview keeps the symbol's plain hash. */
@@ -63,4 +74,11 @@ export function stocksHash(tab: StocksTab, symbol: string | null = null, sub: St
     return sub === 'overview' ? base : `${base}/${sub}`;
   }
   return `${HOME_HASH}${tab}`;
+}
+
+/** The filings tab of one symbol, or of the whole watchlist (null), reading item when one is given. */
+export function filingsHash(symbol: string | null, item: string | null = null): string {
+  const scope = symbol === null ? '' : `/${encodeURIComponent(symbol)}`;
+  if (item === null) return `${HOME_HASH}filings${scope}`;
+  return `${HOME_HASH}filings${scope || `/${WATCHLIST_SCOPE}`}/${encodeURIComponent(item)}`;
 }

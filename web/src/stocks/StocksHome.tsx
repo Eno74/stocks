@@ -115,8 +115,8 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
   );
 
   const sections = !railColumn || regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
-  const filings = <RecentFilingsCard recent={recent} onOpen={onOpen} />;
-  const railFilings = <RecentFilingsCard recent={recent} limit={3} onOpen={onOpen} />;
+  const filings = <RecentFilingsCard recent={recent} />;
+  const railFilings = <RecentFilingsCard recent={recent} limit={3} />;
   return (
     <Workspace
       // The watchlist rail over the week's new filings and reports. Below 900px the rail is the drawer the

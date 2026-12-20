@@ -51,7 +51,7 @@ export function FilingDigestCard({ symbol, tick }: { symbol: string; tick: numbe
             <p className="stocks-disclosure-stale" role="status">서버에 DeepSeek 키가 없어 새 요약은 쓰지 않습니다.</p>
           )}
           {state.data.items.length === 0 ? (
-            <CardState kind="empty">{emptyText(symbol, state.data)}</CardState>
+            <CardState kind="empty">{digestEmptyText(symbol, state.data)}</CardState>
           ) : (
             <ol className="stocks-digest-list" aria-label="AI 공시 요약">
               {state.data.items.map((item) => <DigestItem key={item.createdAt} item={item} />)}
@@ -66,7 +66,8 @@ export function FilingDigestCard({ symbol, tick }: { symbol: string; tick: numbe
   );
 }
 
-function emptyText(symbol: string, data: StockFilingDigests): string {
+/** Why a symbol has no AI summary yet. */
+export function digestEmptyText(symbol: string, data: StockFilingDigests): string {
   if (data.status === 'unconfigured') return '서버에 DeepSeek 키가 없어 AI 요약이 꺼져 있습니다.';
   if (!data.covered) {
     return marketOf(symbol) === 'KR'
