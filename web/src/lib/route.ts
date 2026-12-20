@@ -32,6 +32,9 @@ export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub;
 
 export const HOME_HASH = '#/';
 
+/** The dashboard showed these views under '#/stocks…'; its links and old bookmarks open the same view here. */
+const DASHBOARD_PREFIX = '#/stocks';
+
 /** The filings tab's segment for the whole watchlist before an item; symbols are upper case, so it is never one. */
 const WATCHLIST_SCOPE = 'all';
 
@@ -53,9 +56,13 @@ function decoded(segment: string | undefined): string | null {
  * '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
  * one of its other sub-tabs. '#/filings' reads the whole watchlist's filings, '#/filings/005930' one
  * symbol's, and a further segment the item read ('#/filings/all/<item>' within the whole watchlist).
- * An unknown sub-tab opens the overview; anything else falls back to home.
+ * An unknown sub-tab opens the overview; anything else falls back to home. A dashboard hash
+ * ('#/stocks', '#/stocks/stock/005930/value') reads as the same hash without its '/stocks'.
  */
 export function stocksViewOf(hash: string): StocksView {
+  if (hash === DASHBOARD_PREFIX || hash.startsWith(`${DASHBOARD_PREFIX}/`)) {
+    hash = HOME_HASH + hash.slice(DASHBOARD_PREFIX.length + 1);
+  }
   const [tab, symbol, third] = hash.slice(HOME_HASH.length).split('/');
   if (!hash.startsWith(HOME_HASH) || !isTab(tab)) return { tab: 'home', symbol: null, sub: 'overview', item: null };
   if (tab === 'filings') {

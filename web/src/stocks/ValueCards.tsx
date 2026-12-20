@@ -41,10 +41,12 @@ const SUMMARY_METRICS: readonly { id: ValuationMetricId; label: string; field: '
  * grade's value factor (earnings yield ranked among the peers). The band's own TTM multiples come first;
  * without them (not on the watchlist, or no filings) the daily fundamentals fill the current values.
  */
-export function ValueSummaryCard({ valuation, fundamentals, factors }: {
+export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref }: {
   valuation: ValuationState | null;
   fundamentals: StockFundamentals | null;
   factors: readonly GradeFactor[] | null;
+  /** Where the broker reports (opinions and target prices) of the symbol are read. */
+  reportsHref: string;
 }) {
   const data: StockValuation | null = valuation?.kind === 'done' ? valuation.data : null;
   const latest = fundamentals?.latest ?? null;
@@ -62,7 +64,12 @@ export function ValueSummaryCard({ valuation, fundamentals, factors }: {
   return (
     <Card
       title="밸류 요약"
-      meta={<span className="stocks-sub">등급의 밸류 요인 · 5년 위치</span>}
+      meta={
+        <>
+          <span className="stocks-sub">등급의 밸류 요인 · 5년 위치</span>
+          <a className="card-meta-link" href={reportsHref}>증권사 리포트</a>
+        </>
+      }
       summary={per === undefined || per.current === MISSING ? undefined : `PER ${per.current} · ${per.position}`}
     >
       {valuation === null && fundamentals === null ? (

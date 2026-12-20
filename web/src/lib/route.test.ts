@@ -42,6 +42,16 @@ it('reads the filings tab of the watchlist or one symbol, with the item read', (
   expect(stocksViewOf('#/filings/005930/%E0%A4%A')).toEqual(view('filings', '005930'));
 });
 
+it('opens the dashboard\'s old stocks hashes on the same view', () => {
+  expect(stocksViewOf('#/stocks')).toEqual(view('home', null));
+  expect(stocksViewOf('#/stocks/')).toEqual(view('home', null));
+  expect(stocksViewOf('#/stocks/schedule')).toEqual(view('schedule', null));
+  expect(stocksViewOf('#/stocks/stock')).toEqual(view('stock', null));
+  expect(stocksViewOf('#/stocks/stock/005930')).toEqual(view('stock', '005930'));
+  expect(stocksViewOf('#/stocks/stock/005930/value')).toEqual(view('stock', '005930', 'value'));
+  expect(stocksViewOf('#/stocks/stock/005930/news')).toEqual(view('stock', '005930'));
+});
+
 it('keeps a symbol with reserved characters in one hash segment', () => {
   const hash = stocksHash('stock', 'A/B C');
   expect(hash).toBe('#/stock/A%2FB%20C');
@@ -50,7 +60,7 @@ it('keeps a symbol with reserved characters in one hash segment', () => {
 });
 
 it('falls back to home for anything it does not know', () => {
-  for (const hash of ['', '#', '#/unknown', '#/stocks/schedule', '#stock/005930', '#/schedules']) {
+  for (const hash of ['', '#', '#/unknown', '#/stockss', '#stock/005930', '#/schedules', '#/stocks/unknown']) {
     expect(stocksViewOf(hash)).toEqual(view('home', null));
   }
   // A malformed escape opens the stock tab without a symbol instead of throwing.

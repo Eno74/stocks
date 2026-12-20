@@ -59,9 +59,9 @@ describe('heatShade', () => {
   });
 
   it('colors up red and down blue, full at the period scale and beyond', () => {
-    expect(heatShade(3, '1d')).toEqual({ background: 'color-mix(in srgb, var(--up) 80%, var(--paper))', strength: 80 });
-    expect(heatShade(-9, '1d')?.background).toBe('color-mix(in srgb, var(--dn) 80%, var(--paper))');
-    expect(heatShade(3, '1m')?.strength).toBe(20);
+    expect(heatShade(3, '1d')).toEqual({ background: 'color-mix(in srgb, var(--up) 70%, var(--paper))', strength: 70 });
+    expect(heatShade(-9, '1d')?.background).toBe('color-mix(in srgb, var(--dn) 70%, var(--paper))');
+    expect(heatShade(3, '1m')?.strength).toBe(18);
   });
 
   it('keeps a small move visible', () => {

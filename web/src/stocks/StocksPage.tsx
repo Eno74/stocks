@@ -22,6 +22,7 @@ import { Card } from '../ui/Card.tsx';
 import { FilingsScreen } from './FilingsScreen.tsx';
 import { HaltButton } from '../ui/HaltButton.tsx';
 import { LoginPanel } from '../ui/LoginPanel.tsx';
+import { HOME_ALERTS_ID, RungAlertsLink } from './Alerts.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { MarketStrip } from './MarketStrip.tsx';
@@ -124,6 +125,30 @@ export function StocksPage() {
   if (drawerHash !== null && railColumn) setDrawerHash(null);
   const fallback = useDefaultSymbol();
   useStocksRefresh();
+  // Each press of the top bar's rung-alert count asks for the home 알림 card once home shows.
+  const [alertsAsk, setAlertsAsk] = useState(0);
+  const alertsTaken = useRef(0);
+  useEffect(() => {
+    if (alertsAsk === alertsTaken.current || tab !== 'home') return;
+    alertsTaken.current = alertsAsk;
+    const card = document.getElementById(HOME_ALERTS_ID);
+    if (card === null) return;
+    card.focus({ preventScroll: true });
+    const reveal = () => card.scrollIntoView({ block: 'start' });
+    reveal();
+    // Cards above it may still be loading and push it down: follow them for a moment, until the owner scrolls.
+    const growing = new ResizeObserver(reveal);
+    growing.observe(document.body);
+    const stop = () => growing.disconnect();
+    const timer = setTimeout(stop, 2000);
+    const owner = { once: true, passive: true } as const;
+    for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, stop, owner);
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const type of ['wheel', 'touchstart', 'keydown']) removeEventListener(type, stop);
+    };
+  }, [alertsAsk, tab]);
 
   const symbol = shownSymbol ?? selected ?? fallback;
 
@@ -205,6 +230,7 @@ export function StocksPage() {
             <path d="m9.5 9.5 3 3" stroke="currentColor" strokeWidth="1.4" />
           </svg>
         </button>
+        <RungAlertsLink href={HOME_HASH} onOpen={() => setAlertsAsk((count) => count + 1)} />
         <ThemeButton />
         <HaltButton />
         <button type="button" className="pill pill-quiet" title={account.email} onClick={() => void signOut()}>

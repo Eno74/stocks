@@ -692,7 +692,10 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
             reaction: <EarningsReactionCard symbol={symbol} tick={tick} />,
             surprise: <EarningsSurpriseCard symbol={symbol} tick={tick} />,
             valuation: <ValuationCard state={valuation} />,
-            summary: <ValueSummaryCard valuation={valuation} fundamentals={fundamentals?.data ?? null} factors={grade?.factors ?? null} />,
+            summary: (
+              <ValueSummaryCard valuation={valuation} fundamentals={fundamentals?.data ?? null} factors={grade?.factors ?? null}
+                reportsHref={stocksHash('stock', symbol, 'filings')} />
+            ),
             financials: <FinancialsCard state={valuation} />,
             digest: <FilingDigestCard symbol={symbol} tick={tick} />,
             insiders: <InsiderTradesCard key={symbol} symbol={symbol} tick={tick} />,
