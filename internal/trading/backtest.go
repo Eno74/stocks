@@ -1,0 +1,725 @@
+package trading
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// A backtest (docs/trading.md 11) replays the sleeves' strategies over stored daily bars: each session
+// of each market gets one tick at its order window's open, where every sleeve's Decide sees only what
+// was known then (closes of finished sessions, today's open, released earnings, past sessions), and the
+// targets of that market's symbols fill at once at the open, 0.1% worse as a paper market order. No
+// risk check, halt, order split or cooldown runs. Commissions, the KRX transaction tax and the
+// distributions (taxed) are booked, and every order, fill, day-end holding and daily profit goes to a
+// ledger in the paper format: a database of its own, never the server's.
+
+// backtestRisk is the risk column of a backtest's intents: no risk check ran.
+var backtestRisk = json.RawMessage(`{"backtest":true}`)
+
+// Bar is one stored daily bar of a symbol: its market-local date ('YYYY-MM-DD') and the open and close
+// adjusted for splits only, the prices a trade of that day would see.
+type Bar struct {
+	Date        string
+	Open, Close float64
+}
+
+// PriceHistory is a symbol's market ("KR" or "US"), its currency and its bars, oldest first.
+type PriceHistory struct {
+	Market   string
+	Currency string
+	Bars     []Bar
+}
+
+// Dividend is a cash distribution per share in the symbol's currency on its market-local ex-date,
+// adjusted for later splits as the bars are.
+type Dividend struct {
+	Symbol string
+	Date   string
+	Amount float64
+}
+
+// BacktestData is what a backtest replays: the bars of every symbol it reads (fills and valuations),
+// their total-return closes (the strategies' Daily), distributions and earnings reports.
+type BacktestData struct {
+	Prices    map[string]PriceHistory
+	Daily     map[string][]Close
+	Dividends []Dividend
+	Earnings  []Earnings
+}
+
+// Costs are the backtest's cost model, as fractions: the commission of a fill's value by market, the
+// transaction tax of a KRX sale (none for the symbols in TaxFree, the ETFs) and the tax withheld from
+// a distribution.
+type Costs struct {
+	FeeKR, FeeUS float64
+	SellTaxKR    float64
+	TaxFree      map[string]bool
+	DividendTax  float64
+}
+
+// BacktestConfig is one run: the sleeves, the trading capital in won, the Seoul dates From to To
+// (inclusive), the won per dollar of every dollar symbol (no USD/KRW history is stored; 0 refuses them),
+// the costs, and the symbol held whole from the start as the yardstick ("" for none).
+type BacktestConfig struct {
+	Sleeves   []Sleeve
+	Capital   float64
+	From, To  string
+	USDKRW    float64
+	Costs     Costs
+	Benchmark string
+}
+
+// BacktestResult sums up a run. Amounts are won; returns, drawdowns and the volatility are fractions.
+// Equity is the capital plus every sleeve's realized and unrealized profit, distributions less costs.
+// CAGR is the yearly compound return, Volatility the yearly standard deviation of the day-end equity's
+// returns, Turnover half the won traded over the mean equity, per year.
+type BacktestResult struct {
+	From          string             `json:"from"`
+	To            string             `json:"to"`
+	Days          int                `json:"days"`
+	Capital       float64            `json:"capital"`
+	Equity        float64            `json:"equity"`
+	Return        float64            `json:"return"`
+	CAGR          float64            `json:"cagr"`
+	MaxDrawdown   float64            `json:"maxDrawdown"`
+	Volatility    float64            `json:"volatility"`
+	Turnover      float64            `json:"turnover"`
+	Fees          float64            `json:"fees"`
+	Taxes         float64            `json:"taxes"`
+	Distributions float64            `json:"distributions"`
+	Orders        int                `json:"orders"`
+	Sleeves       []SleeveResult     `json:"sleeves"`
+	Benchmark     *BenchmarkResult   `json:"benchmark,omitempty"`
+	Coverage      []BacktestCoverage `json:"coverage"`
+}
+
+// SleeveResult is one sleeve's part: its capital (weight of the account's), profit, that profit over the
+// account's capital (its contribution to Return) and over its own, the market value it holds at the end,
+// its orders and why it last rested ("" when it decided).
+type SleeveResult struct {
+	ID           string  `json:"id"`
+	Strategy     string  `json:"strategy"`
+	Capital      float64 `json:"capital"`
+	Profit       float64 `json:"profit"`
+	Contribution float64 `json:"contribution"`
+	Return       float64 `json:"return"`
+	Value        float64 `json:"value"`
+	Orders       int     `json:"orders"`
+	Rest         string  `json:"rest"`
+}
+
+// BenchmarkResult is the yardstick: the whole capital in one symbol from its first session of the run,
+// bought and held under the same costs, its distributions kept as cash.
+type BenchmarkResult struct {
+	Symbol      string  `json:"symbol"`
+	Equity      float64 `json:"equity"`
+	Return      float64 `json:"return"`
+	CAGR        float64 `json:"cagr"`
+	MaxDrawdown float64 `json:"maxDrawdown"`
+	Volatility  float64 `json:"volatility"`
+}
+
+// BacktestCoverage is the stored span of a symbol the run reads: its bars and its total-return closes
+// ("" without any). Short is set when either starts after the run needs it: bars from From, closes from
+// the strategies' lookback before it.
+type BacktestCoverage struct {
+	Symbol     string `json:"symbol"`
+	FirstBar   string `json:"firstBar"`
+	LastBar    string `json:"lastBar"`
+	FirstClose string `json:"firstClose"`
+	LastClose  string `json:"lastClose"`
+	Short      bool   `json:"short"`
+}
+
+// ErrBacktest refuses a run that cannot start: a bad span, capital or sleeve mix, a symbol without
+// stored bars, or a dollar symbol without a rate.
+var ErrBacktest = errors.New("trading: backtest")
+
+// flows are a sleeve's distributions, commissions and taxes in won.
+type flows struct{ dist, fees, taxes float64 }
+
+type backtest struct {
+	cfg      BacktestConfig
+	data     BacktestData
+	ledger   *Ledger
+	account  Limits
+	sessions map[string]map[string]bool // market → local dates with a bar
+	releases []time.Time                // data.Earnings[i] is known from releases[i]
+	books    map[string]*positions
+	today    map[string]*flows // the trading day's, by sleeve
+	profit   map[string]float64
+	paid     []bool // data.Dividends[i] credited
+	orders   map[string]int
+	rests    map[string]string
+	started  time.Time
+	traded   float64
+	total    flows
+	ids      int
+	days     []string
+	equity   []float64
+	bench    *holding
+}
+
+// holding is the benchmark: shares of one symbol and the won beside them.
+type holding struct {
+	symbol string
+	shares float64
+	cash   float64
+	equity []float64
+}
+
+// Backtest runs cfg over data, writing its ledger to l (a database of its own), and sums it up.
+func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestData) (BacktestResult, error) {
+	from, err := time.ParseInLocation(shared.DateLayout, cfg.From, shared.Seoul)
+	if err != nil {
+		return BacktestResult{}, fmt.Errorf("%w: from %q is not YYYY-MM-DD", ErrBacktest, cfg.From)
+	}
+	to, err := time.ParseInLocation(shared.DateLayout, cfg.To, shared.Seoul)
+	if err != nil || to.Before(from) {
+		return BacktestResult{}, fmt.Errorf("%w: to %q is not a YYYY-MM-DD from %s on", ErrBacktest, cfg.To, cfg.From)
+	}
+	if !(cfg.Capital > 0) || math.IsInf(cfg.Capital, 0) {
+		return BacktestResult{}, fmt.Errorf("%w: capital must be above 0", ErrBacktest)
+	}
+	if err := checkSleeves(cfg.Sleeves); err != nil {
+		return BacktestResult{}, fmt.Errorf("%w: %v", ErrBacktest, err)
+	}
+	symbols := SleeveSymbols(cfg.Sleeves)
+	if cfg.Benchmark != "" && !containsString(symbols, cfg.Benchmark) {
+		symbols = append(symbols, cfg.Benchmark)
+	}
+	var missing, dollars []string
+	for _, s := range symbols {
+		ph, ok := data.Prices[s]
+		switch {
+		case !ok || len(ph.Bars) == 0:
+			missing = append(missing, s)
+		case ph.Currency == "USD" && !(cfg.USDKRW > 0):
+			dollars = append(dollars, s)
+		case ph.Currency != "KRW" && ph.Currency != "USD" || ph.Market != "KR" && ph.Market != "US":
+			return BacktestResult{}, fmt.Errorf("%w: %s is neither a KRX won nor a US dollar symbol", ErrBacktest, s)
+		}
+	}
+	if len(missing) > 0 {
+		return BacktestResult{}, fmt.Errorf("%w: no stored daily bars of %s", ErrBacktest, strings.Join(missing, ", "))
+	}
+	if len(dollars) > 0 {
+		return BacktestResult{}, fmt.Errorf("%w: %s trade in dollars and no USD/KRW history is stored; give a fixed rate",
+			ErrBacktest, strings.Join(dollars, ", "))
+	}
+
+	b := &backtest{cfg: cfg, data: data, ledger: l, account: ResolveLimits(nil, PaperDefaults, nil),
+		sessions: map[string]map[string]bool{"KR": {}, "US": {}}, books: map[string]*positions{}, today: map[string]*flows{},
+		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{}}
+	b.account[LimitCapitalKRW] = cfg.Capital
+	for _, ph := range data.Prices {
+		for _, bar := range ph.Bars {
+			b.sessions[ph.Market][bar.Date] = true
+		}
+	}
+	for _, r := range data.Earnings {
+		b.releases = append(b.releases, released(r))
+	}
+	for _, s := range cfg.Sleeves {
+		b.books[s.ID], b.today[s.ID] = newPositions(), &flows{}
+	}
+	if cfg.Benchmark != "" {
+		b.bench = &holding{symbol: cfg.Benchmark, cash: cfg.Capital}
+	}
+
+	for day := from; !day.After(to); day = day.AddDate(0, 0, 1) {
+		y, m, d := day.Date()
+		ticked := false
+		for _, local := range []time.Time{day, time.Date(y, m, d, 0, 0, 0, 0, shared.NewYork)} {
+			market := marketOfLocation(local.Location())
+			at, ok := b.tickAt(market, local)
+			if !ok {
+				continue
+			}
+			ticked = true
+			if err := b.tick(ctx, market, at); err != nil {
+				return BacktestResult{}, err
+			}
+		}
+		if ticked {
+			if err := b.close(ctx, day.Format(shared.DateLayout), time.Date(y, m, d+1, dayStartHour, 0, 0, 0, shared.Seoul)); err != nil {
+				return BacktestResult{}, err
+			}
+		}
+	}
+	if len(b.days) == 0 {
+		return BacktestResult{}, fmt.Errorf("%w: no session with stored bars from %s to %s", ErrBacktest, cfg.From, cfg.To)
+	}
+	return b.result(symbols, from), nil
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// locationOf is market's location and its regular hours.
+func locationOf(market string) (*time.Location, shared.Hours, map[int][]string) {
+	if market == "US" {
+		return shared.NewYork, shared.NYSEHours, shared.NYSEHolidays
+	}
+	return shared.Seoul, shared.KRXHours, shared.KRXHolidays
+}
+
+func marketOfLocation(loc *time.Location) string {
+	if loc == shared.NewYork {
+		return "US"
+	}
+	return "KR"
+}
+
+// session reports whether market has a session on the local date of day: the holiday table's answer in
+// a year it lists, else whether a stored bar of the market has that date.
+func (b *backtest) session(market string, day time.Time) bool {
+	_, _, holidays := locationOf(market)
+	if _, listed := holidays[day.Year()]; listed {
+		_, ok := OrderSession(market, time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location()))
+		return ok
+	}
+	return b.sessions[market][day.Format(shared.DateLayout)]
+}
+
+// calendar is the sessions as known at now: none after now's local date.
+func (b *backtest) calendar(now time.Time) Calendar {
+	return func(market string, day time.Time) bool {
+		loc, _, _ := locationOf(market)
+		if day.Format(shared.DateLayout) > now.In(loc).Format(shared.DateLayout) {
+			return false
+		}
+		return b.session(market, day)
+	}
+}
+
+// tickAt is when the order window of market opens on local's date (its location's midnight), the
+// moment of its tick; ok is false without a session.
+func (b *backtest) tickAt(market string, local time.Time) (time.Time, bool) {
+	if !b.session(market, local) {
+		return time.Time{}, false
+	}
+	open := minutes(b.account[LimitWindowOpenMin])
+	if s, ok := OrderSession(market, local.Add(12*time.Hour)); ok {
+		return s.Open.Add(open), true
+	}
+	_, hours, _ := locationOf(market)
+	return local.Add(time.Duration(hours.Open) * time.Minute).Add(open), true
+}
+
+// settled is the last local date of market whose session had closed at t (regular hours).
+func settled(market string, t time.Time) string {
+	loc, hours, _ := locationOf(market)
+	local := t.In(loc)
+	if local.Hour()*60+local.Minute() >= hours.Close {
+		return local.Format(shared.DateLayout)
+	}
+	return local.AddDate(0, 0, -1).Format(shared.DateLayout)
+}
+
+// closedAt is when market's regular session of date closed.
+func closedAt(market, date string) time.Time {
+	loc, hours, _ := locationOf(market)
+	d, _ := time.ParseInLocation(shared.DateLayout, date, loc)
+	return d.Add(time.Duration(hours.Close) * time.Minute)
+}
+
+// released is when the report r was out: the open of its New York date for one before the open, the
+// evening for one after the close, and the next day when its timing is unknown.
+func released(r Earnings) time.Time {
+	d, err := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
+	if err != nil {
+		return time.Unix(math.MaxInt32, 0)
+	}
+	switch r.Timing {
+	case "pre":
+		return d.Add(9*time.Hour + 30*time.Minute)
+	case "post":
+		return d.Add(20 * time.Hour)
+	}
+	return d.AddDate(0, 0, 1)
+}
+
+// quote is symbol's quote at t during market's tick: today's open when symbol trades in market and has
+// a bar today (tradable), else its last close settled by t (stale; Suspended when its market is open).
+func (b *backtest) quote(symbol, market string, t time.Time) (Quote, bool) {
+	ph := b.data.Prices[symbol]
+	bars := ph.Bars
+	q := Quote{Market: ph.Market, Currency: ph.Currency}
+	if ph.Market == market {
+		loc, _, _ := locationOf(market)
+		today := t.In(loc).Format(shared.DateLayout)
+		if i := sort.Search(len(bars), func(i int) bool { return bars[i].Date >= today }); i < len(bars) && bars[i].Date == today {
+			q.Price, q.At = bars[i].Open, t
+			return q, q.Price > 0
+		}
+		q.Suspended = true
+	}
+	k := settled(ph.Market, t)
+	j := sort.Search(len(bars), func(i int) bool { return bars[i].Date > k }) - 1
+	if j < 0 {
+		return Quote{}, false
+	}
+	q.Price, q.At = bars[j].Close, closedAt(ph.Market, bars[j].Date)
+	return q, q.Price > 0
+}
+
+// daily is each symbol's total-return closes settled by t, from dailySpan before it.
+func (b *backtest) daily(t time.Time) map[string][]Close {
+	lo := t.Add(-dailySpan).In(shared.Seoul).Format(shared.DateLayout)
+	out := make(map[string][]Close, len(b.data.Daily))
+	for symbol, closes := range b.data.Daily {
+		ph, ok := b.data.Prices[symbol]
+		if !ok {
+			continue
+		}
+		k := settled(ph.Market, t)
+		i := sort.Search(len(closes), func(i int) bool { return closes[i].Date >= lo })
+		j := sort.Search(len(closes), func(i int) bool { return closes[i].Date > k })
+		if i < j {
+			out[symbol] = closes[i:j:j]
+		}
+	}
+	return out
+}
+
+// earnings are the reports released by t.
+func (b *backtest) earnings(t time.Time) []Earnings {
+	var out []Earnings
+	for i, r := range b.data.Earnings {
+		if !b.releases[i].After(t) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// credit books the distributions of market's symbols whose ex-date has come by t's tick, on the shares
+// held before it (the tick's orders come after).
+func (b *backtest) credit(market string, t time.Time) {
+	loc, _, _ := locationOf(market)
+	today := t.In(loc).Format(shared.DateLayout)
+	for i, dv := range b.data.Dividends {
+		ph, ok := b.data.Prices[dv.Symbol]
+		if b.paid[i] || !ok || ph.Market != market || dv.Date > today {
+			continue
+		}
+		b.paid[i] = true
+		per := dv.Amount * wonPer(ph.Currency, b.cfg.USDKRW)
+		for _, s := range b.cfg.Sleeves {
+			if held := b.books[s.ID].held(dv.Symbol); held > 0 {
+				f := b.today[s.ID]
+				f.dist += held * per
+				f.taxes += held * per * b.cfg.Costs.DividendTax
+			}
+		}
+		if b.bench != nil && b.bench.symbol == dv.Symbol && b.bench.shares > 0 {
+			b.bench.cash += b.bench.shares * per * (1 - b.cfg.Costs.DividendTax)
+		}
+	}
+}
+
+// tick is one session's check of market at t: distributions, then every sleeve's strategy on what was
+// known at t (the sweep sleeve last, its capital raised by the others' leftovers, only when they all
+// decided fully), then the fills of the targets that move a holding of a symbol trading now.
+func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
+	if b.started.IsZero() {
+		b.started = t
+	}
+	b.credit(market, t)
+	quotes := map[string]Quote{}
+	for symbol := range b.data.Prices {
+		if q, ok := b.quote(symbol, market, t); ok {
+			quotes[symbol] = q
+		}
+	}
+	daily, earnings, cal := b.daily(t), b.earnings(t), b.calendar(t)
+	var runs []ran
+	leftover, partial, sweep := 0.0, false, -1
+	run := func(i int, s Sleeve, extra float64) ran {
+		limits := SleeveLimits(b.account, s.ID, s.Weight+extra/b.cfg.Capital, s.PositionWeight, nil)
+		snap := Snapshot{Now: t, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
+			Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: b.cfg.USDKRW,
+			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal}
+		for _, symbol := range s.Strategy.Symbols() {
+			if q, ok := quotes[symbol]; ok {
+				snap.Quotes[symbol] = q
+			}
+		}
+		for symbol, l := range b.books[s.ID].lots {
+			if l.qty != 0 {
+				snap.Holdings[symbol], snap.Cost[symbol] = l.qty, l.cost
+			}
+		}
+		d := s.Strategy.Decide(snap)
+		b.rests[s.ID] = d.Rest
+		return ran{index: i, sleeve: s, limits: limits, d: d}
+	}
+	for i, s := range b.cfg.Sleeves {
+		if s.Strategy == nil {
+			continue
+		}
+		if s.Sweep {
+			sweep = i
+			continue
+		}
+		r := run(i, s, 0)
+		leftover += math.Max(0, r.d.Leftover)
+		partial = partial || r.d.Partial
+		runs = append(runs, r)
+	}
+	if sweep >= 0 && !partial {
+		runs = append(runs, run(sweep, b.cfg.Sleeves[sweep], leftover))
+	}
+	for _, r := range runs {
+		seen := map[string]bool{}
+		for _, target := range r.d.Targets {
+			if seen[target.Symbol] {
+				continue
+			}
+			seen[target.Symbol] = true
+			q, ok := quotes[target.Symbol]
+			fx := wonPer(q.Currency, b.cfg.USDKRW)
+			if !ok || q.Market != market || !q.At.Equal(t) || !(fx > 0) {
+				continue
+			}
+			want, ok := targetShares(target, q, r.limits, fx)
+			if !ok {
+				continue
+			}
+			if qty := want - b.books[r.sleeve.ID].held(target.Symbol); qty != 0 {
+				if err := b.fill(ctx, t, r.sleeve, target, q, qty); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if b.bench != nil && b.bench.shares == 0 {
+		if q, ok := quotes[b.bench.symbol]; ok && q.Market == market && q.At.Equal(t) {
+			price := q.Price * (1 + paperSlippage) * wonPer(q.Currency, b.cfg.USDKRW)
+			fee := b.fee(q.Market)
+			b.bench.shares = math.Floor(b.bench.cash / (price * (1 + fee)))
+			b.bench.cash -= b.bench.shares * price * (1 + fee)
+		}
+	}
+	return nil
+}
+
+func (b *backtest) fee(market string) float64 {
+	if market == "US" {
+		return b.cfg.Costs.FeeUS
+	}
+	return b.cfg.Costs.FeeKR
+}
+
+// fill writes and books the order that moves sleeve s's holding of target's symbol by qty shares
+// (a sale when negative) at q's price, 0.1% worse: the signal, the intent and its sent, accepted and
+// filled events, as the engine and the paper broker would leave them.
+func (b *backtest) fill(ctx context.Context, t time.Time, s Sleeve, target Target, q Quote, qty float64) error {
+	side, price := SideBuy, q.Price*(1+paperSlippage)
+	if qty < 0 {
+		side, price, qty = SideSell, q.Price*(1-paperSlippage), -qty
+	}
+	evidence := []byte("{}")
+	if len(target.Evidence) > 0 {
+		var err error
+		if evidence, err = json.Marshal(target.Evidence); err != nil {
+			return err
+		}
+	}
+	signal, err := b.ledger.RecordSignal(ctx, Signal{Sleeve: s.ID, Strategy: s.Strategy.Name(), Version: s.Strategy.Version(),
+		Mode: ModePaper, AsOf: q.At, Symbol: target.Symbol, TargetKind: target.Kind, Target: target.Value, Evidence: evidence,
+		CreatedAt: t})
+	if err != nil {
+		return err
+	}
+	b.ids++
+	key := fmt.Sprintf("backtest-%06d", b.ids)
+	id, err := b.ledger.RecordIntent(ctx, Intent{ClientOrderID: key, Sleeve: s.ID, SignalID: signal, Broker: BrokerPaper,
+		Mode: ModePaper, Symbol: target.Symbol, Market: q.Market, Currency: q.Currency, Side: side, OrderType: OrderMarket,
+		Quantity: qty, ExpectedAmount: qty * q.Price, RiskPassed: true, Risk: backtestRisk, CreatedAt: t})
+	if err != nil {
+		return err
+	}
+	fx := wonPer(q.Currency, b.cfg.USDKRW)
+	for _, ev := range []OrderEvent{
+		{IntentID: id, At: t, Kind: EventSent},
+		{IntentID: id, At: t, Kind: EventAccepted, BrokerOrderID: key},
+		{IntentID: id, At: t, Kind: EventFilled, FilledQuantity: qty, AvgPrice: price, FX: fx, BrokerOrderID: key},
+	} {
+		if _, err := b.ledger.AppendEvent(ctx, ev); err != nil {
+			return err
+		}
+	}
+	b.books[s.ID].apply(fill{intentID: id, sleeve: s.ID, symbol: target.Symbol, currency: q.Currency, side: side,
+		quantity: qty, price: price, fx: fx, at: t})
+	value := qty * price * fx
+	f := b.today[s.ID]
+	f.fees += value * b.fee(q.Market)
+	if side == SideSell && q.Market == "KR" && !b.cfg.Costs.TaxFree[target.Symbol] {
+		f.taxes += value * b.cfg.Costs.SellTaxKR
+	}
+	b.traded += value
+	b.orders[s.ID]++
+	return nil
+}
+
+// close ends the trading day day at t (07:00 Seoul after it): each sleeve's holdings at the closes
+// settled by then and its profit of the day go to the ledger, and the day's equity is kept.
+func (b *backtest) close(ctx context.Context, day string, t time.Time) error {
+	equity := b.cfg.Capital
+	for _, s := range b.cfg.Sleeves {
+		p := b.books[s.ID]
+		var ps []Position
+		unrealized := 0.0
+		for symbol, l := range p.lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, ok := b.quote(symbol, "", t)
+			if !ok {
+				return fmt.Errorf("%w: no close of %s held on %s", ErrBacktest, symbol, day)
+			}
+			fx := wonPer(l.currency, b.cfg.USDKRW)
+			ps = append(ps, Position{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Symbol: symbol, Currency: l.currency,
+				Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost, Close: q.Price, FX: fx})
+			unrealized += l.qty*q.Price*fx - l.cost
+		}
+		sort.Slice(ps, func(i, j int) bool { return ps[i].Symbol < ps[j].Symbol })
+		if len(ps) > 0 {
+			if err := b.ledger.RecordPositions(ctx, day, BrokerPaper, s.ID, ps); err != nil {
+				return err
+			}
+		}
+		f := b.today[s.ID]
+		realized := p.realized[day] + f.dist
+		if capital := s.Weight * b.cfg.Capital; capital > 0 {
+			if err := b.ledger.RecordPnL(ctx, DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Realized: realized,
+				Unrealized: unrealized, Fees: f.fees, Taxes: f.taxes, Capital: capital}); err != nil {
+				return err
+			}
+		}
+		b.profit[s.ID] += realized - f.fees - f.taxes
+		equity += b.profit[s.ID] + unrealized
+		b.total.dist, b.total.fees, b.total.taxes = b.total.dist+f.dist, b.total.fees+f.fees, b.total.taxes+f.taxes
+		*f = flows{}
+	}
+	b.days, b.equity = append(b.days, day), append(b.equity, equity)
+	if b.bench != nil {
+		value := b.bench.cash
+		if b.bench.shares > 0 {
+			q, _ := b.quote(b.bench.symbol, "", t)
+			value += b.bench.shares * q.Price * wonPer(q.Currency, b.cfg.USDKRW)
+		}
+		b.bench.equity = append(b.bench.equity, value)
+	}
+	return nil
+}
+
+// curve is the compound yearly return, the deepest fall from a high and the yearly volatility of the
+// day-end equity series from start over years.
+func curve(start float64, equity []float64, years float64) (cagr, drawdown, volatility float64) {
+	end := equity[len(equity)-1]
+	if years > 0 && end > 0 {
+		cagr = math.Pow(end/start, 1/years) - 1
+	}
+	peak, prev := start, start
+	var returns []float64
+	for _, e := range equity {
+		peak = math.Max(peak, e)
+		if peak > 0 {
+			drawdown = math.Max(drawdown, (peak-e)/peak)
+		}
+		if prev > 0 {
+			returns = append(returns, e/prev-1)
+		}
+		prev = e
+	}
+	if len(returns) > 1 && years > 0 {
+		mean := 0.0
+		for _, r := range returns {
+			mean += r
+		}
+		mean /= float64(len(returns))
+		ss := 0.0
+		for _, r := range returns {
+			ss += (r - mean) * (r - mean)
+		}
+		volatility = math.Sqrt(ss/float64(len(returns)-1)) * math.Sqrt(float64(len(returns))/years)
+	}
+	return cagr, drawdown, volatility
+}
+
+func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
+	first, _ := time.ParseInLocation(shared.DateLayout, b.days[0], shared.Seoul)
+	last, _ := time.ParseInLocation(shared.DateLayout, b.days[len(b.days)-1], shared.Seoul)
+	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
+	r := BacktestResult{From: b.days[0], To: b.days[len(b.days)-1], Days: len(b.days), Capital: b.cfg.Capital,
+		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist}
+	r.Return = r.Equity/r.Capital - 1
+	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
+	mean := 0.0
+	for _, e := range b.equity {
+		mean += e / float64(len(b.equity))
+	}
+	if mean > 0 && years > 0 {
+		r.Turnover = b.traded / 2 / mean / years
+	}
+	at := time.Date(last.Year(), last.Month(), last.Day()+1, dayStartHour, 0, 0, 0, shared.Seoul)
+	for _, s := range b.cfg.Sleeves {
+		sr := SleeveResult{ID: s.ID, Capital: s.Weight * b.cfg.Capital, Orders: b.orders[s.ID], Rest: b.rests[s.ID]}
+		if s.Strategy != nil {
+			sr.Strategy = s.Strategy.Name()
+		}
+		unrealized := 0.0
+		for symbol, l := range b.books[s.ID].lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, _ := b.quote(symbol, "", at)
+			value := l.qty * q.Price * wonPer(l.currency, b.cfg.USDKRW)
+			sr.Value += value
+			unrealized += value - l.cost
+		}
+		sr.Profit = b.profit[s.ID] + unrealized
+		sr.Contribution = sr.Profit / b.cfg.Capital
+		if sr.Capital > 0 {
+			sr.Return = sr.Profit / sr.Capital
+		}
+		r.Orders += sr.Orders
+		r.Sleeves = append(r.Sleeves, sr)
+	}
+	if b.bench != nil {
+		br := &BenchmarkResult{Symbol: b.bench.symbol, Equity: b.bench.equity[len(b.bench.equity)-1]}
+		br.Return = br.Equity/b.cfg.Capital - 1
+		br.CAGR, br.MaxDrawdown, br.Volatility = curve(b.cfg.Capital, b.bench.equity, years)
+		r.Benchmark = br
+	}
+	lookback := from.Add(-dailySpan).Format(shared.DateLayout)
+	for _, symbol := range symbols {
+		c := BacktestCoverage{Symbol: symbol}
+		if bars := b.data.Prices[symbol].Bars; len(bars) > 0 {
+			c.FirstBar, c.LastBar = bars[0].Date, bars[len(bars)-1].Date
+		}
+		if closes := b.data.Daily[symbol]; len(closes) > 0 {
+			c.FirstClose, c.LastClose = closes[0].Date, closes[len(closes)-1].Date
+		}
+		c.Short = c.FirstBar > b.cfg.From || c.FirstClose == "" || c.FirstClose > lookback
+		r.Coverage = append(r.Coverage, c)
+	}
+	return r
+}

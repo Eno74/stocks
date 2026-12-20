@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"stocks/internal/shared"
+	"stocks/internal/stocks"
+	"stocks/internal/store"
+	"stocks/internal/trading"
+)
+
+// strategyBacktest reports whether the backtest arguments ask for the strategies' backtest
+// (-strategy) rather than the grade backtest.
+func strategyBacktest(args []string) bool {
+	for _, a := range args {
+		name := strings.TrimLeft(a, "-")
+		if strings.HasPrefix(a, "-") && (name == "strategy" || strings.HasPrefix(name, "strategy=")) {
+			return true
+		}
+	}
+	return false
+}
+
+// runStrategyBacktest is `server backtest -strategy ...` (docs/trading.md 11): it replays the sleeves'
+// strategies over the stored daily bars of a database file opened read-only, writes the run's ledger to
+// a new database file and prints a summary. It serves nothing and calls no upstream.
+func runStrategyBacktest(args []string, out io.Writer) error {
+	f := flag.NewFlagSet("backtest", flag.ContinueOnError)
+	f.SetOutput(out)
+	path := f.String("db", envOr("STOCKS_DB", store.DefaultPath), "database file to read, opened read-only")
+	ledgerPath := f.String("out", "", "new database file for the run's ledger; it must not exist")
+	strategy := f.String("strategy", "all", "all (the configured sleeve mix), dca, cash, momentum or drift")
+	from := f.String("from", "", "first Seoul date, YYYY-MM-DD")
+	to := f.String("to", time.Now().In(shared.Seoul).Format(shared.DateLayout), "last Seoul date, YYYY-MM-DD")
+	capital := f.Float64("capital", trading.PaperDefaults[trading.LimitCapitalKRW], "trading capital in won")
+	usdkrw := f.Float64("usdkrw", 0, "fixed won per dollar for dollar symbols (no USD/KRW history is stored)")
+	feeKR := f.Float64("fee-kr", 0.00015, "commission of a KRX fill's value")
+	feeUS := f.Float64("fee-us", 0.001, "commission of a US fill's value")
+	sellTax := f.Float64("sell-tax", 0.002, "transaction tax of a KRX sale of a stock (ETFs pay none)")
+	dividendTax := f.Float64("dividend-tax", 0.154, "tax withheld from a distribution")
+	etfs := f.String("etf", "", "KRX symbols free of the transaction tax (default: the symbols of the ETF sleeves)")
+	benchmark := f.String("benchmark", "", "symbol bought with the whole capital and held, to compare (default: the dca sleeve's; - for none)")
+	asJSON := f.Bool("json", false, "print JSON")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if *from == "" || *ledgerPath == "" {
+		return errors.New("-from and -out are required")
+	}
+	if _, err := os.Stat(*ledgerPath); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("-out %s: the ledger must go to a new file", *ledgerPath)
+	}
+	for name, v := range map[string]float64{"fee-kr": *feeKR, "fee-us": *feeUS, "sell-tax": *sellTax, "dividend-tax": *dividendTax} {
+		if !(v >= 0 && v < 1) {
+			return fmt.Errorf("-%s %v: want a fraction from 0 to below 1", name, v)
+		}
+	}
+	sleeves, problems, err := trading.BacktestSleeves(*strategy)
+	for _, p := range problems {
+		fmt.Fprintln(out, "warning:", p)
+	}
+	if err != nil {
+		return err
+	}
+	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
+		Benchmark: *benchmark,
+		Costs:     trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{}}}
+	switch cfg.Benchmark {
+	case "-":
+		cfg.Benchmark = ""
+	case "":
+		if dca, _, err := trading.BacktestSleeves("dca"); err == nil {
+			cfg.Benchmark = dca[0].Strategy.Symbols()[0]
+		}
+	}
+	free := trading.ETFSymbols(sleeves)
+	if *etfs != "" {
+		free = strings.FieldsFunc(*etfs, func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	for _, s := range free {
+		cfg.Costs.TaxFree[s] = true
+	}
+
+	ctx := context.Background()
+	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	symbols := trading.SleeveSymbols(sleeves)
+	if cfg.Benchmark != "" {
+		symbols = append(symbols, cfg.Benchmark)
+	}
+	data, err := backtestData(ctx, stocks.New(src, stocks.Brokers{}), symbols, *to)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", *path, err)
+	}
+
+	db, err := store.Open(*ledgerPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	// The ledger file is scratch: a crash loses the run, not data.
+	if _, err := db.Exec(`PRAGMA synchronous = OFF`); err != nil {
+		return err
+	}
+	res, err := trading.Backtest(ctx, trading.NewLedger(db), cfg, data)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	printStrategyBacktest(out, *strategy, *ledgerPath, cfg, res)
+	return nil
+}
+
+// backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store.
+func backtestData(ctx context.Context, market *stocks.Server, symbols []string, to string) (trading.BacktestData, error) {
+	var data trading.BacktestData
+	prices, err := market.TradingPrices(ctx, symbols, to)
+	if err != nil {
+		return data, err
+	}
+	data.Prices = make(map[string]trading.PriceHistory, len(prices))
+	for symbol, h := range prices {
+		ph := trading.PriceHistory{Market: h.Market, Currency: h.Currency, Bars: make([]trading.Bar, len(h.Bars))}
+		for i, b := range h.Bars {
+			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close}
+		}
+		data.Prices[symbol] = ph
+	}
+	if data.Daily, err = tradingDaily(market)(ctx, symbols, ""); err != nil {
+		return data, err
+	}
+	dividends, err := market.TradingDividends(ctx, symbols, to)
+	if err != nil {
+		return data, err
+	}
+	for _, d := range dividends {
+		data.Dividends = append(data.Dividends, trading.Dividend{Symbol: d.Symbol, Date: d.Date, Amount: d.Amount})
+	}
+	data.Earnings, err = tradingEarnings(market)(ctx, symbols)
+	return data, err
+}
+
+// won formats a won amount with thousands separators.
+func won(v float64) string {
+	s := fmt.Sprintf("%.0f", math.Abs(v))
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	if math.Round(v) < 0 {
+		return "-" + s
+	}
+	return s
+}
+
+func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg trading.BacktestConfig, r trading.BacktestResult) {
+	pct := func(v float64) string { return fmt.Sprintf("%+.2f%%", v*100) }
+	fmt.Fprintf(out, "strategy backtest: %s, %s..%s (%d trading days), capital %s won; ledger in %s\n",
+		strategy, r.From, r.To, r.Days, won(r.Capital), ledgerPath)
+	free := make([]string, 0, len(cfg.Costs.TaxFree))
+	for s := range cfg.Costs.TaxFree {
+		free = append(free, s)
+	}
+	sort.Strings(free)
+	fmt.Fprintf(out, "costs: commission KR %.3f%% US %.3f%%, KRX sell tax %.2f%% (none on %s), distribution tax %.1f%%, "+
+		"fills 0.1%% off the open\n", cfg.Costs.FeeKR*100, cfg.Costs.FeeUS*100, cfg.Costs.SellTaxKR*100, strings.Join(free, ","),
+		cfg.Costs.DividendTax*100)
+	fmt.Fprintf(out, "\nequity %s won (%s), CAGR %s, max drawdown %.2f%%, volatility %.2f%%, turnover %.2f a year\n",
+		won(r.Equity), pct(r.Return), pct(r.CAGR), r.MaxDrawdown*100, r.Volatility*100, r.Turnover)
+	fmt.Fprintf(out, "orders %d, commissions %s won, taxes %s won, distributions %s won\n",
+		r.Orders, won(r.Fees), won(r.Taxes), won(r.Distributions))
+	if b := r.Benchmark; b != nil {
+		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
+			"volatility %.2f%%\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR), b.MaxDrawdown*100, b.Volatility*100)
+	}
+	fmt.Fprintf(out, "\n%-10s %-15s %12s %12s %9s %9s %12s %6s  %s\n", "sleeve", "strategy", "capital", "profit", "contrib",
+		"return", "value", "orders", "rests at the end")
+	for _, s := range r.Sleeves {
+		fmt.Fprintf(out, "%-10s %-15s %12s %12s %9s %9s %12s %6d  %s\n", s.ID, s.Strategy, won(s.Capital), won(s.Profit),
+			pct(s.Contribution), pct(s.Return), won(s.Value), s.Orders, s.Rest)
+	}
+	fmt.Fprintf(out, "\n%-8s %-23s %-23s\n", "symbol", "bars", "total-return closes")
+	for _, c := range r.Coverage {
+		span := func(a, b string) string {
+			if a == "" {
+				return "none"
+			}
+			return a + ".." + b
+		}
+		note := ""
+		if c.Short {
+			note = "  starts after the run needs it"
+		}
+		fmt.Fprintf(out, "%-8s %-23s %-23s%s\n", c.Symbol, span(c.FirstBar, c.LastBar), span(c.FirstClose, c.LastClose), note)
+	}
+}

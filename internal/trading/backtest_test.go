@@ -1,0 +1,380 @@
+package trading
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"stocks/internal/shared"
+	"stocks/internal/store"
+)
+
+// Every symbol, price, distribution and report here is made up.
+
+// madeUpSymbol is a made-up symbol of market whose price starts near base and drifts by step a day.
+type madeUpSymbol struct {
+	symbol, market string
+	base, step     float64
+}
+
+// madeUpData has a weekday bar of each symbol from first to last (market-local dates) on a fixed wavy
+// path, its total-return close a little above the close.
+func madeUpData(t *testing.T, first, last string, symbols ...madeUpSymbol) BacktestData {
+	t.Helper()
+	data := BacktestData{Prices: map[string]PriceHistory{}, Daily: map[string][]Close{}}
+	for k, m := range symbols {
+		loc, currency := shared.Seoul, "KRW"
+		if m.market == "US" {
+			loc, currency = shared.NewYork, "USD"
+		}
+		d0, err := time.ParseInLocation(shared.DateLayout, first, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d1, _ := time.ParseInLocation(shared.DateLayout, last, loc)
+		ph := PriceHistory{Market: m.market, Currency: currency}
+		i := 0
+		for d := d0; !d.After(d1); d = d.AddDate(0, 0, 1) {
+			if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+				continue
+			}
+			i++
+			p := m.base * (1 + m.step*float64(i)) * (1 + 0.08*math.Sin(float64(i)/float64(9+4*k)))
+			date := d.Format(shared.DateLayout)
+			ph.Bars = append(ph.Bars, Bar{Date: date, Open: p * 0.997, Close: p})
+			data.Daily[m.symbol] = append(data.Daily[m.symbol], Close{Date: date, Close: p * (1 + 0.0001*float64(i))})
+		}
+		data.Prices[m.symbol] = ph
+	}
+	return data
+}
+
+// mixData is a made-up history for the four kinds of sleeves: an accumulated ETF, a cash ETF, two
+// momentum candidates and a US stock with quarterly reports that beat.
+func mixData(t *testing.T) BacktestData {
+	data := madeUpData(t, "2021-06-01", "2023-12-29",
+		madeUpSymbol{"9B0001", "KR", 20_000, 0.0006}, madeUpSymbol{"9B0002", "KR", 100_000, 0.0001},
+		madeUpSymbol{"9B0003", "KR", 30_000, 0.0009}, madeUpSymbol{"9B0004", "KR", 15_000, -0.0002},
+		madeUpSymbol{"BTUS", "US", 20, 0.0004})
+	data.Dividends = []Dividend{{"9B0001", "2023-04-27", 150}, {"9B0001", "2023-10-27", 150}, {"BTUS", "2023-06-15", 0.2}}
+	data.Earnings = []Earnings{
+		{Symbol: "BTUS", Date: "2023-01-25", Timing: "post", Estimate: 1, EPS: 1.2},
+		{Symbol: "BTUS", Date: "2023-04-25", Timing: "pre", Estimate: 1, EPS: 1.1},
+		{Symbol: "BTUS", Date: "2023-07-25", Timing: "", Estimate: 1, EPS: 1.3},
+		{Symbol: "BTUS", Date: "2023-10-25", Timing: "post", Estimate: 1, EPS: 0.9},
+	}
+	return data
+}
+
+// spied records every snapshot its strategy decides on.
+type spied struct {
+	Strategy
+	seen *[]Snapshot
+}
+
+func (s spied) Decide(snap Snapshot) Decision {
+	*s.seen = append(*s.seen, snap)
+	return s.Strategy.Decide(snap)
+}
+
+func mixSleeves(wrap func(Strategy) Strategy) []Sleeve {
+	return []Sleeve{
+		{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: wrap(Accumulate{Symbol: "9B0001", Day: 1, Months: 12})},
+		{ID: "cash", Weight: 0.25, PositionWeight: 1, Sweep: true, Strategy: wrap(Park{Symbol: "9B0002"})},
+		{ID: "momentum", Weight: 0.15, PositionWeight: 1,
+			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12})},
+		{ID: "drift", Weight: 0.05, PositionWeight: 0.2, Strategy: wrap(EarningsDrift{Candidates: []string{"BTUS"}, Hold: 20, Entry: 2})},
+	}
+}
+
+func mixConfig(sleeves []Sleeve) BacktestConfig {
+	return BacktestConfig{Sleeves: sleeves, Capital: 5_000_000, From: "2023-01-02", To: "2023-12-29", USDKRW: 1_300,
+		Benchmark: "9B0001", Costs: Costs{FeeKR: 0.00015, FeeUS: 0.001, SellTaxKR: 0.002, DividendTax: 0.154,
+			TaxFree: map[string]bool{"9B0001": true, "9B0002": true, "9B0003": true, "9B0004": true}}}
+}
+
+func backtestLedger(t *testing.T) *Ledger {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "backtest.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// As the backtest command does: the ledger file is scratch.
+	if _, err := db.Exec(`PRAGMA synchronous = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	return NewLedger(db)
+}
+
+// closedBy reports whether market's regular session of date had closed at now.
+func closedBy(market, date string, now time.Time) bool {
+	loc, close := shared.Seoul, 15*time.Hour+30*time.Minute
+	if market == "US" {
+		loc, close = shared.NewYork, 16*time.Hour
+	}
+	d, _ := time.ParseInLocation(shared.DateLayout, date, loc)
+	return !now.Before(d.Add(close))
+}
+
+// A strategy never sees what was not known at its tick: total-return closes of sessions that had not
+// closed, a price other than today's open or a settled close, a report not yet out, or a session after
+// today.
+func TestBacktestSeesNoFuture(t *testing.T) {
+	data := mixData(t)
+	var seen []Snapshot
+	cfg := mixConfig(mixSleeves(func(s Strategy) Strategy { return spied{s, &seen} }))
+	l := backtestLedger(t)
+	res, err := Backtest(context.Background(), l, cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range res.Sleeves {
+		if s.Orders == 0 {
+			t.Errorf("sleeve %s placed no order: the run does not exercise it", s.ID)
+		}
+	}
+	if len(seen) < 4*400 {
+		t.Fatalf("%d snapshots, want a run of every sleeve at each of about 500 ticks", len(seen))
+	}
+	for _, s := range seen {
+		for symbol, closes := range s.Daily {
+			market := data.Prices[symbol].Market
+			if last := closes[len(closes)-1]; !closedBy(market, last.Date, s.Now) {
+				t.Fatalf("at %v %s's close of %s, before its session closed", s.Now, symbol, last.Date)
+			}
+		}
+		for symbol, q := range s.Quotes {
+			ph := data.Prices[symbol]
+			loc := shared.Seoul
+			if ph.Market == "US" {
+				loc = shared.NewYork
+			}
+			date := q.At.In(loc).Format(shared.DateLayout)
+			var bar Bar
+			for _, b := range ph.Bars {
+				if b.Date == date {
+					bar = b
+				}
+			}
+			switch {
+			case q.At.After(s.Now):
+				t.Fatalf("at %v a quote of %s from %v", s.Now, symbol, q.At)
+			case q.At.Equal(s.Now) && q.Price != bar.Open:
+				t.Fatalf("at %v %s quoted %v, not the open %v", s.Now, symbol, q.Price, bar.Open)
+			case !q.At.Equal(s.Now) && (q.Price != bar.Close || !closedBy(ph.Market, date, s.Now)):
+				t.Fatalf("at %v %s quoted %v of %s, not a settled close", s.Now, symbol, q.Price, date)
+			}
+		}
+		for _, r := range s.Earnings {
+			d, _ := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
+			out := map[string]time.Time{"pre": d, "post": d.Add(16 * time.Hour), "": d.AddDate(0, 0, 1)}[r.Timing]
+			if s.Now.Before(out) {
+				t.Fatalf("at %v the report of %s (%s) is seen", s.Now, r.Date, r.Timing)
+			}
+		}
+		for market, loc := range map[string]*time.Location{"KR": shared.Seoul, "US": shared.NewYork} {
+			local := s.Now.In(loc)
+			for i := 1; i <= 3; i++ {
+				if day := time.Date(local.Year(), local.Month(), local.Day()+i, 0, 0, 0, 0, loc); s.Calendar(market, day) {
+					t.Fatalf("at %v the calendar shows the %s session of %v", s.Now, market, day)
+				}
+			}
+		}
+	}
+}
+
+// ledgerBefore dumps the ledger rows written before the Seoul date cut, every table in its own order.
+func ledgerBefore(t *testing.T, l *Ledger, cut string) []string {
+	t.Helper()
+	at, _ := time.ParseInLocation(shared.DateLayout, cut, shared.Seoul)
+	ms := at.UnixMilli()
+	var out []string
+	for _, q := range []struct {
+		query string
+		arg   any
+	}{
+		{`SELECT sleeve, strategy, version, as_of, symbol, target_kind, target, evidence, created_at FROM trade_signals
+			WHERE created_at < ? ORDER BY id`, ms},
+		{`SELECT client_order_id, sleeve, symbol, side, quantity, expected_amount, state, created_at FROM trade_intents
+			WHERE created_at < ? ORDER BY id`, ms},
+		{`SELECT intent_id, kind, filled_quantity, avg_price, fx, at FROM trade_order_events WHERE at < ? ORDER BY id`, ms},
+		{`SELECT date, sleeve, symbol, quantity, avg_price, cost, close, fx FROM trade_positions_daily WHERE date < ?
+			ORDER BY date, sleeve, symbol`, cut},
+		{`SELECT date, sleeve, realized, unrealized, fees, taxes, capital FROM trade_pnl_daily WHERE date < ?
+			ORDER BY date, sleeve`, cut},
+	} {
+		rows, err := l.db.Query(q.query, q.arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprint(vals...))
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// Changing everything from a date on (prices, total-return closes, a new distribution and a new report)
+// changes nothing the run wrote before that date.
+func TestBacktestFutureDoesNotChangeThePast(t *testing.T) {
+	const cut = "2023-07-03"
+	run := func(data BacktestData) *Ledger {
+		l := backtestLedger(t)
+		if _, err := Backtest(context.Background(), l, mixConfig(mixSleeves(func(s Strategy) Strategy { return s })), data); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	data := mixData(t)
+	before := run(data)
+
+	changed := mixData(t)
+	for symbol, ph := range changed.Prices {
+		for i := range ph.Bars {
+			if ph.Bars[i].Date >= cut {
+				ph.Bars[i].Open, ph.Bars[i].Close = ph.Bars[i].Open*1.7, ph.Bars[i].Close*0.6
+			}
+		}
+		for i, c := range changed.Daily[symbol] {
+			if c.Date >= cut {
+				changed.Daily[symbol][i].Close = c.Close * 3
+			}
+		}
+	}
+	changed.Dividends = append(changed.Dividends, Dividend{"9B0002", "2023-07-05", 5_000})
+	changed.Earnings = append(changed.Earnings, Earnings{Symbol: "BTUS", Date: cut, Timing: "pre", Estimate: 1, EPS: 0.5})
+	after := run(changed)
+
+	past, again := ledgerBefore(t, before, cut), ledgerBefore(t, after, cut)
+	if len(past) == 0 || !reflect.DeepEqual(past, again) {
+		t.Fatalf("the ledger before %s changed with the data after it (%d rows, then %d)", cut, len(past), len(again))
+	}
+	if reflect.DeepEqual(ledgerBefore(t, before, "2024-01-01"), ledgerBefore(t, after, "2024-01-01")) {
+		t.Fatal("changing the data after the cut changed nothing at all: the test proves nothing")
+	}
+}
+
+// script holds Shares of its one symbol from each Seoul date it names on.
+type script map[string]float64
+
+func (s script) Name() string      { return "script" }
+func (s script) Version() int      { return 1 }
+func (s script) Symbols() []string { return []string{"9C0001"} }
+func (s script) Decide(snap Snapshot) Decision {
+	if v, ok := s[snap.Now.In(shared.Seoul).Format(shared.DateLayout)]; ok {
+		return Decision{Targets: []Target{{Symbol: "9C0001", Kind: TargetQuantity, Value: v}}}
+	}
+	return Decision{}
+}
+
+// A buy and a sale fill at the open 0.1% worse, pay the commission and, a KRX stock's sale, the
+// transaction tax; a distribution on the shares held before its ex-date is realized less its tax. The
+// ledger keeps it all in the paper format, and the benchmark holds the symbol from the first session.
+func TestBacktestCosts(t *testing.T) {
+	data := BacktestData{Prices: map[string]PriceHistory{"9C0001": {Market: "KR", Currency: "KRW", Bars: []Bar{
+		{"2023-03-06", 10_000, 10_050}, {"2023-03-07", 10_100, 10_150}, {"2023-03-08", 10_200, 10_250},
+		{"2023-03-09", 10_300, 10_350}, {"2023-03-10", 10_400, 10_450},
+	}}}, Dividends: []Dividend{{"9C0001", "2023-03-08", 100}}}
+	cfg := BacktestConfig{Sleeves: []Sleeve{{ID: "s", Weight: 1, PositionWeight: 1, Strategy: script{"2023-03-06": 10, "2023-03-09": 0}}},
+		Capital: 1_000_000, From: "2023-03-01", To: "2023-03-12", Benchmark: "9C0001",
+		Costs: Costs{FeeKR: 0.001, SellTaxKR: 0.002, DividendTax: 0.1}}
+	l := backtestLedger(t)
+	res, err := Backtest(context.Background(), l, cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near := func(what string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-6 {
+			t.Errorf("%s = %.6f, want %.6f", what, got, want)
+		}
+	}
+	buy, sale := 10*10_010.0, 10*10_289.7
+	near("equity", res.Equity, 1_000_000+(sale-buy)+1_000-buy*0.001-100-sale*0.001-sale*0.002)
+	near("fees", res.Fees, (buy+sale)*0.001)
+	near("taxes", res.Taxes, 100+sale*0.002)
+	near("distributions", res.Distributions, 1_000)
+	if res.Days != 5 || res.From != "2023-03-06" || res.To != "2023-03-10" || res.Orders != 2 {
+		t.Errorf("days %d %s..%s, orders %d", res.Days, res.From, res.To, res.Orders)
+	}
+	shares := math.Floor(1_000_000 / (10_010 * 1.001))
+	near("benchmark", res.Benchmark.Equity, 1_000_000-shares*10_010*1.001+shares*100*0.9+shares*10_450)
+
+	pnl, err := l.PnL(context.Background(), BrokerPaper, "2023-03-01", "2023-03-31")
+	if err != nil || len(pnl) != 5 {
+		t.Fatalf("pnl rows %+v (%v)", pnl, err)
+	}
+	near("day 1 fees", pnl[0].Fees, buy*0.001)
+	near("day 1 unrealized", pnl[0].Unrealized, 10*10_050-buy)
+	near("day 3 realized", pnl[2].Realized, 1_000)
+	near("day 3 taxes", pnl[2].Taxes, 100)
+	near("day 4 realized", pnl[3].Realized, sale-buy)
+	near("day 4 taxes", pnl[3].Taxes, sale*0.002)
+	fills, err := l.fills(context.Background(), BrokerPaper)
+	if err != nil || len(fills) != 2 {
+		t.Fatalf("fills %+v (%v)", fills, err)
+	}
+	if held := replay(fills)["s"].held("9C0001"); held != 0 {
+		t.Errorf("the ledger's fills leave %v shares", held)
+	}
+	positions, err := l.Positions(context.Background(), "2023-03-07", BrokerPaper)
+	if err != nil || len(positions) != 1 || positions[0].Quantity != 10 || positions[0].Close != 10_150 {
+		t.Errorf("positions of day 2 %+v (%v)", positions, err)
+	}
+
+	// An ETF's sale pays no transaction tax.
+	cfg.Costs.TaxFree = map[string]bool{"9C0001": true}
+	res, err = Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near("ETF taxes", res.Taxes, 100)
+}
+
+// A run refuses a span, capital or symbol it cannot replay.
+func TestBacktestRefuses(t *testing.T) {
+	data := madeUpData(t, "2023-01-02", "2023-03-31", madeUpSymbol{"9C0001", "KR", 10_000, 0}, madeUpSymbol{"CUS", "US", 10, 0})
+	one := func(symbol string) []Sleeve {
+		return []Sleeve{{ID: "s", Weight: 1, PositionWeight: 1, Strategy: Park{Symbol: symbol}}}
+	}
+	for name, cfg := range map[string]BacktestConfig{
+		"to before from":   {Sleeves: one("9C0001"), Capital: 1, From: "2023-03-01", To: "2023-02-01"},
+		"no capital":       {Sleeves: one("9C0001"), From: "2023-02-01", To: "2023-03-01"},
+		"no bars":          {Sleeves: one("9C0002"), Capital: 1, From: "2023-02-01", To: "2023-03-01"},
+		"no dollar rate":   {Sleeves: one("CUS"), Capital: 1, From: "2023-02-01", To: "2023-03-01"},
+		"no session":       {Sleeves: one("9C0001"), Capital: 1, From: "2023-06-01", To: "2023-06-30"},
+		"benchmark bars":   {Sleeves: one("9C0001"), Capital: 1, From: "2023-02-01", To: "2023-03-01", Benchmark: "9C0009"},
+		"overweight mix":   {Sleeves: append(one("9C0001"), Sleeve{ID: "t", Weight: 0.5}), Capital: 1, From: "2023-02-01", To: "2023-03-01"},
+		"date not a date":  {Sleeves: one("9C0001"), Capital: 1, From: "2023-2-1", To: "2023-03-01"},
+		"two sweep sleeve": {Sleeves: []Sleeve{{ID: "a", Sweep: true}, {ID: "b", Sweep: true}}, Capital: 1, From: "2023-02-01", To: "2023-03-01"},
+	} {
+		if _, err := Backtest(context.Background(), backtestLedger(t), cfg, data); !errors.Is(err, ErrBacktest) {
+			t.Errorf("%s: %v, want ErrBacktest", name, err)
+		}
+	}
+	// One kind alone runs with the whole capital; an unknown kind is refused.
+	sleeves, _, err := BacktestSleeves("momentum")
+	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].ID != "momentum" {
+		t.Fatalf("momentum alone: %+v (%v)", sleeves, err)
+	}
+	if _, _, err := BacktestSleeves("grades"); err == nil || !strings.Contains(err.Error(), "grades") {
+		t.Fatalf("unknown kind: %v", err)
+	}
+}

@@ -43,6 +43,22 @@ type Snapshot struct {
 	// Earnings are the stored quarterly earnings reports of the strategy's symbols that have both an
 	// estimate and a reported EPS, in no particular order.
 	Earnings []Earnings
+	// Calendar says which days have a regular session; nil (the engine) is the holiday tables.
+	Calendar Calendar
+}
+
+// Calendar reports whether market ("KR" or "US") has a regular session on the local date of day (day
+// in that market's location). A backtest passes the sessions of its stored daily bars, as the holiday
+// tables of internal/shared list only the years around now.
+type Calendar func(market string, day time.Time) bool
+
+// on is c's answer, the holiday tables' (OrderSession, closed in a year they lack) when c is nil.
+func (c Calendar) on(market string, day time.Time) bool {
+	if c != nil {
+		return c(market, day)
+	}
+	_, ok := OrderSession(market, time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location()))
+	return ok
 }
 
 // Decision is what a strategy wants this tick.

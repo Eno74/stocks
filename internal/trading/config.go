@@ -45,6 +45,10 @@ const (
 
 var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2}
 
+// etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no
+// transaction tax.
+var etfKinds = map[string]bool{"dca": true, "cash": true, "momentum": true}
+
 // splitList splits a variable's value by commas or spaces.
 func splitList(v string) []string {
 	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
@@ -81,7 +85,13 @@ func envInt(name string, fallback, lo, hi int) (int, bool) {
 // that does not read runs no sleeve; a kind whose variables do not read is left out. Either is a
 // problem named by variable.
 func sleevesFromEnv() ([]Sleeve, []string) {
-	raw := strings.TrimSpace(os.Getenv("STOCKS_TRADING_SLEEVES"))
+	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"))
+}
+
+// sleevesFrom reads the sleeve mix raw (kind:weight[:position_weight] entries, empty: defaultSleeves)
+// as sleevesFromEnv does.
+func sleevesFrom(raw string) ([]Sleeve, []string) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		raw = defaultSleeves
 	}
@@ -157,6 +167,39 @@ func sleevesFromEnv() ([]Sleeve, []string) {
 			"and position weights 0 to 1: no sleeve runs"}
 	}
 	return sleeves, problems
+}
+
+// BacktestSleeves are the sleeves a backtest of strategy runs (docs/trading.md 11): "all" is the mix
+// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift) that sleeve
+// alone with the whole capital. Each kind reads its own variables as the server does; problems are named
+// by variable.
+func BacktestSleeves(strategy string) ([]Sleeve, []string, error) {
+	var sleeves []Sleeve
+	var problems []string
+	switch _, kind := sleevePositionWeight[strategy]; {
+	case strategy == "all":
+		sleeves, problems = sleevesFromEnv()
+	case kind:
+		sleeves, problems = sleevesFrom(strategy + ":1")
+	default:
+		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum or drift", ErrBacktest, strategy)
+	}
+	if len(sleeves) == 0 {
+		return nil, problems, fmt.Errorf("%w: no sleeve runs", ErrBacktest)
+	}
+	return sleeves, problems, nil
+}
+
+// ETFSymbols are the symbols of the sleeves of ETF kinds: a backtest charges no KRX transaction tax on
+// their sales.
+func ETFSymbols(sleeves []Sleeve) []string {
+	var out []string
+	for _, s := range sleeves {
+		if etfKinds[s.ID] && s.Strategy != nil {
+			out = append(out, s.Strategy.Symbols()...)
+		}
+	}
+	return out
 }
 
 // SleeveSymbols are the symbols the strategies of sleeves read, sorted: what the daily collection must

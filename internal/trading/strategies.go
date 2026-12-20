@@ -91,12 +91,6 @@ func sellOthers(s Snapshot, keep map[string]bool) []Target {
 	return out
 }
 
-// sessionOn reports whether market has a regular session on the local date day.
-func sessionOn(market string, day time.Time) bool {
-	_, ok := OrderSession(market, time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location()))
-	return ok
-}
-
 // Accumulate buys Symbol every month (정기 적립): the sleeve's capital is spread over Months
 // installments, one due on Day of each month from the start month on (the month's last day when it is
 // shorter; in the start month not before the start). On and after a due day it buys up to the
@@ -208,14 +202,14 @@ func (m DualMomentum) Symbols() []string {
 	return append(append([]string{}, m.Candidates...), m.Cash)
 }
 
-// monthEnd is the date of KRX's last session before the Seoul month of now; ok is false when the
+// monthEnd is the date of KRX's last session in cal before the Seoul month of now; ok is false when the
 // calendar has none in the month before.
-func monthEnd(now time.Time) (time.Time, bool) {
+func monthEnd(cal Calendar, now time.Time) (time.Time, bool) {
 	local := now.In(shared.Seoul)
 	day := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, shared.Seoul)
 	for range 31 {
 		day = day.AddDate(0, 0, -1)
-		if sessionOn("KR", day) {
+		if cal.on("KR", day) {
 			return day, true
 		}
 	}
@@ -256,7 +250,7 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 			return Decision{Rest: "a candidate is not priced in won and no USD/KRW history is stored"}
 		}
 	}
-	end, ok := monthEnd(s.Now)
+	end, ok := monthEnd(s.Calendar, s.Now)
 	if !ok {
 		return Decision{Rest: "the calendar has no KRX session in the month before"}
 	}
@@ -324,10 +318,10 @@ func (e EarningsDrift) Name() string      { return "earnings_drift" }
 func (e EarningsDrift) Version() int      { return 1 }
 func (e EarningsDrift) Symbols() []string { return append([]string{}, e.Candidates...) }
 
-// driftWindow is the index at now of the NYSE session of the span that starts after r (the session of
-// today, or the next one when today has none): -1 before the span, ok false when the calendar cannot
-// place the start.
-func driftWindow(r Earnings, now time.Time) (int, bool) {
+// driftWindow is the index at now of the NYSE session in cal of the span that starts after r (the
+// session of today, or the next one when today has none): -1 before the span, ok false when the
+// calendar cannot place the start.
+func driftWindow(cal Calendar, r Earnings, now time.Time) (int, bool) {
 	date, err := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
 	if err != nil {
 		return 0, false
@@ -338,7 +332,7 @@ func driftWindow(r Earnings, now time.Time) (int, bool) {
 	}
 	found := false
 	for range 10 {
-		if sessionOn("US", start) {
+		if cal.on("US", start) {
 			found = true
 			break
 		}
@@ -354,7 +348,7 @@ func driftWindow(r Earnings, now time.Time) (int, bool) {
 	}
 	n := 0
 	for d := start; d.Before(today) && n <= 2*driftStaleDays; d = d.AddDate(0, 0, 1) {
-		if sessionOn("US", d) {
+		if cal.on("US", d) {
 			n++
 		}
 	}
@@ -383,7 +377,7 @@ func (e EarningsDrift) Decide(s Snapshot) Decision {
 		if !ok {
 			continue
 		}
-		idx, placed := driftWindow(r, s.Now)
+		idx, placed := driftWindow(s.Calendar, r, s.Now)
 		beat := math.Abs(r.Estimate) >= minEstimate && r.EPS > r.Estimate
 		active := placed && beat && idx >= 0 && idx < e.Hold
 		if !active {

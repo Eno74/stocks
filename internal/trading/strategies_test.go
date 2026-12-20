@@ -144,12 +144,12 @@ func TestMonthEnd(t *testing.T) {
 		"2027-01-05 10:00:00": "2026-12-30",
 		"2027-01-01 00:30:00": "2026-12-30",
 	} {
-		got, ok := monthEnd(seoul(t, now))
+		got, ok := monthEnd(nil, seoul(t, now))
 		if !ok || got.Format(shared.DateLayout) != want {
 			t.Errorf("month end at %s = %v %v, want %s", now, got, ok, want)
 		}
 	}
-	if _, ok := monthEnd(seoul(t, "2031-03-02 10:00:00")); ok {
+	if _, ok := monthEnd(nil, seoul(t, "2031-03-02 10:00:00")); ok {
 		t.Error("a month end in a year the calendar lacks")
 	}
 }
