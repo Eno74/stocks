@@ -160,6 +160,11 @@ export interface TradingIntent {
 
 /** GET /api/trading/status */
 export interface TradingStatus extends TradingState {
+  /**
+   * The mode this server started in ('off' without an engine): the cap of the saved mode. A server
+   * started in 'live' places no order before the saved mode is 'live' too (POST /api/trading/live).
+   */
+  engineMode: TradingMode;
   /** The engine runs in this server. */
   running: boolean;
   /** Its broker matched the ledger since the start: a resume needs it. */
@@ -177,7 +182,7 @@ export interface TradingStatus extends TradingState {
   alerts: { on: boolean; haltFailures: number };
 }
 
-/** The answer of POST /api/trading/halt and POST /api/trading/resume. */
+/** The answer of POST /api/trading/halt, POST /api/trading/resume and POST /api/trading/live. */
 export interface TradingHaltResult {
   changed: boolean;
   state: TradingState;

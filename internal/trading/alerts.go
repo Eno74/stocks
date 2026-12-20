@@ -173,7 +173,7 @@ func (a *Alerts) riskRejected(in Intent, failed string, now time.Time) {
 
 // stuck alerts an intent whose sending did not settle within the resend window.
 func (a *Alerts) stuck(in Intent, now time.Time) {
-	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n10분 안에 결과를 확정하지 못해 이 종목의 주문을 막았습니다. 주문 내역을 확인하세요.",
+	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n다시 보낼 수 있는 시간 안에 결과를 확정하지 못해 이 종목의 주문을 막았습니다. 주문 내역을 확인하세요.",
 		colorHalt, now, false)
 }
 
@@ -192,6 +192,19 @@ func (a *Alerts) haltChanged(st State, actor ActorKind, action AuditAction, now 
 		line += " · 이유: " + reason
 	}
 	a.send(title, line, color, now, true)
+}
+
+// liveAllowed alerts that the owner allowed live orders on the web.
+func (a *Alerts) liveAllowed(now time.Time) {
+	a.send("실주문 허용", "웹에서 실주문(live)을 허용했습니다. 증권사와 대사한 뒤 정지 상태로 기다리며, 웹에서 재개해야 주문합니다.",
+		colorHalt, now, false)
+}
+
+// hoursDisagree alerts that the broker's market hours do not have market's session open while the
+// holiday table does: a live engine orders nothing there until they agree.
+func (a *Alerts) hoursDisagree(market string, now time.Time) {
+	a.send("장 운영 시간 불일치", fmt.Sprintf("증권사의 %s 장 운영 시간이 휴장일 표와 맞지 않거나 읽히지 않습니다. 맞을 때까지 이 시장에는 주문하지 않습니다.", market),
+		colorReject, now, false)
 }
 
 // mismatch alerts a reconciliation with broker that failed: the engine halts until it passes.

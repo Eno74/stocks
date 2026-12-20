@@ -1,7 +1,8 @@
 // Command server is the stocks service: sign-in, /api/stocks/* with its market data collectors,
-// /api/trading/* with the paper trading engine, and the built page. `server backtest ...` runs the
-// grade backtest over a database file instead (with -strategy, the trading strategies' backtest), and
-// `server import ...` copies the stock data of a dashboard backup into a stocks database.
+// /api/trading/* with the trading engine (paper, or live behind its locks), and the built page.
+// `server backtest ...` runs the grade backtest over a database file instead (with -strategy, the
+// trading strategies' backtest), and `server import ...` copies the stock data of a dashboard backup
+// into a stocks database.
 package main
 
 import (

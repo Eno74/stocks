@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"stocks/internal/brokerapi"
+	tossapi "stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 )
 
@@ -197,7 +198,7 @@ func newStocksService(brokers Brokers) *stocksService {
 	}
 	if brokers.Toss != nil {
 		st.toss = newTossClient(brokers.Toss)
-		st.live = newLiveHub(st.toss, shared.EnvOr("TOSS_WS_URL", "wss://openapi-ws.tossinvest.com/ws/v1"))
+		st.live = newLiveHub(st.toss, tossapi.StreamURLFromEnv())
 	} else {
 		log.Print("stocks: toss disabled")
 	}

@@ -56,9 +56,18 @@ type Holding struct {
 	AvgPrice float64
 }
 
+// Notifier is an Adapter whose broker reports order changes as they happen (Toss personal:order).
+type Notifier interface {
+	// Events runs until ctx ends. It calls changed with each order the broker reports, in order, and
+	// resync whenever changes may have been missed (its stream connected, for the first time or again):
+	// the engine then reads its orders in flight from the broker.
+	Events(ctx context.Context, changed func(OrderStatus), resync func())
+}
+
 // Rejection is a broker's definite refusal of an order or a cancel. Code is its error code (Toss
-// error.code), kept with the intent's event.
-type Rejection struct{ Code string }
+// error.code) and RequestID the broker's id of the refused request ("" for none), both kept with the
+// intent's event.
+type Rejection struct{ Code, RequestID string }
 
 func (r *Rejection) Error() string { return "trading: the broker refused: " + r.Code }
 

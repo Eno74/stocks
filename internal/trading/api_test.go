@@ -381,3 +381,58 @@ func TestPriceText(t *testing.T) {
 		t.Errorf("dollars = %q", got)
 	}
 }
+
+// POST /api/trading/live is the web half of the live lock: only an engine started in live mode takes
+// it, from a recent sign-in, and it leaves the engine halted.
+func TestAPIAllowsLiveOnlyOnALiveEngineFromARecentSignIn(t *testing.T) {
+	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
+	a.at("2026-12-21 10:00:00")
+	if st := a.statusOf(); st.EngineMode != ModePaper {
+		t.Fatalf("engine mode = %q", st.EngineMode)
+	}
+	// A paper engine: nothing to allow.
+	a.call("POST", "/api/trading/live", `{}`, http.StatusConflict, nil)
+
+	l := newLiveRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
+	l.at("2026-12-21 10:00:00")
+	a.rig, a.api.ledger, a.api.engine = l.rig, l.ledger, l.e
+	if st := a.statusOf(); st.EngineMode != ModeLive || st.Mode != ModeOff || !st.Running || st.Reconciled {
+		t.Fatalf("status before the permission = %+v", st)
+	}
+	a.call("POST", "/api/trading/live", `{"allow":true}`, http.StatusBadRequest, nil)
+	a.call("POST", "/api/trading/live", `{"reason":"`+strings.Repeat("가", maxReason+1)+`"}`, http.StatusBadRequest, nil)
+	a.recent = false
+	a.call("POST", "/api/trading/live", `{}`, http.StatusForbidden, nil)
+	if st := l.state(); !st.ChangedAt.IsZero() || l.armed != 0 {
+		t.Fatalf("a refused permission changed the state: %+v", st)
+	}
+	a.recent = true
+	var res changeJSON
+	a.call("POST", "/api/trading/live", `{"reason":"made-up reason"}`, http.StatusOK, &res)
+	if !res.Changed || res.State.Mode != ModeLive || res.State.Halt != HaltHalted || res.State.Reason != "made-up reason" || res.State.ChangedBy != ActorWeb {
+		t.Fatalf("permission = %+v", res)
+	}
+	a.call("POST", "/api/trading/live", ``, http.StatusOK, &res)
+	if res.Changed || res.State.Mode != ModeLive {
+		t.Fatalf("a second permission = %+v", res)
+	}
+	audit, err := l.ledger.Audit(context.Background(), 10)
+	if err != nil || len(audit) != 1 || audit[0].Action != AuditMode || audit[0].Actor.UserID != 7 || len(audit[0].Actor.Session) == 0 {
+		t.Fatalf("audit = %+v, %v", audit, err)
+	}
+	// Allowed is not resumed: that waits for the reconciliation.
+	a.call("POST", "/api/trading/resume", `{}`, http.StatusConflict, nil)
+	if l.armed != 0 || len(l.fake.Requests()) != 0 {
+		t.Fatal("the permission alone reached the broker")
+	}
+
+	off := NewAPI(l.db, nil, nil, func(*http.Request) WebSession { return WebSession{Recent: true} })
+	rec := httptest.NewRecorder()
+	off.postLive(rec, httptest.NewRequest("POST", "/api/trading/live", strings.NewReader(`{}`)), 7)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("without an engine: %d", rec.Code)
+	}
+	if st := a.statusOf(); st.EngineMode != ModeLive || st.Mode != ModeLive || st.Halt != HaltHalted {
+		t.Fatalf("status after the permission = %+v", st)
+	}
+}

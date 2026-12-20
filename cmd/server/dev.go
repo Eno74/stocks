@@ -80,7 +80,8 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 }
 
 // newTrading is, in demo mode, the demo's auto-trading engine on a ledger of made-up orders, which
-// never runs and sends no alert; otherwise what a production build runs.
+// never runs and sends no alert; otherwise what a production build runs, without the live mode: a dev
+// build builds no order capability.
 func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts, bool) {
 	if demo() {
 		engine, err := trading.NewDemoEngine(db, time.Now())
@@ -90,7 +91,7 @@ func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL st
 		}
 		return engine, nil, false
 	}
-	engine, alerts := tradingEngine(db, tc, market, publicURL)
+	engine, alerts := tradingEngine(db, tc, market, publicURL, nil)
 	return engine, alerts, engine != nil
 }
 

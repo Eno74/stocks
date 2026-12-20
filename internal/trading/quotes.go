@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"stocks/internal/brokerapi/toss"
+	"stocks/internal/shared"
 )
 
 // Quote is the latest trade of a symbol as the engine reads it: its price and when it traded (zero when
@@ -45,11 +46,69 @@ func TossUSDKRW(m *toss.Market) func(context.Context) (float64, error) {
 	}
 }
 
+// CalendarFunc reads the broker's own regular continuous session of market ("KR" or "US") on the
+// market's date of at; ok is false when the broker has no regular session that day.
+type CalendarFunc func(ctx context.Context, market string, at time.Time) (Session, bool, error)
+
+// TossCalendar reads Toss's market hours through the market-data capability of a Toss client
+// (/api/v1/market-calendar/KR and US): the regular session of the day, for KRX up to its closing
+// auction. A day Toss does not answer for, or without a regular session, is closed.
+func TossCalendar(m *toss.Market) CalendarFunc {
+	type hours struct {
+		Start   string  `json:"startTime"`
+		Auction *string `json:"singlePriceAuctionStartTime"`
+		End     string  `json:"endTime"`
+	}
+	return func(ctx context.Context, market string, at time.Time) (Session, bool, error) {
+		loc := shared.Seoul
+		switch market {
+		case "KR":
+		case "US":
+			loc = shared.NewYork
+		default:
+			return Session{}, false, nil
+		}
+		date := at.In(loc).Format(shared.DateLayout)
+		var res struct {
+			Today struct {
+				Date       string `json:"date"`
+				Integrated *struct {
+					Regular *hours `json:"regularMarket"`
+				} `json:"integrated"`
+				Regular *hours `json:"regularMarket"`
+			} `json:"today"`
+		}
+		if err := m.Get(ctx, "/api/v1/market-calendar/"+market, url.Values{"date": {date}}, &res); err != nil {
+			return Session{}, false, err
+		}
+		regular := res.Today.Regular
+		if market == "KR" {
+			regular = nil
+			if res.Today.Integrated != nil {
+				regular = res.Today.Integrated.Regular
+			}
+		}
+		if res.Today.Date != date || regular == nil {
+			return Session{}, false, nil
+		}
+		end := regular.End
+		if regular.Auction != nil {
+			end = *regular.Auction
+		}
+		open, err := time.Parse(time.RFC3339, regular.Start)
+		closing, err2 := time.Parse(time.RFC3339, end)
+		if err != nil || err2 != nil || !open.Before(closing) {
+			return Session{}, false, errTossQuote
+		}
+		return Session{Open: open, Close: closing}, true, nil
+	}
+}
+
 // tossBatch is the most symbols one Toss list request takes.
 const tossBatch = 200
 
-// errTossQuote is a price, time or exchange rate Toss sent that does not read.
-var errTossQuote = errors.New("toss quotes: malformed price, time or exchange rate")
+// errTossQuote is a price, time, exchange rate or market session Toss sent that does not read.
+var errTossQuote = errors.New("toss quotes: malformed price, time, exchange rate or session")
 
 // TossQuotes reads quotes through the market-data capability of a Toss client (docs/trading.md 3), the
 // same client and token the market data of the page uses: the last trade of /api/v1/prices and the
