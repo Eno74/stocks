@@ -3,9 +3,12 @@
 import type { CardKey, GridPageId } from './layoutConfig.ts';
 
 export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<P>, string>> } = {
-  stocksHomeAside: {
-    weather: '시장 날씨',
+  stocksHomeLead: {
     morning: '아침 요약',
+    weather: '시장 날씨',
+  },
+  stocksHomeRail: {
+    watchlist: '관심 종목',
   },
   stocksToday: {
     heatmap: '관심 종목 히트맵',

@@ -1,24 +1,26 @@
 /*
- * Layout system of the page: card tokens, page shell, page grid, card shell and the
+ * Layout system of the page: section tokens, page shell, page grid, section shell and the
  * shared controls, built from styles/tokens.css. Placement lives in src/lib/layoutConfig.ts.
  */
 :root {
   --grid-gap: var(--space-12);
   --page-max: 120rem;
-  --page-pad: var(--space-16) var(--space-20) var(--space-32);
+  --page-pad-top: var(--space-16);
+  --page-pad-x: var(--space-20);
+  --page-pad-bottom: var(--space-32);
 
-  /* Card surface. */
+  /* Sections (ui/Card.tsx) have no frame: half the space between two of them sits above and below
+     each, and side by side they keep a wider gutter. */
   --card-pad-y: var(--space-16);
-  --card-pad-x: var(--space-20);
   --card-gap: var(--space-12);
-  --card-bg: var(--paper);
-  --card-border: var(--rule);
-  --card-radius: var(--radius-control);
+  --section-gutter: var(--space-36);
+  /* The title column of a folded section's ledger row. */
+  --ledger-title: 11rem;
   --card-title-color: var(--ink);
   --card-control: var(--ink3);
   --card-control-hover: var(--ink);
   --card-muted: var(--ink2);
-  /* Title dot, drop markers and progress bars. */
+  /* Drop markers and progress bars. */
   --widget-accent: var(--ink);
 
   /* Side columns of the workspace (layout/Workspace.tsx). */
@@ -27,7 +29,7 @@
 }
 
 @media (min-width: 1280px) {
-  :root { --rail-width: 280px; }
+  :root { --rail-width: 296px; }
 }
 
 @media (min-width: 1680px) {
@@ -39,9 +41,11 @@
 
 @media (max-width: 640px) {
   :root {
-    --page-pad: var(--space-12) var(--space-12) var(--space-24);
+    --page-pad-top: var(--space-12);
+    --page-pad-x: var(--space-12);
+    --page-pad-bottom: var(--space-24);
     --card-pad-y: var(--space-12);
-    --card-pad-x: var(--space-16);
+    --ledger-title: 8rem;
   }
 }
 
@@ -61,7 +65,7 @@
   width: 100%;
   max-width: var(--page-max);
   margin: 0 auto;
-  padding: var(--page-pad);
+  padding: var(--page-pad-top) var(--page-pad-x) var(--page-pad-bottom);
   display: flex;
   flex-direction: column;
   gap: var(--grid-gap);
@@ -199,14 +203,13 @@
 }
 
 /* ---- Workspace (layout/Workspace.tsx) ----
-   Three columns from 1280px: the rail, the main column and the right column.
-   From 900px the right column joins the main one (above or below it); below
-   900px the page has no rail (it opens as a drawer) and everything stacks in
-   one column. The rail stays in view while the page scrolls and scrolls its
-   own list. */
-.workspace { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
+   From 900px the rail is a grey panel on the left of the main column (stock tab) or on its right
+   (home, is-rail-end), running from the strip to the foot of the page; its list stays in view
+   while the page scrolls and scrolls on its own. From 1280px the stock tab's right column sits
+   beside the main one behind a rule, below it before that. Below 900px the page has no rail (it
+   opens as a drawer) and everything stacks in one column. */
+.workspace { display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
 .workspace-main, .workspace-aside { display: flex; flex-direction: column; gap: var(--grid-gap); min-width: 0; }
-.workspace.is-aside-first .workspace-aside { order: -1; }
 .workspace-aside:empty { display: none; }
 @media (min-width: 900px) {
   .workspace {
@@ -215,26 +218,50 @@
     grid-template-areas: 'rail main' 'rail aside';
     grid-template-rows: auto 1fr;
     align-items: start;
+    column-gap: var(--space-28);
   }
-  .workspace.is-aside-first { grid-template-areas: 'rail aside' 'rail main'; }
+  .workspace.is-rail-end {
+    grid-template-columns: minmax(0, 1fr) var(--rail-width);
+    grid-template-areas: 'main rail';
+    grid-template-rows: auto;
+  }
   .workspace-rail {
     grid-area: rail;
+    align-self: stretch;
+    min-width: 0;
+    margin-block: calc(-1 * var(--page-pad-top)) calc(-1 * var(--page-pad-bottom));
+    margin-inline-start: calc(-1 * var(--page-pad-x));
+    border-inline-end: 1px solid var(--rule);
+    background: var(--well);
+  }
+  .workspace.is-rail-end .workspace-rail {
+    margin-inline: 0 calc(-1 * var(--page-pad-x));
+    border-inline: 1px solid var(--rule) 0;
+  }
+  .workspace-rail-list {
     position: sticky;
-    top: var(--space-12);
+    top: 0;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    min-width: 0;
-    max-height: calc(100svh - 2 * var(--space-12));
+    max-height: 100svh;
+    padding: var(--space-8) var(--space-16) var(--space-16);
   }
+  /* The rail's page (home) hands the full height down to the watchlist, which scrolls its rows. */
+  .workspace-rail-list > .layout,
+  .workspace-rail-list .layout-grid,
+  .workspace-rail-list .layout-slot { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; }
+  .workspace-rail-list .layout-slot:has(> .stocks-rail:not(.is-collapsed)) { flex-grow: 1; }
   .workspace-main { grid-area: main; }
   .workspace-aside { grid-area: aside; }
 }
 @media (min-width: 1280px) {
-  .workspace, .workspace.is-aside-first {
+  .workspace:not(.is-rail-end) {
     grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--aside-width);
     grid-template-areas: 'rail main aside';
     grid-template-rows: auto;
   }
+  .workspace-aside { align-self: stretch; padding-inline-start: var(--space-20); border-inline-start: 1px solid var(--rule); }
 }
 
 /* ---- Page grid (PageLayout) ----
@@ -242,7 +269,8 @@
    cell spans its size (S 4, M 6, L 8, F 12, or a share of an empty neighbour's),
    the cells of a row share its height and a stack's last card grows into what is
    left. In a narrower column (the right column, phones) every card stacks in one
-   column in reading order. */
+   column in reading order. Rows and stacked cards have no gap: each section
+   carries its own space, so folded ones close up into one ledger. */
 .layout {
   container: layout / inline-size;
   min-width: 0;
@@ -250,7 +278,6 @@
 .layout-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--grid-gap);
   align-items: start;
 }
 .layout-row,
@@ -268,14 +295,13 @@
     .layout-row {
       display: grid;
       grid-template-columns: repeat(12, minmax(0, 1fr));
-      gap: var(--grid-gap);
+      column-gap: var(--section-gutter);
       align-items: stretch;
     }
     .layout-cell {
       grid-column: span var(--span, 12);
       display: flex;
       flex-direction: column;
-      gap: var(--grid-gap);
       min-width: 0;
     }
     .layout-cell > .layout-slot:last-child { flex: 1 1 auto; }
@@ -287,52 +313,63 @@
 .is-drop-before::after, .is-drop-after::after {
   content: '';
   position: absolute;
-  inset-inline: 12px;
+  inset-inline: 0;
   height: 3px;
   border-radius: 2px;
   background: var(--widget-accent);
   pointer-events: none;
 }
-.is-drop-before::after { top: calc(var(--grid-gap) / -2 - 1.5px); }
-.is-drop-after::after { bottom: calc(var(--grid-gap) / -2 - 1.5px); }
+.is-drop-before::after { top: -1.5px; }
+.is-drop-after::after { bottom: -1.5px; }
 
-/* Hidden cards wait here; pressing one shows it again (card rules §4). */
-.layout-tray {
-  display: flex;
-  flex-wrap: wrap;
+/* Hidden cards wait as faint rows of the same ledger; 다시 보기 shows one again (card rules §4). */
+.layout-hidden { margin: 0; padding: 0; list-style: none; }
+.layout-hidden-row {
+  display: grid;
+  grid-template-columns: minmax(0, var(--ledger-title)) minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-8);
-  margin-top: var(--grid-gap);
-  padding: var(--space-12) var(--space-16);
-  border: 1px dashed var(--card-border);
-  border-radius: var(--radius-control);
-  font-size: var(--size-aux);
-  color: var(--card-muted);
+  column-gap: var(--space-16);
+  min-height: 40px;
+  margin-bottom: -1px;
+  border-block: 1px solid var(--hair);
+  color: var(--ink3);
+  font-size: var(--size-table);
 }
-.layout-tray-title { margin-inline-end: var(--space-4); color: var(--card-title-color); }
-.layout-tray-chip, .layout-tray-reset {
-  border: 1px solid var(--rule);
+.layout-hidden-name { overflow: hidden; font-size: var(--size-body); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.layout-restore, .layout-reset {
+  padding: 3px var(--space-8);
+  border: 0;
   border-radius: var(--radius-tag);
-  background: var(--paper);
-  color: var(--ink);
-  padding: 3px 10px;
+  background: transparent;
+  color: var(--ink2);
   font: inherit;
+  font-size: var(--size-aux);
   cursor: pointer;
 }
-.layout-tray-chip:hover, .layout-tray-reset:hover { background: var(--well); border-color: var(--ink3); }
-.layout-tray-note { margin-inline-start: auto; font-size: 11px; }
-.layout-tray-reset { background: transparent; color: var(--card-muted); }
-.layout-tray-reset:disabled { opacity: .45; cursor: default; background: transparent; border-color: var(--rule); }
+.layout-restore:hover, .layout-reset:hover:not(:disabled) { background: var(--well); color: var(--ink); }
+.layout-reset:disabled { color: var(--ink3); cursor: default; }
+/* The reset under a page without a header of its own. */
+.layout-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  margin: var(--space-8) 0 0;
+  color: var(--ink3);
+  font-size: var(--size-aux);
+}
 /* Hidden count and reset in a page's own header (LayoutStatus). */
 .layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-8); font-size: 12px; color: var(--card-muted); }
+.layout-status .layout-reset { border: 1px solid var(--rule); }
 /* Cards are dragged on screens 900px and wider; below that 배치 편집 opens the page's sheet instead of the reset. */
 .layout-status .layout-edit { display: none; }
 @media (max-width: 899.98px) {
   .layout-status .layout-edit { display: inline-block; }
-  .layout-status .layout-tray-reset:not(.layout-edit) { display: none; }
+  .layout-status .layout-reset:not(.layout-edit) { display: none; }
 }
 
-/* ---- Card shell (ui/Card.tsx) ---- */
+/* ---- Section shell (ui/Card.tsx) ----
+   No frame: the title row, space and rules hold a section together. */
 .card {
   position: relative;
   box-sizing: border-box;
@@ -340,15 +377,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--card-gap);
-  padding: var(--card-pad-y) var(--card-pad-x);
-  border-radius: var(--card-radius);
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
+  padding-block: var(--card-pad-y);
 }
 /* A card fills its grid slot, so the cards of a row end level. */
 .layout-slot > .card { flex: 1 1 auto; }
 
-/* Title row (card rules §1): dot · title 15 semibold · meta 11 regular, then the controls at the end. */
+/* Title row (card rules §1): title 15 semibold · meta 12 regular, then the controls at the end. */
 .card-head {
   display: flex;
   align-items: flex-start;
@@ -377,31 +411,17 @@
   line-height: 1.4;
   color: var(--card-title-color);
 }
-.card-title::before {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--widget-accent);
-}
 .card-meta {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 var(--space-4);
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--size-aux);
   font-weight: 400;
   color: var(--card-muted);
 }
 .card-meta .stocks-sub { font-size: inherit; }
-.card-folded::after { content: ' ·'; }
-.card-folded:last-child::after { content: none; }
-/* Phones show only the folded card's key figure (card rules §4); the chevron says it is folded. */
-@media (max-width: 640px) {
-  .card-folded { display: none; }
-}
 /* Move, hide, fold: quiet until the pointer is over the card. */
 .card-controls {
   display: flex;
@@ -425,6 +445,13 @@
 .card-control svg { width: 16px; height: 16px; fill: currentColor; }
 .card-control svg.is-stroke { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .card:hover .card-control, .card-control:focus-visible { color: var(--card-control-hover); }
+/* With a pointer, move and hide show only while it is over the section (or a control has focus);
+   the fold chevron stays. */
+@media (hover: hover) {
+  .card-controls > .card-control:not([aria-expanded]) { opacity: 0; }
+  .card-head:focus-within > .card-controls > .card-control { opacity: 1; }
+  .card:hover > .card-head > .card-controls > .card-control { opacity: 1; }
+}
 .card-control:hover { background: var(--well); color: var(--ink); }
 .card-drag { cursor: grab; touch-action: none; }
 .layout-grid.is-dragging, .layout-grid.is-dragging .card-drag { cursor: grabbing; user-select: none; }
@@ -432,7 +459,24 @@
 @media (max-width: 899.98px) {
   .card-drag { display: none; }
 }
-.card.is-collapsed { gap: 0; }
+/* Folded (card rules §4): one ledger row, the title in its column, the key figure beside it and the
+   controls at the end, between hairlines that folded neighbours share. */
+.card.is-collapsed {
+  gap: 0;
+  padding-block: 0;
+  margin-bottom: -1px;
+  border-block: 1px solid var(--hair);
+}
+.card.is-collapsed > .card-head { align-items: center; min-height: 40px; cursor: pointer; }
+.card.is-collapsed .card-heading {
+  display: grid;
+  grid-template-columns: minmax(0, var(--ledger-title)) minmax(0, 1fr);
+  column-gap: var(--space-16);
+  padding-block: var(--space-8);
+}
+.card.is-collapsed .card-title { display: block; overflow: hidden; font-size: var(--size-body); text-overflow: ellipsis; white-space: nowrap; }
+.card.is-collapsed .card-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.is-collapsed .card-summary { color: var(--ink); font-size: var(--size-table); font-variant-numeric: tabular-nums; }
 /* A folded card in a grid slot stays one line instead of stretching to its row. */
 .layout-slot > .card.is-collapsed { flex: none; }
 /* First body line: period and view switches at the start, secondary toggles at the end. */
@@ -477,7 +521,7 @@
   max-height: 80svh;
   margin: auto auto 0;
   padding: var(--space-16) var(--space-16) var(--space-20);
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--rule);
   border-radius: var(--radius-control) var(--radius-control) 0 0;
   background: var(--paper);
   color: var(--ink);
@@ -620,9 +664,8 @@
 .drawer > .card {
   flex: 1 1 auto;
   min-height: 0;
-  border-left: 0;
-  border-radius: 0;
-  background: var(--paper);
+  padding-inline: var(--space-16);
+  background: var(--well);
 }
 .drawer > .card > .card-head { padding-inline-end: 32px; }
 .drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-12); color: var(--card-control-hover); }

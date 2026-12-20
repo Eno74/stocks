@@ -95,6 +95,21 @@ describe('card preferences', () => {
     expect(cardPrefsStore('stockOverview').get()).toBe(NO_CARD_PREFS);
     expect([...saved.keys()]).toEqual(['stocks:cards:stocksToday']);
   });
+
+  it('carries what was saved for the home right column over to the cards that moved to the lead', () => {
+    const saved = new Map<string, string>([
+      ['stocks:cards:stocksHomeAside', JSON.stringify({ order: ['morning', 'weather'], hidden: ['morning'], collapsed: ['weather'] })],
+    ]);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); },
+      removeItem: (key: string) => { saved.delete(key); },
+    });
+    const lead = cardPrefsStore('stocksHomeLead').get();
+    const defaults = cardDefaults({ rows: [] }, false);
+    expect([isHidden(lead, defaults, 'morning'), isFolded(lead, defaults, 'weather')]).toEqual([true, true]);
+    expect([...saved.keys()]).toEqual(['stocks:cards:stocksHomeLead']);
+  });
 });
 
 describe('row spans', () => {

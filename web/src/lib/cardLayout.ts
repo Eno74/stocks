@@ -4,7 +4,7 @@
 // back to it.
 import { isRecord } from './guards.ts';
 import type { GridPage, GridPageId } from './layoutConfig.ts';
-import { defineStore, type Store } from './store.ts';
+import { defineStore, renameStoredValue, type Store } from './store.ts';
 
 export interface CardPrefs {
   /** Cards in the reading order the owner put them; cards not listed keep their config place. */
@@ -35,12 +35,20 @@ export function parseCardPrefs(raw: unknown): CardPrefs | undefined {
   return { order, hidden, collapsed, expanded, shown };
 }
 
+/**
+ * Pages whose prefs were saved under another id, moved over the first time the page is read. The home's
+ * market weather and morning summary were its right column before the watchlist rail took that place.
+ */
+const FORMER_IDS: Partial<Record<GridPageId, string>> = { stocksHomeLead: 'stocksHomeAside' };
+
 const stores = new Map<GridPageId, Store<CardPrefs>>();
 
 /** The saved preferences of one page; one store per page, kept in localStorage. */
 export function cardPrefsStore(page: GridPageId): Store<CardPrefs> {
   let store = stores.get(page);
   if (store === undefined) {
+    const former = FORMER_IDS[page];
+    if (former !== undefined) renameStoredValue(`${PREFIX}${former}`, `${PREFIX}${page}`);
     store = defineStore(`${PREFIX}${page}`, NO_CARD_PREFS, parseCardPrefs);
     stores.set(page, store);
   }

@@ -15,27 +15,25 @@ export function useRailColumn(): boolean {
 }
 
 interface Props {
-  /** The always-visible left column (a list to pick from); null below 900px, where it is a drawer. */
+  /** The always-visible list to pick from, on a grey panel; null below 900px, where it is a drawer. */
   rail: ReactNode;
+  /** The rail on the right of the main column (home) instead of the left (stock tab). */
+  railEnd?: boolean;
   /** The right column. */
   aside: ReactNode;
-  /**
-   * Where the right column goes once the screen is too narrow for three columns: before the main column
-   * (cards to read first) or after it.
-   */
-  asideFirst?: boolean;
   children: ReactNode;
 }
 
 /**
- * Three columns on wide screens (styles/layout.css): the rail, the main column and the right column.
- * Narrower, the right column moves above or below the main one; below 900px the page has no rail and
- * everything stacks in one column.
+ * Up to three columns on wide screens (styles/layout.css): the rail, the main column and the right
+ * column. The rail is a grey panel from the market strip to the foot of the page, its list staying in
+ * view while the page scrolls. Narrower than 1280px the right column moves below the main one; below
+ * 900px the page has no rail and everything stacks in one column.
  */
-export function Workspace({ rail, aside, asideFirst = false, children }: Props) {
+export function Workspace({ rail, railEnd = false, aside, children }: Props) {
   return (
-    <div className={asideFirst ? 'workspace is-aside-first' : 'workspace'}>
-      {rail != null && <div className="workspace-rail">{rail}</div>}
+    <div className={railEnd ? 'workspace is-rail-end' : 'workspace'}>
+      {rail != null && <div className="workspace-rail"><div className="workspace-rail-list">{rail}</div></div>}
       <div className="workspace-main">{children}</div>
       <div className="workspace-aside">{aside}</div>
     </div>
