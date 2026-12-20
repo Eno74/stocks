@@ -135,6 +135,7 @@ export function WatchRail({ accountId, selected, note, onOpen }: {
       bodyClassName="stocks-rail-body"
       title="관심 종목"
       meta={<span className="stocks-sub">{symbols.length}종목 · {live.status === null ? '시세 갱신' : '실시간'}</span>}
+      summary={`${symbols.length}종목`}
     >
       {editing ? (
         <div className="stocks-rail-edit">

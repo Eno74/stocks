@@ -47,12 +47,13 @@ export interface GridPage<K extends string> {
  * Cards each page can place. The page's module renders every key listed here
  * (TypeScript checks it); the layouts below decide where they go.
  *
- * The home tab is three pages: its two sections in the main column, 오늘 (what changes during the session)
- * and 분석 (what is recomputed after the close), and its right column. The stock tab is the chart over the
- * sub-tabs, one page per sub-tab, and its right column.
+ * The home tab is four pages: the lead at the top of the main column, its two sections under it, 오늘 (what
+ * changes during the session) and 분석 (what is recomputed after the close), and the watchlist rail on the
+ * right. The stock tab is the chart over the sub-tabs, one page per sub-tab, and its right column.
  */
 export const PAGE_CARDS = {
-  stocksHomeAside: ['weather', 'morning'],
+  stocksHomeLead: ['morning', 'weather'],
+  stocksHomeRail: ['watchlist'],
   stocksToday: ['heatmap', 'near', 'upcoming', 'news', 'alerts'],
   stocksAnalysis: ['scorecard', 'institutions', 'correlation', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
   stockChart: ['chart'],
@@ -69,11 +70,13 @@ export type GridPageId = keyof typeof PAGE_CARDS;
 export type CardKey<P extends GridPageId> = (typeof PAGE_CARDS)[P][number];
 
 export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = {
-  // The right column: market weather (the major indices, the won-dollar rate, VIX and the sessions), then
-  // the morning summary.
-  stocksHomeAside: {
-    rows: [[{ card: 'weather', size: 'F' }], [{ card: 'morning', size: 'F' }]],
+  // The top of the main column: the morning summary beside the market weather (the major indices, the
+  // won-dollar rate, VIX and the sessions). In a column narrower than 600px the weather follows the summary.
+  stocksHomeLead: {
+    rows: [[{ card: 'morning', size: 'L' }, { card: 'weather', size: 'S' }]],
   },
+  // The right column: the watchlist rail. Below 900px it is the drawer the top bar's list button opens.
+  stocksHomeRail: { rows: [[{ card: 'watchlist', size: 'F' }]] },
   stocksToday: {
     rows: [
       [{ card: 'heatmap', size: 'F' }],
@@ -82,15 +85,19 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
     ],
     foldOnPhone: ['upcoming', 'news'],
   },
-  // Every analysis card starts folded to its key figure.
+  // One ledger: every analysis card starts folded to a row with its key figure and opens full width.
   stocksAnalysis: {
     rows: [
-      [{ card: 'scorecard', size: 'M' }, { card: 'institutions', size: 'M' }],
-      [{ card: 'correlation', size: 'M' }, { card: 'returns', size: 'M' }],
-      [{ card: 'backtest', size: 'M' }, { card: 'sentiment', size: 'M' }],
-      // Not in the design: the thesis list, the ranking with the watchlist editor and ECOS (hidden).
+      [{ card: 'scorecard', size: 'F' }],
+      [{ card: 'institutions', size: 'F' }],
+      [{ card: 'correlation', size: 'F' }],
+      [{ card: 'returns', size: 'F' }],
+      [{ card: 'backtest', size: 'F' }],
+      [{ card: 'sentiment', size: 'F' }],
       [{ card: 'theses', size: 'F' }],
-      [{ card: 'ranking', size: 'M' }, { card: 'economy', size: 'M' }],
+      // Hidden until the owner shows them: the ranking with the watchlist editor, and ECOS.
+      [{ card: 'ranking', size: 'F' }],
+      [{ card: 'economy', size: 'F' }],
     ],
     folded: ['scorecard', 'institutions', 'correlation', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
     hidden: ['ranking', 'economy'],

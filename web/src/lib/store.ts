@@ -69,6 +69,23 @@ export function removeStoredValues(match: (key: string) => boolean): void {
 }
 
 /**
+ * Moves a value saved under `from` to `to`, unless `to` already holds one; `from` is removed either way.
+ * Nothing happens when `from` is empty or storage is denied (the new key then starts from its fallback).
+ */
+export function renameStoredValue(from: string, to: string): void {
+  const area = storage();
+  if (area === null) return;
+  try {
+    const raw = area.getItem(from);
+    if (raw === null) return;
+    if (area.getItem(to) === null) area.setItem(to, raw);
+    area.removeItem(from);
+  } catch {
+    // Denied storage keeps the old key; the page shows its defaults.
+  }
+}
+
+/**
  * parse turns the stored JSON into a T, or returns undefined when the stored
  * value is not usable; the fallback is used then. fallback must be a constant
  * so repeated reads return the same object.

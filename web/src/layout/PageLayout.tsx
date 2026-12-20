@@ -28,8 +28,8 @@ interface Props<P extends GridPageId> {
   /** Every card the page can place; GRID_PAGES[page] decides which appear and where. Null leaves a card out. */
   cards: Readonly<Record<CardKey<P>, ReactNode>>;
   /**
-   * The page's header shows the hidden count and the layout reset (LayoutStatus), so the
-   * hidden-cards row under the grid only lists the cards.
+   * The page's header shows the hidden count and the layout reset (LayoutStatus), so under the grid
+   * there are only the hidden cards' rows.
    */
   statusInHeader?: boolean;
 }
@@ -53,8 +53,9 @@ const cardsOf = (slot: Slot<string>): readonly string[] => ('card' in slot ? [sl
 /**
  * Places a page's cards on the 12-column page grid as layoutConfig.ts says, in the order, visibility
  * and folding the owner saved on this device. The saved order fills the config's places in reading
- * order and each place keeps its size; hidden cards wait in a row under the grid. Below 900px, where
- * cards are not dragged, the page's 배치 편집 sheet (opened from LayoutStatus) moves, hides and folds them.
+ * order and each place keeps its size; hidden cards wait as faint ledger rows under the grid. Below
+ * 900px, where cards are not dragged, the page's 배치 편집 sheet (opened from LayoutStatus) moves, hides
+ * and folds them.
  */
 export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader = false }: Props<P>) {
   const lookup = cards as Readonly<Record<string, ReactNode>>;
@@ -163,28 +164,32 @@ export function PageLayout<P extends GridPageId>({ page, cards, statusInHeader =
           </div>
         ))}
       </div>
-      {(hiddenCards.length > 0 || (!statusInHeader && isCustomized(prefs))) && (
-        // biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a row of restore buttons
-        <div className="layout-tray" role="group" aria-label="숨긴 카드">
-          <span className="layout-tray-title">숨긴 카드{statusInHeader ? '' : ` ${hiddenCards.length}`}</span>
-          {hiddenCards.map((card) => (
-            <button
-              key={card}
-              type="button"
-              className="layout-tray-chip"
-              aria-label={`${labels[card] ?? card} 다시 보이기`}
-              onClick={() => update((now) => withHidden(now, defaults, card, false))}
-            >
-              {labels[card] ?? card} <span aria-hidden="true">+</span>
-            </button>
-          ))}
-          <span className="layout-tray-note">눌러서 다시 보이기 · 배치는 이 기기에 저장</span>
-          {!statusInHeader && (
-            <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={() => store.set(NO_CARD_PREFS)}>
-              카드 배치 초기화
-            </button>
-          )}
-        </div>
+      {hiddenCards.length > 0 && (
+        <ul className="layout-hidden" aria-label="숨긴 카드">
+          {hiddenCards.map((card) => {
+            const label = labels[card] ?? card;
+            return (
+              <li key={card} className="layout-hidden-row">
+                <span className="layout-hidden-name">{label}</span>
+                <span className="layout-hidden-state">숨김</span>
+                <button
+                  type="button"
+                  className="layout-restore"
+                  aria-label={`${label} 다시 보기`}
+                  onClick={() => update((now) => withHidden(now, defaults, card, false))}
+                >
+                  다시 보기
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!statusInHeader && isCustomized(prefs) && (
+        <p className="layout-foot">
+          배치는 이 기기에 저장됩니다
+          <button type="button" className="layout-reset" onClick={() => store.set(NO_CARD_PREFS)}>카드 배치 초기화</button>
+        </p>
       )}
       {sheetOpen && (
         <LayoutSheet
@@ -263,7 +268,7 @@ function LayoutSheet({ cards, arranged, labels, prefs, defaults, update, onReset
         })}
       </ol>
       <footer className="layout-sheet-foot">
-        <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={onReset}>카드 배치 초기화</button>
+        <button type="button" className="layout-reset" disabled={!isCustomized(prefs)} onClick={onReset}>카드 배치 초기화</button>
         <button type="button" className="pill" onClick={() => dialog.current?.close()}>닫기</button>
       </footer>
     </dialog>
@@ -282,10 +287,10 @@ export function LayoutStatus({ page, count }: { page: GridPageId; count: boolean
   return (
     <span className="layout-status">
       {count && <span>숨긴 카드 {known.filter((card) => isHidden(prefs, defaults, card)).length}</span>}
-      <button type="button" className="layout-tray-reset" disabled={!isCustomized(prefs)} onClick={() => store.set(NO_CARD_PREFS)}>
+      <button type="button" className="layout-reset" disabled={!isCustomized(prefs)} onClick={() => store.set(NO_CARD_PREFS)}>
         카드 배치 초기화
       </button>
-      <button type="button" className="layout-tray-reset layout-edit" onClick={() => setLayoutSheet(page)}>
+      <button type="button" className="layout-reset layout-edit" onClick={() => setLayoutSheet(page)}>
         배치 편집
       </button>
     </span>

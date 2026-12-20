@@ -40,9 +40,9 @@ function homeSectionId(id: HomeSectionId): string {
 }
 
 /**
- * Home tab: the watchlist rail, 오늘 and 분석 in the main column, and the market weather with the
- * morning summary on the right; placement in layoutConfig.ts. 오늘 comes first while a regular session
- * is open, 분석 otherwise. Below 900px (one column) the page reads 시장 날씨, 오늘, 아침 요약, then 분석.
+ * Home tab: the morning summary beside the market weather, then 오늘 and 분석 in the main column, and the
+ * watchlist rail on the right; placement in layoutConfig.ts. 오늘 comes first while a regular session is
+ * open, 분석 otherwise. Below 900px (one column, the rail a drawer) 오늘 always comes first.
  */
 export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; selected: string | null; onOpen(symbol: string, sub?: StockSub): void }) {
   const railColumn = useRailColumn();
@@ -117,23 +117,12 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
     </section>
   );
 
-  if (!railColumn) {
-    // One column: the right column's cards split around 오늘. A card left out (null) does not apply in
-    // that half, so each half shows, hides and lists only its own card.
-    const [todaySection, analysisSection] = HOME_SECTIONS.map(section);
-    return (
-      <Workspace rail={null} aside={null}>
-        <PageLayout page="stocksHomeAside" cards={{ ...cards, morning: null }} />
-        {todaySection}
-        <PageLayout page="stocksHomeAside" cards={{ ...cards, weather: null }} />
-        {analysisSection}
-      </Workspace>
-    );
-  }
-
-  const sections = regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
+  const sections = !railColumn || regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
   return (
-    <Workspace rail={rail} aside={<PageLayout page="stocksHomeAside" cards={cards} />} asideFirst>
+    <Workspace rail={rail == null ? null : <PageLayout page="stocksHomeRail" cards={{ watchlist: rail }} />} railEnd aside={null}>
+      <div className="stocks-lead">
+        <PageLayout page="stocksHomeLead" cards={cards} />
+      </div>
       {sections.map(section)}
     </Workspace>
   );

@@ -1,18 +1,20 @@
-// Card shell of every page section (styles/layout.css). One title row for every card: accent dot,
-// title, meta, then the move/hide/fold controls the page slot provides (lib/cardSlot.ts).
+// Every page section (styles/layout.css): a title row and a body, without a frame; titles, rules and
+// space group what belongs together. One title row for every card: title, meta, then the move/hide/fold
+// controls the page slot provides (lib/cardSlot.ts). Folded, the card is one ledger row: title, key
+// figure and the controls between hairlines.
 import type { HTMLAttributes, ReactNode } from 'react';
 import { useContext, useId } from 'react';
 import { CardSlotContext } from '../lib/cardSlot.ts';
 
 export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
-  /** Heading with the accent dot; the card is labelled by it unless aria-label is given. */
+  /** Heading; the card is labelled by it unless aria-label is given. */
   title?: ReactNode;
   titleClassName?: string;
   /** Short text beside the title: as-of time, source, scope. */
   meta?: ReactNode;
   /**
    * The card's key figure ("38.2% 공매도", "오늘 2건"), shown in place of the meta while the card is
-   * folded to its title row (card rules §4); without one a folded card keeps its meta.
+   * folded to its ledger row (card rules §4); without one a folded card keeps its meta.
    */
   summary?: ReactNode;
   /** Period and view switches; the start of the body's first line. */
@@ -47,17 +49,23 @@ export function Card({
   return (
     <Element className={classes} aria-labelledby={labelled ? titleId : undefined} {...rest}>
       {title !== undefined && (
-        <header className="card-head">
+        // A press anywhere on a folded row opens it; keyboards use the row's fold button.
+        // biome-ignore lint/a11y/noStaticElementInteractions: the fold button is the control, this only widens its target
+        <header
+          className="card-head"
+          onClick={collapsed && controls !== null
+            ? (event) => {
+              if (!(event.target as Element).closest('button, a, input, select, textarea')) controls.setCollapsed(false);
+            }
+            : undefined}
+        >
           <div className="card-heading">
             <h2 id={titleId} className={titleClassName ? `card-title ${titleClassName}` : 'card-title'}>
               {title}
             </h2>
-            {(meta !== undefined || collapsed) && (
-              <span className="card-meta">
-                {collapsed && <span className="card-folded">접힘</span>}
-                {collapsed && summary != null && summary !== '' ? <span className="card-summary">{summary}</span> : meta}
-              </span>
-            )}
+            {collapsed && summary != null && summary !== ''
+              ? <span className="card-meta card-summary">{summary}</span>
+              : meta !== undefined && <span className="card-meta">{meta}</span>}
           </div>
           {controls !== null && (
             <span className="card-controls">
@@ -78,7 +86,7 @@ export function Card({
                 type="button"
                 className="card-control"
                 aria-label={`${controls.label} 숨기기`}
-                title="숨기기 · 아래 숨긴 카드에서 다시 보입니다"
+                title="숨기기 · 아래 흐린 줄에서 다시 보입니다"
                 onClick={controls.hide}
               >
                 <svg viewBox="0 0 16 16" aria-hidden="true" className="is-stroke">
