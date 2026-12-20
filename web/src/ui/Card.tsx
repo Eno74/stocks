@@ -1,10 +1,10 @@
 // Every page section (styles/layout.css): a title row and a body, without a frame; titles, rules and
-// space group what belongs together. One title row for every card: title, meta, then the move/hide/fold
-// controls the page slot provides (lib/cardSlot.ts). Folded, the card is one ledger row: title, key
-// figure and the controls between hairlines.
+// space group what belongs together. One title row for every card: title, then meta. In a grid whose
+// cards start folded (lib/cardFold.ts) a titled card is one ledger row (title, key figure, the fold
+// button between hairlines) until it is opened in place.
 import type { HTMLAttributes, ReactNode } from 'react';
-import { useContext, useId } from 'react';
-import { CardSlotContext } from '../lib/cardSlot.ts';
+import { useContext, useId, useState } from 'react';
+import { CardFoldContext } from '../lib/cardFold.ts';
 
 export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   /** Heading; the card is labelled by it unless aria-label is given. */
@@ -40,10 +40,10 @@ export function Card({
 }: CardProps) {
   const titleId = useId();
   const bodyId = useId();
-  // Only a titled card has a title row to put the controls in.
-  const slot = useContext(CardSlotContext);
-  const controls = title === undefined ? null : slot;
-  const collapsed = controls?.collapsed ?? false;
+  // Only a titled card has a title row to fold to.
+  const foldable = useContext(CardFoldContext) && title !== undefined;
+  const [open, setOpen] = useState(false);
+  const collapsed = foldable && !open;
   const labelled = title !== undefined && rest['aria-label'] === undefined && rest['aria-labelledby'] === undefined;
   const classes = ['card', collapsed && 'is-collapsed', className].filter(Boolean).join(' ');
   return (
@@ -53,9 +53,9 @@ export function Card({
         // biome-ignore lint/a11y/noStaticElementInteractions: the fold button is the control, this only widens its target
         <header
           className="card-head"
-          onClick={collapsed && controls !== null
+          onClick={collapsed
             ? (event) => {
-              if (!(event.target as Element).closest('button, a, input, select, textarea')) controls.setCollapsed(false);
+              if (!(event.target as Element).closest('button, a, input, select, textarea')) setOpen(true);
             }
             : undefined}
         >
@@ -67,42 +67,17 @@ export function Card({
               ? <span className="card-meta card-summary">{summary}</span>
               : meta !== undefined && <span className="card-meta">{meta}</span>}
           </div>
-          {controls !== null && (
+          {foldable && (
             <span className="card-controls">
-              <button
-                type="button"
-                className="card-control card-drag"
-                aria-label={`${controls.label} 옮기기`}
-                title="끌어서 옮기기 · ↑↓ 키로도 옮깁니다"
-                {...controls.handle}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <circle cx="6" cy="4" r="1.2" /><circle cx="10" cy="4" r="1.2" />
-                  <circle cx="6" cy="8" r="1.2" /><circle cx="10" cy="8" r="1.2" />
-                  <circle cx="6" cy="12" r="1.2" /><circle cx="10" cy="12" r="1.2" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="card-control"
-                aria-label={`${controls.label} 숨기기`}
-                title="숨기기 · 아래 흐린 줄에서 다시 보입니다"
-                onClick={controls.hide}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true" className="is-stroke">
-                  <path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z" />
-                  <circle cx="8" cy="8" r="1.8" />
-                  <path d="M2.5 2.5l11 11" />
-                </svg>
-              </button>
               <button
                 type="button"
                 className="card-control"
                 aria-expanded={!collapsed}
                 aria-controls={bodyId}
-                aria-label={`${controls.label} ${collapsed ? '펼치기' : '접기'}`}
+                aria-describedby={titleId}
+                aria-label={collapsed ? '펼치기' : '접기'}
                 title={collapsed ? '펼치기' : '접기'}
-                onClick={() => controls.setCollapsed(!collapsed)}
+                onClick={() => setOpen(collapsed)}
               >
                 <svg viewBox="0 0 16 16" aria-hidden="true" className="is-stroke">
                   <path d={collapsed ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4'} />
@@ -119,8 +94,8 @@ export function Card({
             {actions !== undefined && <div className="card-actions">{actions}</div>}
           </div>
         )}
-        {/* A card inside this one is not a page slot of its own. */}
-        <CardSlotContext.Provider value={null}>{children}</CardSlotContext.Provider>
+        {/* A card inside this one does not fold on its own. */}
+        <CardFoldContext.Provider value={false}>{children}</CardFoldContext.Provider>
       </div>
     </Element>
   );

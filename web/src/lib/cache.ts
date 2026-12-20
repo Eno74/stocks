@@ -1,7 +1,6 @@
 import { isMarketIndexList, isMarketWeather, isStockEventList, isStockGradeList, isWatchlistFigures } from '../stocks/api.ts';
 import type { MarketIndex, MarketWeather, StockEventList, StockGradeList, StockQuote, WatchlistFigures } from '../stocks/model.ts';
 import { isRecord } from './guards.ts';
-import type { EconomyIndicator } from './model.ts';
 import { defineStore, removeStoredValues, type Store } from './store.ts';
 
 export interface CacheError {
@@ -54,7 +53,6 @@ export const caches = {
   stocksGrades: defineCache<StockGradeList>('stocksGrades', isStockGradeList),
   /** Market cap and last month of closes of each watchlist symbol; malformed stored shapes are dropped. */
   stocksFigures: defineCache<WatchlistFigures>('stocksFigures', isWatchlistFigures),
-  economy: defineCache<EconomyIndicator[]>('economy'),
 };
 
 let generation = 0;

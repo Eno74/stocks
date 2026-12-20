@@ -1,6 +1,6 @@
 /*
  * Layout system of the page: section tokens, page shell, page grid, section shell and the
- * shared controls, built from styles/tokens.css. Placement lives in src/lib/layoutConfig.ts.
+ * shared controls, built from styles/tokens.css. Each page places its cards with layout/Grid.tsx.
  */
 :root {
   --grid-gap: var(--space-12);
@@ -21,7 +21,6 @@
   --card-control-hover: var(--ink);
   --card-muted: var(--ink2);
   /* Drop markers and progress bars. */
-  --widget-accent: var(--ink);
 
   /* Side columns of the workspace (layout/Workspace.tsx). */
   --rail-width: 240px;
@@ -251,7 +250,7 @@
   .workspace-rail-list > .layout,
   .workspace-rail-list .layout-grid,
   .workspace-rail-list .layout-slot { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; }
-  .workspace-rail-list .layout-slot:has(> .stocks-rail:not(.is-collapsed)) { flex-grow: 1; }
+  .workspace-rail-list .layout-slot:has(> .stocks-rail) { flex-grow: 1; }
   .workspace-main { grid-area: main; }
   .workspace-aside { grid-area: aside; }
 }
@@ -264,7 +263,7 @@
   .workspace-aside { align-self: stretch; padding-inline-start: var(--space-20); border-inline-start: 1px solid var(--rule); }
 }
 
-/* ---- Page grid (PageLayout) ----
+/* ---- Page grid (layout/Grid.tsx) ----
    On screens 900px and wider, rows of 12 columns once the grid is 600px wide: a
    cell spans its size (S 4, M 6, L 8, F 12, or a share of an empty neighbour's),
    the cells of a row share its height and a stack's last card grows into what is
@@ -290,6 +289,9 @@
   flex-direction: column;
   min-width: 0;
 }
+@media (max-width: 640px) {
+  .layout-slot.is-phone-hidden { display: none; }
+}
 @media (min-width: 900px) {
   @container layout (min-width: 600px) {
     .layout-row {
@@ -306,66 +308,6 @@
     }
     .layout-cell > .layout-slot:last-child { flex: 1 1 auto; }
   }
-}
-/* Drop markers while a card is dragged by its handle (PageLayout). */
-.layout-slot.is-dragging { opacity: .45; }
-.is-drop-before, .is-drop-after { position: relative; }
-.is-drop-before::after, .is-drop-after::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--widget-accent);
-  pointer-events: none;
-}
-.is-drop-before::after { top: -1.5px; }
-.is-drop-after::after { bottom: -1.5px; }
-
-/* Hidden cards wait as faint rows of the same ledger; 다시 보기 shows one again (card rules §4). */
-.layout-hidden { margin: 0; padding: 0; list-style: none; }
-.layout-hidden-row {
-  display: grid;
-  grid-template-columns: minmax(0, var(--ledger-title)) minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-16);
-  min-height: 40px;
-  margin-bottom: -1px;
-  border-block: 1px solid var(--hair);
-  color: var(--ink3);
-  font-size: var(--size-table);
-}
-.layout-hidden-name { overflow: hidden; font-size: var(--size-body); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
-.layout-restore, .layout-reset {
-  padding: 3px var(--space-8);
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--ink2);
-  font: inherit;
-  font-size: var(--size-aux);
-  cursor: pointer;
-}
-.layout-restore:hover, .layout-reset:hover:not(:disabled) { background: var(--well); color: var(--ink); }
-.layout-reset:disabled { color: var(--ink3); cursor: default; }
-/* The reset under a page without a header of its own. */
-.layout-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-8);
-  margin: var(--space-8) 0 0;
-  color: var(--ink3);
-  font-size: var(--size-aux);
-}
-/* Hidden count and reset in a page's own header (LayoutStatus). */
-.layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-8); font-size: 12px; color: var(--card-muted); }
-.layout-status .layout-reset { border: 1px solid var(--rule); }
-/* Cards are dragged on screens 900px and wider; below that 배치 편집 opens the page's sheet instead of the reset. */
-.layout-status .layout-edit { display: none; }
-@media (max-width: 899.98px) {
-  .layout-status .layout-edit { display: inline-block; }
-  .layout-status .layout-reset:not(.layout-edit) { display: none; }
 }
 
 /* ---- Section shell (ui/Card.tsx) ----
@@ -422,7 +364,7 @@
   color: var(--card-muted);
 }
 .card-meta .stocks-sub { font-size: inherit; }
-/* Move, hide, fold: quiet until the pointer is over the card. */
+/* The fold button of a card that starts folded (lib/cardFold.ts). */
 .card-controls {
   display: flex;
   flex: none;
@@ -445,20 +387,7 @@
 .card-control svg { width: 16px; height: 16px; fill: currentColor; }
 .card-control svg.is-stroke { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .card:hover .card-control, .card-control:focus-visible { color: var(--card-control-hover); }
-/* With a pointer, move and hide show only while it is over the section (or a control has focus);
-   the fold chevron stays. */
-@media (hover: hover) {
-  .card-controls > .card-control:not([aria-expanded]) { opacity: 0; }
-  .card-head:focus-within > .card-controls > .card-control { opacity: 1; }
-  .card:hover > .card-head > .card-controls > .card-control { opacity: 1; }
-}
 .card-control:hover { background: var(--well); color: var(--ink); }
-.card-drag { cursor: grab; touch-action: none; }
-.layout-grid.is-dragging, .layout-grid.is-dragging .card-drag { cursor: grabbing; user-select: none; }
-/* Phones keep the config order (배치 편집 moves cards there); cards are dragged from 900px. */
-@media (max-width: 899.98px) {
-  .card-drag { display: none; }
-}
 /* Folded (card rules §4): one ledger row, the title in its column, the key figure beside it and the
    controls at the end, between hairlines that folded neighbours share. */
 .card.is-collapsed {
@@ -513,53 +442,6 @@
 /* States: loading and empty use .card-note, failures .cache-error (style.css). */
 .card-note { margin: 0; color: var(--card-muted); font-size: .85rem; }
 
-/* 배치 편집 sheet (PageLayout): a modal pinned to the bottom of the screen. */
-.layout-sheet {
-  box-sizing: border-box;
-  width: min(100%, 32rem);
-  max-width: 100%;
-  max-height: 80svh;
-  margin: auto auto 0;
-  padding: var(--space-16) var(--space-16) var(--space-20);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-control) var(--radius-control) 0 0;
-  background: var(--paper);
-  color: var(--ink);
-  overflow-y: auto;
-}
-.layout-sheet::backdrop { background: #00000066; }
-.layout-sheet-head { display: flex; align-items: baseline; gap: var(--space-8); margin-bottom: var(--space-12); }
-.layout-sheet-head h2 { margin: 0; font-size: 15px; }
-.layout-sheet-note { font-size: 11px; color: var(--card-muted); }
-.layout-sheet-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.layout-sheet-list li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-height: 44px;
-  border-top: 1px solid var(--hair);
-  font-size: var(--size-table);
-}
-.layout-sheet-list li:first-child { border-top: 0; }
-.layout-sheet-name { flex: 1 1 auto; min-width: 0; }
-.layout-sheet-list li.is-hidden .layout-sheet-name { color: var(--card-muted); }
-.layout-sheet-moves { display: inline-flex; gap: 4px; }
-.layout-sheet-move {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: var(--well);
-  color: var(--card-control-hover);
-  cursor: pointer;
-}
-.layout-sheet-move svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.layout-sheet-move:disabled { opacity: .3; cursor: default; }
-.layout-sheet-toggle { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; color: var(--card-muted); white-space: nowrap; }
-.layout-sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-16); }
 
 /* Tabs (layout/PageTabs.tsx); each tab is its own hash. */
 .page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }

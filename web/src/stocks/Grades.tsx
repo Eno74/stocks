@@ -8,16 +8,14 @@ import {
   factorSummary,
   GRADE_NAMES,
   gradeClass,
-  gradeDistribution,
   gradeText,
   hysteresisText,
   monthTicks,
   STRONG_TITLE,
 } from './grades.ts';
 import type { GradePoint, StockGrade, StockGradeValue } from './model.ts';
-import { marketOf } from './stocks.ts';
-import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
+import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 
 const ARROWS = { up: '↑', down: '↓', same: '→' } as const;
@@ -45,64 +43,6 @@ function GradeDirection({ grade }: { grade: StockGrade }) {
     <span className={`stocks-grade-dir is-${grade.direction}`} title={text}>
       <span aria-hidden="true">{ARROWS[grade.direction]}</span> {text}
     </span>
-  );
-}
-
-/** Segments sized by how many tracked symbols hold each grade, best on the left; empty grades are left out. */
-function GradeDistribution({ grades }: { grades: readonly StockGrade[] }) {
-  const steps = gradeDistribution(grades).filter((s) => s.count > 0);
-  const summary = steps.map((s) => `${gradeText(s.grade)} ${s.count}개`).join(', ');
-  return (
-    <div className="stocks-grade-dist" role="img" aria-label={`등급 분포: ${summary}`}>
-      {steps.map(({ grade, count }) => (
-        <span
-          key={grade}
-          className={`stocks-grade is-${gradeClass(grade)}`}
-          style={{ flexGrow: count }}
-          title={`${gradeText(grade)} ${GRADE_NAMES[grade]}: ${count}개`}
-        >
-          {`${gradeText(grade)} · ${count}`}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** Watchlist ranked by grade, with the distribution bar; a row opens the stock tab. */
-export function GradeRanking({ selected, onOpen }: { selected: string | null; onOpen(symbol: string): void }) {
-  const cached = useCached(caches.stocksGrades);
-  const quotes = useCached(caches.stocksQuotes).data;
-  const names = new Map((quotes ?? []).map((q) => [q.symbol, q.name] as const));
-  const grades = cached.data?.grades ?? [];
-
-  return (
-    <div className="stocks-grade-ranking">
-      <CacheStatus cached={cached} label="등급" />
-      {cached.data === null ? (
-        <CardState kind={cached.error === null ? 'loading' : 'empty'}>
-          {cached.error === null ? '등급을 불러오는 중입니다…' : '저장된 등급이 없습니다.'}
-        </CardState>
-      ) : grades.length === 0 ? (
-        <CardState kind="empty">아직 등급이 없습니다. 관심 종목의 일봉을 매일 장 마감 뒤 모은 다음 등급을 매깁니다.</CardState>
-      ) : (
-        <>
-          <GradeDistribution grades={grades} />
-          <ol className="stocks-rows stocks-grade-list" aria-label="등급 순위">
-            {grades.map((g, index) => (
-              <li key={g.symbol} className={`stocks-row${g.symbol === selected ? ' is-selected' : ''}`}>
-                <span className="stocks-grade-rank">{index + 1}</span>
-                <button type="button" className="stocks-row-pick" aria-pressed={g.symbol === selected} onClick={() => onOpen(g.symbol)}>
-                  <span className="stocks-name">{names.get(g.symbol) ?? g.symbol}</span>
-                  <span className="stocks-sub">{g.symbol} · {marketOf(g.symbol)} · {basisText(g)}</span>
-                </button>
-                <GradeDirection grade={g} />
-                <GradeChip grade={g.grade} strong={g.strong} />
-              </li>
-            ))}
-          </ol>
-        </>
-      )}
-    </div>
   );
 }
 

@@ -74,15 +74,13 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 |---|---|---|
 | `stocks:account` | `Account \| null` | 마지막으로 확인한 로그인 계정. 서버 확인이 끝나기 전에 화면을 먼저 그리는 데만 쓴다. |
 | `stocks:theme` | `'light' \| 'dark'` | 이 기기에서 고른 테마. 없으면 시스템 설정을 따르고, 시스템과 같은 쪽을 고르면 지운다. 계정 자료가 아니라 로그아웃해도 남는다. |
-| `stocks:cards:<배치>` | `CardPrefs { order, hidden, collapsed, expanded, shown }` | 배치(`layoutConfig.ts`의 `GRID_PAGES` 키, 홈은 `stocksHomeLead`·`stocksToday`·`stocksAnalysis`·`stocksHomeRail`)마다 이 기기에서 바꾼 카드 순서·숨김·접힘. 기본과 다른 것만 담고 '카드 배치 초기화'가 지운다. 홈의 옛 오른쪽 열 키 `stocks:cards:stocksHomeAside`는 처음 읽을 때 `stocksHomeLead`로 옮기고 지운다. 계정 자료가 아니라 로그아웃해도 남는다. |
 | `stocks:cache:stocksWatchlist` | `Cached<string[]>` | 계정의 관심 종목 심볼을 표시 순서대로 보관한다. |
 | `stocks:cache:stocksQuotes` | `Cached<StockQuote[]>` | 관심 종목 시세. 시세가 없거나 상장 중이 아닌 종목은 빠진다. |
 | `stocks:cache:stocksIndices` | `Cached<MarketIndex[]>` | 국내·미국 지수 5개와 항목별 연동 오류, 스파크라인 종가. `history`가 없는 이전 형식의 저장값은 버린다. |
 | `stocks:cache:stocksEvents` | `Cached<StockEventList>` | 관심 종목의 실적 발표·배당 기준일·보호예수 해제 일정과 출처 상태. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksWeather` | `Cached<MarketWeather>` | 시장 날씨(FRED 네 지표, 신호 수, 날씨, 수집 상태). 홈의 시장 날씨 카드와 미국 10년물 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
-| `stocks:cache:stocksGrades` | `Cached<StockGradeList>` | 세션 계정 추적 종목의 최신 등급. 관심 종목 순위·분포 막대, 종목 탭의 등급 배지·종합 등급 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
+| `stocks:cache:stocksGrades` | `Cached<StockGradeList>` | 세션 계정 추적 종목의 최신 등급. 종목 탭의 등급 배지·종합 등급 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksFigures` | `Cached<WatchlistFigures>` | 관심 종목의 시가총액과 1개월 종가. 홈 히트맵의 칸 크기와 관심 종목 레일의 1개월 선이 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
-| `stocks:cache:economy` | `Cached<EconomyIndicator[]>` | ECOS 100대 통계지표 전체. 홈 탭은 이름에 `기준금리`·`원/달러`·`소비자물가지수`·`국고채`가 들어간 첫 지표를 고른다. |
 
 `Cached<T> = { data: T | null, fetchedAt: number | null, error: CacheError | null }`, `CacheError = { message: string, at: number }`.
 
