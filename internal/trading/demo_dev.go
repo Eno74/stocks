@@ -103,7 +103,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 		Universe: map[string]bool{},
 		// The made-up accumulated ETF and momentum candidate stand for the S&P 500 listings.
 		SP500: map[string]string{"0DTF01": "S&P 500", "0DTF04": "S&P 500"},
-		Daily:    demoDaily(now),
+		Daily: demoDaily(now),
 	}
 	for symbol := range demoQuotes {
 		cfg.Universe[symbol] = true
