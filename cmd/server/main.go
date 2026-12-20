@@ -123,7 +123,7 @@ func run() error {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
-	tradingLoop := tradingJob(db, clients.toss)
+	tradingLoop := tradingJob(db, clients.toss, market)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

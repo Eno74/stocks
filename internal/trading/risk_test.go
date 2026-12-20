@@ -184,7 +184,7 @@ func TestRiskResultInLedger(t *testing.T) {
 // A sleeve's order passes only when its sleeve and the account both let it, with the smaller
 // quantity; only the account moves the halt state.
 func TestCheckSleeveOrder(t *testing.T) {
-	sleeveLim := SleeveLimits(riskLimits(), "swing", 0.15, nil) // 1,500,000 won of capital
+	sleeveLim := SleeveLimits(riskLimits(), "swing", 0.15, 0, nil) // 1,500,000 won of capital
 	sleeve, account := riskBook(), riskBook()
 	sleeve.Invested = 1_450_000 // room for five shares
 	v := CheckSleeveOrder(riskOrder(), sleeve, sleeveLim, account, riskLimits())

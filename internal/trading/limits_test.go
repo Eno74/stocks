@@ -52,7 +52,7 @@ func TestSleeveLimits(t *testing.T) {
 		{Key: LimitOrderAmountKRW, Value: 1},                        // the account's
 	}
 	want := Limits{LimitCapitalKRW: 750_000, LimitOrderAmountKRW: 100_000, LimitCooldownMin: 60, LimitDailyLoss: 0.02}
-	if got := SleeveLimits(account, "swing", 0.15, saved); !reflect.DeepEqual(got, want) {
+	if got := SleeveLimits(account, "swing", 0.15, 0, saved); !reflect.DeepEqual(got, want) {
 		t.Fatalf("sleeve limits = %v, want %v", got, want)
 	}
 	if account[LimitCapitalKRW] != 5_000_000 {

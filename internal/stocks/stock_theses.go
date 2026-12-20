@@ -191,8 +191,8 @@ func (s *Server) thesisSymbols(ctx context.Context, market string) ([]string, er
 	return out, rows.Err()
 }
 
-// candleSymbols is what the candle collector fetches for market: collectedSymbols and the symbols
-// of open theses, sorted.
+// candleSymbols is what the candle collector fetches for market: collectedSymbols, the symbols of
+// open theses and those the auto-trading strategies read, sorted.
 func (s *Server) candleSymbols(ctx context.Context, market string) ([]string, error) {
 	collected, err := s.collectedSymbols(ctx, market)
 	if err != nil {
@@ -202,7 +202,7 @@ func (s *Server) candleSymbols(ctx context.Context, market string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	out := uniqueSymbols(append(collected, theses...))
+	out := uniqueSymbols(append(append(collected, theses...), s.tradingSymbols(market)...))
 	slices.Sort(out)
 	return out, nil
 }

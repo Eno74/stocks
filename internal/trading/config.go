@@ -28,11 +28,162 @@ func capEnv(key string) string { return "STOCKS_TRADING_MAX_" + strings.ToUpper(
 
 var symbolRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.\-]{0,11}$`)
 
-// ConfigFromEnv reads the caps of the risk limits (capEnv of each key, docs/trading.md 5) and the
-// symbols the bot may trade (STOCKS_TRADING_SYMBOLS, split by commas or spaces). An empty cap is unset;
-// one that is not a non-negative number stays unset too, and an entry that is not a symbol is skipped.
-// Either is a problem, named by variable only. Quotes, the USD/KRW rate and the sleeves are the
-// caller's.
+// The first sleeve mix (docs/trading.md 9), the owner's choice of 2026-12-20, and its defaults: each
+// sleeve kind's symbols, the accumulation's day and installments, and each kind's position weight
+// within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the drift sleeve).
+const (
+	defaultSleeves         = "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"
+	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
+	defaultCashSymbol      = "153130"        // KODEX 단기채권
+	defaultMomentumSymbols = "069500,379800" // KODEX 200, KODEX 미국S&P500
+	defaultDCADay          = 1
+	defaultDCAMonths       = 12
+	momentumMonths         = 12
+	driftHold              = 20
+	driftEntry             = 2
+)
+
+var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2}
+
+// splitList splits a variable's value by commas or spaces.
+func splitList(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// envSymbols reads a symbol list from name, fallback when it is empty; ok is false when an entry is not
+// a symbol.
+func envSymbols(name, fallback string) ([]string, bool) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		v = fallback
+	}
+	out := splitList(v)
+	for _, s := range out {
+		if !symbolRe.MatchString(s) {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// envInt reads a whole number in lo..hi from name, fallback when it is empty.
+func envInt(name string, fallback, lo, hi int) (int, bool) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return fallback, true
+	}
+	n, err := strconv.Atoi(v)
+	return n, err == nil && n >= lo && n <= hi
+}
+
+// sleevesFromEnv reads the sleeve mix: STOCKS_TRADING_SLEEVES lists kind:weight[:position_weight]
+// (kinds dca, cash, momentum, drift; default defaultSleeves), and each kind's own variables. A list
+// that does not read runs no sleeve; a kind whose variables do not read is left out. Either is a
+// problem named by variable.
+func sleevesFromEnv() ([]Sleeve, []string) {
+	raw := strings.TrimSpace(os.Getenv("STOCKS_TRADING_SLEEVES"))
+	if raw == "" {
+		raw = defaultSleeves
+	}
+	var sleeves []Sleeve
+	var problems []string
+	for _, entry := range splitList(raw) {
+		parts := strings.Split(entry, ":")
+		pw, known := sleevePositionWeight[parts[0]]
+		if !known || len(parts) < 2 || len(parts) > 3 {
+			return nil, []string{"STOCKS_TRADING_SLEEVES is not a list of kind:weight[:position_weight]: no sleeve runs"}
+		}
+		weight, err := strconv.ParseFloat(parts[1], 64)
+		if err == nil && len(parts) == 3 {
+			pw, err = strconv.ParseFloat(parts[2], 64)
+		}
+		if err != nil || !(pw > 0) {
+			return nil, []string{"STOCKS_TRADING_SLEEVES is not a list of kind:weight[:position_weight]: no sleeve runs"}
+		}
+		s := Sleeve{ID: parts[0], Weight: weight, PositionWeight: pw}
+		var ok bool
+		var symbols []string
+		switch s.ID {
+		case "dca":
+			a := Accumulate{}
+			if symbols, ok = envSymbols("STOCKS_TRADING_DCA_SYMBOL", defaultDCASymbol); !ok || len(symbols) != 1 {
+				problems = append(problems, "STOCKS_TRADING_DCA_SYMBOL is not one symbol: the dca sleeve is left out")
+				continue
+			}
+			a.Symbol = symbols[0]
+			if a.Day, ok = envInt("STOCKS_TRADING_DCA_DAY", defaultDCADay, 1, 31); !ok {
+				problems = append(problems, "STOCKS_TRADING_DCA_DAY is not a day 1 to 31: the dca sleeve is left out")
+				continue
+			}
+			if a.Months, ok = envInt("STOCKS_TRADING_DCA_MONTHS", defaultDCAMonths, 1, 120); !ok {
+				problems = append(problems, "STOCKS_TRADING_DCA_MONTHS is not 1 to 120: the dca sleeve is left out")
+				continue
+			}
+			if v := os.Getenv("STOCKS_TRADING_DCA_START"); strings.TrimSpace(v) != "" {
+				if a.Start, err = parseYearMonth(v); err != nil {
+					problems = append(problems, "STOCKS_TRADING_DCA_START is not YYYY-MM: the dca sleeve is left out")
+					continue
+				}
+			}
+			s.Strategy = a
+		case "cash":
+			if symbols, ok = envSymbols("STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol); !ok || len(symbols) != 1 {
+				problems = append(problems, "STOCKS_TRADING_CASH_SYMBOL is not one symbol: the cash sleeve is left out")
+				continue
+			}
+			s.Strategy, s.Sweep = Park{Symbol: symbols[0]}, true
+		case "momentum":
+			if symbols, ok = envSymbols("STOCKS_TRADING_MOMENTUM_SYMBOLS", defaultMomentumSymbols); !ok || len(symbols) == 0 {
+				problems = append(problems, "STOCKS_TRADING_MOMENTUM_SYMBOLS is not a symbol list: the momentum sleeve is left out")
+				continue
+			}
+			cash, ok := envSymbols("STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol)
+			if !ok || len(cash) != 1 {
+				problems = append(problems, "STOCKS_TRADING_CASH_SYMBOL is not one symbol: the momentum sleeve is left out")
+				continue
+			}
+			s.Strategy = DualMomentum{Candidates: symbols, Cash: cash[0], Months: momentumMonths}
+		case "drift":
+			if symbols, ok = envSymbols("STOCKS_TRADING_DRIFT_SYMBOLS", ""); !ok {
+				problems = append(problems, "STOCKS_TRADING_DRIFT_SYMBOLS is not a symbol list: the drift sleeve is left out")
+				continue
+			}
+			s.Strategy = EarningsDrift{Candidates: symbols, Hold: driftHold, Entry: driftEntry}
+		}
+		sleeves = append(sleeves, s)
+	}
+	if err := checkSleeves(sleeves); err != nil {
+		return nil, []string{"STOCKS_TRADING_SLEEVES does not give unique kinds with weights 0 to 1 adding up to at most 1 " +
+			"and position weights 0 to 1: no sleeve runs"}
+	}
+	return sleeves, problems
+}
+
+// SleeveSymbols are the symbols the strategies of sleeves read, sorted: what the daily collection must
+// cover for them.
+func SleeveSymbols(sleeves []Sleeve) []string {
+	set := map[string]bool{}
+	for _, s := range sleeves {
+		if s.Strategy != nil {
+			for _, symbol := range s.Strategy.Symbols() {
+				set[symbol] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ConfigFromEnv reads the caps of the risk limits (capEnv of each key, docs/trading.md 5), the symbols
+// the bot may trade (STOCKS_TRADING_SYMBOLS, split by commas or spaces) and the sleeve mix
+// (sleevesFromEnv). An empty cap is unset; one that is not a non-negative number stays unset too, and
+// an entry that is not a symbol is skipped. Each is a problem, named by variable only, as is a symbol
+// the sleeves read that the bot may not trade. Quotes, the USD/KRW rate, the daily closes and the
+// earnings are the caller's.
 func ConfigFromEnv() (Config, []string) {
 	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}}
 	var problems []string
@@ -54,7 +205,7 @@ func ConfigFromEnv() (Config, []string) {
 		cfg.Caps[key] = v
 	}
 	skipped := 0
-	for _, s := range strings.FieldsFunc(os.Getenv("STOCKS_TRADING_SYMBOLS"), func(r rune) bool { return r == ',' || r == ' ' }) {
+	for _, s := range splitList(os.Getenv("STOCKS_TRADING_SYMBOLS")) {
 		if symbolRe.MatchString(s) {
 			cfg.Universe[s] = true
 		} else {
@@ -63,6 +214,17 @@ func ConfigFromEnv() (Config, []string) {
 	}
 	if skipped > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS: %d entries are not symbols and are skipped", skipped))
+	}
+	sleeves, more := sleevesFromEnv()
+	cfg.Sleeves, problems = sleeves, append(problems, more...)
+	outside := 0
+	for _, s := range SleeveSymbols(sleeves) {
+		if !cfg.Universe[s] {
+			outside++
+		}
+	}
+	if outside > 0 {
+		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d symbols the sleeves read: their orders are refused", outside))
 	}
 	return cfg, problems
 }

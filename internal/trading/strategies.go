@@ -1,0 +1,434 @@
+package trading
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// The strategies of the first sleeve mix (docs/trading.md 9): monthly accumulation of a broad stock
+// ETF, a cash sleeve parked in a won ultra-short bond ETF, dual momentum between a domestic and a US
+// stock ETF, and the drift after an earnings surprise. Each buys at cost up to a won budget, so a price
+// move never makes it trade on its own, and sells only when its rule says so.
+
+const (
+	// dailySpan is how far back the engine reads daily closes: a 12-month lookback from the latest month
+	// end, with room for holidays.
+	dailySpan = 14 * 31 * 24 * time.Hour
+	// momentumLookbackSlack is how much older than the lookback date its close may be (holidays).
+	momentumLookbackSlack = 10
+	// driftStaleDays: a candidate whose newest stored report is older than this has likely had a newer
+	// release the store lacks.
+	driftStaleDays = 120
+	// minEstimate is the smallest estimate (in dollars) a surprise is measured against.
+	minEstimate = 0.01
+)
+
+// wonPrice is one share of symbol in won at its quote (and the USD/KRW rate for a dollar symbol).
+func (s Snapshot) wonPrice(symbol string) (float64, bool) {
+	q, ok := s.Quotes[symbol]
+	if !ok || !(q.Price > 0) {
+		return 0, false
+	}
+	fx := wonPer(q.Currency, s.USDKRW)
+	if !(fx > 0) {
+		return 0, false
+	}
+	return q.Price * fx, true
+}
+
+// sleeveCost is the won cost of every holding of the sleeve.
+func (s Snapshot) sleeveCost() float64 {
+	sum := 0.0
+	for _, c := range s.Cost {
+		sum += c
+	}
+	return sum
+}
+
+// topUp buys symbol up to budget won at cost, within the sleeve's position cap at market value: the
+// target is the shares held plus the whole shares the room buys, nil when not one share fits. leftover
+// is the won of the room whole shares leave unbought. ok is false without a quote (or rate) of symbol.
+func topUp(s Snapshot, symbol string, budget float64, evidence map[string]float64) (t *Target, leftover float64, ok bool) {
+	price, ok := s.wonPrice(symbol)
+	if !ok {
+		return nil, 0, false
+	}
+	held := s.Holdings[symbol]
+	room := math.Min(budget-s.Cost[symbol], s.PositionWeight*s.Capital-held*price)
+	if room <= 0 {
+		return nil, 0, true
+	}
+	add := math.Floor(room / price)
+	leftover = room - add*price
+	if add < 1 {
+		return nil, leftover, true
+	}
+	evidence["budget_krw"], evidence["cost_krw"], evidence["price_krw"] = budget, s.Cost[symbol], price
+	return &Target{Symbol: symbol, Kind: TargetQuantity, Value: held + add, Evidence: evidence}, leftover, true
+}
+
+// sell is the target that sells all of symbol.
+func sell(symbol string, evidence map[string]float64) Target {
+	return Target{Symbol: symbol, Kind: TargetQuantity, Value: 0, Evidence: evidence}
+}
+
+// sellOthers are the targets that sell every holding keep does not name: a position the strategy's
+// configuration no longer names ends.
+func sellOthers(s Snapshot, keep map[string]bool) []Target {
+	var out []Target
+	for symbol, held := range s.Holdings {
+		if held > 0 && !keep[symbol] {
+			out = append(out, sell(symbol, map[string]float64{}))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
+	return out
+}
+
+// sessionOn reports whether market has a regular session on the local date day.
+func sessionOn(market string, day time.Time) bool {
+	_, ok := OrderSession(market, time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location()))
+	return ok
+}
+
+// Accumulate buys Symbol every month (정기 적립): the sleeve's capital is spread over Months
+// installments, one due on Day of each month from the start month on (the month's last day when it is
+// shorter; in the start month not before the start). On and after a due day it buys up to the
+// installments due so far at cost, so an installment missed while the market or the server was closed
+// is bought at the next chance and what whole shares leave over is the leftover. It never sells.
+type Accumulate struct {
+	Symbol string
+	Day    int
+	Months int
+	// Start is the first installment's month; zero: the month the engine first ran (Snapshot.Started),
+	// counted from that moment.
+	Start time.Time
+}
+
+func (a Accumulate) Name() string      { return "accumulate" }
+func (a Accumulate) Version() int      { return 1 }
+func (a Accumulate) Symbols() []string { return []string{a.Symbol} }
+
+// installments is how many installments are due at now (Seoul dates), at most Months.
+func (a Accumulate) installments(start, now time.Time) int {
+	start, now = start.In(shared.Seoul), now.In(shared.Seoul)
+	k := 0
+	for m := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, shared.Seoul); !m.After(now) && k < a.Months; m = m.AddDate(0, 1, 0) {
+		last := m.AddDate(0, 1, -1).Day()
+		due := time.Date(m.Year(), m.Month(), min(max(a.Day, 1), last), 0, 0, 0, 0, shared.Seoul)
+		if due.Before(start) {
+			due = start
+		}
+		if !now.Before(due) {
+			k++
+		}
+	}
+	return k
+}
+
+func (a Accumulate) Decide(s Snapshot) Decision {
+	start := a.Start
+	if start.IsZero() {
+		start = s.Started
+	}
+	if start.IsZero() || a.Months < 1 {
+		return Decision{Rest: "no start month or installment count"}
+	}
+	k := a.installments(start, s.Now)
+	if k == 0 {
+		return Decision{Rest: "before the first installment"}
+	}
+	goal := s.Capital * float64(k) / float64(a.Months)
+	ev := map[string]float64{"installment": float64(k), "months": float64(a.Months), "goal_krw": goal}
+	t, leftover, ok := topUp(s, a.Symbol, goal-(s.sleeveCost()-s.Cost[a.Symbol]), ev)
+	if !ok {
+		return Decision{Rest: "no quote", Partial: true}
+	}
+	d := Decision{Leftover: leftover}
+	if t != nil {
+		d.Targets = []Target{*t}
+	}
+	return d
+}
+
+// Park keeps the cash sleeve in Symbol, a won ultra-short bond ETF (현금·초단기채): it buys up to the
+// sleeve's capital at cost (its weight plus the other sleeves' leftovers) and sells whole shares once
+// its cost is over that by at least one share at average cost. It is the sweep sleeve, so it reports
+// no leftover of its own.
+type Park struct{ Symbol string }
+
+func (p Park) Name() string      { return "park" }
+func (p Park) Version() int      { return 1 }
+func (p Park) Symbols() []string { return []string{p.Symbol} }
+
+func (p Park) Decide(s Snapshot) Decision {
+	budget := s.Capital - (s.sleeveCost() - s.Cost[p.Symbol])
+	held, cost := s.Holdings[p.Symbol], s.Cost[p.Symbol]
+	ev := map[string]float64{"capital_krw": s.Capital}
+	if held > 0 && cost > budget {
+		over := math.Floor((cost - budget) / (cost / held))
+		if over < 1 {
+			return Decision{}
+		}
+		ev["budget_krw"], ev["cost_krw"] = budget, cost
+		return Decision{Targets: []Target{{Symbol: p.Symbol, Kind: TargetQuantity, Value: held - over, Evidence: ev}}}
+	}
+	t, _, ok := topUp(s, p.Symbol, budget, ev)
+	if !ok {
+		return Decision{Rest: "no quote", Partial: true}
+	}
+	if t == nil {
+		return Decision{}
+	}
+	return Decision{Targets: []Target{*t}}
+}
+
+// DualMomentum holds the one of Candidates with the highest total return in won over the Months before
+// the latest month end (KRX's last session of the month before now), and nothing when that return is
+// not above Cash's over the same span (the cash return; 1위가 현금 수익보다 낮으면 쉼). The signal holds
+// for the month: it buys the leader up to the sleeve's capital at cost and sells the others. The
+// returns come from total-return daily closes; candidates must be priced in won (a domestic listing of
+// a foreign index carries the exchange rate in its price), as no USD/KRW history is stored. Without
+// the month end's close or the lookback's for every symbol it holds still.
+type DualMomentum struct {
+	Candidates []string
+	Cash       string
+	Months     int
+}
+
+func (m DualMomentum) Name() string { return "dual_momentum" }
+func (m DualMomentum) Version() int { return 1 }
+func (m DualMomentum) Symbols() []string {
+	return append(append([]string{}, m.Candidates...), m.Cash)
+}
+
+// monthEnd is the date of KRX's last session before the Seoul month of now; ok is false when the
+// calendar has none in the month before.
+func monthEnd(now time.Time) (time.Time, bool) {
+	local := now.In(shared.Seoul)
+	day := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, shared.Seoul)
+	for range 31 {
+		day = day.AddDate(0, 0, -1)
+		if sessionOn("KR", day) {
+			return day, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// totalReturn is closes' return from the last close on or before from (no more than
+// momentumLookbackSlack days earlier) to the close on end exactly.
+func totalReturn(closes []Close, from, end time.Time) (float64, bool) {
+	endDate, fromDate := end.Format(shared.DateLayout), from.Format(shared.DateLayout)
+	earliest := from.AddDate(0, 0, -momentumLookbackSlack).Format(shared.DateLayout)
+	var first, last *Close
+	for i := range closes {
+		c := &closes[i]
+		if c.Date <= fromDate && c.Date >= earliest {
+			first = c
+		}
+		if c.Date == endDate {
+			last = c
+		}
+	}
+	if first == nil || last == nil || !(first.Close > 0) || !(last.Close > 0) {
+		return 0, false
+	}
+	return last.Close/first.Close - 1, true
+}
+
+func (m DualMomentum) Decide(s Snapshot) Decision {
+	if len(m.Candidates) == 0 || m.Cash == "" || m.Months < 1 {
+		return Decision{Rest: "no candidates or cash symbol"}
+	}
+	for _, c := range m.Candidates {
+		q, ok := s.Quotes[c]
+		if !ok {
+			return Decision{Rest: "no quote", Partial: true}
+		}
+		if q.Currency != "KRW" {
+			return Decision{Rest: "a candidate is not priced in won and no USD/KRW history is stored"}
+		}
+	}
+	end, ok := monthEnd(s.Now)
+	if !ok {
+		return Decision{Rest: "the calendar has no KRX session in the month before"}
+	}
+	from := end.AddDate(0, -m.Months, 0)
+	ev := map[string]float64{"month_end": float64(end.Year()*10000 + int(end.Month())*100 + end.Day())}
+	cash, ok := totalReturn(s.Daily[m.Cash], from, end)
+	if !ok {
+		return Decision{Rest: "no month-end or lookback close of the cash symbol"}
+	}
+	ev["cash_return"] = cash
+	best, bestReturn := "", math.Inf(-1)
+	for _, c := range m.Candidates {
+		r, ok := totalReturn(s.Daily[c], from, end)
+		if !ok {
+			return Decision{Rest: "no month-end or lookback close of a candidate"}
+		}
+		ev["return_"+c] = r
+		if r > bestReturn {
+			best, bestReturn = c, r
+		}
+	}
+	var d Decision
+	if bestReturn <= cash {
+		best = ""
+		d.Rest = "the best candidate's return is not above cash"
+	}
+	keep := map[string]bool{}
+	for _, c := range m.Candidates {
+		keep[c] = true
+		if c != best && s.Holdings[c] > 0 {
+			d.Targets = append(d.Targets, sell(c, ev))
+		}
+	}
+	d.Targets = append(d.Targets, sellOthers(s, keep)...)
+	if best == "" {
+		return d
+	}
+	ev["pick"] = 1
+	t, leftover, ok := topUp(s, best, s.Capital-(s.sleeveCost()-s.Cost[best]), ev)
+	if !ok {
+		return Decision{Rest: "no quote", Partial: true}
+	}
+	if t != nil {
+		d.Targets = append(d.Targets, *t)
+	}
+	d.Leftover = leftover
+	return d
+}
+
+// EarningsDrift holds a candidate whose latest reported EPS beat the analysts' mean estimate for Hold
+// NYSE sessions from the first regular session after the release (실적 발표 뒤 드리프트): the same day's
+// session for a release before the open, the next one otherwise. It buys only in the first Entry
+// sessions of that span (a later first sight of the data is not chased), up to PositionWeight of the
+// sleeve per symbol at cost, and sells when the span ends. Only the stored reports are read: the
+// estimate is Alpha Vantage's, recorded after the release, so it is not proven to be the one before it.
+// A candidate without a report, or whose newest is over driftStaleDays old, is left out and named in
+// Rest; a position whose symbol has no report at all is held still.
+type EarningsDrift struct {
+	Candidates []string
+	Hold       int
+	Entry      int
+}
+
+func (e EarningsDrift) Name() string      { return "earnings_drift" }
+func (e EarningsDrift) Version() int      { return 1 }
+func (e EarningsDrift) Symbols() []string { return append([]string{}, e.Candidates...) }
+
+// driftWindow is the index at now of the NYSE session of the span that starts after r (the session of
+// today, or the next one when today has none): -1 before the span, ok false when the calendar cannot
+// place the start.
+func driftWindow(r Earnings, now time.Time) (int, bool) {
+	date, err := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
+	if err != nil {
+		return 0, false
+	}
+	start := date
+	if r.Timing != "pre" {
+		start = start.AddDate(0, 0, 1)
+	}
+	found := false
+	for range 10 {
+		if sessionOn("US", start) {
+			found = true
+			break
+		}
+		start = start.AddDate(0, 0, 1)
+	}
+	if !found {
+		return 0, false
+	}
+	local := now.In(shared.NewYork)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, shared.NewYork)
+	if today.Before(start) {
+		return -1, true
+	}
+	n := 0
+	for d := start; d.Before(today) && n <= 2*driftStaleDays; d = d.AddDate(0, 0, 1) {
+		if sessionOn("US", d) {
+			n++
+		}
+	}
+	return n, true
+}
+
+func (e EarningsDrift) Decide(s Snapshot) Decision {
+	var d Decision
+	latest := map[string]Earnings{}
+	for _, r := range s.Earnings {
+		if l, ok := latest[r.Symbol]; !ok || r.Date > l.Date {
+			latest[r.Symbol] = r
+		}
+	}
+	staleBefore := s.Now.In(shared.NewYork).AddDate(0, 0, -driftStaleDays).Format(shared.DateLayout)
+	candidate := map[string]bool{}
+	missing := 0
+	room := s.Capital - s.sleeveCost()
+	perSymbol := s.PositionWeight * s.Capital
+	for _, c := range e.Candidates {
+		candidate[c] = true
+		r, ok := latest[c]
+		if !ok || r.Date < staleBefore {
+			missing++
+		}
+		if !ok {
+			continue
+		}
+		idx, placed := driftWindow(r, s.Now)
+		beat := math.Abs(r.Estimate) >= minEstimate && r.EPS > r.Estimate
+		active := placed && beat && idx >= 0 && idx < e.Hold
+		if !active {
+			if s.Holdings[c] > 0 && placed && idx >= 0 {
+				d.Targets = append(d.Targets, sell(c, map[string]float64{"session": float64(idx)}))
+			}
+			continue
+		}
+		ev := map[string]float64{"session": float64(idx), "estimate": r.Estimate, "eps": r.EPS,
+			"surprise": (r.EPS - r.Estimate) / math.Abs(r.Estimate)}
+		if idx >= e.Entry {
+			d.Leftover += math.Max(0, perSymbol-s.Cost[c])
+			continue
+		}
+		budget := math.Min(perSymbol, s.Cost[c]+math.Max(0, room))
+		t, leftover, ok := topUp(s, c, budget, ev)
+		if !ok {
+			return Decision{Rest: "no quote", Partial: true}
+		}
+		d.Leftover += leftover
+		if t != nil {
+			d.Targets = append(d.Targets, *t)
+			price, _ := s.wonPrice(c)
+			room -= (t.Value - s.Holdings[c]) * price
+		}
+	}
+	d.Targets = append(d.Targets, sellOthers(s, candidate)...)
+	switch {
+	case len(e.Candidates) == 0:
+		d.Rest = "no candidates"
+	case missing == len(e.Candidates):
+		d.Rest = "no candidate has a fresh earnings report"
+	case missing > 0:
+		d.Rest = fmt.Sprintf("%d of %d candidates lack a fresh earnings report", missing, len(e.Candidates))
+	}
+	return d
+}
+
+// parseYearMonth reads 'YYYY-MM' as the first of that month in Seoul.
+func parseYearMonth(v string) (time.Time, error) {
+	return time.ParseInLocation("2006-01", strings.TrimSpace(v), shared.Seoul)
+}
+
+// parseDay reads a day of the month, 1 to 31.
+func parseDay(v string) (int, bool) {
+	d, err := strconv.Atoi(strings.TrimSpace(v))
+	return d, err == nil && d >= 1 && d <= 31
+}

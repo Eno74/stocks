@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"stocks/internal/brokerapi/toss"
+	"stocks/internal/stocks"
 	"stocks/internal/store"
 )
 
@@ -17,6 +18,7 @@ func TestTradingJobRunsOnlyInPaper(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	client := toss.New("made-up-id", "made-up-secret", "http://127.0.0.1:9")
+	market := stocks.New(db, stocks.Brokers{})
 	for _, tc := range []struct {
 		mode   string
 		client *toss.Client
@@ -30,7 +32,7 @@ func TestTradingJobRunsOnlyInPaper(t *testing.T) {
 		{"paper", client, true},
 	} {
 		t.Setenv("STOCKS_TRADING_MODE", tc.mode)
-		if got := tradingJob(db, tc.client) != nil; got != tc.on {
+		if got := tradingJob(db, tc.client, market) != nil; got != tc.on {
 			t.Errorf("mode %q, client %v: on %v, want %v", tc.mode, tc.client != nil, got, tc.on)
 		}
 	}

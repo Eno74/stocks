@@ -102,8 +102,8 @@ func yahooSymbol(symbol, market string) (string, bool) {
 	return "", false
 }
 
-// historySymbols is what the Yahoo collector fetches for market: the tracked symbols and those of
-// open theses, sorted.
+// historySymbols is what the Yahoo collector fetches for market: the tracked symbols, those of open
+// theses and those the auto-trading strategies read, sorted.
 func (s *Server) historySymbols(ctx context.Context, market string) ([]string, error) {
 	tracked, err := s.trackedSymbols(ctx, market)
 	if err != nil {
@@ -113,7 +113,7 @@ func (s *Server) historySymbols(ctx context.Context, market string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	out := uniqueSymbols(append(tracked, theses...))
+	out := uniqueSymbols(append(append(tracked, theses...), s.tradingSymbols(market)...))
 	slices.Sort(out)
 	return out, nil
 }
