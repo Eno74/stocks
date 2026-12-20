@@ -48,21 +48,25 @@ function DeliveryNote({ delivery }: { delivery: boolean }) {
   );
 }
 
-/** The alert half of the stock tab's 가설·알림 card: this symbol's price alerts and, behind a button, a level to add. */
-export function SymbolAlerts({ symbol, price, currency, alerts }: {
+/**
+ * The alert half of the stock tab's 가설·알림 card: this symbol's price alerts and, behind a button, a
+ * level to add (`adding` is the page's, which the stock header's 알림 추가 opens too).
+ */
+export function SymbolAlerts({ symbol, price, currency, alerts, adding, onAdding }: {
   symbol: string;
   price: number | null;
   currency: StockCurrency;
   alerts: AlertsHandle;
+  adding: boolean;
+  onAdding(open: boolean): void;
 }) {
   const { state, update } = alerts;
-  const [adding, setAdding] = useState(false);
   return (
     <section className="stocks-plans-part" aria-label="가격 알림">
       <div className="stocks-plans-head">
         <h3>가격 알림</h3>
         <span className="stocks-sub stocks-plans-note">디스코드 · 정규장 중</span>
-        <button type="button" className="stocks-plans-add" aria-expanded={adding} onClick={() => setAdding((on) => !on)}>
+        <button type="button" className="stocks-plans-add" aria-expanded={adding} onClick={() => onAdding(!adding)}>
           {adding ? '닫기' : '+ 알림 추가'}
         </button>
       </div>
@@ -81,7 +85,7 @@ export function SymbolAlerts({ symbol, price, currency, alerts }: {
               currency={currency}
               onCreated={(alert) => {
                 update((d) => ({ ...d, alerts: sortAlerts([...d.alerts, alert]) }));
-                setAdding(false);
+                onAdding(false);
               }}
             />
           )}
