@@ -28,14 +28,14 @@ import { WatchlistPanel } from './WatchlistPanel.tsx';
 export type HomeSectionId = 'today' | 'analysis';
 
 /** The home tab's two sections in the main column; `short` is the note on phones. */
-export const HOME_SECTIONS: readonly { id: HomeSectionId; title: string; note: string; short: string }[] = [
+const HOME_SECTIONS: readonly { id: HomeSectionId; title: string; note: string; short: string }[] = [
   { id: 'today', title: '오늘', note: '장중에 보는 카드 · 정규장에는 이 구역이 먼저', short: '장중' },
   { id: 'analysis', title: '분석', note: '장 마감 후 갱신 · 접힌 카드는 요약만', short: '장 마감 후' },
 ];
 
 const SECTION_PAGE = { today: 'stocksToday', analysis: 'stocksAnalysis' } as const;
 
-export function homeSectionId(id: HomeSectionId): string {
+function homeSectionId(id: HomeSectionId): string {
   return `stocks-section-${id}`;
 }
 

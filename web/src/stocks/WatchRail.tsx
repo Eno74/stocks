@@ -112,21 +112,6 @@ export function WatchRail({ accountId, selected, note, onOpen }: {
   const now = new Date();
   const quoteOf = new Map((quotes.data ?? []).map((q) => [q.symbol, q] as const));
 
-  // "/" anywhere outside a text field jumps to the rail's search.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const input = document.querySelector<HTMLInputElement>('.stocks-rail-search input');
-      if (input == null || input.offsetParent === null) return;
-      event.preventDefault();
-      input.focus();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, []);
-
   function add(symbol: string) {
     if (editor.saving || symbols.includes(symbol)) return;
     void editor.commit([...symbols, symbol]);
@@ -164,7 +149,6 @@ export function WatchRail({ accountId, selected, note, onOpen }: {
               picked={new Set(symbols)}
               clearOnPick
               placeholder="종목 이름·코드 찾기·추가"
-              hint="/"
             />
           </div>
           <div className="stocks-rail-filters">

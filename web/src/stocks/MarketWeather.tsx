@@ -138,7 +138,7 @@ export function useUsdKrw(): { rate: number | null; live: boolean; changeRate: n
 }
 
 /** VIX and its change since the previous FRED day. */
-function vixOf(weather: MarketWeather | null): { value: number; changeRate: number | null; history: readonly MarketPoint[] } | null {
+export function vixOf(weather: MarketWeather | null): { value: number; changeRate: number | null; history: readonly MarketPoint[] } | null {
   const signal = signalOf(weather, 'vix');
   if (signal === undefined || signal.value === null) return null;
   const previous = signal.history.at(-2);

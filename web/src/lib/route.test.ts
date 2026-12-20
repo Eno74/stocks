@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { STOCK_SUBS, stocksHash, stocksViewOf } from './route.ts';
+import { STOCK_SUBS, stocksHash, stocksMenuOf, stocksViewOf } from './route.ts';
 
 it('reads each tab back from its hash', () => {
   expect(stocksViewOf(stocksHash('home'))).toEqual({ tab: 'home', symbol: null, sub: 'overview' });
@@ -23,6 +23,16 @@ it('opens links made before the sub-tabs on the overview', () => {
   for (const hash of ['#/stock/005930', '#/stock/005930/', '#/stock/005930/chart', '#/stock/005930/overview/x']) {
     expect(stocksViewOf(hash)).toEqual({ tab: 'stock', symbol: '005930', sub: 'overview' });
   }
+});
+
+it('marks the menu item of a hash entered directly', () => {
+  expect(stocksMenuOf(stocksViewOf('#/'))).toBe('home');
+  expect(stocksMenuOf(stocksViewOf('#/schedule'))).toBe('schedule');
+  expect(stocksMenuOf(stocksViewOf('#/stock/005930'))).toBe('stock');
+  expect(stocksMenuOf(stocksViewOf('#/stock/005930/value'))).toBe('stock');
+  expect(stocksMenuOf(stocksViewOf('#/stock/005930/filings'))).toBe('filings');
+  // Without a symbol there is no filings sub-tab, so the stock item stays current.
+  expect(stocksMenuOf(stocksViewOf('#/stock'))).toBe('stock');
 });
 
 it('keeps a symbol with reserved characters in one hash segment', () => {

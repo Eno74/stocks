@@ -6,7 +6,7 @@ export function HaltButton() {
       <svg viewBox="0 0 12 12" aria-hidden="true">
         <rect x="1.5" y="1.5" width="9" height="9" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
       </svg>
-      긴급 정지
+      <span className="pill-label">긴급 정지</span>
     </button>
   );
 }

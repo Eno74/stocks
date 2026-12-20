@@ -1,30 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
-import { PageShell } from '../layout/PageShell.tsx';
-import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { PageLayout } from '../layout/PageLayout.tsx';
+import { PageMenu } from '../layout/PageMenu.tsx';
+import { PageShell } from '../layout/PageShell.tsx';
 import { useRailColumn } from '../layout/Workspace.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
-import { pushHash, type StockSub, type StocksTab, stocksHash, stocksViewOf, useShownHash } from '../lib/route.ts';
+import {
+  HOME_HASH,
+  pushHash,
+  type StockSub,
+  type StocksMenu,
+  stocksHash,
+  stocksMenuOf,
+  stocksViewOf,
+  useShownHash,
+} from '../lib/route.ts';
 import { signOut, useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
+import { HaltButton } from '../ui/HaltButton.tsx';
 import { LoginPanel } from '../ui/LoginPanel.tsx';
+import { ThemeButton } from '../ui/ThemeButton.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
+import { MarketStrip } from './MarketStrip.tsx';
 import { StockDetail } from './StockDetail.tsx';
 import { StockSearch } from './StockSearch.tsx';
-import { HOME_SECTIONS, homeSectionId, StocksHome } from './StocksHome.tsx';
-import { LIVE_FRESH_MS, useLive } from './live.ts';
-import { useUsdKrw } from './MarketWeather.tsx';
-import { SignedChange } from './SignedChange.tsx';
-import { formatIndex } from './stocks.ts';
+import { StocksHome } from './StocksHome.tsx';
 import { WatchRail } from './WatchRail.tsx';
 
-const TABS: readonly { id: StocksTab; label: string }[] = [
+const MENU: readonly { id: StocksMenu; label: string }[] = [
   { id: 'home', label: '홈' },
-  { id: 'stock', label: '종목' },
-  { id: 'schedule', label: '일정' },
+  { id: 'stock', label: '종목 분석' },
+  { id: 'filings', label: '공시·뉴스' },
+  { id: 'schedule', label: '시장 일정' },
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
@@ -47,14 +56,6 @@ export function useDefaultSymbol(): string | null {
   return useCached(caches.stocksWatchlist).data?.[0] ?? null;
 }
 
-/** "15:30 기준" for today, "11. 18. 15:30 기준" for an older quote. */
-function quoteTimeLabel(epochMs: number): string {
-  const at = new Date(epochMs);
-  const time = at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const sameDay = at.toDateString() === new Date().toDateString();
-  return sameDay ? `${time} 기준` : `${at.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })} ${time} 기준`;
-}
-
 /** Schedule tab (one card). */
 export function StocksScheduleLayout() {
   return (
@@ -63,23 +64,49 @@ export function StocksScheduleLayout() {
 }
 
 /**
- * The page: home, one symbol's detail and schedule tabs.
- * Each tab (and each sub-tab of the stock tab) is its own hash (lib/route.ts stocksHash), so the
- * browser's back button walks back through the tabs.
+ * The page: the top bar (menu, search, theme, 긴급 정지), the market strip, then home, one symbol's
+ * detail or the schedule. Each view (and each sub-tab of the stock view) is its own hash (lib/route.ts
+ * stocksHash), so a link opens it directly and the browser's back button walks back through them.
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
   const hash = useShownHash();
-  const { tab, symbol: shownSymbol, sub } = stocksViewOf(hash);
-  // The last symbol opened stays picked on the other tabs and is where the stock tab returns,
-  // on the sub-tab last shown.
+  const view = stocksViewOf(hash);
+  const { tab, symbol: shownSymbol, sub } = view;
+  // The last symbol opened stays picked on the other views and is where 종목 분석 returns, on the
+  // sub-tab last shown there (공시·뉴스 is its own menu item).
   const [selected, setSelected] = useState<string | null>(shownSymbol);
   if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
-  const [selectedSub, setSelectedSub] = useState<StockSub>(sub);
-  if (tab === 'stock' && sub !== selectedSub) setSelectedSub(sub);
+  const [selectedSub, setSelectedSub] = useState<StockSub>(sub === 'filings' ? 'overview' : sub);
+  if (tab === 'stock' && sub !== 'filings' && sub !== selectedSub) setSelectedSub(sub);
   // Phones fold the search into a button in the bar.
   const [searching, setSearching] = useState(false);
-  // Below 900px the watchlist rail is a drawer the bar's menu button opens. It belongs to the view it was
+  const searchBox = useRef<HTMLElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  // Bumped to focus the search box once it is shown (a phone shows it only after the press).
+  const [searchFocus, setSearchFocus] = useState(0);
+  const focusSearch = () => {
+    setSearching(true);
+    setSearchFocus((count) => count + 1);
+  };
+  useEffect(() => {
+    if (searchFocus > 0) searchBox.current?.querySelector('input')?.focus();
+  }, [searchFocus]);
+  // "/" anywhere outside a text field and an open dialog jumps to the search.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]') || document.querySelector('dialog[open]')) return;
+      if (searchBox.current === null) return;
+      event.preventDefault();
+      setSearching(true);
+      setSearchFocus((count) => count + 1);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+  // Below 900px the watchlist rail is a drawer the bar's list button opens. It belongs to the view it was
   // opened on, so picking a symbol or going back closes it.
   const railColumn = useRailColumn();
   const [drawerHash, setDrawerHash] = useState<string | null>(null);
@@ -111,122 +138,85 @@ export function StocksPage() {
     />
   ) : null;
 
-  return (
-    <PageShell
-      className="stocks"
-      bar={account !== null && (
-        <>
-          {hasRail && !railColumn && (
-            <button type="button" className="pill pill-quiet stocks-bar-menu" aria-label="관심 종목 열기" aria-haspopup="dialog"
-              aria-expanded={drawer} onClick={() => setDrawerHash(hash)}>
-              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-            </button>
-          )}
-          <h1 className="stocks-bar-title">주식</h1>
-          <PageTabs name="stocks" label="주식 화면" current={tab}
-            tabs={TABS.map((item) => ({ ...item, hash: stocksHash(item.id, selected, selectedSub) }))} />
-          {tab === 'home' && (
-            <nav className="stocks-bar-sections" aria-label="홈 구역">
-              {HOME_SECTIONS.map((item) => (
-                <a key={item.id} className="pill" href={`#${homeSectionId(item.id)}`}
-                  onClick={(event) => {
-                    // The hash picks the tab, so the jump scrolls instead of following the link.
-                    event.preventDefault();
-                    document.getElementById(homeSectionId(item.id))?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-                  }}>
-                  {item.title}
-                </a>
-              ))}
-            </nav>
-          )}
-          <button type="button" className="pill pill-quiet stocks-bar-search-toggle" aria-expanded={searching}
-            aria-controls="stocks-bar-search" aria-label="종목 검색" onClick={() => setSearching((open) => !open)}>
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
-              <path d="m16.5 16.5 4 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-          </button>
-          <IndexTicker />
-          {/* On wide screens the rail's search takes over, except on the schedule tab that has no rail. */}
-          <div id="stocks-bar-search"
-            className={['stocks-bar-search', searching && 'is-open', tab !== 'schedule' && 'is-railed'].filter(Boolean).join(' ')}>
-            <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름·코드" />
-          </div>
-          <QuoteTime />
-          <button type="button" className={searching ? 'pill pill-quiet page-bar-end is-open' : 'pill pill-quiet page-bar-end'}
-            title={account.email} onClick={() => void signOut()}>
-            로그아웃
-          </button>
-        </>
+  const menuSymbol = selected ?? fallback;
+  const menuHash: Record<StocksMenu, string> = {
+    home: HOME_HASH,
+    stock: stocksHash('stock', menuSymbol, selectedSub),
+    filings: stocksHash('stock', menuSymbol, 'filings'),
+    schedule: stocksHash('schedule'),
+  };
+
+  const bar = account === null ? null : (
+    <>
+      {hasRail && !railColumn && (
+        <button type="button" className="pill pill-quiet top-icon" aria-label="관심 종목 열기" aria-haspopup="dialog"
+          aria-expanded={drawer} onClick={() => setDrawerHash(hash)}>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6 4h8M6 8h8M6 12h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <circle cx="2.5" cy="4" r="1" fill="currentColor" />
+            <circle cx="2.5" cy="8" r="1" fill="currentColor" />
+            <circle cx="2.5" cy="12" r="1" fill="currentColor" />
+          </svg>
+        </button>
       )}
-    >
+      <h1 className="top-mark">
+        <a href={HOME_HASH}>
+          <svg viewBox="0 0 18 20" aria-hidden="true">
+            <path d="M4 1v18M13 3v15" stroke="currentColor" strokeWidth="1.4" />
+            <rect x="1" y="5" width="6" height="9" fill="var(--up)" />
+            <rect x="10" y="8" width="6" height="7" fill="var(--dn)" />
+          </svg>
+          주식
+        </a>
+      </h1>
+      <PageMenu label="주 메뉴" current={stocksMenuOf(view)} items={MENU.map((item) => ({ ...item, hash: menuHash[item.id] }))} />
+      <search id="top-search" ref={searchBox} className={searching ? 'top-search is-open' : 'top-search'}
+        onKeyDown={(event) => {
+          // A second Escape (the first empties the box) closes the phone's search and goes back to its button.
+          if (event.key !== 'Escape' || !searching || (event.target as HTMLInputElement).value !== '') return;
+          setSearching(false);
+          searchToggle.current?.focus();
+        }}>
+        <StockSearch onPick={(result) => openSymbol(result.symbol)} action="보기" clearOnPick placeholder="종목 이름이나 코드" hint="/" />
+        <svg className="top-search-icon" viewBox="0 0 14 14" aria-hidden="true">
+          <circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <path d="m9.5 9.5 3 3" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      </search>
+      <div className="top-tools">
+        <button type="button" ref={searchToggle} className="pill pill-quiet top-icon top-search-toggle" aria-expanded={searching}
+          aria-controls="top-search" aria-label="종목 검색" onClick={() => (searching ? setSearching(false) : focusSearch())}>
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            <path d="m9.5 9.5 3 3" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        </button>
+        <ThemeButton />
+        <HaltButton />
+        <button type="button" className="pill pill-quiet" title={account.email} onClick={() => void signOut()}>
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M8.5 2.5h-5v9h5M6 7h6.5M10.5 4.8 12.7 7l-2.2 2.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+          </svg>
+          <span className="pill-label">로그아웃</span>
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <PageShell className="stocks" bar={bar} strip={<MarketStrip />}>
       {account === null ? (
         <LoginPanel session={session} />
       ) : (
-        <PageTabPanel name="stocks" current={tab}>
+        <>
           {tab === 'home' && <StocksHome rail={railColumn ? rail : null} selected={symbol} onOpen={openSymbol} />}
           {tab === 'stock' && (
             <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} rail={railColumn ? rail : null} />
           )}
           {tab === 'schedule' && <StocksScheduleLayout />}
           {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
-        </PageTabPanel>
+        </>
       )}
     </PageShell>
   );
-}
-
-const TICKER: readonly { code: 'KOSPI' | 'KOSDAQ' | 'COMP'; label: string }[] = [
-  { code: 'KOSPI', label: '코스피' },
-  { code: 'KOSDAQ', label: '코스닥' },
-  { code: 'COMP', label: '나스닥' },
-];
-
-/** The bar's index strip: the Korean indices, the Nasdaq and the won-dollar rate with their day's change. */
-function IndexTicker() {
-  const indices = useCached(caches.stocksIndices).data;
-  const fx = useUsdKrw();
-  return (
-    <ul className="stocks-bar-ticker" aria-label="지수·환율">
-      {TICKER.map(({ code, label }) => {
-        const index = indices?.find((item) => item.code === code);
-        return (
-          <li key={code}>
-            <span className="stocks-sub">{label}</span>
-            <strong className="stocks-bar-ticker-value">{index?.value == null ? '—' : formatIndex(index.value)}</strong>
-            {index?.error === null && <SignedChange change={null} rate={index.changeRate} />}
-          </li>
-        );
-      })}
-      <li>
-        <span className="stocks-sub">원/달러</span>
-        <strong className="stocks-bar-ticker-value">{fx.rate === null ? '—' : formatIndex(fx.rate)}</strong>
-        {fx.changeRate !== null && <SignedChange change={null} rate={fx.changeRate} />}
-      </li>
-    </ul>
-  );
-}
-
-/**
- * Time of the newest quote or live trade; its own component so ticks re-render only this label.
- * A trade in the last 90 seconds shows as 실시간 with the second.
- */
-function QuoteTime() {
-  const quotes = useCached(caches.stocksQuotes);
-  const live = useLive();
-  const ticks = [...live.ticks.values()].map((t) => Date.parse(t.at)).filter(Number.isFinite);
-  const latestTick = Math.max(...ticks);
-  if (Number.isFinite(latestTick) && Date.now() - latestTick < LIVE_FRESH_MS) {
-    const time = new Date(latestTick).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-    return (
-      <span className="stock-live is-live stocks-bar-time">
-        <span className="stocks-bar-time-label">실시간 · </span>{time}
-      </span>
-    );
-  }
-  const times = (quotes.data ?? []).map((q) => (q.at === null ? Number.NaN : Date.parse(q.at)));
-  const latest = Math.max(...[...times, latestTick].filter(Number.isFinite));
-  return Number.isFinite(latest) ? <span className="stocks-sub stocks-bar-time">시세 {quoteTimeLabel(latest)}</span> : null;
 }

@@ -72,6 +72,7 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | 키 | 값 | 원본·용도 |
 |---|---|---|
 | `stocks:account` | `Account \| null` | 마지막으로 확인한 로그인 계정. 서버 확인이 끝나기 전에 화면을 먼저 그리는 데만 쓴다. |
+| `stocks:theme` | `'light' \| 'dark'` | 이 기기에서 고른 테마. 없으면 시스템 설정을 따르고, 시스템과 같은 쪽을 고르면 지운다. 계정 자료가 아니라 로그아웃해도 남는다. |
 | `stocks:cache:stocksWatchlist` | `Cached<string[]>` | 계정의 관심 종목 심볼을 표시 순서대로 보관한다. |
 | `stocks:cache:stocksQuotes` | `Cached<StockQuote[]>` | 관심 종목 시세. 시세가 없거나 상장 중이 아닌 종목은 빠진다. |
 | `stocks:cache:stocksIndices` | `Cached<MarketIndex[]>` | 국내·미국 지수 5개와 항목별 연동 오류, 스파크라인 종가. `history`가 없는 이전 형식의 저장값은 버린다. |

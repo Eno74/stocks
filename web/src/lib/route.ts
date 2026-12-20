@@ -47,6 +47,14 @@ export function stocksViewOf(hash: string): StocksView {
   }
 }
 
+/** Items of the top menu. 공시·뉴스 opens the stock tab's filings sub-tab, so it is the stock tab's own item there. */
+export type StocksMenu = 'home' | 'stock' | 'filings' | 'schedule';
+
+/** The menu item a view belongs to. */
+export function stocksMenuOf(view: StocksView): StocksMenu {
+  return view.tab === 'stock' && view.sub === 'filings' ? 'filings' : view.tab;
+}
+
 /** The hash of a tab; a sub-tab needs a symbol, and the overview keeps the symbol's plain hash. */
 export function stocksHash(tab: StocksTab, symbol: string | null = null, sub: StockSub = 'overview'): string {
   if (tab === 'home') return HOME_HASH;
