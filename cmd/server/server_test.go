@@ -142,7 +142,7 @@ var sessionRoutes = []struct{ method, path string }{
 	{"GET", "/api/stocks/alerts"}, {"PUT", "/api/stocks/alerts/settings"}, {"POST", "/api/stocks/alerts"},
 	{"DELETE", "/api/stocks/alerts/1"}, {"GET", "/api/stocks/morning-summary"},
 	{"GET", "/api/economy/indicators"}, {"GET", "/api/economy/usdkrw"},
-	{"GET", "/api/trading/status"}, {"POST", "/api/trading/halt"}, {"POST", "/api/trading/resume"},
+	{"GET", "/api/trading/status"}, {"POST", "/api/trading/halt"}, {"POST", "/api/trading/resume"}, {"POST", "/api/trading/live"},
 	{"GET", "/api/trading/intents"}, {"GET", "/api/trading/signals"}, {"GET", "/api/trading/pnl"},
 	{"GET", "/api/trading/audit"}, {"GET", "/api/trading/limits"}, {"PUT", "/api/trading/limits"},
 }

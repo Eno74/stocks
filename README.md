@@ -2,7 +2,7 @@
 
 [![Verify](https://github.com/Eno74/stocks/actions/workflows/ci.yml/badge.svg)](https://github.com/Eno74/stocks/actions/workflows/ci.yml)
 
-관심 종목을 고르면 시세·차트 옆에 "지금 이 종목이 어떤 상태인가"를 모아 보여 주는 **개인용** 주식 리서치 서비스다. 소유자 한 사람만 쓴다. Go 서버 하나가 증권사·공공 API에서 자료를 모아 SQLite에 쌓고, 등급과 예상 범위를 계산해 React 화면에 준다. 지금은 주문·계좌·잔고 기능이 없다(조회 전용). 자동투자는 준비 중이며(지금은 서버 안의 가상 계좌로 모의 체결하는 페이퍼 모드까지), 주문은 거래 게이트(모드·위험 한도·긴급 정지) 뒤에서만 내고 실주문은 소유자 승인 후 별도 단계로 켠다(`docs/trading.md`).
+관심 종목을 고르면 시세·차트 옆에 "지금 이 종목이 어떤 상태인가"를 모아 보여 주는 **개인용** 주식 리서치 서비스다. 소유자 한 사람만 쓴다. Go 서버 하나가 증권사·공공 API에서 자료를 모아 SQLite에 쌓고, 등급과 예상 범위를 계산해 React 화면에 준다. 운영은 조회 전용이다(주문·계좌·잔고 경로를 부르지 않는다). 자동투자는 준비 중이며(운영은 서버 안의 가상 계좌로 모의 체결하는 페이퍼 모드, 토스 주문 어댑터와 실주문 모드는 잠긴 채 들어와 있다), 주문은 거래 게이트(모드·위험 한도·긴급 정지) 뒤에서만 내고 실주문은 소유자 승인 후 소유자가 직접 켠다(`docs/trading.md` 12절).
 
 - **개인용이다. 소유자 한 사람만 쓴다.** 가입이 없고, 운영 서버는 소유자의 Google 계정 하나만 로그인한다. 공개한 것은 코드이고 서비스가 아니다.
 - **시세를 공개하거나 재배포하지 않는다.** 증권사 Open API 약관이 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 소유자 키로 받은 시세는 소유자에게만 보이고, 다른 계정에 보여 주는 기능은 없다. 이 저장소의 화면과 테스트 자료는 모두 지어낸 예시 데이터이고 실제 시세는 들어 있지 않다.
@@ -98,7 +98,7 @@ flowchart LR
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST) |
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
-| `internal/trading` | 자동투자: 원장, 위험 검사·긴급 정지·주문용 장 시간 판정, 묶음별 엔진과 서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`, 증권사 주문 코드 없음, `docs/trading.md`), 첫 묶음 조합의 전략(정기 적립·현금·듀얼 모멘텀·실적 드리프트), `/api/trading/*`(상태·정지·재개·원장 로그·한도 조이기), 디스코드 거래 알림, 저장된 일봉으로 같은 전략을 돌리는 백테스트 |
+| `internal/trading` | 자동투자: 원장, 위험 검사·긴급 정지·주문용 장 시간 판정, 묶음별 엔진과 서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`), 잠긴 채의 토스 실주문 어댑터(`live`, `docs/trading.md` 5절 '실주문 잠금'), 첫 묶음 조합의 전략(정기 적립·현금·듀얼 모멘텀·실적 드리프트), `/api/trading/*`(상태·정지·재개·원장 로그·한도 조이기), 디스코드 거래 알림, 저장된 일봉으로 같은 전략을 돌리는 백테스트 |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
 | `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
 | `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트), `trading.md`(자동투자 방침과 설계) |

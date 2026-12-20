@@ -59,6 +59,7 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("GET /api/trading/status", authed(a.getStatus))
 	mux.HandleFunc("POST /api/trading/halt", authed(a.postHalt))
 	mux.HandleFunc("POST /api/trading/resume", authed(a.postResume))
+	mux.HandleFunc("POST /api/trading/live", authed(a.postLive))
 	mux.HandleFunc("GET /api/trading/intents", authed(a.getIntents))
 	mux.HandleFunc("GET /api/trading/signals", authed(a.getSignals))
 	mux.HandleFunc("GET /api/trading/pnl", authed(a.getPnL))
@@ -67,10 +68,10 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
 }
 
-// broker is the broker whose ledger the API shows: the engine's, else the paper broker (the only one).
+// broker is the broker whose ledger the API shows: the engine's, else the paper broker.
 func (a *API) broker() Broker {
 	if a.engine != nil {
-		return a.engine.broker.Broker()
+		return a.engine.name
 	}
 	return BrokerPaper
 }
@@ -216,6 +217,9 @@ func eventOut(e OrderEvent) eventJSON {
 
 type statusJSON struct {
 	stateJSON
+	// EngineMode is the mode this process started in (off without an engine): the cap of the saved mode.
+	// An engine in live mode places no order until the saved mode is live too (POST /api/trading/live).
+	EngineMode Mode `json:"engineMode"`
 	// Running: the engine runs in this process. Reconciled: its broker matched the ledger since the
 	// start, which a resume needs.
 	Running    bool         `json:"running"`
@@ -322,8 +326,12 @@ func (a *API) getStatus(w http.ResponseWriter, r *http.Request, _ int64) {
 	sleeves, caps, defaults := a.config()
 	account := ResolveLimits(caps, defaults, saved)
 
-	out := statusJSON{stateJSON: stateOut(st), Running: a.engine != nil, Reconciled: a.engine != nil && a.engine.Reconciled(),
+	out := statusJSON{stateJSON: stateOut(st), EngineMode: ModeOff, Running: a.engine != nil,
+		Reconciled: a.engine != nil && a.engine.Reconciled(),
 		TradingDay: tradingDay(now), QuotesAt: stamp(seenAt), Sleeves: []sleeveJSON{}, Recent: []intentJSON{}}
+	if a.engine != nil {
+		out.EngineMode = a.engine.mode
+	}
 	if usdkrw > 0 {
 		out.USDKRW = new(usdkrw)
 	}
@@ -423,6 +431,12 @@ func (a *API) changeHalt(ctx context.Context, req HaltRequest, way haltWay) (Sta
 	return st, action, err
 }
 
+// changeJSON answers a change of the saved state: whether it changed, and the state after.
+type changeJSON struct {
+	Changed bool      `json:"changed"`
+	State   stateJSON `json:"state"`
+}
+
 func writeHalt(w http.ResponseWriter, st State, action AuditAction, err error) {
 	switch {
 	case errors.Is(err, errHaltWay):
@@ -432,10 +446,7 @@ func writeHalt(w http.ResponseWriter, st State, action AuditAction, err error) {
 	case err != nil:
 		shared.InternalError(w, "change halt state", err)
 	default:
-		shared.WriteJSON(w, http.StatusOK, struct {
-			Changed bool      `json:"changed"`
-			State   stateJSON `json:"state"`
-		}{action != "", stateOut(st)})
+		shared.WriteJSON(w, http.StatusOK, changeJSON{action != "", stateOut(st)})
 	}
 }
 
@@ -469,6 +480,36 @@ func (a *API) postResume(w http.ResponseWriter, r *http.Request, uid int64) {
 	req := HaltRequest{Actor: a.actor(r, uid), To: in.To, Reason: in.Reason, RecentLogin: true}
 	st, action, err := a.changeHalt(r.Context(), req, loosenOnly)
 	writeHalt(w, st, action, err)
+}
+
+// postLive is the web half of the live lock (docs/trading.md 5): it saves the mode live, halted. It
+// needs a session that signed in recently and an engine this process started in live mode. Orders
+// still wait for the reconciliation with the broker and a resume.
+func (a *API) postLive(w http.ResponseWriter, r *http.Request, uid int64) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeBody(w, r, &in) || utf8.RuneCountInString(in.Reason) > maxReason {
+		http.Error(w, "bad live request", http.StatusBadRequest)
+		return
+	}
+	if !a.session(r).Recent {
+		http.Error(w, "allowing live orders needs a recent sign-in", http.StatusForbidden)
+		return
+	}
+	if a.engine == nil {
+		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
+		return
+	}
+	st, changed, err := a.engine.AllowLive(r.Context(), LiveRequest{Actor: a.actor(r, uid), Reason: in.Reason, RecentLogin: true}, a.now())
+	switch {
+	case errors.Is(err, ErrLive):
+		http.Error(w, "this server is not started in live mode", http.StatusConflict)
+	case err != nil:
+		shared.InternalError(w, "allow live orders", err)
+	default:
+		shared.WriteJSON(w, http.StatusOK, changeJSON{changed, stateOut(st)})
+	}
 }
 
 // ---- the log ----

@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -21,9 +22,9 @@ const (
 	// tradeEvery is how often the engine checks its orders and its strategies.
 	tradeEvery = time.Minute
 	// resubmitWindow is how long an intent whose sending did not settle is sent again with its client
-	// order id; Toss answers a repeated clientOrderId with its first result for 10 minutes. After it the
-	// intent is stuck.
-	resubmitWindow = 10 * time.Minute
+	// order id. Toss answers a repeated clientOrderId with its first result for 10 minutes and takes one
+	// after them as a new order, so the engine stops 2 minutes short. After it the intent is stuck.
+	resubmitWindow = 8 * time.Minute
 	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
 	// before it is decided again, so a standing rejection is written once in a while, not every tick.
 	retryRejected = 30 * time.Minute
@@ -78,13 +79,14 @@ func checkSleeves(sleeves []Sleeve) error {
 	return nil
 }
 
-// Config is what an engine trades with: quotes and the USD/KRW rate, the strategies' daily closes and
-// earnings (nil: none), the sleeves (none: the engine only follows its orders), the
-// STOCKS_TRADING_MAX_* caps by limit key, the symbols the owner lets it trade, and where its alerts go
-// (nil: nowhere).
+// Config is what an engine trades with: quotes and the USD/KRW rate, the broker's own market hours
+// (nil: only the holiday table decides), the strategies' daily closes and earnings (nil: none), the
+// sleeves (none: the engine only follows its orders), the STOCKS_TRADING_MAX_* caps by limit key, the
+// symbols the owner lets it trade, and where its alerts go (nil: nowhere).
 type Config struct {
 	Quotes   QuoteFunc
 	USDKRW   func(context.Context) (float64, error)
+	Calendar CalendarFunc
 	Daily    DailyFunc
 	Earnings EarningsFunc
 	Sleeves  []Sleeve
@@ -100,9 +102,14 @@ type Config struct {
 //
 // It starts halted: until the broker reconciles with the ledger after the start, it places no order
 // and nothing resumes it. Then it runs under the saved halt state.
+//
+// A live engine (NewLiveEngine) starts without a broker: arm builds its order capability at the first
+// check that finds the saved mode live, which only the owner's AllowLive saves.
 type Engine struct {
 	ledger *Ledger
-	broker Adapter
+	name   Broker  // the ledger's name of the broker
+	broker Adapter // nil until a live engine is armed
+	arm    func() (Adapter, error)
 	// match lets a simulated broker fill against the tick's quotes; nil for a real broker.
 	match    func(context.Context, map[string]Quote) error
 	mode     Mode
@@ -122,6 +129,8 @@ type Engine struct {
 	rejected   map[sleeveSymbol]string    // the failed checks of the latest alerted risk rejection
 	closed     map[string]bool            // trading days whose snapshot is written
 	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
+
+	hours map[string]brokerHours // the broker's market hours as last read, by market
 
 	started  time.Time          // the first saved trading state, zero until read
 	inputsAt time.Time          // when daily and earnings were last read
@@ -144,10 +153,33 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 }
 
 func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
-	return &Engine{ledger: NewLedger(db), broker: broker, match: match, mode: ModePaper, cfg: cfg, now: time.Now,
-		newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{},
-		rests: map[string]string{}, rejected: map[sleeveSymbol]string{}}
+	return &Engine{ledger: NewLedger(db), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
+		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
+		waiting: map[sleeveSymbol]time.Time{}, rests: map[string]string{}, rejected: map[sleeveSymbol]string{},
+		hours: map[string]brokerHours{}}
 }
+
+// NewLiveEngine is the engine of the live mode on db (docs/trading.md 5): its orders go to the real
+// account at Toss, and its limits are the caps alone (a limit without a cap blocks). It holds no
+// broker. arm builds the adapter, and with it the order capability, once: at the first check that
+// finds the saved mode live, which only the owner's AllowLive saves. The engine cross-checks the
+// broker's market hours, so cfg needs Calendar.
+func NewLiveEngine(db *sql.DB, cfg Config, arm func() (Adapter, error)) (*Engine, error) {
+	if err := checkSleeves(cfg.Sleeves); err != nil {
+		return nil, err
+	}
+	if arm == nil || cfg.Calendar == nil {
+		return nil, errors.New("trading: a live engine needs a broker to arm and the broker's market hours")
+	}
+	e := newEngine(db, liveBroker{}, nil, cfg)
+	e.mode, e.broker, e.arm = ModeLive, nil, arm
+	return e, nil
+}
+
+// liveBroker names the broker of a live engine before it is armed.
+type liveBroker struct{ Adapter }
+
+func (liveBroker) Broker() Broker { return BrokerToss }
 
 // seenMarket is a tick's market and when it was read.
 type seenMarket struct {
@@ -200,6 +232,40 @@ func (e *Engine) hold(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// ErrLive refuses to allow live orders: the process was not started in live mode, or the request is not
+// the owner's from a recent sign-in.
+var ErrLive = errors.New("trading: live orders cannot be allowed")
+
+// LiveRequest asks to allow live orders: the web half of the live lock.
+type LiveRequest struct {
+	Actor       Actor
+	Reason      string
+	RecentLogin bool // the web session signed in within the recent-login window
+}
+
+// AllowLive saves the mode live, halted (docs/trading.md 5): the next check arms the broker and
+// reconciles with it, and the engine then waits for the owner's resume. Only an engine started in live
+// mode takes it, from the web with a recent sign-in; anything else is a wrapped ErrLive. A saved mode
+// already live stays as it is. It waits for a tick in progress and reports whether the state changed.
+func (e *Engine) AllowLive(ctx context.Context, r LiveRequest, at time.Time) (State, bool, error) {
+	switch {
+	case e.mode != ModeLive:
+		return State{}, false, fmt.Errorf("%w: the process is not started in live mode", ErrLive)
+	case r.Actor.Kind != ActorWeb || !r.RecentLogin:
+		return State{}, false, fmt.Errorf("%w: it needs the web and a recent login", ErrLive)
+	}
+	if err := e.hold(ctx); err != nil {
+		return State{}, false, err
+	}
+	defer func() { <-e.busy }()
+	st, changed, err := e.ledger.allowLive(ctx, r.Actor, r.Reason, at)
+	if changed {
+		log.Print("trading: live orders are allowed; halted until the broker reconciles and the owner resumes")
+		e.cfg.Alerts.liveAllowed(at)
+	}
+	return st, changed, err
 }
 
 // ApplyHalt changes the saved halt state as Ledger.ApplyHalt does, with the engine's reconciliation as
@@ -265,9 +331,22 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The saved mode is below the engine's when the owner lowered it; the environment is the cap.
+	// The saved mode is below the engine's when the owner lowered it, or has not allowed live yet; the
+	// environment is the cap.
 	if st.Mode.rank() < e.mode.rank() {
 		return nil
+	}
+	if e.broker == nil {
+		// Both halves of the live lock hold: only now is the order capability built.
+		broker, err := e.arm()
+		if err != nil {
+			return err
+		}
+		e.broker = broker
+		log.Printf("trading: the %s order capability is built", e.name)
+		if n, ok := broker.(Notifier); ok {
+			go n.Events(ctx, func(got OrderStatus) { e.orderChanged(ctx, got) }, func() { e.resync(ctx) })
+		}
 	}
 	open, err := e.openIntents(ctx)
 	if err != nil {
@@ -294,12 +373,8 @@ func (e *Engine) tick(ctx context.Context) error {
 		if ok, err := e.reconcile(ctx, now, open, mkt.usdkrw); err != nil || !ok {
 			return err
 		}
-	} else if agree, err := e.follow(ctx, now, open, mkt.usdkrw, false); err != nil {
+	} else if agree, err := e.track(ctx, now, open, mkt.usdkrw); err != nil || !agree {
 		return err
-	} else if !agree {
-		e.reconciled.Store(false)
-		e.mismatched(now)
-		return e.autoHalt(ctx, now, TriggerMismatch)
 	}
 	if !quoted {
 		return nil
@@ -366,11 +441,85 @@ func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// track follows the intents open with the broker (follow). A broker that does not agree with the ledger
+// is a mismatch: the engine halts and reconciles again. It reports whether they agree.
+func (e *Engine) track(ctx context.Context, now time.Time, open []Intent, usdkrw float64) (bool, error) {
+	agree, err := e.follow(ctx, now, open, usdkrw, false)
+	if err != nil || agree {
+		return agree, err
+	}
+	e.reconciled.Store(false)
+	e.mismatched(now)
+	return false, e.autoHalt(ctx, now, TriggerMismatch)
+}
+
+// running is the intents the engine may settle between ticks: the accepted ones of an engine that
+// reconciled and whose mode the saved one allows; none otherwise.
+func (e *Engine) running(ctx context.Context) ([]Intent, error) {
+	if e.broker == nil || !e.reconciled.Load() {
+		return nil, nil
+	}
+	st, err := e.ledger.State(ctx)
+	if err != nil || st.Mode.rank() < e.mode.rank() {
+		return nil, err
+	}
+	open, err := e.openIntents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Intent
+	for _, in := range open {
+		if in.BrokerOrderID != "" && (in.State == StateAccepted || in.State == StatePartiallyFilled) {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// orderChanged books what the broker reported of one order (a Notifier's event) on the intent it
+// belongs to, between ticks: fills at the latest USD/KRW rate a tick read. An order of no intent in
+// flight is not the engine's to book, and one the ledger cannot follow is left to the next tick, which
+// reads the order itself and halts on a mismatch.
+func (e *Engine) orderChanged(ctx context.Context, got OrderStatus) {
+	if e.hold(ctx) != nil {
+		return
+	}
+	defer func() { <-e.busy }()
+	open, err := e.running(ctx)
+	if i := slices.IndexFunc(open, func(in Intent) bool { return in.BrokerOrderID == got.ID }); err == nil && i >= 0 {
+		_, usdkrw, _ := e.Seen()
+		var ok bool
+		if _, ok, err = e.settle(ctx, e.now(), open[i], got, wonPer(open[i].Currency, usdkrw)); err == nil && !ok {
+			log.Printf("trading: intent %d: the broker's event is not one the ledger can follow", open[i].ID)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("trading: order event: %v", err)
+	}
+}
+
+// resync reads the accepted intents' orders from the broker between ticks: a Notifier calls it when
+// events may have been missed. It does what a tick does with them, a mismatch halting.
+func (e *Engine) resync(ctx context.Context) {
+	if e.hold(ctx) != nil {
+		return
+	}
+	defer func() { <-e.busy }()
+	open, err := e.running(ctx)
+	if err == nil && len(open) > 0 {
+		_, usdkrw, _ := e.Seen()
+		_, err = e.track(ctx, e.now(), open, usdkrw)
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("trading: reading the orders again: %v", err)
+	}
+}
+
 // state reads the saved trading state. The first start of the engine (nothing saved yet) saves its
-// mode, halted: the owner resumes it.
+// mode, halted: the owner resumes it. A live engine saves no mode of its own: only AllowLive does.
 func (e *Engine) state(ctx context.Context, now time.Time) (State, error) {
 	st, err := e.ledger.State(ctx)
-	if err != nil || !st.ChangedAt.IsZero() {
+	if err != nil || !st.ChangedAt.IsZero() || e.mode == ModeLive {
 		return st, err
 	}
 	st = State{Mode: e.mode, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE"}
@@ -385,7 +534,7 @@ func (e *Engine) openIntents(ctx context.Context) ([]Intent, error) {
 	}
 	var out []Intent
 	for _, in := range all {
-		if in.Broker == e.broker.Broker() {
+		if in.Broker == e.name {
 			out = append(out, in)
 		}
 	}
@@ -394,7 +543,7 @@ func (e *Engine) openIntents(ctx context.Context) ([]Intent, error) {
 
 // books are each sleeve's holdings and profit as the ledger's fills say, by sleeve.
 func (e *Engine) books(ctx context.Context) (map[string]*positions, error) {
-	fills, err := e.ledger.fills(ctx, e.broker.Broker())
+	fills, err := e.ledger.fills(ctx, e.name)
 	if err != nil {
 		return nil, err
 	}
@@ -470,8 +619,8 @@ func (e *Engine) mismatched(now time.Time) {
 		return
 	}
 	e.mismatch = true
-	log.Printf("trading: the %s broker does not match the ledger; halted until it does and the owner resumes", e.broker.Broker())
-	e.cfg.Alerts.mismatch(e.broker.Broker(), now)
+	log.Printf("trading: the %s broker does not match the ledger; halted until it does and the owner resumes", e.name)
+	e.cfg.Alerts.mismatch(e.name, now)
 }
 
 // reconcile is the check after a start (docs/trading.md 8, 재시작 때 복구): it settles the intents in
@@ -493,7 +642,7 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 	}
 	e.mismatch = false
 	e.reconciled.Store(true)
-	log.Printf("trading: reconciled with the %s broker", e.broker.Broker())
+	log.Printf("trading: reconciled with the %s broker", e.name)
 	return true, nil
 }
 
@@ -665,7 +814,7 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 	case err == nil:
 		return e.event(ctx, in, OrderEvent{Kind: EventAccepted, BrokerOrderID: id}, now)
 	case errors.As(err, &rejection):
-		return e.event(ctx, in, OrderEvent{Kind: EventRejected, ErrorCode: rejection.Code}, now)
+		return e.event(ctx, in, OrderEvent{Kind: EventRejected, ErrorCode: rejection.Code, RequestID: rejection.RequestID}, now)
 	}
 	log.Printf("trading: intent %d: sending did not settle: %v", in.ID, err)
 	if in.State == StateUnknown {
@@ -696,7 +845,7 @@ func (e *Engine) cancelOpen(ctx context.Context, open []Intent) error {
 // holding without a rate waits for the next tick.
 func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*positions, mkt market,
 	account Limits, saved []Limit) error {
-	broker := e.broker.Broker()
+	broker := e.name
 	day := tradingDay(dayStart(now).Add(-time.Hour))
 	if e.closed[day] {
 		return nil
@@ -809,6 +958,58 @@ func (e *Engine) run(now time.Time, i int, s Sleeve, books map[string]*positions
 	return ran{index: i, sleeve: s, limits: limits, d: d}
 }
 
+// calendarEvery is how often the broker's market hours are read again within a day.
+const calendarEvery = 10 * time.Minute
+
+// brokerHours is the broker's regular session of a market on date, as read at at; open is false when it
+// has none or it could not be read. told: the day's disagreement with the holiday table was reported.
+type brokerHours struct {
+	at      time.Time
+	date    string
+	session Session
+	open    bool
+	told    bool
+}
+
+// brokerOpen reports whether orders may go to market at now as the broker's own market hours have it
+// (docs/trading.md 7): the caller found the holiday table's order window open, and the broker's regular
+// session must contain now too. Hours that cannot be read are closed. A disagreement is logged once a
+// market and day. In live mode it blocks the market's orders and is alerted; a paper engine only
+// reports it and trades on by the table, so the cross-check is seen working before real orders depend
+// on it. Without Config.Calendar there is no cross-check.
+func (e *Engine) brokerOpen(ctx context.Context, market string, now time.Time) bool {
+	if e.cfg.Calendar == nil {
+		return true
+	}
+	loc := shared.Seoul
+	if market == "US" {
+		loc = shared.NewYork
+	}
+	date := now.In(loc).Format(shared.DateLayout)
+	h := e.hours[market]
+	if h.date != date || now.Sub(h.at) >= calendarEvery || now.Before(h.at) {
+		session, ok, err := e.cfg.Calendar(ctx, market, now)
+		if err != nil {
+			log.Printf("trading: the broker's %s market hours: %v", market, err)
+		}
+		h = brokerHours{at: now, date: date, session: session, open: err == nil && ok, told: h.told && h.date == date}
+		e.hours[market] = h
+	}
+	if h.open && h.session.Contains(now) {
+		return true
+	}
+	live := e.mode == ModeLive
+	if !h.told {
+		h.told = true
+		e.hours[market] = h
+		log.Printf("trading: the broker's %s market hours do not have the session open that the holiday table has (blocks orders: %v)", market, live)
+		if live {
+			e.cfg.Alerts.hoursDisagree(market, now)
+		}
+	}
+	return !live
+}
+
 // orderShares is the most whole shares at price won one order may be under the order amount limits of
 // the sleeve and the account; ok is false while either is unset.
 func orderShares(sleeve, account Limits, price float64) (float64, bool) {
@@ -843,7 +1044,7 @@ type candidate struct {
 // is applied, and the intent is written before the order is sent.
 func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
 	mkt market, account Limits, saved []Limit) error {
-	broker := e.broker.Broker()
+	broker := e.name
 	last, err := e.ledger.lastIntents(ctx, broker)
 	if err != nil {
 		return err
@@ -882,7 +1083,7 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				!last[key].rejected.IsZero() && now.Sub(last[key].rejected) < retryRejected {
 				continue
 			}
-			if w, ok := OrderWindow(q.Market, now, account); !ok || !w.Contains(now) {
+			if w, ok := OrderWindow(q.Market, now, account); !ok || !w.Contains(now) || !e.brokerOpen(ctx, q.Market, now) {
 				continue
 			}
 			want, ok := targetShares(t, q, limits, fx)
@@ -1080,7 +1281,7 @@ func (e *Engine) record(ctx context.Context, now time.Time, c candidate, v RiskV
 		return Intent{}, err
 	}
 	o := c.order
-	in := Intent{ClientOrderID: e.newID(), Sleeve: c.sleeve.ID, SignalID: signal, Broker: e.broker.Broker(), Mode: e.mode,
+	in := Intent{ClientOrderID: e.newID(), Sleeve: c.sleeve.ID, SignalID: signal, Broker: e.name, Mode: e.mode,
 		Symbol: o.Symbol, Market: o.Market, Currency: o.Currency, Side: o.Side, OrderType: o.OrderType,
 		Quantity: o.Quantity, LimitPrice: o.LimitPrice, RiskPassed: v.Outcome == RiskPass, Risk: risk,
 		State: StateRejected, CreatedAt: now}

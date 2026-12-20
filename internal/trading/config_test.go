@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"stocks/internal/brokerapi/toss"
+	"stocks/internal/shared"
 )
 
 func TestModeFromEnv(t *testing.T) {
@@ -23,12 +24,40 @@ func TestModeFromEnv(t *testing.T) {
 		{" paper ", ModePaper, true},
 		{"Paper", ModeOff, false},
 		{"mock", ModeOff, false},
-		{"live", ModeOff, false},
+		{"live", ModeLive, true},
+		{"LIVE", ModeOff, false},
+		{"live!", ModeOff, false},
 	} {
 		t.Setenv("STOCKS_TRADING_MODE", tc.value)
 		mode, err := ModeFromEnv()
 		if mode != tc.mode || (err == nil) != tc.ok {
 			t.Errorf("%q: %q, %v", tc.value, mode, err)
+		}
+	}
+}
+
+// The live acknowledgement is a Seoul date that is neither in the future nor older than liveAckDays.
+func TestLiveAckFromEnv(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 30, 0, 0, shared.Seoul) // still 2026-12-20 in UTC
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{"", false},
+		{"yes", false},
+		{"1", false},
+		{"2026-12-21T00:00:00", false},
+		{"2026-13-01", false},
+		{"2026-12-22", false}, // tomorrow
+		{"2026-12-21", true},
+		{" 2026-12-20 ", true},
+		{"2026-11-21", true},  // 30 days ago
+		{"2026-11-20", false}, // 31 days ago
+		{"2025-12-21", false},
+	} {
+		t.Setenv("STOCKS_TRADING_LIVE_ACK", tc.value)
+		if err := LiveAckFromEnv(now); (err == nil) != tc.ok {
+			t.Errorf("%q: %v", tc.value, err)
 		}
 	}
 }

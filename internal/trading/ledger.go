@@ -318,6 +318,48 @@ func (l *Ledger) SetState(ctx context.Context, next State, actor Actor, action A
 	return tx.Commit()
 }
 
+// allowLive saves the mode live, halted, as changed by actor at at with its mode audit row: the web
+// half of the live lock (Engine.AllowLive). A saved mode already live stays as it is. It returns the
+// state after and whether it changed.
+func (l *Ledger) allowLive(ctx context.Context, actor Actor, reason string, at time.Time) (State, bool, error) {
+	return l.setMode(ctx, func(prev State) (State, bool) {
+		return State{Mode: ModeLive, Halt: HaltHalted, Reason: reason, ChangedAt: at, ChangedBy: actor.Kind}, prev.Mode != ModeLive
+	}, actor, at)
+}
+
+// RevokeLive takes a saved live mode back to paper, halted (auto, a mode audit row): a process that
+// does not start in live mode calls it, so every start in live mode after it needs the owner's
+// AllowLive again. It reports whether the saved mode was live.
+func (l *Ledger) RevokeLive(ctx context.Context, at time.Time) (bool, error) {
+	actor := Actor{Kind: ActorAuto}
+	_, changed, err := l.setMode(ctx, func(prev State) (State, bool) {
+		return State{Mode: ModePaper, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE", ChangedAt: at, ChangedBy: actor.Kind}, prev.Mode == ModeLive
+	}, actor, at)
+	return changed, err
+}
+
+// setMode saves what next makes of the saved state when it says so, with a mode audit row, in one
+// transaction.
+func (l *Ledger) setMode(ctx context.Context, next func(State) (State, bool), actor Actor, at time.Time) (State, bool, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return State{}, false, err
+	}
+	defer tx.Rollback()
+	prev, err := stateOf(ctx, tx)
+	if err != nil {
+		return State{}, false, err
+	}
+	st, change := next(prev)
+	if !change {
+		return prev, false, nil
+	}
+	if err := writeState(ctx, tx, prev, st, actor, AuditMode, at); err != nil {
+		return State{}, false, err
+	}
+	return st, true, tx.Commit()
+}
+
 // writeState saves next over prev and appends the audit row of the change, inside tx.
 func writeState(ctx context.Context, tx *sql.Tx, prev, next State, actor Actor, action AuditAction, at time.Time) error {
 	detail, err := json.Marshal(struct {

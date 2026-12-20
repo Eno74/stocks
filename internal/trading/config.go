@@ -9,18 +9,45 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"stocks/internal/shared"
 )
 
-// ModeFromEnv reads STOCKS_TRADING_MODE: off (or empty) and paper are the modes this build runs. Any
-// other value, mock and live among them, is an error, and the caller keeps trading off.
+// ModeFromEnv reads STOCKS_TRADING_MODE: off (or empty), paper and live. Any other value, mock among
+// them, is an error, and the caller keeps trading off. Live is only the first lock of the live mode:
+// LiveAckFromEnv is the second and the owner's AllowLive on the web the third (docs/trading.md 5).
 func ModeFromEnv() (Mode, error) {
 	switch v := strings.TrimSpace(os.Getenv("STOCKS_TRADING_MODE")); v {
 	case "", string(ModeOff):
 		return ModeOff, nil
 	case string(ModePaper):
 		return ModePaper, nil
+	case string(ModeLive):
+		return ModeLive, nil
 	}
-	return ModeOff, errors.New("STOCKS_TRADING_MODE must be off or paper")
+	return ModeOff, errors.New("STOCKS_TRADING_MODE must be off, paper or live")
+}
+
+// liveAckDays is how many days after its date a live acknowledgement lets the server start in live mode.
+const liveAckDays = 30
+
+// LiveAckFromEnv checks the second lock of the live mode: STOCKS_TRADING_LIVE_ACK holds the Seoul date
+// (YYYY-MM-DD) on which the owner acknowledged that the server places real orders. The date must not be
+// after now's and not more than liveAckDays before it: a server that starts later, from an old
+// environment file on another machine for one, does not start in live mode until the owner writes a
+// new date.
+func LiveAckFromEnv(now time.Time) error {
+	ack, err := time.ParseInLocation(shared.DateLayout, strings.TrimSpace(os.Getenv("STOCKS_TRADING_LIVE_ACK")), shared.Seoul)
+	if err != nil {
+		return errors.New("STOCKS_TRADING_LIVE_ACK is not a date (YYYY-MM-DD)")
+	}
+	y, m, d := now.In(shared.Seoul).Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, shared.Seoul)
+	if ack.After(today) || ack.Before(today.AddDate(0, 0, -liveAckDays)) {
+		return fmt.Errorf("STOCKS_TRADING_LIVE_ACK is in the future or more than %d days old", liveAckDays)
+	}
+	return nil
 }
 
 // capEnv is the variable of a limit key's cap: STOCKS_TRADING_MAX_ and the key in upper case.

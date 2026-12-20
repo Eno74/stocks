@@ -6,9 +6,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"stocks/internal/brokerapi/toss"
+	"stocks/internal/shared"
 	"stocks/internal/trading"
 )
+
+// A dev build has no live mode: with every lock of the environment set it runs no engine, where the
+// same environment in paper mode does.
+func TestDevBuildHasNoLiveMode(t *testing.T) {
+	s, db := newTestServer(t, "")
+	t.Setenv("STOCKS_DISCORD_TRADE_CHANNEL_ID", "")
+	t.Setenv("STOCKS_TRADING_LIVE_ACK", time.Now().In(shared.Seoul).Format(shared.DateLayout))
+	t.Setenv("TOSS_ACCOUNT_SEQ", "7")
+	client := toss.New("made-up-id", "made-up-secret", "http://127.0.0.1:9")
+	t.Setenv("STOCKS_TRADING_MODE", "live")
+	if engine, alerts, run := newTrading(db, client, s.stocks, ""); engine != nil || alerts != nil || run {
+		t.Fatalf("live in a dev build: engine %v, run %v", engine != nil, run)
+	}
+	t.Setenv("STOCKS_TRADING_MODE", "paper")
+	if engine, _, run := newTrading(db, client, s.stocks, ""); engine == nil || engine.Mode() != trading.ModePaper || !run {
+		t.Fatalf("paper in a dev build: engine %v, run %v", engine != nil, run)
+	}
+}
 
 // The demo's trading engine never runs, but the page reads made-up sleeves, holdings and orders from
 // it and can halt and resume it.
