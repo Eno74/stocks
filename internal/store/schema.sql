@@ -3,7 +3,8 @@
 -- Per-account tables carry user_id (stock_watchlist, stock_grades, stock_grade_builds,
 -- stock_grade_archive, stock_theses, stock_price_alerts, stock_alert_settings); discord_summaries,
 -- discord_summary_theses, discord_thesis_alerts, discord_filing_alerts and discord_news_alerts record
--- what the owner's Discord messages said; every other table is market data shared by all accounts.
+-- what the owner's Discord messages said; the trading_* and trade_* tables are the owner's auto-trading
+-- ledger; every other table is market data shared by all accounts.
 
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -594,3 +595,229 @@ CREATE TABLE IF NOT EXISTS filing_digest_runs (
   calls      INTEGER NOT NULL,
   tokens     INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
+
+-- Auto-trading ledger (internal/trading/ledger.go, docs/trading.md 8): the owner's bot orders and the
+-- state that gates them, not per account. No account number, balance or broker credential is stored.
+-- broker 'paper' (the in-server simulator), 'kis-mock' (KIS mock trading) or 'toss' (the real account);
+-- mode 'paper', 'mock' or 'live', each tied to its broker. Amounts are in the row's currency. Signals,
+-- intents, order events and the audit are never deleted; signals, order events and the audit are
+-- append-only, an intent only moves its state.
+
+-- The saved trading state, one row (id 1): mode as the web set it ('off' .. 'live', never above the
+-- STOCKS_TRADING_MODE cap), halt 'active', 'reducing' (no new buys, only sells and cancels) or 'halted'
+-- (no orders), reason of the last change ('' for none), changed_at Unix ms and changed_by its actor.
+-- No row: mode 'off', halted. Each change appends a trading_audit row in the same transaction.
+CREATE TABLE IF NOT EXISTS trading_state (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  mode       TEXT    NOT NULL CHECK (mode IN ('off', 'paper', 'mock', 'live')),
+  halt       TEXT    NOT NULL CHECK (halt IN ('active', 'reducing', 'halted')),
+  reason     TEXT    NOT NULL,
+  changed_at INTEGER NOT NULL,
+  changed_by TEXT    NOT NULL CHECK (changed_by IN ('web', 'discord', 'auto'))
+) STRICT;
+
+-- Risk limits tightened under their STOCKS_TRADING_MAX_* caps: key -> value in the limit's unit,
+-- changed_at Unix ms. No row: the cap applies. Each change appends a trading_audit row.
+CREATE TABLE IF NOT EXISTS trading_limits (
+  key        TEXT    NOT NULL PRIMARY KEY,
+  value      REAL    NOT NULL CHECK (value >= 0),
+  changed_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Targets a strategy run produced, one row per symbol: strategy name and version, the mode it ran
+-- under, as_of (Unix ms) the time of the data it judged. target_kind 'quantity' (shares) or 'weight'
+-- (fraction of the trading capital, 0..1). evidence: JSON object of the indicator values it used.
+-- created_at Unix ms. Append-only.
+CREATE TABLE IF NOT EXISTS trade_signals (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  strategy    TEXT    NOT NULL,
+  version     INTEGER NOT NULL,
+  mode        TEXT    NOT NULL CHECK (mode IN ('paper', 'mock', 'live')),
+  as_of       INTEGER NOT NULL,
+  symbol      TEXT    NOT NULL,
+  target_kind TEXT    NOT NULL CHECK (target_kind IN ('quantity', 'weight')),
+  target      REAL    NOT NULL CHECK (target >= 0),
+  evidence    TEXT    NOT NULL CHECK (json_valid(evidence)),
+  created_at  INTEGER NOT NULL,
+  CHECK (target_kind = 'quantity' OR target <= 1)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS trade_signals_created ON trade_signals (created_at);
+
+CREATE TRIGGER IF NOT EXISTS trade_signals_no_update
+BEFORE UPDATE ON trade_signals
+BEGIN
+  SELECT RAISE(ABORT, 'trade signals are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_signals_no_delete
+BEFORE DELETE ON trade_signals
+BEGIN
+  SELECT RAISE(ABORT, 'trade signals are append-only');
+END;
+
+-- Orders the executor decided, written (and committed) before anything is sent. client_order_id: the
+-- unique key sent to the broker (Toss clientOrderId). signal_id: the signal behind it, NULL for none.
+-- market 'KR' (KRW) or 'US' (USD); side 'buy' or 'sell'; order_type 'limit' (limit_price set) or
+-- 'market'; expected_amount the estimated order value. risk_passed and risk: the risk check's verdict
+-- and its JSON (the values and limits it compared); a failed check is stored 'rejected' and never sent.
+-- state 'submitting' .. 'stuck' (docs/trading.md 7); 'filled', 'canceled' and 'rejected' are final.
+-- broker_order_id: the broker's order id once known, then fixed. created_at, updated_at Unix ms.
+-- The terms never change; one intent per broker and symbol is in flight (submitting, accepted,
+-- partially_filled, unknown or stuck).
+CREATE TABLE IF NOT EXISTS trade_intents (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_order_id TEXT    NOT NULL UNIQUE,
+  signal_id       INTEGER REFERENCES trade_signals (id),
+  broker          TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  mode            TEXT    NOT NULL CHECK (mode IN ('paper', 'mock', 'live')),
+  symbol          TEXT    NOT NULL,
+  market          TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  currency        TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  side            TEXT    NOT NULL CHECK (side IN ('buy', 'sell')),
+  order_type      TEXT    NOT NULL CHECK (order_type IN ('limit', 'market')),
+  quantity        REAL    NOT NULL CHECK (quantity > 0),
+  limit_price     REAL    CHECK (limit_price > 0),
+  expected_amount REAL    NOT NULL CHECK (expected_amount >= 0),
+  risk_passed     INTEGER NOT NULL CHECK (risk_passed IN (0, 1)),
+  risk            TEXT    NOT NULL CHECK (json_valid(risk)),
+  state           TEXT    NOT NULL CHECK (state IN ('submitting', 'accepted', 'partially_filled', 'filled',
+                                                    'canceled', 'rejected', 'unknown', 'stuck')),
+  broker_order_id TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  CHECK ((order_type = 'limit') = (limit_price IS NOT NULL)),
+  CHECK ((market = 'KR') = (currency = 'KRW')),
+  CHECK (broker = CASE mode WHEN 'paper' THEN 'paper' WHEN 'mock' THEN 'kis-mock' ELSE 'toss' END),
+  CHECK (risk_passed = 1 OR (state = 'rejected' AND broker_order_id IS NULL))
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS trade_intents_in_flight ON trade_intents (broker, symbol)
+  WHERE state IN ('submitting', 'accepted', 'partially_filled', 'unknown', 'stuck');
+CREATE INDEX IF NOT EXISTS trade_intents_created ON trade_intents (created_at);
+
+CREATE TRIGGER IF NOT EXISTS trade_intents_terms_fixed
+BEFORE UPDATE OF id, client_order_id, signal_id, broker, mode, symbol, market, currency, side, order_type,
+  quantity, limit_price, expected_amount, risk_passed, risk, created_at
+ON trade_intents
+BEGIN
+  SELECT RAISE(ABORT, 'trade intent terms are fixed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_intents_final
+BEFORE UPDATE ON trade_intents WHEN OLD.state IN ('filled', 'canceled', 'rejected')
+BEGIN
+  SELECT RAISE(ABORT, 'a filled, canceled or rejected trade intent is final');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_intents_resubmit
+BEFORE UPDATE OF state ON trade_intents WHEN NEW.state = 'submitting' AND OLD.state <> 'submitting'
+BEGIN
+  SELECT RAISE(ABORT, 'a trade intent never returns to submitting');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_intents_broker_order_id_fixed
+BEFORE UPDATE OF broker_order_id ON trade_intents
+WHEN OLD.broker_order_id IS NOT NULL AND NEW.broker_order_id IS NOT OLD.broker_order_id
+BEGIN
+  SELECT RAISE(ABORT, 'a trade intent''s broker order id is fixed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_intents_no_delete
+BEFORE DELETE ON trade_intents
+BEGIN
+  SELECT RAISE(ABORT, 'trade intents are never deleted');
+END;
+
+-- What happened to an intent, in order (id). at: Unix ms. kind 'sent' (the request went out),
+-- 'accepted', 'partially_filled', 'filled', 'rejected', 'canceled', 'unknown' (an answer that did not
+-- settle the outcome), 'stuck' (the outcome cannot be settled; the symbol waits for the owner) or
+-- 'reconciled' (a check against the broker that changed nothing). filled_quantity and avg_price: the
+-- intent's cumulative fills and their average price as of the event, NULL when it reports none.
+-- broker_order_id: the broker's order id the event carried; request_id: the broker's request id (Toss
+-- requestId, for inquiries); error_code: the broker's error code (Toss error.code, KIS msg_cd).
+-- Append-only.
+CREATE TABLE IF NOT EXISTS trade_order_events (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  intent_id       INTEGER NOT NULL REFERENCES trade_intents (id),
+  at              INTEGER NOT NULL,
+  kind            TEXT    NOT NULL CHECK (kind IN ('sent', 'accepted', 'partially_filled', 'filled', 'rejected',
+                                                   'canceled', 'unknown', 'stuck', 'reconciled')),
+  filled_quantity REAL    CHECK (filled_quantity >= 0),
+  avg_price       REAL    CHECK (avg_price > 0),
+  broker_order_id TEXT,
+  request_id      TEXT,
+  error_code      TEXT,
+  CHECK (kind NOT IN ('partially_filled', 'filled') OR filled_quantity > 0),
+  CHECK ((coalesce(filled_quantity, 0) > 0) = (avg_price IS NOT NULL))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS trade_order_events_intent ON trade_order_events (intent_id, id);
+
+CREATE TRIGGER IF NOT EXISTS trade_order_events_no_update
+BEFORE UPDATE ON trade_order_events
+BEGIN
+  SELECT RAISE(ABORT, 'trade order events are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_order_events_no_delete
+BEFORE DELETE ON trade_order_events
+BEGIN
+  SELECT RAISE(ABORT, 'trade order events are append-only');
+END;
+
+-- The bot's holdings at a market's close, one snapshot per market-local trading day, broker and
+-- currency (written whole): quantity and avg_price (average cost) of each symbol held, close its
+-- closing price. Rows of symbols not held are not written.
+CREATE TABLE IF NOT EXISTS trade_positions_daily (
+  date      TEXT NOT NULL,
+  broker    TEXT NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  symbol    TEXT NOT NULL,
+  currency  TEXT NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  quantity  REAL NOT NULL CHECK (quantity > 0),
+  avg_price REAL NOT NULL CHECK (avg_price > 0),
+  close     REAL NOT NULL CHECK (close > 0),
+  PRIMARY KEY (date, broker, symbol)
+) STRICT, WITHOUT ROWID;
+
+-- Daily profit and loss per market-local trading day, broker and currency: realized (sells against
+-- their average cost), fees and taxes of the day, unrealized at the close, capital the trading capital
+-- it is measured against. Rewritten when the day is recomputed.
+CREATE TABLE IF NOT EXISTS trade_pnl_daily (
+  date       TEXT NOT NULL,
+  broker     TEXT NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  currency   TEXT NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  realized   REAL NOT NULL,
+  unrealized REAL NOT NULL,
+  fees       REAL NOT NULL CHECK (fees >= 0),
+  taxes      REAL NOT NULL CHECK (taxes >= 0),
+  capital    REAL NOT NULL CHECK (capital > 0),
+  PRIMARY KEY (date, broker, currency)
+) STRICT, WITHOUT ROWID;
+
+-- Changes to the trading state, limits and stuck symbols, in order (id): at Unix ms, actor 'web' (a
+-- signed-in session: user_id and session, the SHA-256 of the session's token_hash), 'discord' or 'auto'
+-- (the server, e.g. a loss limit or a reconciliation mismatch). action 'mode', 'limit', 'halt',
+-- 'reduce', 'resume' or 'release' (a stuck symbol cleared). detail: JSON of what changed. Append-only.
+CREATE TABLE IF NOT EXISTS trading_audit (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at      INTEGER NOT NULL,
+  actor   TEXT    NOT NULL CHECK (actor IN ('web', 'discord', 'auto')),
+  action  TEXT    NOT NULL CHECK (action IN ('mode', 'limit', 'halt', 'reduce', 'resume', 'release')),
+  user_id INTEGER,
+  session BLOB    CHECK (length(session) = 32),
+  detail  TEXT    NOT NULL CHECK (json_valid(detail)),
+  CHECK ((actor = 'web') = (user_id IS NOT NULL AND session IS NOT NULL))
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS trading_audit_no_update
+BEFORE UPDATE ON trading_audit
+BEGIN
+  SELECT RAISE(ABORT, 'the trading audit is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trading_audit_no_delete
+BEFORE DELETE ON trading_audit
+BEGIN
+  SELECT RAISE(ABORT, 'the trading audit is append-only');
+END;

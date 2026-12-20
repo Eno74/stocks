@@ -14,6 +14,7 @@
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도). 보내기만 한다(`discord-summary.md`) |
 | `internal/economy` | 한국은행 ECOS 조회(`/api/economy/indicators`, `/api/economy/usdkrw`) |
 | `internal/store` | SQLite(`modernc.org/sqlite`) 열기와 embed한 스키마 `schema.sql` 적용 |
+| `internal/trading` | 자동투자 원장 읽기·쓰기(`Ledger`, `ledger.go`): 거래 상태·한도·신호·주문 의도와 이벤트·일일 보유와 손익·감사. 주문을 내지 않고 증권사를 부르지 않으며, 아직 부르는 곳이 없다(`trading.md`) |
 | `internal/shared` | 공용 도우미(`WriteJSON`, `InternalError`, `EnvOr`, `Seoul`, `DateLayout`, `NowMillis`) |
 | `internal/ratelimit` | 클라이언트별 요청 수 제한(로그인 경로) |
 | `internal/testutil` | 기능 패키지 테스트의 요청 도우미. 테스트만 import한다 |
