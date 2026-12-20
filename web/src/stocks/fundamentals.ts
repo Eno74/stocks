@@ -7,16 +7,6 @@ import type {
 } from './model.ts';
 import { formatLargeAmount, formatMultiple, MISSING } from '../lib/format.ts';
 
-/**
- * Stats-row figures of the stock header, in order; the 52-week range and the next earnings follow. The
- * dividend yield sits in the value sub-tab's 밸류 요약 and foreign ownership in the flows sub-tab.
- */
-export const FUNDAMENTAL_STATS: readonly { field: FundamentalField; label: string }[] = [
-  { field: 'marketCap', label: '시가총액' },
-  { field: 'per', label: 'PER' },
-  { field: 'pbr', label: 'PBR' },
-];
-
 const REASON_TEXT: Record<FundamentalReason, string> = {
   'not-configured': '출처 키 없음',
   'not-covered': '출처에 없는 종목',

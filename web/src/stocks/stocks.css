@@ -468,27 +468,56 @@
 
 .stocks-financials-table td:last-child { font-weight: 500; }
 
-/* Stock tab: the header bar (name, quote, grade, figures) over the chart and the sub-tabs. */
-.stocks-head { padding-block: 12px; }
-.stocks-head > .card-body { gap: 0; }
-.stocks-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
-.stocks-head-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.stocks-head-title { display: flex; align-items: center; gap: 4px; }
-.stocks-head-title h2 { margin: 0; font-size: 1.35rem; font-weight: 700; }
-.stocks-head-quote { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+/* Stock tab: the header (who, price, one row of figures) over the chart and the sub-tabs. The price is
+   the largest type on the page; each figure is its value over its name, split by hairlines. */
+.stocks-head { padding-block: 6px 18px; border-bottom: 1px solid var(--rule); container-type: inline-size; }
+.stocks-head-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 36px; }
+.stocks-head-name { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.stocks-head-id { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: var(--ink2); }
+.stocks-head-tag { padding: 1px 6px; border-radius: var(--radius-tag); background: var(--well); font-size: 11.5px; }
+.stocks-head-name h2 { margin: 0 0 8px; font-size: 24px; font-weight: var(--weight-semibold); letter-spacing: -.02em; line-height: 1.25; }
+.stocks-star { gap: 5px; font-size: var(--size-table); }
+.stocks-star[aria-pressed='true'] .stocks-star-mark { color: var(--note); }
+.stocks-head-quote { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; }
 .stocks-head-quote > p { margin: 0; }
-.stocks-head .stocks-quote-price { font-size: 1.9rem; line-height: 1.1; }
-.stocks-head-grade .stocks-grade-chip { min-height: 30px; padding: 0 12px; }
-.stocks-head-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 0 auto; }
-.stocks-head-stats > div { display: flex; flex-direction: column; gap: 2px; }
-.stocks-head-stats dt { font-size: 11px; color: var(--ink2); }
-.stocks-head-stats dd { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
-.stocks-head-stats dd.is-soon, .stocks-head-next { color: var(--stocks-warning); }
-.stocks-head-next { display: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.stocks-head-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.stocks-head .stocks-quote-price { font-size: var(--size-price); font-weight: var(--weight-semibold); letter-spacing: -.03em; line-height: 1; }
+.stocks-head .stocks-quote-price .num-unit { font-size: 17px; margin-left: 3px; }
+.stocks-head-price > .stock-up, .stocks-head-price > .stock-down, .stocks-head-price > .stock-flat {
+  font-size: 16px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.stocks-head-asof { font-size: var(--size-aux); color: var(--ink3); }
+.stocks-head-stats { display: flex; margin: 0 0 0 auto; padding-top: 18px; }
+.stocks-head-stats > div {
+  --fact-ink: var(--ink);
+  --fact-name: var(--ink2);
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 3px;
+  padding: 0 16px;
+  border-left: 1px solid var(--hair);
+}
+/* The next results within two weeks. */
+.stocks-head-stats > .is-soon { --fact-ink: var(--note); --fact-name: var(--note); }
+.stocks-head-stats > div:first-child { padding-left: 0; border-left: 0; }
+.stocks-head-stats > div:last-child { padding-right: 0; }
+.stocks-head-stats dt { font-size: var(--size-aux); color: var(--fact-name); white-space: nowrap; }
+.stocks-head-stats dd { margin: 0; color: var(--fact-ink); font-size: var(--size-card); font-weight: var(--weight-semibold); white-space: nowrap; }
+.stocks-head-stats .stocks-grade-chip { min-height: 22px; padding: 0 7px; font-size: 13px; }
+.stocks-head-none { font-size: var(--size-table); font-weight: var(--weight-regular); color: var(--ink3); }
+.stocks-head-year { min-width: 132px; }
+.stocks-head-year-ends { display: flex; justify-content: space-between; gap: 10px; font-size: var(--size-aux); font-weight: var(--weight-medium); color: var(--ink2); }
+.stocks-head-year-bar { position: relative; display: block; height: 4px; margin: 6px 0 2px; border-radius: 2px; background: var(--sunk); }
+.stocks-head-year-bar > i { position: absolute; top: -4px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+/* Too narrow for one line (the stock tab between its rail and right column): the figures take their own row. */
+@container (max-width: 1040px) {
+  .stocks-head-stats { flex-basis: 100%; margin-left: 0; padding-top: 0; }
+}
 /* 오늘 시세 in one line under the price on phones (StockAside DayQuoteStrip). */
 .stocks-head-day { display: none; }
-.stocks-star { min-width: 2.5rem; justify-content: center; }
-.stocks-star[aria-pressed='true'] { color: var(--stocks-warning); }
 
 /* Sub-tabs on the page background between the chart and the sub-tab's cards: underlined, scrolling
    sideways when they do not fit. */
@@ -572,7 +601,6 @@
 /* Long choices (13F managers) scroll inside the card instead of widening the page. */
 .card-actions > .stocks-segment { overflow-x: auto; scrollbar-width: none; }
 .card-actions > .stocks-segment button { flex: none; }
-.stocks-chart-toggles { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .stocks-toggle-chip {
   display: inline-flex;
   align-items: center;
@@ -589,27 +617,98 @@
 }
 .stocks-toggle-chip::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ink3); }
 .stocks-toggle-chip[aria-pressed='true'] { background: var(--sunk); border-color: var(--ink3); color: var(--ink); }
-.stocks-toggle-chip.is-ma[aria-pressed='true']::before { background: var(--ma20); }
-.stocks-toggle-chip.is-cloud[aria-pressed='true']::before { background: var(--stocks-cloud); }
-.stocks-toggle-chip.is-volume[aria-pressed='true']::before { background: var(--ink2); }
-/* 더보기 shows the minute intervals and 일목균형표 on phones; wider screens always show them. */
-.stocks-chart-more { display: none; }
-.stocks-chart-more::before { content: none; }
 
-/* Chart */
-.stocks-chart { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.stocks-chart-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ink2); }
-.stocks-chart-legend li { display: inline-flex; align-items: center; gap: 6px; }
-.stocks-chart-legend strong { color: var(--ink); font-weight: 500; }
-.stocks-legend-line { width: 14px; height: 2px; background: var(--ma); }
-.stocks-legend-box { width: 14px; height: 10px; border-radius: 2px; box-sizing: border-box; }
+/* Chart: the tools row (period, interval, overlays), the drawing column and the plot. Panes share one
+   time axis; the legend and the filing tooltip sit on the plot. */
+.stocks-chart-card { gap: 0; padding-block: 0; border-bottom: 1px solid var(--rule); }
+.stocks-chart-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 0; border-bottom: 1px solid var(--hair); }
+.stocks-chart-tools .stocks-segment button { min-height: 28px; min-width: 0; padding: 0 10px; font-size: 12.5px; }
+.stocks-chart-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12.5px; color: var(--ink2); }
+.stocks-chart-toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+.stocks-chart-check { margin: 0; accent-color: var(--ink); }
+.stocks-chart-large { margin-left: auto; font-size: 12.5px; }
+/* 더보기 shows the minute intervals, 일목 and the range cone on phones; wider screens always show them. */
+.stocks-chart-more { display: none; font-size: 12.5px; }
+.stocks-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.stocks-plot-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 10px 0 14px 12px; }
+.stocks-draw { display: flex; flex-direction: column; gap: 2px; padding: 12px 4px 0 0; border-right: 1px solid var(--hair); }
+.stocks-draw-tool {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink2);
+  cursor: not-allowed;
+}
+.stocks-draw-tool:hover { background: var(--well); }
+.stocks-draw svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.stocks-draw-sep { height: 1px; margin: 4px 3px; background: var(--hair); }
+.stocks-chart { margin: 0; min-width: 0; }
+.stocks-chart-canvas, .stocks-chart-plot { position: relative; }
+.stocks-chart-legend { display: flex; flex-direction: column; gap: 1px; padding-bottom: 6px; font-size: var(--size-aux); line-height: 1.6; }
+.stocks-chart-legend.is-over { position: absolute; top: 2px; left: 8px; right: 80px; padding: 0; pointer-events: none; }
+.stocks-chart-ohlc, .stocks-chart-lines { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.stocks-chart-ohlc b { font-weight: var(--weight-semibold); }
+.stocks-chart-lines { gap: 0 12px; color: var(--ink2); }
+.stocks-chart-lines > span { display: inline-flex; align-items: center; }
+.stocks-chart-lines .num { margin-left: 4px; color: var(--ink); }
+.stocks-legend-line { display: inline-block; width: 10px; height: 2px; margin-right: 4px; background: var(--ma); }
+.stocks-legend-box { display: inline-block; width: 12px; height: 9px; margin-right: 4px; border-radius: 2px; box-sizing: border-box; }
 .stocks-legend-cloud { background: color-mix(in srgb, var(--stocks-cloud) 25%, transparent); border: 1px solid color-mix(in srgb, var(--stocks-cloud) 55%, transparent); }
-.stocks-legend-cone { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--stocks-range) 45%, transparent) 50%, transparent); }
-.stocks-chart-info { color: var(--ink2); font-size: .8rem; min-height: 1.2em; }
 .stocks-chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
-.stocks-chart-pane { fill: var(--paper); }
 .stocks-chart-grid { stroke: var(--hair); }
-.stocks-chart-labels { fill: var(--ink2); font-size: 11px; }
+.stocks-chart-rule { stroke: var(--rule); }
+.stocks-chart-labels { fill: var(--ink3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.stocks-chart-labels .is-value, .stocks-chart-labels.is-value, .stocks-chart-labels > .is-value { fill: var(--ink2); }
+.stocks-chart-reference { stroke: var(--ink3); stroke-dasharray: 2 3; }
+.stocks-chart-last { stroke: var(--ink2); stroke-dasharray: 1 2; opacity: .7; }
+.stocks-chart-last.is-up { stroke: var(--up); }
+.stocks-chart-last.is-down { stroke: var(--dn); }
+.stocks-chart-band { fill: var(--well); }
+.stocks-chart-rsi { fill: none; stroke: var(--ink2); stroke-width: 1.3; }
+.stocks-chart-date rect { fill: var(--ink); }
+.stocks-chart-date text { fill: var(--paper); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stocks-chart-mark {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--ink2);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: var(--weight-semibold);
+  line-height: 16px;
+  cursor: pointer;
+}
+.stocks-chart-mark.is-many { box-shadow: 2px -2px 0 -1px var(--paper), 2px -2px 0 0 var(--ink2); }
+.stocks-chart-mark:hover, .stocks-chart-mark.is-open { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.stocks-chart-tip {
+  position: absolute;
+  z-index: 2;
+  top: var(--tip-top);
+  left: var(--tip-left);
+  width: var(--tip-width);
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  box-shadow: 0 6px 18px -6px rgb(20 24 30 / 22%);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.stocks-chart-tip p { margin: 0; }
+.stocks-chart-tip ul { margin: 2px 0 6px; padding: 0; list-style: none; font-size: var(--size-table); font-weight: var(--weight-semibold); }
+.stocks-chart-tip-when, .stocks-chart-tip-more { font-size: 11.5px; color: var(--ink3); }
+.stocks-chart-tip .stocks-chart-tip-links { display: flex; gap: 12px; margin-top: 4px; }
+.stocks-chart-tip-links a { font-weight: var(--weight-medium); }
 .stocks-chart-future { fill: var(--well); }
 .stocks-chart-future-edge { stroke: var(--rule); stroke-dasharray: 4 4; }
 .stocks-chart-cone { fill: var(--stocks-range); fill-opacity: .02; }
@@ -621,16 +720,16 @@
 .stocks-ma-60 { --ma: var(--ma60); }
 .stocks-ma-120 { --ma: var(--ink3); }
 .stocks-chart-ma { fill: none; stroke: var(--ma); stroke-width: 1.6; }
-.stocks-chart-cross { stroke: var(--ink3); }
-.stocks-chart-volume { opacity: .7; }
-.stocks-chart-tag rect { fill: var(--stocks-flat); }
-.stocks-chart-tag.is-up rect { fill: var(--stocks-up); }
-.stocks-chart-tag.is-down rect { fill: var(--stocks-down); }
-.stocks-chart-tag text { fill: var(--paper); font-size: 11px; font-weight: 700; }
+.stocks-chart-cross { stroke: var(--ink2); stroke-dasharray: 3 3; }
+.stocks-chart-volume { opacity: .45; }
+.stocks-chart-tag rect { fill: var(--ink2); }
+.stocks-chart-tag.is-up rect { fill: var(--up); }
+.stocks-chart-tag.is-down rect { fill: var(--dn); }
+.stocks-chart-tag text { fill: #fff; font-size: 11.5px; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .stocks-chart-tag.is-range rect { fill: var(--paper); stroke: var(--stocks-range); }
 .stocks-chart-tag.is-range text { fill: var(--stocks-range-fg); }
-.stocks-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.stocks-signal { font-size: 12px; padding: 4px 10px; border-radius: var(--radius-tag); background: var(--well); color: var(--ink2); }
+.stocks-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--size-aux); color: var(--ink2); }
+.stocks-signal + .stocks-signal::before { content: '·'; margin-right: 14px; color: var(--ink3); }
 
 /* Disclosure timeline: one colour per kind for the filter chips, the list and the chart dots */
 .stocks .is-kind-earnings { --kind: var(--ma5); }
@@ -638,10 +737,6 @@
 .stocks .is-kind-current { --kind: var(--ink); }
 .stocks .is-kind-ownership { --kind: var(--ma60); }
 .stocks .is-kind-other { --kind: var(--ink2); }
-.stocks-chart-mark { fill: var(--kind); stroke: var(--paper); stroke-width: 1; }
-.stocks-chart-mark.is-focused { stroke: var(--ink); stroke-width: 2; }
-.stocks-legend-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ma5); }
-.stocks-chart-info-marks { color: var(--ink); }
 .stocks-disclosure-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .stocks-disclosure-filters .stocks-toggle-chip[aria-pressed='true']::before { background: var(--kind); }
 .stocks-disclosure-list { margin: 0; padding: 0; list-style: none; max-height: 420px; overflow-y: auto; font-size: 13px; }
@@ -828,26 +923,31 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 
 /* Phones: card order comes from layoutConfig.ts. */
 @media (max-width: 640px) {
-  .stocks-chart-toggles { margin-left: 0; }
   .stocks-chart-more { display: inline-flex; }
-  .stocks-chart-card:not(.is-more) .is-extra:not([aria-pressed='true']) { display: none; }
-  /* Compact switches, so the intervals, the overlays and 더보기 share the second line. */
-  .stocks-chart-card .stocks-segment button { min-width: 36px; padding: 0 8px; }
-  .stocks-chart-card .stocks-toggle-chip { gap: 4px; padding: 0 8px; font-size: 12px; }
+  .stocks-chart-large { display: none; }
+  .stocks-chart-card:not(.is-more) .is-extra:not([aria-pressed='true'], :has(input:checked)) { display: none; }
+  .stocks-chart-tools { gap: 8px 12px; }
+  .stocks-chart-tools .stocks-segment button { padding: 0 8px; }
+  .stocks-draw { display: none; }
+  .stocks-plot { grid-template-columns: minmax(0, 1fr); }
+  .stocks-plot-main { padding-left: 0; }
+  /* The tooltip spans the plot instead of following its mark. */
+  .stocks-chart-tip { left: 0; right: 0; width: auto; }
 
   .stocks-section-note { display: none; }
   .stocks-section-short { display: inline; }
   .stocks-section-head .layout-reset:disabled { display: none; }
 
-  .stocks-head-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name grade' 'quote next' 'day day'; gap: 6px 10px; }
-  .stocks-head-name { grid-area: name; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-  .stocks-head-title h2 { font-size: 1.15rem; }
-  .stocks-head-quote { grid-area: quote; }
-  .stocks-head-quote .stock-live { display: none; }
-  .stocks-head .stocks-quote-price { font-size: 1.6rem; }
-  .stocks-head-grade { grid-area: grade; justify-self: end; }
-  .stocks-head-stats { display: none; }
-  .stocks-head-next { display: block; grid-area: next; align-self: center; justify-self: end; }
+  .stocks-head-main { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; }
+  .stocks-head-name { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 10px; }
+  .stocks-head-id, .stocks-head-name h2 { grid-column: 1; }
+  .stocks-head-name h2 { margin: 0; font-size: 20px; }
+  .stocks-star { grid-column: 2; grid-row: 1 / span 2; }
+  .stocks-head-quote { padding-top: 0; gap: 4px; }
+  .stocks-head .stocks-quote-price { font-size: 30px; }
+  /* The figures scroll sideways in one row rather than wrapping under each other. */
+  .stocks-head-stats { margin: 0; padding: 0 0 2px; overflow-x: auto; scrollbar-width: none; }
+  .stocks-head-stats > div { padding: 0 12px; }
   .stocks-head-day {
     display: grid;
     grid-area: day;
