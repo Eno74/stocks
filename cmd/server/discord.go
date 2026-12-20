@@ -130,7 +130,7 @@ func weeklyTrading(api *trading.API) stocks.WeeklyTradingFunc {
 			return stocks.WeeklyTrading{}, err
 		}
 		out := stocks.WeeklyTrading{Running: w.Running, Mode: string(w.Mode), Sleeves: make([]stocks.WeeklyBook, len(w.Sleeves)),
-			Account: stocks.WeeklyBook(w.Account), SP500: w.SP500, Orders: counts(w.Orders), Held: counts(w.Held),
+			Account: stocks.WeeklyBook(w.Account), SP500: w.SP500, Benchmark: w.Benchmark, Orders: counts(w.Orders), Held: counts(w.Held),
 			Rejected: counts(w.Rejected), Halts: counts(w.Halts)}
 		for i, b := range w.Sleeves {
 			out.Sleeves[i] = stocks.WeeklyBook(b)

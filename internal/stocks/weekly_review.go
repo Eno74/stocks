@@ -20,11 +20,11 @@ import (
 // Weekly review: every Sunday at the review time (Seoul, 20:00 unless STOCKS_WEEKLY_REVIEW_TIME says
 // otherwise) one review of the week, Monday to Sunday, is stored and posted to the Discord trading
 // channel. Its numbers are code's: the trading ledger's week (the cmd/server function over
-// trading.API.Week: each sleeve's and the account's return and worst day-end decline, the account's
-// S&P 500 exposure, the week's orders, holds, rejections and the server's own halts by reason), the S&P
-// 500 held as it is (weeklyBenchmark's total return over the same week), the theses decided or canceled
-// in the week with the misses listed, and next week's schedule (the watchlist's earnings, the FOMC
-// and CPI releases, closures and option expiries).
+// trading.API.Week: each sleeve's and the account's return and worst day-end decline, the S&P 500 ETF
+// held as it is over the same week, the account's S&P 500 exposure, the week's orders, holds,
+// rejections and the server's own halts by reason), the theses decided or canceled in the week with the
+// misses listed, and next week's schedule (the watchlist's earnings, the FOMC and CPI releases, closures
+// and option expiries).
 //
 // With STOCKS_DEEPSEEK_API_KEY, DeepSeek adds a few sentences reading those numbers: it gets the
 // rates and counts only (no symbol, name, price, amount or holding), writes no number itself (a
@@ -56,9 +56,6 @@ const (
 	weeklyLines     = 4
 	weeklyLineMax   = 150
 	weeklyAITimeout = 90 * time.Second
-	// weeklyBenchmark is the S&P 500 held as it is: TIGER 미국S&P500, a KRX listing in won like the
-	// account (the dca sleeve's ETF, docs/trading.md 9), collected daily with the owner's symbols.
-	weeklyBenchmark = "360750"
 	// weeklyListMax reviews answer GET /api/stocks/weekly-reviews, newest first.
 	weeklyListMax = 26
 )
@@ -76,9 +73,9 @@ const (
 // WeeklyTradingFunc reads the trading ledger's week of trading days from (Monday) through to (Sunday).
 type WeeklyTradingFunc func(ctx context.Context, from, to string) (WeeklyTrading, error)
 
-// WeeklyTrading is the trading part of a review: rates are fractions, Benchmark the S&P 500 held as it
-// is over the same week (weeklyBenchmark), SP500 the account's S&P 500 exposure when the review was
-// made. Counts are reasons and how many decisions had them (trading.Week).
+// WeeklyTrading is the trading part of a review (trading.Week): rates are fractions, Benchmark the S&P
+// 500 ETF held as it is over the same week (the trading record's benchmark), SP500 the account's S&P
+// 500 exposure when the review was made. Counts are reasons and how many decisions had them.
 type WeeklyTrading struct {
 	Running   bool          `json:"running"`
 	Mode      string        `json:"mode"`
@@ -320,9 +317,6 @@ func (s *Server) weeklyReport(ctx context.Context, week, sunday string, now time
 			// The rest of the review still goes out; the page and the message say the ledger was not read.
 			log.Printf("weekly review: the trading week: %v", err)
 		} else {
-			if t.Benchmark, err = s.weeklyBenchmark(ctx, week, sunday); err != nil {
-				return rep, err
-			}
 			rep.Trading = &t
 		}
 	}
@@ -362,28 +356,6 @@ func earningsTiming(timing *string) *string {
 		return new("장 후")
 	}
 	return nil
-}
-
-// weeklyBenchmark is weeklyBenchmark's total return from its last close before Monday week to its
-// last close through Sunday sunday; nil without both.
-func (s *Server) weeklyBenchmark(ctx context.Context, week, sunday string) (*float64, error) {
-	got, err := s.TotalReturnCloses(ctx, []string{weeklyBenchmark}, addDate(week, -14))
-	if err != nil {
-		return nil, err
-	}
-	var base, end float64
-	for _, c := range got[weeklyBenchmark] {
-		switch {
-		case c.Date < week:
-			base = c.Close
-		case c.Date <= sunday:
-			end = c.Close
-		}
-	}
-	if base <= 0 || end <= 0 {
-		return nil, nil
-	}
-	return new(end/base - 1), nil
 }
 
 // weeklyTheses are uid's theses decided (the deciding date, or the deadline of an expiry without

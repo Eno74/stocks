@@ -26,6 +26,10 @@ type Week struct {
 	// SP500 is the account's S&P 500 exposure at the engine's latest quotes (status sp500.weight); nil
 	// without a capital or while a listing held has no quote.
 	SP500 *float64
+	// Benchmark is the return over the week of holding the performance screen's benchmark (the first
+	// accumulating sleeve's ETF, benchmarkSymbol): its last close before the week to its last close in
+	// it. Nil without an engine, that sleeve or both closes.
+	Benchmark *float64
 	// Orders are the intents that passed the risk check, by their state now.
 	Orders []WeekCount
 	// Held are the buys the quote book held to the end of their order window, by failed check.
@@ -38,10 +42,11 @@ type Week struct {
 	Halts []WeekCount
 }
 
-// WeekBook is the week of one sleeve or the account: Return is the change of its equity over the
-// week against its capital plus the equity before the week; Drawdown the deepest fall of that sum
-// from its high within the week, both as fractions over the day-end snapshots (trade_pnl_daily). Nil
-// without a snapshot in the week, or when it held fills before the week but has no snapshot before it.
+// WeekBook is the week of one sleeve or the account on its equity curve (equityCurve, the performance
+// screen's: capital, realized less fees and taxes, unrealized at each day-end snapshot): Return is the
+// last point in the week over the last point before it, Drawdown the deepest fall from the high within
+// the week, both as fractions. Nil without a snapshot in the week, or when it held fills before the
+// week but has no snapshot before it.
 type WeekBook struct {
 	ID       string
 	Return   *float64
@@ -88,14 +93,6 @@ func (a *API) Week(ctx context.Context, from, to string) (Week, error) {
 	if err != nil {
 		return Week{}, err
 	}
-	fills, err := a.ledger.fills(ctx, broker)
-	if err != nil {
-		return Week{}, fmt.Errorf("fills: %w", err)
-	}
-	rows, err := a.ledger.PnL(ctx, broker, "", to)
-	if err != nil {
-		return Week{}, fmt.Errorf("daily profit: %w", err)
-	}
 	intents, err := a.ledger.Intents(ctx, start, end)
 	if err != nil {
 		return Week{}, fmt.Errorf("intents: %w", err)
@@ -105,27 +102,13 @@ func (a *API) Week(ctx context.Context, from, to string) (Week, error) {
 		return Week{}, fmt.Errorf("audit: %w", err)
 	}
 
-	w := Week{Running: st.Running, Mode: st.EngineMode, SP500: st.SP500.Weight}
-	books := replay(fills)
-	before := map[string]bool{}
-	for _, f := range fills {
-		if f.at.Before(start) {
-			before[f.sleeve] = true
-		}
+	w := Week{Running: st.Running, Mode: st.EngineMode, SP500: st.SP500.Weight, Account: WeekBook{}}
+	if err := a.weekBooks(ctx, &w, st, broker, start, from, to); err != nil {
+		return Week{}, err
 	}
-	ids := make([]string, 0, len(st.Sleeves))
-	for _, s := range st.Sleeves {
-		ids = append(ids, s.ID)
-		var sleeveRows []DailyPnL
-		for _, r := range rows {
-			if r.Sleeve == s.ID {
-				sleeveRows = append(sleeveRows, r)
-			}
-		}
-		w.Sleeves = append(w.Sleeves, weekBook(s.ID, sleeveRows, sleevesOf(books, s.ID), before[s.ID], from))
+	if w.Benchmark, err = a.weekBenchmark(ctx, first, from, to); err != nil {
+		return Week{}, err
 	}
-	w.Account = weekBook("", rows, sleevesOf(books, allSleeves(books)...), len(before) > 0, from)
-
 	if err := a.weekCounts(ctx, &w, intents, broker); err != nil {
 		return Week{}, err
 	}
@@ -150,62 +133,121 @@ func (a *API) Week(ctx context.Context, from, to string) (Week, error) {
 	return w, nil
 }
 
-// weekBook is the week of the sleeves ps from their daily rows up to the week's end: from is the
-// week's first trading day, before whether they held fills before the week began.
-func weekBook(id string, rows []DailyPnL, ps []*positions, before bool, from string) WeekBook {
-	type day struct {
-		date                string
-		unrealized, capital float64
+// weekBooks measures each sleeve of st and the account on the equity curves of the performance screen
+// (performance) of the week's trading days from through to: start is when the week began (Monday
+// 07:00). Nothing is measured before the ledger started.
+func (a *API) weekBooks(ctx context.Context, w *Week, st statusJSON, broker Broker, start time.Time, from, to string) error {
+	for _, s := range st.Sleeves {
+		w.Sleeves = append(w.Sleeves, WeekBook{ID: s.ID})
 	}
-	var days []day
-	for _, r := range rows {
-		if n := len(days); n > 0 && days[n-1].date == r.Date {
-			days[n-1].unrealized += r.Unrealized
-			days[n-1].capital += r.Capital
-			continue
+	started, err := a.ledger.started(ctx)
+	if err != nil || started.IsZero() {
+		return err
+	}
+	begin := tradingDay(started)
+	rows, err := a.ledger.PnL(ctx, broker, begin, to)
+	if err != nil {
+		return fmt.Errorf("daily profit: %w", err)
+	}
+	fills, err := a.ledger.fills(ctx, broker)
+	if err != nil {
+		return fmt.Errorf("fills: %w", err)
+	}
+	books := replay(fills)
+	before := map[string]bool{}
+	for _, f := range fills {
+		if f.at.Before(start) {
+			before[f.sleeve] = true
 		}
-		days = append(days, day{r.Date, r.Unrealized, r.Capital})
 	}
+	// equityCurve stops before its today: the day after the week.
+	after := tradingDay(start.AddDate(0, 0, 7))
+	// latest is each sleeve's newest row: its capital when the configuration has none.
+	latest := map[string]DailyPnL{}
+	for _, row := range rows {
+		latest[row.Sleeve] = row
+	}
+	capitalOr := func(c *float64, row float64) float64 {
+		if c != nil {
+			return *c
+		}
+		return row
+	}
+	for i, s := range st.Sleeves {
+		if capital := capitalOr(s.Capital, latest[s.ID].Capital); capital > 0 {
+			mine := func(id string) bool { return id == s.ID }
+			points := equityCurve(begin, after, capital, rows, mine, sleevesOf(books, s.ID), bookJSON{})
+			w.Sleeves[i] = weekBook(s.ID, points, from, before[s.ID])
+		}
+	}
+	sum := 0.0
+	for _, row := range latest {
+		sum += row.Capital
+	}
+	if capital := capitalOr(st.Account.Capital, sum); capital > 0 {
+		all := func(string) bool { return true }
+		points := equityCurve(begin, after, capital, rows, all, sleevesOf(books, allSleeves(books)...), bookJSON{})
+		w.Account = weekBook("", points, from, len(before) > 0)
+	}
+	return nil
+}
+
+// weekBook is the week from its first trading day from on the equity points of one curve (its start,
+// then each day-end snapshot): before is whether the curve's sleeves held fills before the week began,
+// when the start of the ledger is no base.
+func weekBook(id string, points []curvePointJSON, from string, before bool) WeekBook {
 	out := WeekBook{ID: id}
-	i := slices.IndexFunc(days, func(d day) bool { return d.date >= from })
-	if i < 0 {
+	i := slices.IndexFunc(points, func(p curvePointJSON) bool { return p.Kind == pointClose && p.Date >= from })
+	if i < 1 {
 		return out
 	}
-	week := days[i:]
-	capital := week[len(week)-1].capital
-	if capital <= 0 {
+	base := points[i-1]
+	if base.Kind == pointStart && before || base.Equity <= 0 {
 		return out
 	}
-	equity := func(d day) float64 {
-		sum := d.unrealized
-		for _, p := range ps {
-			for date, v := range p.realized {
-				if date <= d.date {
-					sum += v
-				}
-			}
-		}
-		return sum
+	peak, drawdown := base.Equity, 0.0
+	for _, p := range points[i:] {
+		peak = max(peak, p.Equity)
+		drawdown = max(drawdown, (peak-p.Equity)/peak)
 	}
-	base := 0.0
-	switch {
-	case i > 0:
-		base = equity(days[i-1])
-	case before:
-		return out
-	}
-	peak, drawdown := capital+base, 0.0
-	if peak <= 0 {
-		return out
-	}
-	for _, d := range week {
-		v := capital + equity(d)
-		peak = max(peak, v)
-		drawdown = max(drawdown, (peak-v)/peak)
-	}
-	out.Return = new((capital+equity(week[len(week)-1]))/(capital+base) - 1)
+	out.Return = new(points[len(points)-1].Equity/base.Equity - 1)
 	out.Drawdown = new(drawdown)
 	return out
+}
+
+// weekBenchmark is the week's change of the performance screen's benchmark (benchmarkSymbol) from the
+// engine's daily closes; nil without an engine or that symbol.
+func (a *API) weekBenchmark(ctx context.Context, first time.Time, from, to string) (*float64, error) {
+	if a.engine == nil || a.engine.cfg.Daily == nil {
+		return nil, nil
+	}
+	symbol := benchmarkSymbol(a.engine.cfg.Sleeves)
+	if symbol == "" {
+		return nil, nil
+	}
+	closes, err := a.engine.cfg.Daily(ctx, []string{symbol}, first.AddDate(0, 0, -14).Format(shared.DateLayout))
+	if err != nil {
+		return nil, fmt.Errorf("benchmark closes: %w", err)
+	}
+	return weekChange(closes[symbol], from, to), nil
+}
+
+// weekChange is the change from the last of closes (oldest first) before from to the last on or before
+// to; nil without both.
+func weekChange(closes []Close, from, to string) *float64 {
+	var base, end float64
+	for _, c := range closes {
+		switch {
+		case c.Date < from:
+			base = c.Close
+		case c.Date <= to:
+			end = c.Close
+		}
+	}
+	if base <= 0 || end <= 0 {
+		return nil
+	}
+	return new(end/base - 1)
 }
 
 // weekCounts counts intents, the week's intents at broker, into w's orders, holds and rejections.

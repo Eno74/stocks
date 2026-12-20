@@ -86,8 +86,6 @@ func New(db *sql.DB, brokers Brokers) *Server {
 	s.stocks = newStocksService(brokers)
 	s.universe = gradeUniverses
 	if s.stocks != nil {
-		// The weekly review's S&P 500 held as it is is collected with the owner's symbols.
-		s.trading = []string{weeklyBenchmark}
 		s.events = newEventCollector(s)
 		s.disclosures = newDisclosureService(s)
 		s.digests = newFilingDigester(s)

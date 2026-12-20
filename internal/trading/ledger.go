@@ -487,28 +487,6 @@ func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEn
 	return out, rows.Err()
 }
 
-// AuditBetween reads the audit rows of [from, to), oldest first.
-func (l *Ledger) AuditBetween(ctx context.Context, from, to time.Time) ([]AuditEntry, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, detail FROM trading_audit
-		WHERE at >= ? AND at < ? ORDER BY id`, from.UnixMilli(), to.UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AuditEntry
-	for rows.Next() {
-		var e AuditEntry
-		var at int64
-		var detail []byte
-		if err := rows.Scan(&e.ID, &at, &e.Actor.Kind, &e.Action, &detail); err != nil {
-			return nil, err
-		}
-		e.At, e.Detail = time.UnixMilli(at), detail
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // RecordSignal appends a signal and returns its id.
 func (l *Ledger) RecordSignal(ctx context.Context, s Signal) (int64, error) {
 	res, err := l.db.ExecContext(ctx, `INSERT INTO trade_signals (sleeve, strategy, version, mode, as_of, symbol, target_kind, target,

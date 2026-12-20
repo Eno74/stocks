@@ -184,7 +184,8 @@ function TradingWeek({ trading }: { trading: WeeklyTrading }) {
         </div>
       )}
       <p className="stocks-source-note">
-        거래일 끝 스냅샷으로 잰 원화 기준입니다. S&amp;P 500 단순 보유는 같은 주의 TIGER 미국S&amp;P500(원화) 수정 종가 수익률, 옆은 계좌와의 차이입니다.
+        거래일 끝 스냅샷으로 잰 원화 기준입니다(자동투자 기록의 자산 곡선과 같은 계산). S&amp;P 500 단순 보유는 같은 주 정기 적립 묶음 ETF(기본 TIGER
+        미국S&amp;P500)의 수정 종가 수익률, 옆은 계좌와의 차이입니다.
       </p>
     </>
   );

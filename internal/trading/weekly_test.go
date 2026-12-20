@@ -53,7 +53,12 @@ func TestWeekMeasuresTheWeekAndCountsItsDecisions(t *testing.T) {
 		}
 	}
 
-	// Before the week: core holds 10, gap holds 1 but has no snapshot before the week.
+	// The ledger starts (its first mode row); before the week core holds 10, gap holds 1 but has no
+	// snapshot before the week.
+	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE"}, Actor{Kind: ActorAuto}, AuditMode,
+		when("2026-11-30 08:00:00")); err != nil {
+		t.Fatal(err)
+	}
 	order("core", "A000001", SideBuy, 10, 1000, "2026-12-10 10:00:00", "")
 	order("gap", "A000003", SideBuy, 1, 100, "2026-12-01 10:00:00", "")
 	row("2026-12-11", "core", 500, 100_000)
@@ -126,8 +131,8 @@ func TestWeekMeasuresTheWeekAndCountsItsDecisions(t *testing.T) {
 	if !near(w.Account.Return, 163_300.0/160_500-1) || !near(w.Account.Drawdown, 2_900.0/162_100) {
 		t.Errorf("account %+v", w.Account)
 	}
-	if w.Running || w.Mode != ModeOff {
-		t.Errorf("running %v, mode %s", w.Running, w.Mode)
+	if w.Running || w.Mode != ModeOff || w.Benchmark != nil {
+		t.Errorf("running %v, mode %s, benchmark %v without an engine", w.Running, w.Mode, w.Benchmark)
 	}
 	for name, c := range map[string]struct{ got, want []WeekCount }{
 		"orders":   {w.Orders, []WeekCount{{"체결", 2}, {"거절", 1}}},
@@ -138,5 +143,19 @@ func TestWeekMeasuresTheWeekAndCountsItsDecisions(t *testing.T) {
 		if !slices.Equal(c.got, c.want) {
 			t.Errorf("%s = %+v, want %+v", name, c.got, c.want)
 		}
+	}
+}
+
+func TestWeekChangeOfTheBenchmark(t *testing.T) {
+	closes := []Close{{"2026-12-10", 99}, {"2026-12-11", 100}, {"2026-12-17", 101}, {"2026-12-18", 102.5}, {"2026-12-21", 110}}
+	if got := weekChange(closes, "2026-12-14", "2026-12-20"); got == nil || math.Abs(*got-0.025) > 1e-12 {
+		t.Errorf("week %v, want +2.5%% from the last close before it to its last", got)
+	}
+	// No close before the week, or none in it: nothing to compare.
+	if got := weekChange(closes[2:], "2026-12-14", "2026-12-20"); got != nil {
+		t.Errorf("without a base: %v", *got)
+	}
+	if got := weekChange(closes[:2], "2026-12-14", "2026-12-20"); got != nil {
+		t.Errorf("without a close in the week: %v", *got)
 	}
 }

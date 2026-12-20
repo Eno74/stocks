@@ -3,7 +3,6 @@ package stocks
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,7 +54,7 @@ type weeklyTestTrading struct{ asked []string }
 
 func (f *weeklyTestTrading) week(_ context.Context, from, to string) (WeeklyTrading, error) {
 	f.asked = append(f.asked, from+"/"+to)
-	return WeeklyTrading{Running: true, Mode: "paper", Account: WeeklyBook{Return: new(0.0042), Drawdown: new(0.003)},
+	return WeeklyTrading{Running: true, Mode: "paper", Account: WeeklyBook{Return: new(0.0042), Drawdown: new(0.003)}, Benchmark: new(0.025),
 		Sleeves: []WeeklyBook{{ID: "dca", Return: new(0.006), Drawdown: new(0.002)}}, SP500: new(0.5),
 		Orders: []WeeklyCount{{"체결", 3}}, Held: []WeeklyCount{}, Rejected: []WeeklyCount{{"가격 범위", 2}}, Halts: []WeeklyCount{}}, nil
 }
@@ -258,22 +257,13 @@ func TestWeeklyReportReadsTheWeekAndNextWeek(t *testing.T) {
 		now.Unix(), string(events)); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		date  string
-		close float64
-	}{{"2026-12-10", 99}, {"2026-12-11", 100}, {"2026-12-18", 102.5}, {"2026-12-21", 110}} {
-		if _, err := s.db.Exec(`INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume)
-			VALUES (?, ?, 0, 0, 0, 0, ?, 0)`, weeklyBenchmark, c.date, c.close); err != nil {
-			t.Fatal(err)
-		}
-	}
 	tr := &weeklyTestTrading{}
 	rep, err := s.weeklyReport(context.Background(), "2026-12-14", "2026-12-20", now, tr.week)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Trading == nil || rep.Trading.Benchmark == nil || math.Abs(*rep.Trading.Benchmark-0.025) > 1e-12 {
-		t.Fatalf("benchmark %+v; want +2.5%% from the close before the week to the week's last", rep.Trading)
+	if rep.Trading == nil || len(tr.asked) != 1 || tr.asked[0] != "2026-12-14/2026-12-20" {
+		t.Fatalf("trading %+v, asked %q", rep.Trading, tr.asked)
 	}
 	th := rep.Theses
 	if th.Achieved != 1 || th.Missed != 2 || len(th.Misses) != 2 || th.Judged != 4 {
