@@ -7,18 +7,19 @@ import { useRailColumn } from '../layout/Workspace.tsx';
 import { caches } from '../lib/cache.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
+  filingsHash,
   HOME_HASH,
   pushHash,
   type StockSub,
-  type StocksMenu,
+  type StocksTab,
   stocksHash,
-  stocksMenuOf,
   stocksViewOf,
   useShownHash,
 } from '../lib/route.ts';
 import { signOut, useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
+import { FilingsScreen } from './FilingsScreen.tsx';
 import { HaltButton } from '../ui/HaltButton.tsx';
 import { LoginPanel } from '../ui/LoginPanel.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
@@ -29,7 +30,7 @@ import { StockSearch } from './StockSearch.tsx';
 import { StocksHome } from './StocksHome.tsx';
 import { WatchRail } from './WatchRail.tsx';
 
-const MENU: readonly { id: StocksMenu; label: string }[] = [
+const MENU: readonly { id: StocksTab; label: string }[] = [
   { id: 'home', label: '홈' },
   { id: 'stock', label: '종목 분석' },
   { id: 'filings', label: '공시·리포트' },
@@ -65,8 +66,9 @@ export function StocksScheduleLayout() {
 
 /**
  * The page: the top bar (menu, search, theme, 긴급 정지), the market strip, then home, one symbol's
- * detail or the schedule. Each view (and each sub-tab of the stock view) is its own hash (lib/route.ts
- * stocksHash), so a link opens it directly and the browser's back button walks back through them.
+ * detail, the filings and reports or the schedule. Each view (each sub-tab of the stock view, each entry
+ * of the filings view) is its own hash (lib/route.ts), so a link opens it directly and the browser's back
+ * button walks back through them.
  */
 export function StocksPage() {
   const { session, account } = useActiveAccount();
@@ -74,11 +76,17 @@ export function StocksPage() {
   const view = stocksViewOf(hash);
   const { tab, symbol: shownSymbol, sub } = view;
   // The last symbol opened stays picked on the other views and is where 종목 분석 returns, on the
-  // sub-tab last shown there (공시·리포트 is its own menu item).
+  // sub-tab last shown there. 공시·리포트 returns to that symbol too, or to the whole watchlist when it
+  // was last shown on it.
   const [selected, setSelected] = useState<string | null>(shownSymbol);
   if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
-  const [selectedSub, setSelectedSub] = useState<StockSub>(sub === 'filings' ? 'overview' : sub);
-  if (tab === 'stock' && sub !== 'filings' && sub !== selectedSub) setSelectedSub(sub);
+  const [selectedSub, setSelectedSub] = useState<StockSub>(sub);
+  if (tab === 'stock' && sub !== selectedSub) setSelectedSub(sub);
+  const [filingsAll, setFilingsAll] = useState(false);
+  const shownAll = tab === 'filings' ? shownSymbol === null : tab === 'stock' ? false : filingsAll;
+  if (shownAll !== filingsAll) setFilingsAll(shownAll);
+  // The date the filings view asked the stock view's chart to show, until the chart takes it.
+  const [chartAt, setChartAt] = useState<{ symbol: string; date: string } | null>(null);
   // Phones fold the search into a button in the bar.
   const [searching, setSearching] = useState(false);
   const searchBox = useRef<HTMLElement>(null);
@@ -110,7 +118,7 @@ export function StocksPage() {
   // opened on, so picking a symbol or going back closes it.
   const railColumn = useRailColumn();
   const [drawerHash, setDrawerHash] = useState<string | null>(null);
-  const hasRail = account !== null && tab !== 'schedule';
+  const hasRail = account !== null && (tab === 'home' || tab === 'stock');
   const drawer = drawerHash === hash && hasRail && !railColumn;
   // A screen widened past 900px shows the rail in its column instead; narrowing it again keeps it closed.
   if (drawerHash !== null && railColumn) setDrawerHash(null);
@@ -137,11 +145,18 @@ export function StocksPage() {
     />
   ) : null;
 
+  // The stock view opens from its top, where the chart is, rather than where the filings list was scrolled.
+  function openChartAt(next: string, date: string) {
+    setChartAt({ symbol: next, date });
+    pushHash(stocksHash('stock', next));
+    window.scrollTo({ top: 0 });
+  }
+
   const menuSymbol = selected ?? fallback;
-  const menuHash: Record<StocksMenu, string> = {
+  const menuHash: Record<StocksTab, string> = {
     home: HOME_HASH,
     stock: stocksHash('stock', menuSymbol, selectedSub),
-    filings: stocksHash('stock', menuSymbol, 'filings'),
+    filings: filingsHash(filingsAll ? null : selected),
     schedule: stocksHash('schedule'),
   };
 
@@ -168,7 +183,7 @@ export function StocksPage() {
           주식
         </a>
       </h1>
-      <PageMenu label="주 메뉴" current={stocksMenuOf(view)} items={MENU.map((item) => ({ ...item, hash: menuHash[item.id] }))} />
+      <PageMenu label="주 메뉴" current={tab} items={MENU.map((item) => ({ ...item, hash: menuHash[item.id] }))} />
       <search id="top-search" ref={searchBox} className={searching ? 'top-search is-open' : 'top-search'}
         onKeyDown={(event) => {
           // A second Escape (the first empties the box) closes the phone's search and goes back to its button.
@@ -210,8 +225,10 @@ export function StocksPage() {
         <>
           {tab === 'home' && <StocksHome rail={railColumn ? rail : null} selected={symbol} onOpen={openSymbol} />}
           {tab === 'stock' && (
-            <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} rail={railColumn ? rail : null} />
+            <StockDetail key={account.id} accountId={account.id} symbol={symbol} sub={sub} rail={railColumn ? rail : null}
+              chartAt={chartAt} onChartAtTaken={() => setChartAt(null)} />
           )}
+          {tab === 'filings' && <FilingsScreen key={account.id} scope={shownSymbol} item={view.item} onChartAt={openChartAt} />}
           {tab === 'schedule' && <StocksScheduleLayout />}
           {drawer && <Drawer label="관심 종목" onClose={() => setDrawerHash(null)}>{rail}</Drawer>}
         </>

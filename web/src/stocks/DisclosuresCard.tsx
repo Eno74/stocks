@@ -38,8 +38,10 @@ export function useDisclosures(symbol: string | null, tick: number | null): Disc
  * Filings and earnings releases of one symbol, newest first with the upcoming releases on top, filtered
  * by kind. A past entry's date moves the price chart to that date; its title opens the original filing.
  */
-export function DisclosuresCard({ symbol, state, kinds, onToggle, focus, onFocus, today }: {
+export function DisclosuresCard({ symbol, readHref, state, kinds, onToggle, focus, onFocus, today }: {
   symbol: string;
+  /** The 공시·리포트 tab of this symbol, which reads each entry with its summary and the price around it. */
+  readHref: string;
   state: DisclosuresState | null;
   kinds: ReadonlySet<StockDisclosureKind>;
   onToggle: (kind: StockDisclosureKind) => void;
@@ -61,6 +63,7 @@ export function DisclosuresCard({ symbol, state, kinds, onToggle, focus, onFocus
       className="stocks-disclosures"
       meta={data?.fetchedAt == null ? undefined : <span className="stocks-sub">{formatTime(Date.parse(data.fetchedAt))} 수집</span>}
       summary={data === null ? undefined : `${past.length}건${upcoming.length > 0 ? ` · 예정 ${upcoming.length}건` : ''}`}
+      actions={<a className="pill pill-quiet" href={readHref}>공시·리포트에서 읽기</a>}
     >
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons */}
       <div className="stocks-disclosure-filters" role="group" aria-label="공시 유형">

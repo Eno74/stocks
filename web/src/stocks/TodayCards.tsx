@@ -19,7 +19,8 @@ import {
 import { useLive, withLiveTick } from './live.ts';
 import { kstToday } from './marketSchedule.ts';
 import type { MorningSummaryStatus, PriceAlert, RecentFilings, StockThesis } from './model.ts';
-import type { StockSub } from '../lib/route.ts';
+import { filingsHash } from '../lib/route.ts';
+import { recentFilingKey } from './filingFeed.ts';
 import { THESIS_DIRECTION_LABELS } from './theses.ts';
 import { formatPrice } from './stocks.ts';
 
@@ -181,13 +182,12 @@ export function MorningCard({ near, recent }: { near: readonly NearThesis[] | nu
 
 /**
  * 새 공시·리포트 under the watchlist rail: the last week's filings and broker report changes of the
- * watchlist, newest first. A row opens the symbol's 공시·리포트 sub-tab, where both live.
+ * watchlist, newest first. A row reads its entry in the 공시·리포트 tab, over the whole watchlist's list.
  */
-export function RecentFilingsCard({ recent, limit, onOpen }: {
+export function RecentFilingsCard({ recent, limit }: {
   recent: RecentState | null;
   /** Rows shown; the rail keeps room for the watchlist above. */
   limit?: number;
-  onOpen(symbol: string, sub: StockSub): void;
 }) {
   const data = recent !== null && 'data' in recent ? recent.data : null;
   return (
@@ -211,9 +211,7 @@ export function RecentFilingsCard({ recent, limit, onOpen }: {
         <ul className="recent-list">
           {recent.data.items.slice(0, limit).map((item) => (
             <li key={`${item.symbol}|${item.filing?.id ?? 'reports'}|${item.date}`} className="recent-item">
-              <button type="button" className="recent-open" onClick={() => onOpen(item.symbol, 'filings')}>
-                {recentFilingText(item)}
-              </button>
+              <a className="recent-open" href={filingsHash(null, recentFilingKey(item))}>{recentFilingText(item)}</a>
               <span className="recent-source">
                 {recentFilingSource(item)}, {Number(item.date.slice(5, 7))}/{Number(item.date.slice(8, 10))}
               </span>

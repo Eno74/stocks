@@ -95,5 +95,11 @@ const NEW_YORK_TIME = new Intl.DateTimeFormat('en-GB', {
  */
 export function disclosureWhen(d: StockDisclosure): string {
   const date = d.date.replaceAll('-', '.');
-  return d.at === null ? date : `${date} ${NEW_YORK_TIME.format(new Date(d.at))} (뉴욕)`;
+  const time = filingTime(d);
+  return time === null ? date : `${date} ${time}`;
+}
+
+/** "16:05 (뉴욕)" when the source gives the acceptance time (EDGAR); null for a date only (DART). */
+export function filingTime(d: StockDisclosure): string | null {
+  return d.at === null ? null : `${NEW_YORK_TIME.format(new Date(d.at))} (뉴욕)`;
 }

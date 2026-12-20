@@ -33,7 +33,7 @@ import { liveLabelOf, useLive, useLiveSymbols, withLiveCandle, withLiveTick } fr
 import { Grid, type Place } from '../layout/Grid.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import { Workspace } from '../layout/Workspace.tsx';
-import { type StockSub, stocksHash } from '../lib/route.ts';
+import { filingsHash, type StockSub, stocksHash } from '../lib/route.ts';
 import { addDays, addSessions, daysUntil, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
 import { formatFlowAmount } from './flows.ts';
@@ -222,7 +222,15 @@ function useFundamentals(symbol: string | null, tick: number | null): Fundamenta
  * State shared by the sub-tabs (chart period, filing kinds, the focused filing date) lives here, so it
  * stays while the sub-tabs and the symbol change.
  */
-export function StockDetail({ accountId, symbol, sub, rail }: { accountId: number; symbol: string | null; sub: StockSub; rail: ReactNode }) {
+export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTaken }: {
+  accountId: number;
+  symbol: string | null;
+  sub: StockSub;
+  rail: ReactNode;
+  /** A date the filings tab asked the chart to show; taken once this symbol is open. */
+  chartAt: { symbol: string; date: string } | null;
+  onChartAtTaken(): void;
+}) {
   const quotes = useCached(caches.stocksQuotes);
   const cachedQuote = symbol === null ? undefined : quotes.data?.find((q) => q.symbol === symbol);
   const [ownQuote, setOwnQuote] = useState<{ symbol: string; quote: StockQuote | null; error: string | null } | null>(null);
@@ -290,6 +298,23 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
     setChartPending(false);
     document.querySelector('.layout-slot[data-slot="chart"]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [chartPending]);
+  // 차트에서 이 날짜 보기 of the filings tab: daily bars over a period reaching back to the date (at least the
+  // default three months), the date pointed at, and the chart brought into view.
+  useEffect(() => {
+    if (chartAt === null || chartAt.symbol !== symbol) return;
+    onChartAtTaken();
+    const reach = periodReaching(kstToday(new Date()), chartAt.date);
+    const index = Math.max(
+      reach === null ? CHART_PERIODS.length - 1 : CHART_PERIODS.findIndex((p) => p.id === reach),
+      CHART_PERIODS.findIndex((p) => p.id === '3M'),
+    );
+    const period = CHART_PERIODS[index]?.id ?? '3M';
+    const allowed = periodIntervals(period);
+    setPeriodId(period);
+    setChartInterval(allowed.includes('day') ? 'day' : allowed[0] ?? 'day');
+    setFocus(chartAt);
+    setChartPending(true);
+  }, [chartAt, symbol, onChartAtTaken]);
   // Set by 공시 읽기 in the chart's tooltip: scroll to the focused filing once the filings sub-tab shows it.
   const [filingPending, setFilingPending] = useState(false);
   useEffect(() => {
@@ -655,6 +680,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
             disclosures: (
               <DisclosuresCard
                 symbol={symbol}
+                readHref={filingsHash(symbol)}
                 state={disclosures}
                 kinds={kinds}
                 onToggle={toggleKind}
