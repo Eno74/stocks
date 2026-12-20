@@ -41,7 +41,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	f.SetOutput(out)
 	path := f.String("db", envOr("STOCKS_DB", store.DefaultPath), "database file to read, opened read-only")
 	ledgerPath := f.String("out", "", "new database file for the run's ledger; it must not exist")
-	strategy := f.String("strategy", "all", "all (the configured sleeve mix), dca, cash, momentum or drift")
+	strategy := f.String("strategy", "all", "all (the configured sleeve mix), dca, cash, momentum, drift or judgment")
 	from := f.String("from", "", "first Seoul date, YYYY-MM-DD")
 	to := f.String("to", time.Now().In(shared.Seoul).Format(shared.DateLayout), "last Seoul date, YYYY-MM-DD")
 	capital := f.Float64("capital", trading.PaperDefaults[trading.LimitCapitalKRW], "trading capital in won")
@@ -67,7 +67,18 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 			return fmt.Errorf("-%s %v: want a fraction from 0 to below 1", name, v)
 		}
 	}
-	sleeves, problems, err := trading.BacktestSleeves(*strategy)
+	ctx := context.Background()
+	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	market := stocks.New(src, stocks.Brokers{})
+	watch, err := market.StoredWatchlist(ctx)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", *path, err)
+	}
+	sleeves, problems, err := trading.BacktestSleeves(*strategy, watch)
 	guard, more := trading.GuardFromEnv()
 	for _, p := range append(problems, more...) {
 		fmt.Fprintln(out, "warning:", p)
@@ -82,7 +93,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	case "-":
 		cfg.Benchmark = ""
 	case "":
-		if dca, _, err := trading.BacktestSleeves("dca"); err == nil {
+		if dca, _, err := trading.BacktestSleeves("dca", nil); err == nil {
 			cfg.Benchmark = dca[0].Strategy.Symbols()[0]
 		}
 	}
@@ -94,19 +105,18 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		cfg.Costs.TaxFree[s] = true
 	}
 
-	ctx := context.Background()
-	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		return err
-	}
-	defer src.Close()
 	symbols := trading.SleeveSymbols(sleeves)
 	if cfg.Benchmark != "" {
 		symbols = append(symbols, cfg.Benchmark)
 	}
-	data, err := backtestData(ctx, stocks.New(src, stocks.Brokers{}), symbols, *to)
+	judged := trading.FilingSymbols(sleeves)
+	data, err := backtestData(ctx, market, symbols, judged, *to)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *path, err)
+	}
+	// A watchlist stock listed after the run, or never collected, is no candidate of it.
+	if n := trading.KeepCandidates(sleeves, func(s string) bool { return len(data.Prices[s].Bars) > 0 }); n > 0 {
+		fmt.Fprintf(out, "warning: %d candidates of the judgment sleeve have no stored daily bars up to %s and are left out\n", n, *to)
 	}
 
 	db, err := store.Open(*ledgerPath)
@@ -128,11 +138,18 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		return enc.Encode(res)
 	}
 	printStrategyBacktest(out, *strategy, *ledgerPath, cfg, res)
+	if len(judged) > 0 {
+		fmt.Fprintln(out, "\njudgment: ranked by the price-only grade (momentum as of each day, among today's grade universe), not by "+
+			"the stored composite grade; its candidates are today's watchlist (survivorship bias); only filings dated before a day "+
+			"veto on it, and no announced earnings date")
+	}
 	return nil
 }
 
-// backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store.
-func backtestData(ctx context.Context, market *stocks.Server, symbols []string, to string) (trading.BacktestData, error) {
+// backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store;
+// for judged, the judgment sleeve's candidates, also the grades made from the stored candles alone
+// (the stored grades are not what was stored on a past day) and the notices of the stored filings.
+func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []string, to string) (trading.BacktestData, error) {
 	var data trading.BacktestData
 	prices, err := market.TradingPrices(ctx, symbols, to)
 	if err != nil {
@@ -169,7 +186,14 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols []string, 
 			data.Indices[name] = append(data.Indices[name], trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close})
 		}
 	}
-	return data, nil
+	if len(judged) == 0 {
+		return data, nil
+	}
+	if data.Grades, err = tradingGrades(market.PriceGrades)(ctx, judged, ""); err != nil {
+		return data, err
+	}
+	data.Notices, data.Filings, err = tradingNotices(market)(ctx, judged, "")
+	return data, err
 }
 
 // won formats a won amount with thousands separators.

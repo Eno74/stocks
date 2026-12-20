@@ -15,12 +15,12 @@ import (
 
 // A backtest (docs/trading.md 11) replays the sleeves' strategies over stored daily bars: each session
 // of each market gets one tick at its order window's open, where every sleeve's Decide sees only what
-// was known then (closes of finished sessions, today's open, released earnings, past sessions), and the
-// targets of that market's symbols fill at once at the open, 0.1% worse as a paper market order. No
-// risk check, order split or cooldown runs; of the engine's halts only the market checks do, on the
-// references' opening gaps (marketChecks). Commissions, the KRX transaction tax and the distributions
-// (taxed) are booked, and every order, fill, day-end holding and daily profit goes to a ledger in the
-// paper format: a database of its own, never the server's.
+// was known then (closes and grades of finished sessions, today's open, released earnings, filings of
+// earlier days, past sessions), and the targets of that market's symbols fill at once at the open, 0.1%
+// worse as a paper market order. No risk check, order split or cooldown runs; of the engine's halts
+// only the market checks do, on the references' opening gaps (marketChecks). Commissions, the KRX
+// transaction tax and the distributions (taxed) are booked, and every order, fill, day-end holding and
+// daily profit goes to a ledger in the paper format: a database of its own, never the server's.
 
 // backtestRisk is the risk column of a backtest's intents: no risk check ran.
 var backtestRisk = json.RawMessage(`{"backtest":true}`)
@@ -48,15 +48,20 @@ type Dividend struct {
 }
 
 // BacktestData is what a backtest replays: the bars of every symbol it reads (fills and valuations),
-// their total-return closes (the strategies' Daily), distributions and earnings reports, and the daily
+// their total-return closes (the strategies' Daily), distributions and earnings reports, the daily
 // bars of the market references of the circuit breaker checks by name (backtestReferences), oldest
-// first.
+// first, and for the judgment sleeve each candidate's grades by trading day (oldest first), the notices
+// of its filings and how far those filings reach (ReadAt is not used: a run takes them as read at every
+// tick from From on).
 type BacktestData struct {
 	Prices    map[string]PriceHistory
 	Daily     map[string][]Close
 	Dividends []Dividend
 	Earnings  []Earnings
 	Indices   map[string][]Bar
+	Grades    map[string][]Grade
+	Notices   []Notice
+	Filings   map[string]FilingCover
 }
 
 // backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
@@ -434,6 +439,46 @@ func (b *backtest) earnings(t time.Time) []Earnings {
 	return out
 }
 
+// grades are each symbol's grades of the days whose sessions had closed at t in both markets: a grade
+// ranks its symbol against the others, and New York closes a date last.
+func (b *backtest) grades(t time.Time) map[string][]Grade {
+	out := make(map[string][]Grade, len(b.data.Grades))
+	k := settled("US", t)
+	for symbol, grades := range b.data.Grades {
+		if j := sort.Search(len(grades), func(i int) bool { return grades[i].Date > k }); j > 0 {
+			out[symbol] = grades[:j:j]
+		}
+	}
+	return out
+}
+
+// notices are the notices public before the day of t in their symbol's market (most filings carry a
+// date and no time), and the cover of the filings that reach back to that day, taken as read at t. An
+// announced release date (NoticeEarningsDue) is left out: when it became known is not stored.
+func (b *backtest) notices(t time.Time) ([]Notice, map[string]FilingCover) {
+	today := func(symbol string) (string, bool) {
+		ph, ok := b.data.Prices[symbol]
+		if !ok {
+			return "", false
+		}
+		loc, _, _ := locationOf(ph.Market)
+		return t.In(loc).Format(shared.DateLayout), true
+	}
+	var out []Notice
+	for _, n := range b.data.Notices {
+		if day, ok := today(n.Symbol); ok && n.Date < day && n.Kind != NoticeEarningsDue {
+			out = append(out, n)
+		}
+	}
+	covers := make(map[string]FilingCover, len(b.data.Filings))
+	for symbol, c := range b.data.Filings {
+		if day, ok := today(symbol); ok && c.From <= day {
+			covers[symbol] = FilingCover{From: c.From, ReadAt: t, Company: c.Company}
+		}
+	}
+	return out, covers
+}
+
 // credit books the distributions of market's symbols whose ex-date has come by t's tick, on the shares
 // held before it (the tick's orders come after).
 func (b *backtest) credit(market string, t time.Time) {
@@ -508,14 +553,16 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			quotes[symbol] = q
 		}
 	}
-	daily, earnings, cal := b.daily(t), b.earnings(t), b.calendar(t)
+	daily, earnings, cal, grades := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t)
+	notices, filings := b.notices(t)
 	var runs []ran
 	leftover, partial, sweep := 0.0, false, -1
 	run := func(i int, s Sleeve, extra float64) ran {
 		limits := SleeveLimits(b.account, s.ID, s.Weight+extra/b.cfg.Capital, s.PositionWeight, nil)
 		snap := Snapshot{Now: t, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 			Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: b.cfg.USDKRW,
-			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal}
+			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal, Grades: grades, Notices: notices,
+			Filings: filings}
 		for _, symbol := range s.Strategy.Symbols() {
 			if q, ok := quotes[symbol]; ok {
 				snap.Quotes[symbol] = q

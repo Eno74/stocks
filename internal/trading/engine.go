@@ -28,8 +28,8 @@ const (
 	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
 	// before it is decided again, so a standing rejection is written once in a while, not every tick.
 	retryRejected = 30 * time.Minute
-	// inputsEvery is how often the engine reads the strategies' daily closes and earnings again; they
-	// change after each market's daily collection.
+	// inputsEvery is how often the engine reads the strategies' daily closes, earnings, grades and
+	// notices again; they change after each market's daily collection and with each read of the filings.
 	inputsEvery = 10 * time.Minute
 )
 
@@ -80,18 +80,20 @@ func checkSleeves(sleeves []Sleeve) error {
 }
 
 // Config is what an engine trades with: quotes and the USD/KRW rate, the broker's own market hours
-// (nil: only the holiday table decides), the strategies' daily closes and earnings (nil: none), the
-// sleeves (none: the engine only follows its orders), the STOCKS_TRADING_MAX_* caps by limit key, the
-// symbols the owner lets it trade, and where its alerts go (nil: nowhere). The data and market checks
-// (guard.go) run on Guard (zero fields take their defaults) and read the market references, the KRX
-// symbols' warnings (each tick) and status (every statusEvery) and the newest stored daily bars; a nil
-// reader skips its checks.
+// (nil: only the holiday table decides), the strategies' daily closes, earnings, stored grades and
+// notices (nil: none), the sleeves (none: the engine only follows its orders), the
+// STOCKS_TRADING_MAX_* caps by limit key, the symbols the owner lets it trade, and where its alerts go
+// (nil: nowhere). The data and market checks (guard.go) run on Guard (zero fields take their defaults)
+// and read the market references, the KRX symbols' warnings (each tick) and status (every statusEvery)
+// and the newest stored daily bars; a nil reader skips its checks.
 type Config struct {
 	Quotes    QuoteFunc
 	USDKRW    func(context.Context) (float64, error)
 	Calendar  CalendarFunc
 	Daily     DailyFunc
 	Earnings  EarningsFunc
+	Grades    GradesFunc
+	Notices   NoticesFunc
 	Sleeves   []Sleeve
 	Caps      map[string]float64
 	Universe  map[string]bool
@@ -150,11 +152,14 @@ type Engine struct {
 	flagged   map[string]flagged        // symbols whose orders are blocked, by symbol
 	held      map[string]string         // markets whose buys are held, and why
 
-	started  time.Time          // the first saved trading state, zero until read
-	inputsAt time.Time          // when daily and earnings were last read
-	daily    map[string][]Close // the strategies' total-return daily closes
-	earnings []Earnings         // the strategies' earnings reports
-	rests    map[string]string  // each sleeve's latest logged Decision.Rest
+	started  time.Time              // the first saved trading state, zero until read
+	inputsAt time.Time              // when the strategies' inputs were last read
+	daily    map[string][]Close     // the strategies' total-return daily closes
+	earnings []Earnings             // the strategies' earnings reports
+	grades   map[string][]Grade     // the strategies' stored composite grades
+	notices  []Notice               // the strategies' filings and earnings releases
+	filings  map[string]FilingCover // how far each symbol's stored filings reach
+	rests    map[string]string      // each sleeve's latest logged Decision.Rest
 }
 
 // NewPaperEngine is the engine of the paper mode on db: its broker is the paper broker and the limits
@@ -447,8 +452,9 @@ func (e *Engine) tick(ctx context.Context) error {
 	return e.decide(ctx, now, st.Halt, open, books, mkt, account, saved)
 }
 
-// inputs reads, at most every inputsEvery, the daily closes and earnings of the strategies' symbols,
-// and once the time of the first saved trading state. A read that fails keeps what was read before.
+// inputs reads, at most every inputsEvery, the daily closes, earnings, stored grades and notices of the
+// strategies' symbols, and once the time of the first saved trading state. A read that fails keeps
+// what was read before.
 func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 	if e.started.IsZero() {
 		started, err := e.ledger.started(ctx)
@@ -478,6 +484,22 @@ func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 			log.Printf("trading: earnings: %v", err)
 		} else {
 			e.earnings = earnings
+		}
+	}
+	if e.cfg.Grades != nil {
+		from := now.Add(-gradeSpan).In(shared.Seoul).Format(shared.DateLayout)
+		if grades, err := e.cfg.Grades(ctx, symbols, from); err != nil {
+			log.Printf("trading: grades: %v", err)
+		} else {
+			e.grades = grades
+		}
+	}
+	if e.cfg.Notices != nil {
+		from := now.Add(-noticeSpan).In(shared.Seoul).Format(shared.DateLayout)
+		if notices, filings, err := e.cfg.Notices(ctx, symbols, from); err != nil {
+			log.Printf("trading: notices: %v", err)
+		} else {
+			e.notices, e.filings = notices, filings
 		}
 	}
 	return nil
@@ -979,7 +1001,7 @@ func (e *Engine) run(now time.Time, i int, s Sleeve, books map[string]*positions
 	limits := SleeveLimits(account, s.ID, weight, s.PositionWeight, saved)
 	snap := Snapshot{Now: now, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 		Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: mkt.usdkrw,
-		Started: e.started, Daily: e.daily, Earnings: e.earnings}
+		Started: e.started, Daily: e.daily, Earnings: e.earnings, Grades: e.grades, Notices: e.notices, Filings: e.filings}
 	for _, symbol := range s.Strategy.Symbols() {
 		if q, ok := mkt.quotes[symbol]; ok {
 			snap.Quotes[symbol] = q

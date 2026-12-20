@@ -2,6 +2,7 @@ package stocks
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,34 @@ func dartImportant(ty, name string) bool {
 		}
 	}
 	return false
+}
+
+// dartAdverse is the adverse kind (NoticeOffering, NoticeAudit, NoticeHalt, NoticeDesignation) a
+// report's name stands for, "" for none: what the auto-trading judgment sleeve vetoes entries on
+// (docs/trading.md 9). An audit or review opinion that is not clean or its inquiry, an administrative
+// issue, an investment warning or risk designation, a delisting cause or an unfaithful-disclosure
+// designation (not their release, waiver or exclusion), a trading halt (not its release alone, and not
+// the technical halt of a bonus issue, split or merger of shares), and the company's own decision of a
+// paid-in capital increase (not a subsidiary's). The name does not tell which way a guidance or a
+// results change went, nor the opinion of a filed audit report, so none of them is read.
+func dartAdverse(name string) string {
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(name, w) })
+	}
+	switch {
+	case has("종속회사", "자회사의"):
+		return ""
+	case has("비적정", "감사범위제한", "의견거절", "의견부적정") || has("감사의견", "검토의견") && has("거절", "부적정", "한정"):
+		return NoticeAudit
+	case has("관리종목", "투자경고", "투자위험", "투자주의환기", "상장폐지사유", "상장폐지결정", "상장적격성", "불성실공시") &&
+		!has("해제", "미지정", "제외", "해외증권시장"):
+		return NoticeDesignation
+	case has("매매거래정지") && (has("정지및") || !has("정지해제")) && !has("무상증자", "분할", "병합"):
+		return NoticeHalt
+	case has("유상증자결정", "유무상증자결정"):
+		return NoticeOffering
+	}
+	return ""
 }
 
 // dartDisclosures turns the lists by type into timeline entries, plus the projected releases of

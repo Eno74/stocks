@@ -393,8 +393,8 @@ func (e *Engine) watchQuotes(ctx context.Context, now time.Time, quotes map[stri
 
 // watchDaily halts (daily_stale), at most every inputsEvery, when a sleeve symbol's newest stored daily
 // bar at Toss or Yahoo is more than DailyLagSessions finished sessions of its market behind: the daily
-// collections are failing. A symbol without a quote this tick is not checked. It reports whether it
-// halted.
+// collections are failing. A symbol without a quote this tick is not checked, nor is one whose trading
+// is suspended: it has no session to collect. It reports whether it halted.
 func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (bool, error) {
 	if e.cfg.Collected == nil || !e.dailyAt.IsZero() && now.Sub(e.dailyAt) < inputsEvery && !now.Before(e.dailyAt) {
 		return false, nil
@@ -413,7 +413,7 @@ func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (boo
 	behind := 0
 	for _, s := range symbols {
 		q, ok := mkt.quotes[s]
-		if !ok {
+		if !ok || q.Suspended {
 			continue
 		}
 		if c := got[s]; sessionsBehind(q.Market, c.Toss, now, lag) > lag || sessionsBehind(q.Market, c.Yahoo, now, lag) > lag {

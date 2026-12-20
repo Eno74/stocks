@@ -45,6 +45,14 @@ type Snapshot struct {
 	Earnings []Earnings
 	// Calendar says which days have a regular session; nil (the engine) is the holiday tables.
 	Calendar Calendar
+	// Grades holds each symbol's stored composite grades, oldest first, from about gradeSpan before
+	// Now; a symbol without a stored grade is missing.
+	Grades map[string][]Grade
+	// Notices are the stored filings and earnings releases of the strategy's symbols that a strategy
+	// vetoes entries on, in no particular order. Filings says how far each symbol's stored filings
+	// reach; a symbol whose filings were never read is missing.
+	Notices []Notice
+	Filings map[string]FilingCover
 }
 
 // Calendar reports whether market ("KR" or "US") has a regular session on the local date of day (day
@@ -104,9 +112,66 @@ type Earnings struct {
 	EPS      float64
 }
 
+// Grade is the composite grade of a symbol on its market-local trading day Date ('YYYY-MM-DD'), as
+// stored that day (docs/trading.md 9): Grade from +2 (favorable) to -2, Score the 0..1 rank it was cut
+// from (1 best).
+type Grade struct {
+	Date  string
+	Grade int
+	Score float64
+}
+
+// NoticeKind names what a Notice reports.
+type NoticeKind string
+
+const (
+	// NoticeEarnings is a results release that came out on the notice's date; NoticeEarningsDue one
+	// announced for that date.
+	NoticeEarnings    NoticeKind = "earnings"
+	NoticeEarningsDue NoticeKind = "earnings_due"
+	// The adverse filings: a paid-in capital increase (or an unregistered sale of shares), an audit
+	// opinion or restatement warning, a trading halt, and a listing warning (administrative issue,
+	// investment warning, delisting, bankruptcy).
+	NoticeOffering    NoticeKind = "offering"
+	NoticeAudit       NoticeKind = "audit"
+	NoticeHalt        NoticeKind = "trading_halt"
+	NoticeDesignation NoticeKind = "designation"
+)
+
+// adverse reports whether k is one of the adverse filings.
+func (k NoticeKind) adverse() bool {
+	return k == NoticeOffering || k == NoticeAudit || k == NoticeHalt || k == NoticeDesignation
+}
+
+// Notice is one dated public event of a symbol: the market-local date ('YYYY-MM-DD') it became public
+// (for NoticeEarningsDue the date the release is announced for) and what it is.
+type Notice struct {
+	Symbol string
+	Date   string
+	Kind   NoticeKind
+}
+
+// FilingCover is how far the stored filings of a symbol reach: every filing public from the
+// market-local date From up to the read at ReadAt. Company is false when the source lists no company
+// that files periodic reports under the symbol (an ETF, a fund, a preferred share), so it is no stock
+// whose filings can be checked.
+type FilingCover struct {
+	From    string
+	ReadAt  time.Time
+	Company bool
+}
+
 // DailyFunc reads the total-return daily closes of symbols from the date from ('YYYY-MM-DD') on, oldest
 // first; a symbol without closes is missing from the answer.
 type DailyFunc func(ctx context.Context, symbols []string, from string) (map[string][]Close, error)
+
+// GradesFunc reads the stored composite grades of symbols from the date from ('YYYY-MM-DD') on, oldest
+// first; a symbol without a stored grade is missing from the answer.
+type GradesFunc func(ctx context.Context, symbols []string, from string) (map[string][]Grade, error)
+
+// NoticesFunc reads the notices of symbols dated from ('YYYY-MM-DD') on out of their stored filings,
+// and how far those filings reach; a symbol whose filings were never read is missing from the cover.
+type NoticesFunc func(ctx context.Context, symbols []string, from string) ([]Notice, map[string]FilingCover, error)
 
 // EarningsFunc reads the stored earnings reports of symbols that have both an estimate and a reported
 // EPS.

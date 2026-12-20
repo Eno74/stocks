@@ -63,7 +63,7 @@ func TestRunStrategyBacktest(t *testing.T) {
 
 	for name, value := range map[string]string{"STOCKS_TRADING_SLEEVES": "", "STOCKS_TRADING_DCA_SYMBOL": "9D0001",
 		"STOCKS_TRADING_CASH_SYMBOL": "9D0002", "STOCKS_TRADING_MOMENTUM_SYMBOLS": "9D0003,9D0004", "STOCKS_TRADING_DRIFT_SYMBOLS": "",
-		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": ""} {
+		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": "", "STOCKS_TRADING_JUDGMENT_SYMBOLS": ""} {
 		t.Setenv(name, value)
 	}
 	ledger := filepath.Join(dir, "backtest.db")
@@ -78,6 +78,10 @@ func TestRunStrategyBacktest(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}
+	}
+	// The default mix has no judgment sleeve.
+	if strings.Contains(text, "judgment") {
+		t.Errorf("a run of the default mix names the judgment sleeve:\n%s", text)
 	}
 
 	out.Reset()
@@ -98,5 +102,110 @@ func TestRunStrategyBacktest(t *testing.T) {
 		if (n > 0) != want {
 			t.Errorf("%s holds %d filled intents", filepath.Base(path), n)
 		}
+	}
+}
+
+// The judgment sleeve's backtest takes the stored watchlist for its candidates, grades them from the
+// stored candles alone among the grade universe and reads their stored filings: the stock whose
+// momentum is ahead of the universe is bought, the one behind it and the one without a company's
+// filings are not, and a watchlist stock without stored bars is left out. Every price and filing is
+// made up, also those under the universe's codes.
+func TestRunJudgmentBacktest(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "stocks.db")
+	db, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO users (id, google_sub, email, created_at) VALUES (1, 'sub-a', 'a@example.com', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	// candles stores a weekday candle of symbol whose price grows by slope a day.
+	candles := func(symbol string, slope float64) {
+		i := 0
+		for d := time.Date(2022, 6, 1, 0, 0, 0, 0, shared.Seoul); d.Year() < 2026; d = d.AddDate(0, 0, 1) {
+			if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+				continue
+			}
+			i++
+			p := 10_000 * math.Exp(slope*float64(i))
+			if _, err := tx.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+				VALUES ('stock', ?, ?, ?, ?, ?, ?, 1)`, symbol, d.Format(shared.DateLayout), p, p, p, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for k, symbol := range []string{"005930", "000660", "373220", "207940", "005380", "000270", "068270", "005490", "035420", "035720"} {
+		candles(symbol, 0.0001*float64(k-5))
+	}
+	fetched := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC).Unix()
+	for k, c := range []struct {
+		symbol string
+		slope  float64
+		items  string
+	}{
+		{"9J0001", 0.001, `[{"id":"1","date":"2025-03-14","kind":"periodic","title":"사업보고서 (2024.12)","source":"dart"}]`},
+		{"9J0002", -0.001, `[{"id":"2","date":"2025-03-14","kind":"periodic","title":"사업보고서 (2024.12)","source":"dart"}]`},
+		{"9J0003", 0.002, `[]`},
+	} {
+		if _, err := tx.Exec(`INSERT INTO stock_watchlist (user_id, position, symbol) VALUES (1, ?, ?)`, k, c.symbol); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO stock_disclosure_fetches (symbol, fetched_at, filer, items) VALUES (?, ?, 1, ?)`,
+			c.symbol, fetched, c.items); err != nil {
+			t.Fatal(err)
+		}
+		candles(c.symbol, c.slope)
+	}
+	if _, err := tx.Exec(`INSERT INTO stock_watchlist (user_id, position, symbol) VALUES (1, 3, '9J0004')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for _, name := range []string{"STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
+		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER"} {
+		t.Setenv(name, "")
+	}
+	ledger := filepath.Join(dir, "backtest.db")
+	var out bytes.Buffer
+	args := []string{"-db", src, "-out", ledger, "-strategy", "judgment", "-from", "2024-12-21", "-to", "2025-12-19", "-benchmark", "-"}
+	if err := runStrategyBacktest(args, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"warning: 1 candidates of the judgment sleeve have no stored daily bars up to 2025-12-19 and are left out",
+		"strategy backtest: judgment, 2024-12-23..2025-12-19", "\njudgment ", "judgment: ranked by the price-only grade", "survivorship bias"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q:\n%s", want, text)
+		}
+	}
+	db, err = store.Open(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT symbol, count(*) FROM trade_intents WHERE state = 'filled' GROUP BY symbol`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	filled := map[string]int{}
+	for rows.Next() {
+		var symbol string
+		var n int
+		if err := rows.Scan(&symbol, &n); err != nil {
+			t.Fatal(err)
+		}
+		filled[symbol] = n
+	}
+	if len(filled) != 1 || filled["9J0001"] != 1 {
+		t.Fatalf("filled intents by symbol = %v, want one buy of 9J0001:\n%s", filled, text)
 	}
 }

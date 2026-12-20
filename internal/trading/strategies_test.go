@@ -366,17 +366,22 @@ func TestEarningsDrift(t *testing.T) {
 	}
 }
 
+// withJudgment is the mix with the judgment sleeve, a tenth out of the cash sleeve's weight.
+const withJudgment = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,judgment:0.10"
+
 func clearSleeveEnv(t *testing.T) {
 	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
 		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_MOMENTUM_TOP",
-		"STOCKS_TRADING_DRIFT_SYMBOLS"} {
+		"STOCKS_TRADING_DRIFT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
+		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER"} {
 		t.Setenv(v, "")
 	}
 }
 
 // The sleeve mix defaults to the owner's choice and its variables change it; what does not read runs
-// no sleeve or leaves a kind out.
+// no sleeve or leaves a kind out. The judgment sleeve's candidates are the watchlist unless named.
 func TestSleevesFromEnv(t *testing.T) {
+	watch := []string{"A000009", "XXXX"}
 	type sleeve struct {
 		id     string
 		weight float64
@@ -396,6 +401,17 @@ func TestSleevesFromEnv(t *testing.T) {
 			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
 			{"drift", 0.05, 0.2, false, []string{}},
 		}},
+		{name: "with the judgment sleeve", env: map[string]string{"STOCKS_TRADING_SLEEVES": withJudgment}, want: []sleeve{
+			{"dca", 0.55, 1, false, []string{"360750"}},
+			{"cash", 0.15, 1, true, []string{"153130"}},
+			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
+			{"drift", 0.05, 0.2, false, []string{}},
+			{"judgment", 0.10, 0.25, false, []string{"A000009", "XXXX"}},
+		}},
+		{name: "named judgment candidates", env: map[string]string{"STOCKS_TRADING_SLEEVES": "judgment:0.2:0.5",
+			"STOCKS_TRADING_JUDGMENT_SYMBOLS": "A000001,ZZZZ"}, want: []sleeve{{"judgment", 0.2, 0.5, false, []string{"A000001", "ZZZZ"}}}},
+		{name: "a bad judgment rule leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5,judgment:0.2",
+			"STOCKS_TRADING_JUDGMENT_MAX": "0"}, want: []sleeve{{"cash", 0.5, 1, true, []string{"153130"}}}, problems: 1},
 		{name: "changed", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5, dca:0.3:0.8 drift:0.2",
 			"STOCKS_TRADING_DCA_SYMBOL": "A000001", "STOCKS_TRADING_CASH_SYMBOL": "C000001", "STOCKS_TRADING_DRIFT_SYMBOLS": "ZZZZ YYYY",
 			"STOCKS_TRADING_DCA_START": "2027-03"},
@@ -421,7 +437,7 @@ func TestSleevesFromEnv(t *testing.T) {
 		for k, v := range tc.env {
 			t.Setenv(k, v)
 		}
-		got, problems := sleevesFromEnv()
+		got, problems := sleevesFromEnv(watch)
 		if len(problems) != tc.problems {
 			t.Errorf("%s: problems = %q", tc.name, problems)
 		}
@@ -434,18 +450,38 @@ func TestSleevesFromEnv(t *testing.T) {
 		}
 	}
 	clearSleeveEnv(t)
+	t.Setenv("STOCKS_TRADING_SLEEVES", withJudgment)
 	t.Setenv("STOCKS_TRADING_DCA_START", "2027-03")
 	t.Setenv("STOCKS_TRADING_DCA_DAY", "15")
-	got, _ := sleevesFromEnv()
+	t.Setenv("STOCKS_TRADING_JUDGMENT_MAX", "4")
+	t.Setenv("STOCKS_TRADING_JUDGMENT_MIN_GRADE", "2")
+	t.Setenv("STOCKS_TRADING_JUDGMENT_VETO_DAYS", "60")
+	t.Setenv("STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "5")
+	t.Setenv("STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER", "1")
+	got, _ := sleevesFromEnv(watch)
 	if a := got[0].Strategy.(Accumulate); a.Day != 15 || a.Months != 12 || !a.Start.Equal(seoul(t, "2027-03-01 00:00:00")) {
 		t.Fatalf("dca = %+v", a)
 	}
 	if m := got[2].Strategy.(DualMomentum); m.Top != 1 {
 		t.Fatalf("momentum = %+v", m)
 	}
+	want := Judgment{Candidates: watch, Max: 4, MinGrade: 2, VetoDays: 60, Before: 5, After: 1}
+	if j := got[4].Strategy.(Judgment); !reflect.DeepEqual(j, want) {
+		t.Fatalf("judgment = %+v", j)
+	}
+	clearSleeveEnv(t)
+	t.Setenv("STOCKS_TRADING_SLEEVES", withJudgment)
+	got, _ = sleevesFromEnv(watch)
+	want = Judgment{Candidates: watch, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
+	if j := got[4].Strategy.(Judgment); !reflect.DeepEqual(j, want) {
+		t.Fatalf("the default judgment = %+v", j)
+	}
+	if got := FilingSymbols(got); !reflect.DeepEqual(got, watch) {
+		t.Fatalf("filing symbols = %v", got)
+	}
 	t.Setenv("STOCKS_TRADING_MOMENTUM_SYMBOLS", "069500 379800 133690")
 	t.Setenv("STOCKS_TRADING_MOMENTUM_TOP", "2")
-	got, _ = sleevesFromEnv()
+	got, _ = sleevesFromEnv(watch)
 	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 {
 		t.Fatalf("momentum = %+v", m)
 	}

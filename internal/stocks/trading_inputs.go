@@ -12,6 +12,7 @@ import (
 
 // The inputs of the auto-trading strategies (docs/trading.md 9): cmd/server hands these readers to
 // internal/trading as function values, and the symbols the strategies read join the daily collections.
+// The filings side is in trading_filings.go.
 
 // CollectAlso adds symbols to the daily collections: the Toss daily candles and the Yahoo history,
 // whose closes adjusted for dividends are the strategies' total returns. Call it before Start.
@@ -28,6 +29,131 @@ func (s *Server) tradingSymbols(market string) []string {
 		}
 	}
 	return out
+}
+
+// OwnerWatchlist is the owner's watchlist in its order, the candidates of the judgment sleeve; none
+// without an owner or before the owner first signed in.
+func (s *Server) OwnerWatchlist(ctx context.Context) ([]string, error) {
+	if s.stocks == nil {
+		return nil, nil
+	}
+	uid, found, err := s.ownerID(ctx)
+	if err != nil || !found {
+		return nil, err
+	}
+	return s.watchlistOf(ctx, uid)
+}
+
+// StoredWatchlist is every stored watchlist symbol by its place in the lists: what the backtest
+// command, which reads a database file without an owner, takes for the owner's watchlist (the service
+// has one account).
+func (s *Server) StoredWatchlist(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol FROM stock_watchlist GROUP BY symbol ORDER BY min(position), symbol`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var symbol string
+		if err := rows.Scan(&symbol); err != nil {
+			return nil, err
+		}
+		out = append(out, symbol)
+	}
+	return out, rows.Err()
+}
+
+// TradingGrade is the composite grade of a symbol on one of its trading days: the market-local date,
+// the grade (+2 favorable to -2) and the 0..1 score it was cut from.
+type TradingGrade struct {
+	Date  string
+	Grade int
+	Score float64
+}
+
+// StoredGrades reads the owner's stored grades (stock_grades) of symbols from the date from on, oldest
+// first, by symbol: the values the daily run stored, which only the watchlist's symbols have. A symbol
+// without rows is missing.
+func (s *Server) StoredGrades(ctx context.Context, symbols []string, from string) (map[string][]TradingGrade, error) {
+	out := map[string][]TradingGrade{}
+	if s.stocks == nil {
+		return out, nil
+	}
+	uid, found, err := s.ownerID(ctx)
+	if err != nil || !found {
+		return out, err
+	}
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, grade, score FROM stock_grades
+		WHERE user_id = ? AND symbol IN (SELECT value FROM json_each(?)) AND date >= ? ORDER BY symbol, date`, uid, string(list), from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var symbol string
+		var g TradingGrade
+		if err := rows.Scan(&symbol, &g.Date, &g.Grade, &g.Score); err != nil {
+			return nil, err
+		}
+		out[symbol] = append(out[symbol], g)
+	}
+	return out, rows.Err()
+}
+
+// PriceGrades grades symbols on each of their stored trading days from the daily candles alone, for a
+// backtest of the strategies: the stored grades reach back gradeHistoryDays only and are rewritten by
+// a rebuild, so they are not what was stored on a past day. It is the grade backtest's reconstruction
+// (stock_backtest.go): the momentum factor, ranked as the daily run ranks it as of that day (among the
+// grade universe of the symbol's market when symbols are fewer than gradeMinPeers, with the
+// hysteresis). That is the whole US grade and one of the three graded domestic factors; the universe
+// is today's list. The grades dated from on, oldest first, by symbol.
+func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string) (map[string][]TradingGrade, error) {
+	symbols = uniqueSymbols(symbols)
+	own, err := loadBacktestSeries(ctx, s.db, symbols)
+	if err != nil {
+		return nil, err
+	}
+	var universe []*gradeSeries
+	if len(symbols) > 0 && len(symbols) < gradeMinPeers {
+		var others []string
+		for _, market := range []string{"KR", "US"} {
+			if !slices.ContainsFunc(symbols, func(sym string) bool { return stockMarketOf(sym) == market }) {
+				continue
+			}
+			for _, sym := range s.universe[market] {
+				if !slices.Contains(symbols, sym) {
+					others = append(others, sym)
+				}
+			}
+		}
+		if universe, err = loadBacktestSeries(ctx, s.db, others); err != nil {
+			return nil, err
+		}
+	}
+	groups, inUniverse := gradeGroups(own, universe)
+	var days []int
+	for _, se := range own {
+		days = append(days, se.days...)
+	}
+	slices.Sort(days)
+	days = slices.Compact(days)
+	out := map[string][]TradingGrade{}
+	prev := map[*gradeSeries]*int{}
+	for _, day := range days {
+		for se, r := range scoreGroups(groups, inUniverse, own, day) {
+			g := applyHysteresis(r.score, prev[se])
+			prev[se] = &g
+			if date := dayDate(day); date >= from {
+				out[se.symbol] = append(out[se.symbol], TradingGrade{Date: date, Grade: g, Score: r.score})
+			}
+		}
+	}
+	return out, nil
 }
 
 // DailyClose is one stored Yahoo close of a symbol, adjusted for splits and dividends: its

@@ -153,7 +153,8 @@ CREATE TABLE IF NOT EXISTS stock_event_fetches (
 -- symbols, EDGAR for US ones, asked by any session that opens the symbol and by the filing alerts for the
 -- watchlist. items: JSON StockDisclosure[] (filings of the last three years and projected releases).
 -- filer: 0 when the source lists no company under the symbol. fetched_at: Unix seconds; rows not fetched
--- for 60 days are pruned.
+-- for 60 days are pruned. The copies of the auto-trading judgment sleeve's candidates are fetched again
+-- every three hours (trading_filings.go): its entry vetoes read them.
 CREATE TABLE IF NOT EXISTS stock_disclosure_fetches (
   symbol     TEXT    NOT NULL PRIMARY KEY,
   fetched_at INTEGER NOT NULL,

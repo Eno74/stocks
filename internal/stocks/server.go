@@ -67,8 +67,9 @@ type Server struct {
 	// with the tracked symbols and the comparison set of accounts with fewer than gradeMinPeers.
 	universe map[string][]string
 	// trading holds the symbols the auto-trading strategies read (CollectAlso), collected daily with
-	// the tracked ones.
+	// the tracked ones; filings those whose stored filings are kept fresh for them (KeepFilings).
 	trading  []string
+	filings  []string
 	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
 	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
 	alertsOn atomic.Bool
@@ -122,6 +123,9 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	if s.digests != nil {
 		go s.digests.run(ctx)
+	}
+	if s.disclosures != nil && len(s.filings) > 0 {
+		go s.keepFilings(ctx)
 	}
 	if s.stocks != nil && (s.stocks.toss != nil || s.stocks.kis != nil) {
 		go newCandleCollector(s).run(ctx)
