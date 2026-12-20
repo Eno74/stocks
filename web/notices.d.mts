@@ -11,5 +11,6 @@ export interface PackageNotice {
 
 export const noticesFileName: string;
 export function bundledPackages(moduleIds: Iterable<string>): PackageNotice[];
+export function bundledFonts(fileNames: Iterable<string>): PackageNotice[];
 export function formatNotices(packages: PackageNotice[]): string;
 export function thirdPartyNotices(): Plugin;

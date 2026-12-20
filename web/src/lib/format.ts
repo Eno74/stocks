@@ -26,6 +26,17 @@ function withSign(value: number, text: string, zero: string): string {
   return `${value > 0 ? '+' : MINUS}${text}`;
 }
 
+export type Tone = 'up' | 'down' | 'flat';
+
+/**
+ * Direction of a signed figure as it is shown with `digits` decimals: a value that rounds to
+ * zero is flat, like its unsigned text, so a grey 0.00% never turns red or blue.
+ */
+export function toneAt(value: number | null, digits: 0 | 1 | 2): Tone {
+  if (value === null || value === 0 || formatFixed(Math.abs(value), digits) === formatFixed(0, digits)) return 'flat';
+  return value > 0 ? 'up' : 'down';
+}
+
 /** A signed number with `digits` decimals: +1.30, −0.12, 0.00. */
 export function formatSigned(value: number, digits: 0 | 1 | 2): string {
   return withSign(value, formatFixed(Math.abs(value), digits), formatFixed(0, digits));

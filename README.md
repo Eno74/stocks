@@ -101,7 +101,7 @@ flowchart LR
 | `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
 | `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트), `trading.md`(자동투자 방침과 설계) |
 
-기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome. 의존성은 이것뿐이다.
+기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome, 글꼴 IBM Plex Sans KR(SIL OFL 1.1). 의존성은 이것뿐이다.
 
 ### 기술 선택과 이유
 
@@ -111,6 +111,8 @@ flowchart LR
 - **실시간 시세는 서버가 중계한다.** 서버가 증권사 웹소켓 연결 하나를 유지하고 브라우저에는 SSE로 나눠 준다. 키와 토큰이 브라우저로 가지 않고, 탭을 몇 개 열어도 상위 연결은 하나다.
 - **개발용 코드는 빌드 태그로 뺀다.** 테스트 로그인과 예시 데이터는 `-tags dev`에서만 컴파일된다. 설정으로 켜는 길이 없고, CI가 배포용 실행 파일에 그 코드의 흔적이 없는지 확인한다.
 - **화면은 React와 TypeScript뿐이다.** 차트(봉, 이동평균, 일목균형표, 예상 범위)는 SVG로 직접 그린다. 차트·UI 라이브러리를 쓰지 않아 CSP를 `default-src 'self'`로 둘 수 있다.
+- **색·간격·글자 크기는 피그마 변수와 같은 토큰이다.** `web/src/styles/tokens.css`가 피그마 파일 'stocks D안'의 변수(밝은·어두운 색, 간격, 둥글기, 글자)를 같은 이름과 값으로 옮긴 것이고, 화면은 시스템의 밝은·어두운 설정을 따른다. 색은 데이터에만 쓴다(상승 빨강, 하락 파랑, 주의 호박색).
+- **글꼴은 저장소에 들어 있다.** IBM Plex Sans KR을 화면에 쓰는 글자(한글 2,350자, 라틴, 기호)만 남긴 woff2 네 굵기로, 다른 서버에서 받지 않아 CSP가 그대로다. OFL의 예약 글꼴 이름("Plex") 조건에 따라 줄인 글꼴은 'Stocks Sans KR'로 이름을 바꿨고, `scripts/subset-fonts.py`가 원본에서 다시 만든다. 라이선스는 `web/src/assets/fonts/OFL.txt`와 `THIRD_PARTY_NOTICES.txt`에 있다.
 - **백테스트는 숫자보다 판정을 먼저 보여 준다.** 등급이 수익률을 가르는지를 순위 상관과 Newey-West t, 블록 부트스트랩으로 판정하고, 가르지 못하면 화면에 그렇게 적는다.
 
 ### 로그인과 요청 보호
@@ -195,4 +197,4 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 
 ## 라이선스
 
-코드는 MIT(`LICENSE`). 가져다 쓴 Go 모듈·npm 패키지의 고지는 `THIRD_PARTY_NOTICES.txt`(배포 웹에는 `web/dist/THIRD_PARTY_NOTICES.txt`)에 있고, 의존성을 바꾸면 `node scripts/third-party-notices.mjs`로 다시 만든다. 라이선스는 코드에만 해당한다. 운영 서버가 받는 시세와 자료는 각 제공자의 약관을 따르며 이 저장소에 들어 있지 않다.
+코드는 MIT(`LICENSE`). 가져다 쓴 Go 모듈·npm 패키지·글꼴의 고지는 `THIRD_PARTY_NOTICES.txt`(배포 웹에는 `web/dist/THIRD_PARTY_NOTICES.txt`)에 있고, 의존성을 바꾸면 `node scripts/third-party-notices.mjs`로 다시 만든다. 라이선스는 코드에만 해당한다. 운영 서버가 받는 시세와 자료는 각 제공자의 약관을 따르며 이 저장소에 들어 있지 않다.

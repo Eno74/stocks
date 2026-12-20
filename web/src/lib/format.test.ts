@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatChangeRate, formatKrw, formatLargeAmount, formatMultiple, formatPointChange, formatSigned, formatUsd } from './format.ts';
+import { formatChangeRate, formatKrw, formatLargeAmount, formatMultiple, formatPointChange, formatSigned, formatUsd, toneAt } from './format.ts';
 
 describe('number format rules', () => {
   it('signs changes with + and the true minus, and leaves zero unsigned', () => {
@@ -10,6 +10,17 @@ describe('number format rules', () => {
     expect(formatPointChange(1.23)).toBe('+1.2%p');
     expect(formatPointChange(-0.04)).toBe('0.0%p');
     expect(formatSigned(-1234.5, 1)).toBe('−1,234.5');
+  });
+
+  it('colours a change by the value it shows, so one that rounds to zero stays grey', () => {
+    expect(toneAt(0.004, 2)).toBe('flat');
+    expect(toneAt(-0.004, 2)).toBe('flat');
+    expect(toneAt(0.005, 2)).toBe('up');
+    expect(toneAt(-0.04, 1)).toBe('flat');
+    expect(toneAt(-0.05, 1)).toBe('down');
+    expect(toneAt(-0.4, 0)).toBe('flat');
+    expect(toneAt(0, 2)).toBe('flat');
+    expect(toneAt(null, 2)).toBe('flat');
   });
 
   it('writes prices and multiples', () => {

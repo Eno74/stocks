@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 export const noticesFileName = 'THIRD_PARTY_NOTICES.txt';
 
-const nodeModules = join(dirname(fileURLToPath(import.meta.url)), 'node_modules');
+const webDir = dirname(fileURLToPath(import.meta.url));
+const nodeModules = join(webDir, 'node_modules');
 const licenseFile = /^(licen[cs]e|copying|notice|patents)([.-].*)?$/i;
 const rule = '='.repeat(78);
 
@@ -69,6 +70,33 @@ export function bundledPackages(moduleIds) {
   return [...names].sort().map((name) => packageNotice(name));
 }
 
+/** Fonts kept in the repository (not npm packages): the prefix of their built files and their license. */
+const fonts = [
+  {
+    prefix: 'StocksSansKR-',
+    name: 'Stocks Sans KR (IBM Plex Sans KR, cut down and renamed)',
+    version: '1.001',
+    license: 'OFL-1.1',
+    source: 'https://github.com/IBM/plex',
+    licenseFile: 'src/assets/fonts/OFL.txt',
+  },
+];
+
+/**
+ * Every font whose files are among the given bundle file names.
+ * @param {Iterable<string>} fileNames
+ * @returns {import('./notices.d.mts').PackageNotice[]}
+ */
+export function bundledFonts(fileNames) {
+  const names = [...fileNames].map((file) => file.slice(file.lastIndexOf('/') + 1));
+  return fonts
+    .filter((font) => names.some((name) => name.startsWith(font.prefix)))
+    .map(({ name, version, license, source, licenseFile }) => {
+      const text = readFileSync(join(webDir, licenseFile), 'utf8').trim();
+      return { name, version, license, source, texts: [`--- ${licenseFile.slice(licenseFile.lastIndexOf('/') + 1)} ---\n${text}\n`] };
+    });
+}
+
 /**
  * Notice blocks of the given packages, separated by rules.
  * @param {import('./notices.d.mts').PackageNotice[]} packages
@@ -96,7 +124,7 @@ export function thirdPartyNotices() {
         rule,
         '',
       ].join('\n');
-      const source = header + formatNotices(bundledPackages(ids));
+      const source = header + formatNotices([...bundledPackages(ids), ...bundledFonts(Object.keys(bundle))]);
       this.emitFile({ type: 'asset', fileName: noticesFileName, source });
     },
   };

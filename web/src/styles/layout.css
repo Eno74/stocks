@@ -1,37 +1,25 @@
 /*
- * Layout system of the page: spacing scale, card tokens, page shell, page grid,
- * card shell and the shared controls. Placement lives in src/lib/layoutConfig.ts.
+ * Layout system of the page: card tokens, page shell, page grid, card shell and the
+ * shared controls, built from styles/tokens.css. Placement lives in src/lib/layoutConfig.ts.
  */
 :root {
-  /* Spacing scale: margins, gaps and paddings use these steps. */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-
-  --grid-gap: var(--space-3);
+  --grid-gap: var(--space-12);
   --page-max: 120rem;
-  --page-pad: var(--space-4) var(--space-5) var(--space-8);
+  --page-pad: var(--space-16) var(--space-20) var(--space-32);
 
   /* Card surface. */
-  --card-pad-y: var(--space-4);
-  --card-pad-x: var(--space-5);
-  --card-gap: var(--space-3);
-  --card-bg: #00000073;
-  --card-border: #e4ecff25;
-  --card-border-hover: #e4ecff45;
-  --card-radius: 28px;
-  --card-shadow: 0 8px 30px #00000012;
-  --card-highlight: linear-gradient(90deg, transparent, #ffffff40 30%, #ffffff40 70%, transparent);
-  --card-title-color: #c8d4ee;
-  --card-control: #a7b4cc73;
-  --card-control-hover: #c8d4ee;
-  --card-muted: #a7b4cc;
-  /* Title dot colour; a page overrides it. */
-  --widget-accent: #9fb4dc;
+  --card-pad-y: var(--space-16);
+  --card-pad-x: var(--space-20);
+  --card-gap: var(--space-12);
+  --card-bg: var(--paper);
+  --card-border: var(--rule);
+  --card-radius: var(--radius-control);
+  --card-title-color: var(--ink);
+  --card-control: var(--ink3);
+  --card-control-hover: var(--ink);
+  --card-muted: var(--ink2);
+  /* Title dot, drop markers and progress bars. */
+  --widget-accent: var(--ink);
 
   /* Side columns of the workspace (layout/Workspace.tsx). */
   --rail-width: 240px;
@@ -51,9 +39,9 @@
 
 @media (max-width: 640px) {
   :root {
-    --page-pad: var(--space-3) var(--space-3) var(--space-6);
-    --card-pad-y: var(--space-3);
-    --card-pad-x: var(--space-4);
+    --page-pad: var(--space-12) var(--space-12) var(--space-24);
+    --card-pad-y: var(--space-12);
+    --card-pad-x: var(--space-16);
   }
 }
 
@@ -93,11 +81,11 @@
   .workspace-rail {
     grid-area: rail;
     position: sticky;
-    top: var(--space-3);
+    top: var(--space-12);
     display: flex;
     flex-direction: column;
     min-width: 0;
-    max-height: calc(100svh - 2 * var(--space-3));
+    max-height: calc(100svh - 2 * var(--space-12));
   }
   .workspace-main { grid-area: main; }
   .workspace-aside { grid-area: aside; }
@@ -174,30 +162,30 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-8);
   margin-top: var(--grid-gap);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-12) var(--space-16);
   border: 1px dashed var(--card-border);
-  border-radius: 20px;
-  font-size: 12px;
+  border-radius: var(--radius-control);
+  font-size: var(--size-aux);
   color: var(--card-muted);
 }
-.layout-tray-title { margin-inline-end: var(--space-1); color: var(--card-title-color); }
+.layout-tray-title { margin-inline-end: var(--space-4); color: var(--card-title-color); }
 .layout-tray-chip, .layout-tray-reset {
-  border: 1px solid #dbe8ff26;
-  border-radius: 999px;
-  background: #ffffff0d;
-  color: #e6ecf5;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-tag);
+  background: var(--paper);
+  color: var(--ink);
   padding: 3px 10px;
   font: inherit;
   cursor: pointer;
 }
-.layout-tray-chip:hover, .layout-tray-reset:hover { background: #ffffff1c; border-color: #dbe8ff40; }
+.layout-tray-chip:hover, .layout-tray-reset:hover { background: var(--well); border-color: var(--ink3); }
 .layout-tray-note { margin-inline-start: auto; font-size: 11px; }
 .layout-tray-reset { background: transparent; color: var(--card-muted); }
-.layout-tray-reset:disabled { opacity: .45; cursor: default; background: transparent; border-color: #dbe8ff26; }
+.layout-tray-reset:disabled { opacity: .45; cursor: default; background: transparent; border-color: var(--rule); }
 /* Hidden count and reset in a page's own header (LayoutStatus). */
-.layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); font-size: 12px; color: var(--card-muted); }
+.layout-status { display: inline-flex; flex: none; align-items: center; gap: var(--space-8); font-size: 12px; color: var(--card-muted); }
 /* Cards are dragged on screens 900px and wider; below that 배치 편집 opens the page's sheet instead of the reset. */
 .layout-status .layout-edit { display: none; }
 @media (max-width: 899.98px) {
@@ -217,27 +205,15 @@
   border-radius: var(--card-radius);
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  box-shadow: var(--card-shadow);
-  transition: border-color .25s ease;
 }
-/* Top-edge highlight; it fades out before the rounded corners. */
-.card::before {
-  content: '';
-  position: absolute;
-  inset: 0 28px auto;
-  height: 1px;
-  background: var(--card-highlight);
-  pointer-events: none;
-}
-.card:hover { border-color: var(--card-border-hover); }
 /* A card fills its grid slot, so the cards of a row end level. */
 .layout-slot > .card { flex: 1 1 auto; }
 
-/* Title row (card rules §1): dot · title 13 bold · meta 11 regular, then the controls at the end. */
+/* Title row (card rules §1): dot · title 15 semibold · meta 11 regular, then the controls at the end. */
 .card-head {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-2);
+  gap: var(--space-8);
   min-width: 0;
 }
 .card-heading {
@@ -245,36 +221,36 @@
   flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-4) var(--space-8);
   min-width: 0;
   padding-block: 4px;
 }
 .card-title {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-8);
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--size-card);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
   line-height: 1.4;
   color: var(--card-title-color);
 }
 .card-title::before {
   content: '';
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--widget-accent);
-  box-shadow: 0 0 8px var(--widget-accent);
 }
 .card-meta {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 var(--space-1);
+  gap: 0 var(--space-4);
   min-width: 0;
   font-size: 11px;
   font-weight: 400;
@@ -302,16 +278,15 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-tag);
   background: transparent;
   color: var(--card-control);
   cursor: pointer;
-  transition: color .15s, background .15s;
 }
 .card-control svg { width: 16px; height: 16px; fill: currentColor; }
 .card-control svg.is-stroke { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .card:hover .card-control, .card-control:focus-visible { color: var(--card-control-hover); }
-.card-control:hover { background: #ffffff12; color: #e6ecf5; }
+.card-control:hover { background: var(--well); color: var(--ink); }
 .card-drag { cursor: grab; touch-action: none; }
 .layout-grid.is-dragging, .layout-grid.is-dragging .card-drag { cursor: grabbing; user-select: none; }
 /* Phones keep the config order (배치 편집 moves cards there); cards are dragged from 900px. */
@@ -326,7 +301,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-8);
   min-width: 0;
 }
 .card-actions {
@@ -362,25 +337,25 @@
   max-width: 100%;
   max-height: 80svh;
   margin: auto auto 0;
-  padding: var(--space-4) var(--space-4) var(--space-5);
+  padding: var(--space-16) var(--space-16) var(--space-20);
   border: 1px solid var(--card-border);
-  border-radius: 24px 24px 0 0;
-  background: #0b1020;
-  color: #e6ecf5;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background: var(--paper);
+  color: var(--ink);
   overflow-y: auto;
 }
-.layout-sheet::backdrop { background: #000000a6; }
-.layout-sheet-head { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-3); }
+.layout-sheet::backdrop { background: #00000066; }
+.layout-sheet-head { display: flex; align-items: baseline; gap: var(--space-8); margin-bottom: var(--space-12); }
 .layout-sheet-head h2 { margin: 0; font-size: 15px; }
 .layout-sheet-note { font-size: 11px; color: var(--card-muted); }
 .layout-sheet-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .layout-sheet-list li {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-8);
   min-height: 44px;
-  border-top: 1px solid #e4ecff14;
-  font-size: 13px;
+  border-top: 1px solid var(--hair);
+  font-size: var(--size-table);
 }
 .layout-sheet-list li:first-child { border-top: 0; }
 .layout-sheet-name { flex: 1 1 auto; min-width: 0; }
@@ -393,15 +368,15 @@
   height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
-  background: #ffffff0d;
+  border-radius: var(--radius-control);
+  background: var(--well);
   color: var(--card-control-hover);
   cursor: pointer;
 }
 .layout-sheet-move svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .layout-sheet-move:disabled { opacity: .3; cursor: default; }
 .layout-sheet-toggle { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; color: var(--card-muted); white-space: nowrap; }
-.layout-sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-4); }
+.layout-sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-16); }
 
 /* Top bar: tabs, search, then the account control at the end. */
 .page-bar {
@@ -418,69 +393,79 @@
 .page-bar-end { flex: none; margin-inline-start: auto; }
 /* Tabs of a page bar (layout/PageTabs.tsx); each tab is its own hash. */
 .page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
+/* Tabs read as a menu: grey until chosen, the chosen one ink and underlined. */
 .page-tab {
   min-height: 40px;
-  border: 1px solid transparent;
-  border-radius: 999px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
-  color: #a7b4cc;
-  padding: 0 14px;
+  color: var(--ink2);
+  padding: 0 10px;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--size-body);
+  font-weight: var(--weight-medium);
   cursor: pointer;
 }
-.page-tab:hover { background: #ffffff12; color: #e6ecf5; }
-.page-tab[aria-selected='true'] { background: #ffffff1c; border-color: #dbe8ff40; color: #e6ecf5; }
+.page-tab:hover { color: var(--ink); }
+.page-tab[aria-selected='true'] { border-bottom-color: var(--ink); color: var(--ink); font-weight: var(--weight-semibold); }
 .page-tabpanel { min-width: 0; }
 @media (max-width: 640px) {
   .page-bar { padding: 8px 10px; }
   .page-tabs { min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
 }
 
-/* ---- Controls ---- */
+/* ---- Controls ----
+   Buttons: a ruled box on paper; primary is ink, quiet has no box. Danger is small and grey and
+   turns amber under the pointer (red means a rise). Disabled buttons keep their box in faint ink. */
 .pill {
-  border: 1px solid #dbe8ff26;
-  border-radius: 999px;
-  background: #ffffff0d;
-  color: #e6ecf5;
-  padding: .35rem .9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  min-height: 30px;
+  box-sizing: border-box;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  padding: 0 11px;
   font: inherit;
-  font-size: .85rem;
+  font-size: var(--size-table);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
   text-decoration: none;
-  transition: background .15s, border-color .15s;
 }
-.pill:hover:not(:disabled) {
-  background: #ffffff1c;
-  border-color: #dbe8ff40;
-}
+.pill:hover:not(:disabled, [aria-disabled='true']) { border-color: var(--ink3); }
+.pill:disabled, .pill[aria-disabled='true'] { opacity: 1; color: var(--ink3); cursor: not-allowed; }
 .pill-primary {
-  background: #0a0f1e;
-  border-color: #dbe8ff1f;
-  font-weight: 600;
-  box-shadow: inset 0 1px 0 #ffffff1f;
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: var(--weight-semibold);
 }
-.pill-primary:hover:not(:disabled) {
-  background: #111830;
-  border-color: #dbe8ff33;
-}
+.pill-primary:hover:not(:disabled) { border-color: var(--ink); background: var(--ink2); }
+.pill-primary:disabled { border-color: var(--rule); background: var(--well); }
 .pill-quiet {
   background: transparent;
   border-color: transparent;
-  color: #a7b4cc;
+  color: var(--ink2);
 }
 .pill-quiet:hover:not(:disabled) {
-  background: #ffffff12;
+  background: var(--well);
   border-color: transparent;
-  color: #e6ecf5;
+  color: var(--ink);
 }
 .pill-danger {
-  border-color: #ff9aa840;
-  background: #ff9aa814;
-  color: #ffc4cc;
-  padding: .3rem .85rem;
-  font-size: .78rem;
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--ink2);
+  font-size: var(--size-aux);
 }
-.pill-danger:hover:not(:disabled) { background: #ff9aa82e; border-color: #ff9aa880; }
+.pill-danger:hover:not(:disabled) { border-color: var(--note); color: var(--note); }
+/* 긴급 정지 (ui/HaltButton.tsx): dashed while trading is off, so it reads as a place, not an action. */
+.pill-halt { border-style: dashed; }
+.pill-halt svg { width: 12px; height: 12px; flex: none; }
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -506,16 +491,16 @@
   overflow: visible;
 }
 .drawer[open] { display: flex; flex-direction: column; animation: drawer-in .2s ease-out; }
-.drawer::backdrop { background: #000000a6; }
+.drawer::backdrop { background: #00000066; }
 .drawer > .card {
   flex: 1 1 auto;
   min-height: 0;
   border-left: 0;
-  border-radius: 0 var(--card-radius) var(--card-radius) 0;
-  background: #0b1020;
+  border-radius: 0;
+  background: var(--paper);
 }
 .drawer > .card > .card-head { padding-inline-end: 32px; }
-.drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-3); color: var(--card-control-hover); }
+.drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-12); color: var(--card-control-hover); }
 /* The page behind does not scroll while the drawer is open. */
 html:has(.drawer[open]) { overflow: hidden; }
 @keyframes drawer-in {
@@ -529,11 +514,6 @@ html:has(.drawer[open]) { overflow: hidden; }
   margin: 12vh auto 0;
 }
 
-@supports (corner-shape: squircle) {
-  .card { corner-shape: squircle; border-radius: 38px; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .card { transition: none; }
   .drawer[open] { animation: none; }
 }
