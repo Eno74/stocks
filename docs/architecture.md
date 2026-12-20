@@ -10,12 +10,12 @@
 |---|---|
 | `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약과 알림 켜기(`discord.go`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
 | `internal/auth` | Google 로그인(`/api/auth/*`), 서버 세션, 요청마다의 허용 목록 확인(`Authed`), 교차 출처 쓰기 차단과 응답 보안 헤더(`Guard`), 세션에 묶인 CSRF 토큰. `dev.go`는 `-tags dev` 빌드의 테스트 로그인 |
-| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), 공시 AI 요약(`filing_digest.go`, DeepSeek 클라이언트 `filing_digest_deepseek.go`), KRX·NYSE 휴장일과 정규장 시간(`market_calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
+| `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), 공시 AI 요약(`filing_digest.go`, DeepSeek 클라이언트 `filing_digest_deepseek.go`), KRX·NYSE 거래일과 정규장 판정(`market_calendar.go`, 휴장일 표는 `internal/shared/calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도). 보내기만 한다(`discord-summary.md`) |
 | `internal/economy` | 한국은행 ECOS 조회(`/api/economy/indicators`, `/api/economy/usdkrw`) |
 | `internal/store` | SQLite(`modernc.org/sqlite`) 열기와 embed한 스키마 `schema.sql` 적용 |
-| `internal/trading` | 자동투자 원장 읽기·쓰기(`Ledger`, `ledger.go`): 거래 상태·한도·신호·주문 의도와 이벤트·일일 보유와 손익·감사. 주문을 내지 않고 증권사를 부르지 않으며, 아직 부르는 곳이 없다(`trading.md`) |
-| `internal/shared` | 공용 도우미(`WriteJSON`, `InternalError`, `EnvOr`, `Seoul`, `DateLayout`, `NowMillis`) |
+| `internal/trading` | 자동투자 원장 읽기·쓰기(`Ledger`, `ledger.go`): 거래 상태·한도·신호·주문 의도와 이벤트·일일 보유와 손익·감사. 위험 검사(`risk.go`, `limits.go`), 긴급 정지 상태 머신(`halt.go`), 주문용 장 시간 판정(`session.go`)의 순수 함수. 주문을 내지 않고 증권사를 부르지 않으며, 아직 부르는 곳이 없다(`trading.md`) |
+| `internal/shared` | 공용 도우미(`WriteJSON`, `InternalError`, `EnvOr`, `Seoul`, `DateLayout`, `NowMillis`), KRX·NYSE 휴장일과 장 시간 표(`calendar.go`, `NewYork`) |
 | `internal/ratelimit` | 클라이언트별 요청 수 제한(로그인 경로) |
 | `internal/testutil` | 기능 패키지 테스트의 요청 도우미. 테스트만 import한다 |
 | `web/src/stocks` | 화면(탭·카드), 서버 요청(`api.ts`), 타입(`model.ts`), 계산 모듈과 테스트 |

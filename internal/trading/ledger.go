@@ -285,6 +285,14 @@ func (l *Ledger) SetState(ctx context.Context, next State, actor Actor, action A
 	if err != nil {
 		return err
 	}
+	if err := writeState(ctx, tx, prev, next, actor, action, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// writeState saves next over prev and appends the audit row of the change, inside tx.
+func writeState(ctx context.Context, tx *sql.Tx, prev, next State, actor Actor, action AuditAction, at time.Time) error {
 	detail, err := json.Marshal(struct {
 		From stateDetail `json:"from"`
 		To   stateDetail `json:"to"`
@@ -299,10 +307,8 @@ func (l *Ledger) SetState(ctx context.Context, next State, actor Actor, action A
 		next.Mode, next.Halt, next.Reason, at.UnixMilli(), actor.Kind); err != nil {
 		return err
 	}
-	if _, err := appendAudit(ctx, tx, AuditEntry{At: at, Actor: actor, Action: action, Detail: detail}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = appendAudit(ctx, tx, AuditEntry{At: at, Actor: actor, Action: action, Detail: detail})
+	return err
 }
 
 // Limits reads the tightened risk limits by key.
