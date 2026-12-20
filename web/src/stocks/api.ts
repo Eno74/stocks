@@ -105,6 +105,16 @@ import type {
   ValuationStatement,
   WatchFigures,
   WatchlistFigures,
+  WeeklyAI,
+  WeeklyBook,
+  WeeklyCount,
+  WeeklyMiss,
+  WeeklyReview,
+  WeeklyReviews,
+  WeeklySchedule,
+  WeeklyScheduleItem,
+  WeeklyTheses,
+  WeeklyTrading,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -1203,6 +1213,67 @@ export async function deletePriceAlert(id: number): Promise<void> {
 /** PUT /api/stocks/alerts/settings: how near an open thesis' target sends an alert, in percent (0 is off). */
 export async function setThesisNear(thesisNear: number): Promise<void> {
   await alertRequest('/alerts/settings', { method: 'PUT', body: JSON.stringify({ thesisNear }) });
+}
+
+function isWeeklyBook(v: unknown): v is WeeklyBook {
+  return isRecord(v) && typeof v.id === 'string' && isNumOrNull(v.return) && isNumOrNull(v.drawdown);
+}
+
+function isWeeklyCounts(v: unknown): v is WeeklyCount[] {
+  return Array.isArray(v) && v.every((c) => isRecord(c) && typeof c.reason === 'string' && isNum(c.count));
+}
+
+function isWeeklyTrading(v: unknown): v is WeeklyTrading {
+  return isRecord(v) && typeof v.running === 'boolean' && typeof v.mode === 'string' && Array.isArray(v.sleeves) &&
+    v.sleeves.every(isWeeklyBook) && isWeeklyBook(v.account) && isNumOrNull(v.benchmark) && isNumOrNull(v.sp500) &&
+    isWeeklyCounts(v.orders) && isWeeklyCounts(v.held) && isWeeklyCounts(v.rejected) && isWeeklyCounts(v.halts);
+}
+
+function isWeeklyMiss(v: unknown): v is WeeklyMiss {
+  return isRecord(v) && typeof v.symbol === 'string' && typeof v.name === 'string' && isCurrency(v.currency) &&
+    (v.direction === 'up' || v.direction === 'down') && isNum(v.start) && isNum(v.target) && typeof v.deadline === 'string' &&
+    isStrOrNull(v.date) && isNumOrNull(v.close);
+}
+
+function isWeeklyTheses(v: unknown): v is WeeklyTheses {
+  return isRecord(v) && isNum(v.achieved) && isNum(v.missed) && isNum(v.canceled) && Array.isArray(v.misses) &&
+    v.misses.every(isWeeklyMiss) && isNum(v.judged) && isNumOrNull(v.hitRate);
+}
+
+function isWeeklyScheduleItems(v: unknown): v is WeeklyScheduleItem[] {
+  return Array.isArray(v) && v.every((e) => isRecord(e) && typeof e.date === 'string' && isStrOrNull(e.time) &&
+    (e.market === 'KR' || e.market === 'US') && typeof e.title === 'string' && isStrOrNull(e.symbol) && typeof e.estimated === 'boolean');
+}
+
+function isWeeklySchedule(v: unknown): v is WeeklySchedule {
+  return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isWeeklyScheduleItems(v.earnings) &&
+    isWeeklyScheduleItems(v.indicators) && isWeeklyScheduleItems(v.closures) && isWeeklyScheduleItems(v.expiries);
+}
+
+const WEEKLY_AI_STATUSES: readonly WeeklyAI['status'][] = ['ok', 'off', 'over_budget', 'failed', 'rejected', 'pending'];
+
+function isWeeklyAI(v: unknown): v is WeeklyAI {
+  return isRecord(v) && WEEKLY_AI_STATUSES.includes(v.status as WeeklyAI['status']) && isStrOrNull(v.model) &&
+    isStringArray(v.lines) && isNum(v.costKrw);
+}
+
+function isWeeklyReview(v: unknown): v is WeeklyReview {
+  return isRecord(v) && typeof v.week === 'string' && typeof v.to === 'string' && (v.trading === null || isWeeklyTrading(v.trading)) &&
+    isWeeklyTheses(v.theses) && isWeeklySchedule(v.schedule) && typeof v.createdAt === 'string' && typeof v.late === 'boolean' &&
+    isStrOrNull(v.sentAt) && isWeeklyAI(v.ai);
+}
+
+/** Narrows GET /api/stocks/weekly-reviews. */
+export function isWeeklyReviews(v: unknown): v is WeeklyReviews {
+  return isRecord(v) && typeof v.on === 'boolean' && isStrOrNull(v.time) && typeof v.discord === 'boolean' && typeof v.ai === 'boolean' &&
+    isNum(v.budgetKrw) && isNum(v.monthCostKrw) && Array.isArray(v.items) && v.items.every(isWeeklyReview);
+}
+
+/** GET /api/stocks/weekly-reviews: the weekly reviews, newest first, and whether this server makes them. */
+export async function getWeeklyReviews(): Promise<WeeklyReviews> {
+  const body = await readStocks('/weekly-reviews');
+  if (!isWeeklyReviews(body)) throw new Error(BAD_SHAPE);
+  return body;
 }
 
 /** GET /api/stocks/morning-summary: whether the Discord morning summary is on, at what time, and when it last went out. */

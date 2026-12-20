@@ -75,6 +75,8 @@ type Server struct {
 	alertsOn atomic.Bool
 	// morningAt is set once RunMorningSummary started: GET /api/stocks/morning-summary reports it.
 	morningAt atomic.Pointer[MorningTime]
+	// weekly is set once RunWeeklyReview started: GET /api/stocks/weekly-reviews reports it.
+	weekly atomic.Pointer[weeklyState]
 }
 
 // New builds the stocks server over db and the brokers' market data. Stocks stay disabled (every
@@ -198,4 +200,5 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("POST /api/stocks/alerts", stocksAuthed(s.postPriceAlert))
 	mux.HandleFunc("DELETE /api/stocks/alerts/{id}", stocksAuthed(s.deletePriceAlert))
 	mux.HandleFunc("GET /api/stocks/morning-summary", stocksAuthed(s.getMorningSummary))
+	mux.HandleFunc("GET /api/stocks/weekly-reviews", stocksAuthed(s.getWeeklyReviews))
 }

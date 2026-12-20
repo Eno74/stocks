@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"time"
+
+	"stocks/internal/shared"
 )
 
 // The DeepSeek chat completions client of the AI filing summaries (filing_digest.go). It sends
@@ -26,6 +30,20 @@ var deepseekHTTP = &http.Client{
 
 type deepseekClient struct {
 	base, key, model string
+}
+
+// newDeepseekClient is the client of STOCKS_DEEPSEEK_API_KEY and STOCKS_DEEPSEEK_MODEL (default
+// digestDefaultModel) at DEEPSEEK_BASE_URL; nil without a key.
+func newDeepseekClient() *deepseekClient {
+	key := strings.TrimSpace(os.Getenv("STOCKS_DEEPSEEK_API_KEY"))
+	if key == "" {
+		return nil
+	}
+	model := strings.TrimSpace(os.Getenv("STOCKS_DEEPSEEK_MODEL"))
+	if model == "" {
+		model = digestDefaultModel
+	}
+	return &deepseekClient{base: shared.EnvOr("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), key: key, model: model}
 }
 
 type deepseekMessage struct {
@@ -52,14 +70,18 @@ type deepseekResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
-	Usage struct {
-		TotalTokens int `json:"total_tokens"`
-	} `json:"usage"`
+	Usage deepseekUsage `json:"usage"`
 }
 
-// complete asks the model for one answer of at most maxTokens tokens. tokens is the usage the API
-// reports (prompt and answer), 0 when it reports none.
-func (c *deepseekClient) complete(ctx context.Context, system, user string, maxTokens int) (answer string, tokens int, err error) {
+// deepseekUsage is the token usage the API reports for one call; zero when it reports none.
+type deepseekUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+// complete asks the model for one answer of at most maxTokens tokens, with the usage the API reports.
+func (c *deepseekClient) complete(ctx context.Context, system, user string, maxTokens int) (answer string, usage deepseekUsage, err error) {
 	req := deepseekRequest{
 		Model:       c.model,
 		Messages:    []deepseekMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
@@ -69,30 +91,30 @@ func (c *deepseekClient) complete(ctx context.Context, system, user string, maxT
 	req.Thinking.Type = "disabled"
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", 0, err
+		return "", deepseekUsage{}, err
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", 0, err
+		return "", deepseekUsage{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.key)
 	resp, err := deepseekHTTP.Do(httpReq)
 	if err != nil {
-		return "", 0, fmt.Errorf("deepseek: %w", err)
+		return "", deepseekUsage{}, fmt.Errorf("deepseek: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, deepseekBodyLimit))
-		return "", 0, fmt.Errorf("deepseek: status %d", resp.StatusCode)
+		return "", deepseekUsage{}, fmt.Errorf("deepseek: status %d", resp.StatusCode)
 	}
 	var out deepseekResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, deepseekBodyLimit)).Decode(&out); err != nil {
-		return "", 0, errors.New("deepseek: malformed answer")
+		return "", deepseekUsage{}, errors.New("deepseek: malformed answer")
 	}
 	if len(out.Choices) == 0 {
-		return "", out.Usage.TotalTokens, errors.New("deepseek: no answer")
+		return "", out.Usage, errors.New("deepseek: no answer")
 	}
-	return out.Choices[0].Message.Content, out.Usage.TotalTokens, nil
+	return out.Choices[0].Message.Content, out.Usage, nil
 }

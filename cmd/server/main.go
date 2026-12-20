@@ -167,6 +167,9 @@ func run() error {
 	}
 
 	api := trading.NewAPI(db, engine, alerts, webSession)
+	if weekly := weeklyReview(market, api, os.Getenv("STOCKS_PUBLIC_URL")); weekly != nil {
+		go weekly(ctx)
+	}
 	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market, trading: api,
 		discord: discordCommands(ctx, signIn, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
 	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,

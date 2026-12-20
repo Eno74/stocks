@@ -796,6 +796,50 @@ a.stocks-disclosure-title:hover { text-decoration: underline; }
 .stocks-digest-sources { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .stocks-digest-sources a { color: var(--ink2); }
 .stocks-digest-sources a:hover { color: var(--ink); }
+
+/* 주간 회고 tab (WeeklyReview.tsx): the past weeks beside the one read. */
+.weekly-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.weekly-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 8px 6px;
+  border: 0;
+  border-top: 1px solid var(--hair);
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.weekly-list li:first-child .weekly-pick { border-top: 0; }
+.weekly-pick:hover { background: var(--well); }
+.weekly-pick[aria-pressed='true'] { background: var(--sunk); }
+.weekly-pick-week { font-weight: var(--weight-medium); }
+.weekly-pick .stocks-sub { grid-column: 1 / -1; font-size: 11.5px; }
+.weekly-section { padding: 12px 0; border-top: 1px solid var(--hair); }
+.weekly-section:first-of-type { padding-top: 0; border-top: 0; }
+.weekly-section p { margin: 0; font-size: 13px; line-height: 1.5; }
+.weekly-section-title { margin: 0 0 8px; color: var(--ink2); font-size: 12.5px; font-weight: var(--weight-medium); }
+.weekly-section .stocks-table-wrap { margin-top: 10px; }
+.stocks-table.weekly-table tbody tr { cursor: default; }
+.stocks-table.weekly-table tbody tr:hover { background: none; }
+.stocks-table.weekly-table tbody th { font-weight: 400; }
+.weekly-counts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.weekly-counts > div { display: contents; }
+.weekly-counts dt { color: var(--ink2); }
+.weekly-counts dd { margin: 0; }
+.weekly-misses, .weekly-schedule { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.weekly-schedule li { display: grid; grid-template-columns: 6.6rem 2.6rem minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.weekly-schedule-when { color: var(--ink2); font-variant-numeric: tabular-nums; }
+.weekly-kind { padding-left: 6px; border-left: 2px solid var(--rule); color: var(--ink2); font-size: 12px; }
+.weekly-kind.is-closure { border-left-color: var(--note); }
+.weekly-kind.is-earnings { border-left-color: var(--ink); }
+.weekly-ai-lines { margin: 0; padding-left: 1.1em; font-size: 13px; line-height: 1.6; }
 @media (max-width: 560px) {
   .stocks-disclosure { grid-template-columns: auto minmax(0, 1fr); }
   .stocks-disclosure-title, .stocks-disclosure > .stocks-sub { grid-column: 1 / -1; }

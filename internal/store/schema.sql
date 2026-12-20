@@ -515,6 +515,31 @@ CREATE TABLE IF NOT EXISTS discord_summary_theses (
   thesis_id INTEGER NOT NULL PRIMARY KEY REFERENCES stock_theses (id) ON DELETE CASCADE
 ) STRICT;
 
+-- Weekly reviews (weekly_review.go): one row per week, keyed by its Monday (Seoul date), written when
+-- the review is made so a week is made and posted once. late 1: made after its Sunday's time (the
+-- server was off). report: the numbers (WeeklyReport JSON: rates and counts of the trading ledger, the
+-- week's theses, next week's schedule). ai_*: the DeepSeek call: status ('pending' while it runs,
+-- 'ok', 'off' without a key, 'over_budget', 'failed', 'rejected' when no sentence passed the checks),
+-- model, prompt and raw answer (NULL when not called), the sentences kept (newline-separated), the
+-- reported tokens and the cost in won the month's budget counts. sent_at (Unix ms): the Discord post
+-- went out; send_error: why it did not. Kept.
+CREATE TABLE IF NOT EXISTS weekly_reviews (
+  week             TEXT    NOT NULL PRIMARY KEY,
+  created_at       INTEGER NOT NULL,
+  late             INTEGER NOT NULL CHECK (late IN (0, 1)),
+  report           TEXT    NOT NULL,
+  ai_status        TEXT    NOT NULL CHECK (ai_status IN ('pending', 'ok', 'off', 'over_budget', 'failed', 'rejected')),
+  ai_model         TEXT,
+  ai_prompt        TEXT,
+  ai_answer        TEXT,
+  ai_lines         TEXT    NOT NULL DEFAULT '',
+  ai_input_tokens  INTEGER NOT NULL DEFAULT 0,
+  ai_output_tokens INTEGER NOT NULL DEFAULT 0,
+  ai_cost_krw      REAL    NOT NULL DEFAULT 0,
+  sent_at          INTEGER,
+  send_error       TEXT
+) STRICT, WITHOUT ROWID;
+
 -- Price alerts of an account (stock_alerts.go): a Discord message when the symbol's live quote reaches
 -- price during its market's regular session. direction is fixed when written from the quote then:
 -- 'above' for a price over it, 'below' for one under it. armed 0: alerted at fired_at (Unix ms) at
