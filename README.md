@@ -2,7 +2,7 @@
 
 [![Verify](https://github.com/Eno74/stocks/actions/workflows/ci.yml/badge.svg)](https://github.com/Eno74/stocks/actions/workflows/ci.yml)
 
-관심 종목을 고르면 시세·차트 옆에 "지금 이 종목이 어떤 상태인가"를 모아 보여 주는 **개인용** 주식 리서치 서비스다. 소유자 한 사람만 쓴다. Go 서버 하나가 증권사·공공 API에서 자료를 모아 SQLite에 쌓고, 등급과 예상 범위를 계산해 React 화면에 준다. 주문·계좌·잔고 기능은 없다(조회 전용).
+관심 종목을 고르면 시세·차트 옆에 "지금 이 종목이 어떤 상태인가"를 모아 보여 주는 **개인용** 주식 리서치 서비스다. 소유자 한 사람만 쓴다. Go 서버 하나가 증권사·공공 API에서 자료를 모아 SQLite에 쌓고, 등급과 예상 범위를 계산해 React 화면에 준다. 지금은 주문·계좌·잔고 기능이 없다(조회 전용). 자동투자는 준비 중이며, 주문은 거래 게이트(모드·위험 한도·긴급 정지) 뒤에서만 내고 실주문은 소유자 승인 후 별도 단계로 켠다(`docs/trading.md`).
 
 - **개인용이다. 소유자 한 사람만 쓴다.** 가입이 없고, 운영 서버는 소유자의 Google 계정 하나만 로그인한다. 공개한 것은 코드이고 서비스가 아니다.
 - **시세를 공개하거나 재배포하지 않는다.** 증권사 Open API 약관이 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 소유자 키로 받은 시세는 소유자에게만 보이고, 다른 계정에 보여 주는 기능은 없다. 이 저장소의 화면과 테스트 자료는 모두 지어낸 예시 데이터이고 실제 시세는 들어 있지 않다.
@@ -98,7 +98,7 @@ flowchart LR
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
 | `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
-| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트) |
+| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트), `trading.md`(자동투자 방침과 설계) |
 
 기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome. 의존성은 이것뿐이다.
 
@@ -120,7 +120,7 @@ flowchart LR
 - 상태를 바꾸는 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 `Sec-Fetch-Site: same-origin`이고 ② 세션에 묶인 `X-CSRF-Token`이 맞아야 한다.
 - 모든 응답에 CSP(`default-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS.
 - 다른 서버가 읽는 경로는 `GET /api/summary` 하나다. 세션 대신 32자 이상의 Bearer 토큰으로 열리고(없으면 꺼져 있다), 그 토큰은 다른 경로를 열지 못한다.
-- 증권사 키는 서버 환경변수로만 읽고 시세 조회에만 쓴다. 키·토큰·상위 응답 본문은 로그에 남기지 않는다.
+- 증권사 키는 서버 환경변수로만 읽는다. 지금은 시세 조회에만 쓰고, 주문은 앞으로도 거래 게이트 뒤에서만 낸다(`docs/trading.md`). 키·토큰·상위 응답 본문은 로그에 남기지 않는다.
 - 운영은 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돈다(옮기는 절차: `docs/container-cutover.md`): 실행 파일과 화면만 든 distroless 이미지, 읽기 전용 루트에 `data/`만 쓰고, 권한 없이 메모리·프로세스 한도 안에서, 루프백 포트 하나로만 열린다. 사설 대역으로 나가는 연결은 apps 계정 전체에 거는 nftables 규칙이 막는다. 옮기기 전의 system 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고 같은 대역을 커널에서 막았다.
 
 이유와 대시보드와의 차이는 `docs/design.md` 4절에 있다.
@@ -171,7 +171,7 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 
 ## 데이터 출처
 
-모두 조회 전용이다. 키는 각자 발급받아 서버 환경변수에 둔다.
+지금은 모두 조회 전용이다(증권사 주문은 `docs/trading.md`의 거래 게이트 뒤에서만, 실주문은 소유자 승인 후 별도 단계). 키는 각자 발급받아 서버 환경변수에 둔다.
 
 | 출처 | 쓰는 곳 | 키 |
 |---|---|---|
