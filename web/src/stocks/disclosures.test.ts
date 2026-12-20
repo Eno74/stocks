@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StockDisclosure } from './model.ts';
-import { barIndexOf, chartMarks, DEFAULT_DISCLOSURE_KINDS, disclosureWhen, periodReaching } from './disclosures.ts';
+import { barIndexOf, chartMarks, DEFAULT_DISCLOSURE_KINDS, disclosureWhen, marksByBar, periodReaching } from './disclosures.ts';
 
 function item(over: Partial<StockDisclosure>): StockDisclosure {
   return {
@@ -42,9 +42,24 @@ describe('chartMarks', () => {
       item({ id: 'b', kind: 'ownership' }),
       item({ id: 'c', kind: 'periodic', title: '분기보고서', date: '2026-11-14' }),
     ];
-    expect(chartMarks(items, DEFAULT_DISCLOSURE_KINDS, '2026-11-29')).toEqual([
-      { date: '2026-11-14', kind: 'periodic', title: '분기보고서' },
-    ]);
+    expect(chartMarks(items, DEFAULT_DISCLOSURE_KINDS, '2026-11-29').map((d) => d.id)).toEqual(['c']);
+  });
+});
+
+describe('marksByBar', () => {
+  const weeks = ['2026-11-02', '2026-11-09', '2026-11-16'];
+
+  it('groups filings under the bar they fall in, results first, and drops those before the first bar', () => {
+    const items = [
+      item({ id: 'old', date: '2026-10-30' }),
+      item({ id: 'report', kind: 'current', date: '2026-11-10' }),
+      item({ id: 'results', kind: 'earnings', date: '2026-11-12' }),
+      item({ id: 'quarter', kind: 'periodic', date: '2026-11-03' }),
+    ];
+    const byBar = marksByBar(weeks, items);
+    expect([...byBar.keys()].sort()).toEqual([0, 1]);
+    expect(byBar.get(0)?.map((d) => d.id)).toEqual(['quarter']);
+    expect(byBar.get(1)?.map((d) => d.id)).toEqual(['results', 'report']);
   });
 });
 

@@ -19,6 +19,34 @@ export function lastValue(series: readonly (number | null)[]): number | null {
   return series.length === 0 ? null : (series[series.length - 1] ?? null);
 }
 
+/**
+ * Relative strength index of closes with Wilder smoothing. The first value is at index `period` (it needs
+ * period + 1 candles); earlier entries are null. Only gains is 100, only losses 0, no move at all 50.
+ */
+export function rsi(candles: readonly StockCandle[], period = 14): (number | null)[] {
+  const out: (number | null)[] = new Array(candles.length).fill(null);
+  if (!Number.isInteger(period) || period < 1 || candles.length <= period) return out;
+  const moveAt = (i: number) => (candles[i]?.close ?? 0) - (candles[i - 1]?.close ?? 0);
+  const index = (gain: number, loss: number) => (gain + loss === 0 ? 50 : 100 - 100 / (1 + gain / loss));
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const move = moveAt(i);
+    if (move > 0) gain += move;
+    else loss -= move;
+  }
+  gain /= period;
+  loss /= period;
+  out[period] = index(gain, loss);
+  for (let i = period + 1; i < candles.length; i++) {
+    const move = moveAt(i);
+    gain = (gain * (period - 1) + Math.max(move, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-move, 0)) / period;
+    out[i] = index(gain, loss);
+  }
+  return out;
+}
+
 /** True when the latest averages are strictly descending in period order (5 > 20 > 60 by default). */
 export function isMaAligned(candles: readonly StockCandle[], periods: readonly number[] = [5, 20, 60]): boolean | null {
   const values = periods.map((p) => lastValue(movingAverage(candles, p)));

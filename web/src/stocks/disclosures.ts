@@ -17,17 +17,36 @@ export function disclosureKindLabel(kind: StockDisclosureKind): string {
   return DISCLOSURE_KINDS.find((k) => k.kind === kind)?.label ?? kind;
 }
 
-/** A filing drawn on the price chart: past entries only (upcoming releases have no bar yet). */
-export interface ChartMark {
-  date: string;
-  kind: StockDisclosureKind;
-  title: string;
+/** Filings drawn on the price chart: the shown kinds, past entries only (upcoming releases have no bar yet). */
+export function chartMarks(items: readonly StockDisclosure[], kinds: ReadonlySet<StockDisclosureKind>, today: string): StockDisclosure[] {
+  return items.filter((d) => kinds.has(d.kind) && !d.estimated && d.date <= today);
 }
 
-export function chartMarks(items: readonly StockDisclosure[], kinds: ReadonlySet<StockDisclosureKind>, today: string): ChartMark[] {
-  return items
-    .filter((d) => kinds.has(d.kind) && !d.estimated && d.date <= today)
-    .map(({ date, kind, title }) => ({ date, kind, title }));
+/** A bar's mark shows its most telling filing: results, then periodic reports, and so on. */
+const KIND_ORDER: Readonly<Record<StockDisclosureKind, number>> = { earnings: 0, periodic: 1, current: 2, ownership: 3, other: 4 };
+
+/** The letter on a chart mark: 실 for a results release, 공 for any other filing. */
+export function markLetter(kind: StockDisclosureKind): string {
+  return kind === 'earnings' ? '실' : '공';
+}
+
+/**
+ * Filings of each bar by its index in `dates` (oldest first), the most telling kind first and the newest
+ * first within a kind; filings before the first bar are left out.
+ */
+export function marksByBar(dates: readonly string[], marks: readonly StockDisclosure[]): Map<number, StockDisclosure[]> {
+  const out = new Map<number, StockDisclosure[]>();
+  for (const mark of marks) {
+    const index = barIndexOf(dates, mark.date);
+    if (index < 0) continue;
+    const list = out.get(index);
+    if (list === undefined) out.set(index, [mark]);
+    else list.push(mark);
+  }
+  for (const list of out.values()) {
+    list.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.date.localeCompare(a.date) || (b.at ?? '').localeCompare(a.at ?? ''));
+  }
+  return out;
 }
 
 /**

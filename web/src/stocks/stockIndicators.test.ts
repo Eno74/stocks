@@ -7,6 +7,7 @@ import {
   ichimoku,
   isMaAligned,
   movingAverage,
+  rsi,
   volumeRatio,
 } from './stockIndicators.ts';
 
@@ -34,6 +35,24 @@ describe('movingAverage', () => {
 
   it('is all null with fewer candles than the period', () => {
     expect(movingAverage(series([1, 2]), 5)).toEqual([null, null]);
+  });
+});
+
+describe('rsi', () => {
+  it('starts once period + 1 closes exist and smooths gains and losses the Wilder way', () => {
+    // Moves +1, −1, +1: the first window averages 0.5 each way (50), the next keeps half of it and adds
+    // the new gain: gain 0.75, loss 0.25, RS 3.
+    expect(rsi(series([1, 2, 1, 2]), 2)).toEqual([null, null, 50, 75]);
+  });
+
+  it('is 100 for only gains, 0 for only losses and 50 for no move', () => {
+    expect(rsi(rising(20)).at(-1)).toBe(100);
+    expect(rsi(falling(20)).at(-1)).toBe(0);
+    expect(rsi(series(Array.from({ length: 20 }, () => 5))).at(-1)).toBe(50);
+  });
+
+  it('is all null without period + 1 candles', () => {
+    expect(rsi(rising(14))).toEqual(new Array(14).fill(null));
   });
 });
 
