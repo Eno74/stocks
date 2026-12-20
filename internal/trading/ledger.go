@@ -456,8 +456,16 @@ func appendAudit(ctx context.Context, db execer, e AuditEntry) (int64, error) {
 
 // Audit reads the newest n audit rows, newest first.
 func (l *Ledger) Audit(ctx context.Context, n int) ([]AuditEntry, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, user_id, session, detail
-		FROM trading_audit ORDER BY id DESC LIMIT ?`, n)
+	return l.audit(ctx, `ORDER BY id DESC LIMIT ?`, n)
+}
+
+// AuditBetween reads the audit rows written in [from, to), newest first.
+func (l *Ledger) AuditBetween(ctx context.Context, from, to time.Time) ([]AuditEntry, error) {
+	return l.audit(ctx, `WHERE at >= ? AND at < ? ORDER BY id DESC`, from.UnixMilli(), to.UnixMilli())
+}
+
+func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEntry, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, user_id, session, detail FROM trading_audit `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -600,6 +608,11 @@ func (l *Ledger) Intent(ctx context.Context, id int64) (Intent, error) {
 // Intents reads the intents created in [from, to), oldest first.
 func (l *Ledger) Intents(ctx context.Context, from, to time.Time) ([]Intent, error) {
 	return l.intents(ctx, `created_at >= ? AND created_at < ?`, from.UnixMilli(), to.UnixMilli())
+}
+
+// BrokerIntents reads broker's intents created in [from, to), oldest first.
+func (l *Ledger) BrokerIntents(ctx context.Context, broker Broker, from, to time.Time) ([]Intent, error) {
+	return l.intents(ctx, `broker = ? AND created_at >= ? AND created_at < ?`, broker, from.UnixMilli(), to.UnixMilli())
 }
 
 // RecentIntents reads the newest n intents, newest first.

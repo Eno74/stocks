@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TradingStatus } from './model.ts';
 import {
+  getTradingLog,
+  getTradingPerformance,
   getTradingStatus,
   haltTrading,
   isTradingStatus,
@@ -21,7 +23,7 @@ afterEach(() => {
 const state = { mode: 'paper', halt: 'halted', reason: 'feed_down', changedAt: '2026-12-21T01:00:00Z', changedBy: 'auto' } as const;
 const status: TradingStatus = {
   ...state, engineMode: 'paper', running: true, reconciled: true, tradingDay: '2026-12-21', quotesAt: null, usdKrw: null,
-  account: { capital: null, invested: 0, value: null, realized: 0, unrealized: null, dayPnl: null, drawdown: null, ordersToday: 0 },
+  account: { capital: null, cash: null, invested: 0, value: null, realized: 0, unrealized: null, dayPnl: null, drawdown: null, ordersToday: 0 },
   sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
 };
 
@@ -43,6 +45,27 @@ describe('trading requests', () => {
     expect((await getTradingStatus()).halt).toBe('halted');
     server(() => Response.json({ ...status, halt: 'stopped' }));
     await expect(getTradingStatus()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+  });
+
+  it('reads the log of a span, an intent without events as well', async () => {
+    const calls = server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [],
+      intents: [{ id: 2, state: 'rejected' }, { id: 1, state: 'filled', events: [] }] }));
+    expect((await getTradingLog('2026-12-15', '2026-12-21')).intents).toHaveLength(2);
+    expect(calls[0]?.path).toBe('/api/trading/log?from=2026-12-15&to=2026-12-21');
+    server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [], intents: [{ id: 1, events: {} }] }));
+    await expect(getTradingLog('2026-12-15', '2026-12-21')).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+  });
+
+  it('reads the performance before the start and after it', async () => {
+    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null }));
+    expect((await getTradingPerformance()).account).toBeNull();
+    const curve = { capital: 5_000_000, points: [{ date: '2026-12-21', kind: 'start', equity: 5_000_000 }] };
+    server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [{ ...curve, id: 'dca' }],
+      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points } }));
+    expect((await getTradingPerformance()).benchmark?.symbol).toBe('0DTF01');
+    server(() => Response.json({ start: '2026-12-21', account: { ...curve, points: [{ date: '2026-12-21', kind: 'later', equity: 1 }] },
+      sleeves: [], benchmark: null }));
+    await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
   });
 
   it('halts with the reason and the CSRF token', async () => {

@@ -67,6 +67,8 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("GET /api/trading/signals", authed(a.getSignals))
 	mux.HandleFunc("GET /api/trading/pnl", authed(a.getPnL))
 	mux.HandleFunc("GET /api/trading/audit", authed(a.getAudit))
+	mux.HandleFunc("GET /api/trading/performance", authed(a.getPerformance))
+	mux.HandleFunc("GET /api/trading/log", authed(a.getLog))
 	mux.HandleFunc("GET /api/trading/limits", authed(a.getLimits))
 	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
 }
@@ -126,9 +128,12 @@ func stateOut(st State) stateJSON {
 }
 
 // bookJSON is the money of a sleeve or the account, in won. Value, Unrealized, DayPnL and Drawdown are
-// null while a holding has no quote (or a dollar holding no rate).
+// null while a holding has no quote (or a dollar holding no rate). Cash is the capital and the realized
+// profit less the cost of the holdings, null without a capital; the sweep sleeve's can go below 0, as
+// it spends the other sleeves' leftovers.
 type bookJSON struct {
 	Capital     *float64 `json:"capital"`
+	Cash        *float64 `json:"cash"`
 	Invested    float64  `json:"invested"`
 	Value       *float64 `json:"value"`
 	Realized    float64  `json:"realized"`
@@ -136,6 +141,12 @@ type bookJSON struct {
 	DayPnL      *float64 `json:"dayPnl"`
 	Drawdown    *float64 `json:"drawdown"`
 	OrdersToday int      `json:"ordersToday"`
+	cost        float64  // the won cost of the holdings
+}
+
+// setCapital sets the capital and the cash beside the holdings.
+func (b *bookJSON) setCapital(capital float64) {
+	b.Capital, b.Cash = new(capital), new(capital+b.Realized-b.cost)
 }
 
 type holdingJSON struct {
@@ -191,6 +202,8 @@ type intentJSON struct {
 	CreatedAt      string          `json:"createdAt"`
 	UpdatedAt      string          `json:"updatedAt"`
 	Events         []eventJSON     `json:"events,omitempty"`
+	// Signal is the strategy's decision behind the intent, in the log (GET /api/trading/log) only.
+	Signal *signalJSON `json:"signal,omitempty"`
 }
 
 func intentOut(in Intent, filled float64) intentJSON {
@@ -314,6 +327,7 @@ func measure(ps []*positions, open []Intent, rows []DailyPnL, quotes map[string]
 				continue
 			}
 			h := holdingJSON{Symbol: symbol, Currency: l.currency, Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost}
+			b.cost += l.cost
 			q, ok := quotes[symbol]
 			if fx := wonPer(l.currency, usdkrw); ok && q.Price > 0 && fx > 0 {
 				v := l.qty * q.Price * fx
@@ -440,7 +454,7 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 				s.Strategy = c.Strategy.Name()
 			}
 			if capital, ok := SleeveLimits(account, id, c.Weight, c.PositionWeight, saved)[LimitCapitalKRW]; ok {
-				b.Capital = new(capital)
+				b.setCapital(capital)
 			}
 		}
 		s.bookJSON = b
@@ -451,7 +465,7 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 		out.Account.OrdersToday += n
 	}
 	if capital, ok := account[LimitCapitalKRW]; ok {
-		out.Account.Capital = new(capital)
+		out.Account.setCapital(capital)
 	}
 	var index map[string]string
 	if a.engine != nil {
@@ -617,22 +631,31 @@ func (a *API) getIntents(w http.ResponseWriter, r *http.Request, _ int64) {
 		Intents []intentJSON `json:"intents"`
 	}{day, []intentJSON{}}
 	for _, in := range intents {
-		events, err := a.ledger.Events(ctx, in.ID)
+		j, err := a.withEvents(ctx, in)
 		if err != nil {
 			shared.InternalError(w, "read intent events", err)
 			return
 		}
-		filled := 0.0
-		list := make([]eventJSON, 0, len(events))
-		for _, e := range events {
-			filled = max(filled, e.FilledQuantity)
-			list = append(list, eventOut(e))
-		}
-		j := intentOut(in, filled)
-		j.Events = list
 		out.Intents = append(out.Intents, j)
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// withEvents is in with its events, its fills counted from them.
+func (a *API) withEvents(ctx context.Context, in Intent) (intentJSON, error) {
+	events, err := a.ledger.Events(ctx, in.ID)
+	if err != nil {
+		return intentJSON{}, err
+	}
+	filled := 0.0
+	list := make([]eventJSON, 0, len(events))
+	for _, e := range events {
+		filled = max(filled, e.FilledQuantity)
+		list = append(list, eventOut(e))
+	}
+	j := intentOut(in, filled)
+	j.Events = list
+	return j, nil
 }
 
 type signalJSON struct {
@@ -666,9 +689,7 @@ func (a *API) getSignals(w http.ResponseWriter, r *http.Request, _ int64) {
 		Signals []signalJSON `json:"signals"`
 	}{day, []signalJSON{}}
 	for _, s := range signals {
-		out.Signals = append(out.Signals, signalJSON{ID: s.ID, Sleeve: s.Sleeve, Strategy: s.Strategy, Version: s.Version, Mode: s.Mode,
-			AsOf: *stamp(s.AsOf), Symbol: s.Symbol, TargetKind: s.TargetKind, Target: s.Target, Evidence: rawJSON(s.Evidence),
-			CreatedAt: *stamp(s.CreatedAt)})
+		out.Signals = append(out.Signals, signalOut(s))
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
 }
@@ -686,21 +707,8 @@ type pnlJSON struct {
 // getPnL is each sleeve's daily profit rows from from to to (trading days, inclusive), oldest first;
 // by default the last defaultPnLDays days to today.
 func (a *API) getPnL(w http.ResponseWriter, r *http.Request, _ int64) {
-	q := r.URL.Query()
-	to := q.Get("to")
-	if to == "" {
-		to = tradingDay(a.now())
-	}
-	end, err := time.ParseInLocation(shared.DateLayout, to, shared.Seoul)
-	if err != nil {
-		http.Error(w, "bad date", http.StatusBadRequest)
-		return
-	}
-	from := q.Get("from")
-	if from == "" {
-		from = end.AddDate(0, 0, 1-defaultPnLDays).Format(shared.DateLayout)
-	}
-	if _, err := time.ParseInLocation(shared.DateLayout, from, shared.Seoul); err != nil || from > to {
+	from, to, _, _, ok := a.dayRange(r, defaultPnLDays, 0)
+	if !ok {
 		http.Error(w, "bad date", http.StatusBadRequest)
 		return
 	}
@@ -749,7 +757,7 @@ func (a *API) getAudit(w http.ResponseWriter, r *http.Request, _ int64) {
 		Entries []auditJSON `json:"entries"`
 	}{[]auditJSON{}}
 	for _, e := range entries {
-		out.Entries = append(out.Entries, auditJSON{ID: e.ID, At: *stamp(e.At), Actor: e.Actor.Kind, Action: e.Action, Detail: rawJSON(e.Detail)})
+		out.Entries = append(out.Entries, auditOut(e))
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
 }

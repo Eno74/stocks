@@ -61,11 +61,27 @@ func TestDemoTrading(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 4 || len(st.Sleeves[0].Holdings) != 1 ||
-		st.Account.Value == nil || len(st.RecentIntents) != 8 || st.RecentIntents[0].State != "accepted" {
+		st.Account.Value == nil || len(st.RecentIntents) != 10 || st.RecentIntents[0].State != "accepted" {
 		t.Fatalf("demo status = %s", rec.Body.String())
 	}
-	for _, path := range []string{"/api/trading/intents", "/api/trading/signals", "/api/trading/pnl", "/api/trading/audit", "/api/trading/limits"} {
+	for _, path := range []string{"/api/trading/intents", "/api/trading/signals", "/api/trading/pnl", "/api/trading/audit", "/api/trading/limits",
+		"/api/trading/log"} {
 		expect(t, do(h, "GET", path, "", token, ""), http.StatusOK)
+	}
+	// The performance screen compares the made-up record with the made-up closes of the dca sleeve's symbol.
+	rec = do(h, "GET", "/api/trading/performance", "", token, "")
+	expect(t, rec, http.StatusOK)
+	var perf struct {
+		Account   *struct{ Points []struct{ Kind string } }
+		Sleeves   []struct{ ID string }
+		Benchmark *struct{ Symbol string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &perf); err != nil {
+		t.Fatal(err)
+	}
+	if perf.Account == nil || len(perf.Account.Points) != 4 || perf.Account.Points[3].Kind != "now" || len(perf.Sleeves) != 4 ||
+		perf.Benchmark == nil || perf.Benchmark.Symbol != "0DTF01" {
+		t.Fatalf("demo performance = %s", rec.Body.String())
 	}
 	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)
 	expect(t, do(h, "POST", "/api/trading/resume", `{}`, token, csrf), http.StatusOK)

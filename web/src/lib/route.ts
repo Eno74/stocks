@@ -18,17 +18,28 @@ export function pushHash(hash: string): void {
   if (location.hash !== hash) location.hash = hash;
 }
 
-export type StocksTab = 'home' | 'stock' | 'filings' | 'schedule';
+export type StocksTab = 'home' | 'stock' | 'filings' | 'schedule' | 'trading';
 
 /** Sub-tabs of the stock tab; the overview is the symbol's own hash, so links made before the sub-tabs open it. */
 export const STOCK_SUBS = ['overview', 'earnings', 'value', 'flows', 'filings'] as const;
 export type StockSub = (typeof STOCK_SUBS)[number];
 
+/** Screens of the auto-trading record (stocks/TradingScreen.tsx): the market strip links each. */
+export const TRADING_SUBS = ['account', 'strategy', 'orders'] as const;
+export type TradingSub = (typeof TRADING_SUBS)[number];
+
 /**
  * One tab. `symbol` is the stock tab's symbol (null for its default) or the filings tab's one (null for the
  * whole watchlist). `sub` is the stock tab's sub-tab, `item` the entry the filings tab reads (null: none picked).
  */
-export type StocksView = { tab: StocksTab; symbol: string | null; sub: StockSub; item: string | null };
+export type StocksView = {
+  tab: StocksTab;
+  symbol: string | null;
+  sub: StockSub;
+  item: string | null;
+  /** The trading tab's screen. */
+  trading: TradingSub;
+};
 
 export const HOME_HASH = '#/';
 
@@ -47,7 +58,7 @@ const WATCHLIST_SCOPE = 'all';
 const isSub = (value: string | undefined): value is StockSub => (STOCK_SUBS as readonly string[]).includes(value ?? '');
 
 const isTab = (value: string | undefined): value is Exclude<StocksTab, 'home'> =>
-  value === 'stock' || value === 'filings' || value === 'schedule';
+  value === 'stock' || value === 'filings' || value === 'schedule' || value === 'trading';
 
 function decoded(segment: string | undefined): string | null {
   if (!segment) return null;
@@ -62,6 +73,7 @@ function decoded(segment: string | undefined): string | null {
  * '#/' is home, '#/schedule' a tab, '#/stock/005930' one symbol's overview and '#/stock/005930/value'
  * one of its other sub-tabs. '#/filings' reads the whole watchlist's filings, '#/filings/005930' one
  * symbol's, and a further segment the item read ('#/filings/all/<item>' within the whole watchlist).
+ * '#/trading/strategy' is a screen of the trading record ('#/trading' and an unknown one: the account).
  * An unknown sub-tab opens the overview; anything else falls back to home. A dashboard hash
  * ('#/stocks', '#/stocks/stock/005930/value') reads as the same hash without its '/stocks'.
  */
@@ -70,13 +82,16 @@ export function stocksViewOf(hash: string): StocksView {
     hash = HOME_HASH + hash.slice(DASHBOARD_PREFIX.length + 1);
   }
   const [tab, symbol, third] = hash.slice(HOME_HASH.length).split('/');
-  if (!hash.startsWith(HOME_HASH) || !isTab(tab)) return { tab: 'home', symbol: null, sub: 'overview', item: null };
+  const none = { symbol: null, sub: 'overview', item: null, trading: 'account' } as const;
+  if (!hash.startsWith(HOME_HASH) || !isTab(tab)) return { ...none, tab: 'home' };
   if (tab === 'filings') {
-    return { tab, symbol: symbol === WATCHLIST_SCOPE ? null : decoded(symbol), sub: 'overview', item: decoded(third) };
+    return { ...none, tab, symbol: symbol === WATCHLIST_SCOPE ? null : decoded(symbol), item: decoded(third) };
   }
-  if (tab === 'schedule') return { tab, symbol: null, sub: 'overview', item: null };
+  if (tab === 'schedule') return { ...none, tab };
+  // The second segment of the trading tab is its screen.
+  if (tab === 'trading') return { ...none, tab, trading: TRADING_SUBS.find((s) => s === symbol) ?? 'account' };
   const shown = decoded(symbol);
-  return { tab, symbol: shown, sub: shown !== null && isSub(third) ? third : 'overview', item: null };
+  return { ...none, tab, symbol: shown, sub: shown !== null && isSub(third) ? third : 'overview' };
 }
 
 /** The hash of a tab; a sub-tab needs a symbol, and the overview keeps the symbol's plain hash. */
@@ -87,6 +102,11 @@ export function stocksHash(tab: StocksTab, symbol: string | null = null, sub: St
     return sub === 'overview' ? base : `${base}/${sub}`;
   }
   return `${HOME_HASH}${tab}`;
+}
+
+/** The hash of a screen of the trading record. */
+export function tradingHash(sub: TradingSub): string {
+  return `${HOME_HASH}trading/${sub}`;
 }
 
 /** The filings tab of one symbol, or of the whole watchlist (null), reading item when one is given. */

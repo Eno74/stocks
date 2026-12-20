@@ -6,8 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"time"
+
+	"stocks/internal/shared"
 )
 
 // This file exists only in a build made with -tags dev: the auto-trading part of the demo, made-up
@@ -33,17 +36,54 @@ type demoOrder struct {
 	qty, price     float64
 	end            EventKind // filled, canceled, accepted (still open) or rejected (by the price band check)
 	fx             float64   // won per dollar of a dollar fill
+	// book is how its quote book went: "" one tick wide, "held" wide for a few checks before it was
+	// sent, "skip" wide to the window's end, the buy skipped for the day (spread.go).
+	book     string
+	evidence map[string]float64 // the strategy's evidence
 }
 
 var demoOrders = []demoOrder{
-	{ago: 72 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled},
-	{ago: 72*time.Hour - 2*time.Minute, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 11, price: 104_900, end: EventFilled},
-	{ago: 48 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 25, price: 18_400, end: EventFilled},
-	{ago: 47 * time.Hour, sleeve: "drift", symbol: "ACM1", side: SideBuy, qty: 1, price: 40.1, end: EventFilled, fx: 1_380},
-	{ago: 30 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 5, price: 18_300, end: EventCanceled},
-	{ago: 26 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 3, price: 21_900, end: EventRejected},
-	{ago: 3 * time.Hour, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled},
-	{ago: 10 * time.Minute, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 2, price: 21_450, end: EventAccepted},
+	{ago: 72 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled,
+		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 0, "price_krw": 21_100}},
+	{ago: 72*time.Hour - 2*time.Minute, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 11, price: 104_900, end: EventFilled,
+		evidence: map[string]float64{"capital_krw": 1_250_000, "cost_krw": 0, "price_krw": 104_900}},
+	{ago: 49 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 4, price: 21_300, end: EventFilled, book: "held",
+		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 253_200, "price_krw": 21_300}},
+	{ago: 48 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 25, price: 18_400, end: EventFilled,
+		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_400}},
+	{ago: 47 * time.Hour, sleeve: "drift", symbol: "ACM1", side: SideBuy, qty: 1, price: 40.1, end: EventFilled, fx: 1_380,
+		evidence: map[string]float64{"session": 0, "estimate": 0.82, "eps": 0.91, "surprise": 0.1098}},
+	{ago: 30 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 5, price: 18_300, end: EventCanceled,
+		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_300}},
+	{ago: 27 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 5, price: 18_350, end: EventRejected, book: "skip",
+		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_350}},
+	{ago: 26 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 3, price: 21_900, end: EventRejected,
+		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_900}},
+	{ago: 3 * time.Hour, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled,
+		evidence: map[string]float64{"capital_krw": 1_100_000, "price_krw": 105_600}},
+	{ago: 10 * time.Minute, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 2, price: 21_450, end: EventAccepted,
+		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_450}},
+}
+
+// demoDaily is the made-up daily closes of the dca sleeve's symbol, the benchmark of the performance
+// screen (report.go): the weekdays of the 45 days before now.
+func demoDaily(now time.Time) DailyFunc {
+	var closes []Close
+	day := now.In(shared.Seoul)
+	for i := 45; i >= 1; i-- {
+		d := day.AddDate(0, 0, -i)
+		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		closes = append(closes, Close{Date: d.Format(shared.DateLayout), Close: 21_300 - float64(i)*12 + float64((i*37)%11-5)*25})
+	}
+	return func(_ context.Context, symbols []string, _ string) (map[string][]Close, error) {
+		out := map[string][]Close{}
+		if slices.Contains(symbols, "0DTF01") {
+			out["0DTF01"] = closes
+		}
+		return out, nil
+	}
 }
 
 // NewDemoEngine is the engine of the demo on db at now: the first sleeve mix on made-up symbols and a
@@ -63,6 +103,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 		Universe: map[string]bool{},
 		// The made-up accumulated ETF and momentum candidate stand for the S&P 500 listings.
 		SP500: map[string]string{"0DTF01": "S&P 500", "0DTF04": "S&P 500"},
+		Daily: demoDaily(now),
 	}
 	for symbol := range demoQuotes {
 		cfg.Universe[symbol] = true
@@ -133,7 +174,7 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 // seedDemoOrder writes o's signal, intent and events at at; brokerID is its paper order id.
 func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at time.Time, brokerID string) error {
 	q := demoQuotes[o.symbol]
-	evidence, err := json.Marshal(map[string]float64{"price": o.price})
+	evidence, err := json.Marshal(o.evidence)
 	if err != nil {
 		return err
 	}
@@ -146,13 +187,25 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 	verdict := RiskVerdict{Outcome: RiskPass, Quantity: o.qty,
 		Sleeve:  RiskResult{Outcome: RiskPass, Quantity: o.qty, Checks: []RiskCheck{{Check: "order_amount", Value: o.qty * o.price, Limit: new(500_000.0), OK: true}}},
 		Account: RiskResult{Outcome: RiskPass, Quantity: o.qty, Checks: []RiskCheck{{Check: "daily_orders", Value: 1, Limit: new(10.0), OK: true}}}}
-	if passed {
+	order := Order{Symbol: o.symbol, Market: q.Market, Currency: q.Currency, Side: o.side, OrderType: OrderLimit, Quantity: o.qty,
+		LimitPrice: o.price}
+	tick := tickSize(q.Market, o.price, q.ETF)
+	switch {
+	case o.book == "skip":
+		// LP quotes gone to the window's end: eight ticks wide.
+		book := CheckBook(order, &Orderbook{At: at.Add(-time.Second), Bid: o.price - 8*tick, Ask: o.price, BidVolume: 300,
+			AskVolume: 150}, q.ETF, at, Guard{}.withDefaults(), true)
+		verdict.Book, verdict.Outcome, verdict.Quantity, passed = &book, RiskReject, 0, false
+	case passed:
 		// A made-up book one tick wide, the ask at the order's price.
-		book := CheckBook(Order{Symbol: o.symbol, Market: q.Market, Currency: q.Currency, Side: o.side, OrderType: OrderLimit,
-			Quantity: o.qty, LimitPrice: o.price}, &Orderbook{At: at.Add(-time.Second), Bid: o.price - tickSize(q.Market, o.price, q.ETF),
-			Ask: o.price, BidVolume: 1_200, AskVolume: 900}, q.ETF, at, Guard{}.withDefaults(), false)
+		book := CheckBook(order, &Orderbook{At: at.Add(-time.Second), Bid: o.price - tick, Ask: o.price, BidVolume: 1_200,
+			AskVolume: 900}, q.ETF, at, Guard{}.withDefaults(), false)
+		if o.book == "held" {
+			book.Held = &BookHold{Since: at.Add(-4 * time.Minute), Checks: 4, Bid: o.price - 6*tick, Ask: o.price + tick,
+				SpreadBp: round(7*tick/(o.price-2.5*tick)*1e4, 2), LastPrice: o.price}
+		}
 		verdict.Book = &book
-	} else {
+	default:
 		verdict.Outcome, verdict.Quantity = RiskReject, 0
 		verdict.Account = RiskResult{Outcome: RiskReject, Checks: []RiskCheck{{Check: "price_band", Value: 0.031, Limit: new(0.02), OK: false}}}
 	}

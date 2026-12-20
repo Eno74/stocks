@@ -29,7 +29,7 @@ function Quote({ label, value, change, unit = '%' }: { label: string; value: str
 /**
  * The strip under the top bar on every view: the indices, the won-dollar rate, VIX and the US 10-year
  * yield with their day's change, the time of the newest quote, then the auto-trading state (a press opens
- * the trading panel) and what trading adds in 2027. It
+ * the trading panel) and the links to the screens of the trading record. It
  * scrolls sideways on its own when the screen is too narrow, so it takes focus for the arrow keys.
  */
 export function MarketStrip() {

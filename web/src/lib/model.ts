@@ -36,6 +36,11 @@ export interface TradingState {
 export interface TradingBook {
   /** Null when the capital limit is unset. */
   capital: number | null;
+  /**
+   * The capital and the realized profit less the cost of the holdings; null without a capital. The
+   * sweep sleeve's can be below 0: it spends the other sleeves' leftovers.
+   */
+  cash: number | null;
   /** Cost of the holdings plus the unfilled part of open buys. */
   invested: number;
   /** Market value, unrealized profit, today's profit and the loss from the peak (positive): null
@@ -154,7 +159,10 @@ export interface TradingRiskVerdict {
   book?: TradingBookCheck;
 }
 
-/** One order intent of a sleeve. `events` is present in the log (GET /api/trading/intents) only. */
+/**
+ * One order intent of a sleeve. `events` is in the logs (GET /api/trading/intents and
+ * /api/trading/log) only, `signal` in GET /api/trading/log only; each is absent when the intent has none.
+ */
 export interface TradingIntent {
   id: number;
   clientOrderId: string;
@@ -179,6 +187,7 @@ export interface TradingIntent {
   createdAt: string;
   updatedAt: string;
   events?: TradingOrderEvent[];
+  signal?: TradingSignal;
 }
 
 /** GET /api/trading/status */
@@ -281,6 +290,52 @@ export interface TradingAuditEntry {
 /** GET /api/trading/audit?limit= */
 export interface TradingAudit {
   entries: TradingAuditEntry[];
+}
+
+/**
+ * GET /api/trading/log?from=&to=: the trading days from..to (inclusive, at most 92), the engine's
+ * broker's intents with their signals and events, and the audit rows; both newest first.
+ */
+export interface TradingLog {
+  from: string;
+  to: string;
+  intents: TradingIntent[];
+  audit: TradingAuditEntry[];
+}
+
+/** One point of an equity curve: the capital at the start, a trading day's end, or the latest quotes. */
+export interface TradingCurvePoint {
+  date: string;
+  kind: 'start' | 'close' | 'now';
+  /** Won. */
+  equity: number;
+}
+
+/** The account's (no id) or one sleeve's equity since the start. */
+export interface TradingCurve {
+  id?: string;
+  capital: number;
+  points: TradingCurvePoint[];
+}
+
+/** The account's capital in `symbol` at the last close before the start (baseDate), held. */
+export interface TradingBenchmark {
+  symbol: string;
+  baseDate: string;
+  baseClose: number;
+  /** At the account's points. */
+  points: TradingCurvePoint[];
+}
+
+/** GET /api/trading/performance */
+export interface TradingPerformance {
+  /** The trading day the ledger started; null before. */
+  start: string | null;
+  /** Null before the start or without a capital. */
+  account: TradingCurve | null;
+  sleeves: TradingCurve[];
+  /** Null without an accumulating sleeve, its closes, or a close before the start. */
+  benchmark: TradingBenchmark | null;
 }
 
 export interface TradingLimitKey {

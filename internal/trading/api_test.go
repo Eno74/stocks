@@ -3,6 +3,7 @@ package trading
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -441,4 +442,123 @@ func TestAPIAllowsLiveOnlyOnALiveEngineFromARecentSignIn(t *testing.T) {
 	if st := a.statusOf(); st.EngineMode != ModeLive || st.Mode != ModeLive || st.Halt != HaltHalted {
 		t.Fatalf("status after the permission = %+v", st)
 	}
+}
+
+func TestAPIStatusShowsTheCash(t *testing.T) {
+	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
+	a.startAndFill()
+	st := a.statusOf()
+	// The capital less the cost of 20 shares at 10,000 won; the account's includes the unallotted half.
+	if core := st.Sleeves[0]; *core.Cash != 2_300_000 || *st.Account.Cash != 4_800_000 {
+		t.Fatalf("cash = %v, account %v", *core.Cash, *st.Account.Cash)
+	}
+}
+
+func TestAPIPerformance(t *testing.T) {
+	core := Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)}
+	// A sleeve without capital buys nothing; its symbol is the benchmark.
+	dca := Sleeve{ID: "dca", Strategy: Accumulate{Symbol: "A000002", Day: 1, Months: 12}}
+	a := newAPIRig(t, nil, core, dca)
+	var got performanceJSON
+	a.call("GET", "/api/trading/performance", "", http.StatusOK, &got)
+	if got.Start != nil || got.Account != nil || len(got.Sleeves) != 0 || got.Benchmark != nil {
+		t.Fatalf("performance before the start = %+v", got)
+	}
+
+	closes := []Close{{Date: "2026-12-17", Close: 19_000}, {Date: "2026-12-18", Close: 20_000}, {Date: "2026-12-21", Close: 20_400}}
+	a.cfg.Daily = func(_ context.Context, symbols []string, from string) (map[string][]Close, error) {
+		// The strategies read theirs too; the benchmark reads its own a month before the start.
+		if len(symbols) == 1 && (symbols[0] != "A000002" || from > "2026-11-21") {
+			t.Errorf("daily closes of %v from %s", symbols, from)
+		}
+		return map[string][]Close{"A000002": closes}, nil
+	}
+	a.restart()
+	a.api.engine = a.e
+	a.quote("A000002", 20_000, time.Second)
+	a.startAndFill()
+	a.at("2026-12-22 08:00:00")
+	a.quote("A000001", 10_100, time.Second)
+	a.quote("A000002", 20_600, time.Second)
+	a.tick()
+
+	a.call("GET", "/api/trading/performance", "", http.StatusOK, &got)
+	points := func(c []curvePointJSON) string {
+		var out []string
+		for _, p := range c {
+			out = append(out, fmt.Sprintf("%s %s %.0f", p.Date, p.Kind, p.Equity))
+		}
+		return strings.Join(out, ", ")
+	}
+	if got.Start == nil || *got.Start != "2026-12-21" || got.Account == nil || got.Account.Capital != 5_000_000 {
+		t.Fatalf("performance = %+v", got)
+	}
+	if p := points(got.Account.Points); p != "2026-12-21 start 5000000, 2026-12-21 close 5002000, 2026-12-22 now 5002000" {
+		t.Fatalf("account = %s", p)
+	}
+	// The sleeve without capital has no curve.
+	if len(got.Sleeves) != 1 || got.Sleeves[0].ID != "core" || got.Sleeves[0].Capital != 2_500_000 ||
+		points(got.Sleeves[0].Points) != "2026-12-21 start 2500000, 2026-12-21 close 2502000, 2026-12-22 now 2502000" {
+		t.Fatalf("sleeves = %+v", got.Sleeves)
+	}
+	// 5,000,000 won in A000002 at the last close before the start, 20,000 won: 250 shares.
+	b := got.Benchmark
+	if b == nil || b.Symbol != "A000002" || b.BaseDate != "2026-12-18" || b.BaseClose != 20_000 ||
+		points(b.Points) != "2026-12-21 start 5000000, 2026-12-21 close 5100000, 2026-12-22 now 5150000" {
+		t.Fatalf("benchmark = %+v", b)
+	}
+
+	// Without a close before the start there is nothing to compare with.
+	closes = closes[2:]
+	a.call("GET", "/api/trading/performance", "", http.StatusOK, &got)
+	if got.Benchmark != nil || got.Account == nil {
+		t.Fatalf("performance without a base close = %+v", got)
+	}
+}
+
+func TestAPILogSpansDays(t *testing.T) {
+	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
+	a.startAndFill()
+	// The next day a second order is rejected by the price band: it was decided at a price far off the last.
+	a.at("2026-12-22 10:00:00")
+	if _, err := a.ledger.RecordIntent(context.Background(), Intent{ClientOrderID: "c-x", Sleeve: "core", Broker: BrokerPaper,
+		Mode: ModePaper, Symbol: "A000001", Market: "KR", Currency: "KRW", Side: SideSell, OrderType: OrderLimit, Quantity: 5,
+		LimitPrice: 11_000, ExpectedAmount: 55_000, Risk: []byte(`{"outcome":"reject"}`), CreatedAt: a.clock}); err != nil {
+		t.Fatal(err)
+	}
+	a.call("POST", "/api/trading/halt", `{"reason":"check"}`, http.StatusOK, nil)
+
+	var got struct {
+		From, To string
+		Intents  []intentJSON `json:"intents"`
+		Audit    []auditJSON  `json:"audit"`
+	}
+	a.call("GET", "/api/trading/log", "", http.StatusOK, &got)
+	if got.From != "2026-12-16" || got.To != "2026-12-22" || len(got.Intents) != 2 {
+		t.Fatalf("log = %+v", got)
+	}
+	// Newest first: the rejected sell, then the filled buy with its signal and events.
+	if in := got.Intents[0]; in.State != StateRejected || in.Signal != nil || len(in.Events) != 0 {
+		t.Fatalf("rejected intent = %+v", in)
+	}
+	if in := got.Intents[1]; in.State != StateFilled || in.Signal == nil || in.Signal.ID != *in.SignalID || in.Signal.Target != 20 ||
+		len(in.Events) != 3 || in.FilledQuantity != 20 {
+		t.Fatalf("filled intent = %+v", in)
+	}
+	var actions []string
+	for _, e := range got.Audit {
+		actions = append(actions, string(e.Action))
+	}
+	if strings.Join(actions, ",") != "halt,resume,mode" {
+		t.Fatalf("audit = %v", actions)
+	}
+
+	a.call("GET", "/api/trading/log?from=2026-12-22&to=2026-12-22", "", http.StatusOK, &got)
+	if len(got.Intents) != 1 || len(got.Audit) != 1 {
+		t.Fatalf("log of one day = %+v", got)
+	}
+	a.call("GET", "/api/trading/log?from=2026-12-23&to=2026-12-22", "", http.StatusBadRequest, nil)
+	a.call("GET", "/api/trading/log?from=2026-09-21&to=2026-12-22", "", http.StatusBadRequest, nil)
+	a.call("GET", "/api/trading/log?from=2026-09-22&to=2026-12-22", "", http.StatusOK, nil)
+	a.call("GET", "/api/trading/log?to=12/22", "", http.StatusBadRequest, nil)
 }

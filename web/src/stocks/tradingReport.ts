@@ -1,0 +1,290 @@
+// The screens of the auto-trading record (TradingScreen.tsx, docs/trading.md 8 '화면 API'): how an
+// equity curve did, the owner's yardstick against the S&P 500 ETF, each sleeve's weight, and the order
+// log read as a timeline. Pure functions; the words are the screens'.
+import { formatFixed, formatKrw, formatSigned, formatUsd } from '../lib/format.ts';
+import type {
+  TradingAuditEntry,
+  TradingCurvePoint,
+  TradingIntent,
+  TradingRiskCheck,
+  TradingStatus,
+} from '../lib/model.ts';
+
+export const STRATEGY_LABEL: Record<string, string> = {
+  accumulate: '정기 적립', park: '현금·초단기채', dual_momentum: '듀얼 모멘텀', earnings_drift: '실적 드리프트',
+  judgment: '종합 판단', '': '현금 보관',
+};
+
+/** The strategy of a sleeve in words; an unknown name as written. */
+export function strategyLabel(name: string): string {
+  return STRATEGY_LABEL[name] ?? name;
+}
+
+/** A price in its currency: 21,450원, $41.20. */
+export function priceText(value: number, currency: 'KRW' | 'USD'): string {
+  return currency === 'USD' ? formatUsd(value) : formatKrw(value);
+}
+
+/** A fraction as a percentage with one decimal: 0.1234 → 12.3%. */
+export function percentText(fraction: number): string {
+  return `${formatFixed(fraction * 100, 1)}%`;
+}
+
+/** "12. 21. 14:03" in Seoul. */
+export function seoulTime(at: string): string {
+  const d = new Date(at);
+  const date = d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' });
+  const time = d.toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return `${date} ${time}`;
+}
+
+// ---- curves ----
+
+export interface CurveStats {
+  /** The last point's equity over the capital, less 1; null while the curve has only its start. */
+  returnRate: number | null;
+  /** The deepest fall from a running peak (the capital at first), as a positive fraction. */
+  maxDrawdown: number;
+}
+
+export function curveStats(points: readonly TradingCurvePoint[], capital: number): CurveStats {
+  let peak = capital;
+  let maxDrawdown = 0;
+  for (const p of points) {
+    peak = Math.max(peak, p.equity);
+    if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - p.equity) / peak);
+  }
+  const last = points.at(-1);
+  return { returnRate: points.length < 2 || last === undefined || capital <= 0 ? null : last.equity / capital - 1, maxDrawdown };
+}
+
+/**
+ * The owner's yardstick (docs/trading.md 11 '해석할 때'): each percentage point of maximum drawdown the
+ * account saves against the benchmark is worth giving up half a point of return. `drawdownGain` and
+ * `returnGap` are percentage points (the account's return less the benchmark's); `allowed` is the
+ * return the drawdown saved may cost. `meets` is null until the curves have a day's end to compare.
+ */
+export interface Yardstick {
+  drawdownGain: number;
+  returnGap: number;
+  allowed: number;
+  meets: boolean | null;
+}
+
+export function yardstick(account: CurveStats, benchmark: CurveStats): Yardstick {
+  const drawdownGain = (benchmark.maxDrawdown - account.maxDrawdown) * 100;
+  const allowed = Math.max(0, drawdownGain) * 0.5;
+  if (account.returnRate === null || benchmark.returnRate === null) return { drawdownGain, returnGap: 0, allowed, meets: null };
+  const returnGap = (account.returnRate - benchmark.returnRate) * 100;
+  return { drawdownGain, returnGap, allowed, meets: drawdownGain >= 0 && returnGap >= -allowed };
+}
+
+// ---- weights ----
+
+export interface SleeveWeight {
+  id: string;
+  strategy: string;
+  /** The configured share of the capital; null for a sleeve no longer configured. */
+  target: number | null;
+  /** The sleeve's holdings at market over the account's equity; null while a holding has no quote. */
+  actual: number | null;
+}
+
+/** The account's equity: its capital, realized profit and the holdings' unrealized profit. */
+export function accountEquity(status: TradingStatus): number | null {
+  const { capital, realized, unrealized } = status.account;
+  return capital === null || unrealized === null ? null : capital + realized + unrealized;
+}
+
+export function sleeveWeights(status: TradingStatus): SleeveWeight[] {
+  const equity = accountEquity(status);
+  return status.sleeves.map((s) => ({
+    id: s.id,
+    strategy: s.strategy,
+    target: s.weight,
+    actual: equity === null || equity <= 0 || s.value === null ? null : s.value / equity,
+  }));
+}
+
+// ---- the order log ----
+
+/** How an intent ended, as the log filters it. */
+export type Outcome = 'filled' | 'open' | 'canceled' | 'risk' | 'book' | 'broker' | 'unknown';
+
+export const OUTCOME_LABEL: Record<Outcome, string> = {
+  filled: '체결', open: '진행 중', canceled: '취소', risk: '거절(위험 검사)', book: '건너뜀(호가)', broker: '거절(증권사)',
+  unknown: '결과 모름',
+};
+
+export function intentOutcome(intent: TradingIntent): Outcome {
+  switch (intent.state) {
+    case 'filled':
+      return 'filled';
+    case 'submitting':
+    case 'accepted':
+    case 'partially_filled':
+      return 'open';
+    case 'canceled':
+      return 'canceled';
+    case 'rejected':
+      if (intent.riskPassed) return 'broker';
+      return intent.risk?.book?.outcome === 'reject' ? 'book' : 'risk';
+    default:
+      return 'unknown';
+  }
+}
+
+export interface LogFilter {
+  /** '' for every one. */
+  sleeve: string;
+  symbol: string;
+  outcome: Outcome | '';
+}
+
+export function filterIntents(intents: readonly TradingIntent[], f: LogFilter): TradingIntent[] {
+  return intents.filter((i) => (f.sleeve === '' || i.sleeve === f.sleeve) && (f.symbol === '' || i.symbol === f.symbol) &&
+    (f.outcome === '' || intentOutcome(i) === f.outcome));
+}
+
+const CHECK_LABEL: Record<string, string> = {
+  order: '주문 형식', halt: '정지 상태', universe: '대상 종목', suspended: '거래 정지', buy_warning: '매수 유의', session: '주문 창',
+  market_orders: '시장가', price_band: '가격 범위', quote_age: '시세 나이', order_amount: '주문 1건 금액', daily_orders: '일 주문 수',
+  cooldown: '재주문 쿨다운', capital: '운용 자금', daily_loss: '일 손실', drawdown: '기간 손실', position_weight: '종목 비중',
+  spread_bp: '스프레드', depth_ratio: '잔량 대비 수량',
+};
+
+export function checkLabel(check: string): string {
+  return CHECK_LABEL[check] ?? check;
+}
+
+const EVIDENCE_LABEL: Record<string, string> = {
+  installment: '적립 회차', months: '총 회차', goal_krw: '목표 원가', budget_krw: '예산', cost_krw: '원가', price_krw: '가격',
+  capital_krw: '묶음 자금', cash_return: '현금 12개월', candidates: '후보 수', picks: '고른 수', month_end: '월말', rank: '순위',
+  grade: '등급', score: '점수', session: '보유 거래일', estimate: '추정 EPS', eps: '발표 EPS', surprise: '서프라이즈',
+};
+
+/** One value of a signal's evidence in words: "적립 회차 1", "목표 원가 229,166원", "069500 12개월 +12.4%". */
+export function evidenceText(key: string, value: number): string {
+  const signed = `${formatSigned(value * 100, 1)}%`;
+  if (key.startsWith('return_')) return `${key.slice('return_'.length)} 12개월 ${signed}`;
+  const label = EVIDENCE_LABEL[key] ?? key;
+  if (key.endsWith('_krw')) return `${label} ${formatKrw(value)}`;
+  if (key === 'cash_return' || key === 'surprise') return `${label} ${signed}`;
+  if (key === 'month_end') {
+    const v = Math.round(value);
+    return `${label} ${Math.floor(v / 10000)}-${String(Math.floor(v / 100) % 100).padStart(2, '0')}-${String(v % 100).padStart(2, '0')}`;
+  }
+  return `${label} ${Number.isInteger(value) ? value : formatFixed(value, 2)}`;
+}
+
+/** A check's value against its limit: "가격 범위 3.1% > 2.0%". */
+export function checkText(c: TradingRiskCheck): string {
+  const ratio = c.check === 'price_band' || c.check === 'daily_loss' || c.check === 'drawdown' || c.check === 'position_weight';
+  const money = c.check === 'order_amount' || c.check === 'capital';
+  const shown = (v: number) => (ratio ? percentText(v) : money ? formatKrw(v) : c.check === 'spread_bp' ? `${formatFixed(v, 1)}bp` :
+    Number.isInteger(v) ? String(v) : formatFixed(v, 2));
+  if (c.limit === null) return `${checkLabel(c.check)}: 한도 없음`;
+  return `${checkLabel(c.check)} ${shown(c.value)} ${c.ok ? '≤' : '>'} ${shown(c.limit)}`;
+}
+
+/** One step of an intent's timeline. */
+export interface Step {
+  kind: 'decide' | 'risk' | 'book' | 'order';
+  /** RFC 3339; null when the ledger has no time of its own for the step. */
+  at: string | null;
+  title: string;
+  lines: string[];
+  tone: 'ok' | 'fail' | 'wait' | 'plain';
+}
+
+const EVENT_LABEL: Record<string, string> = {
+  sent: '보냄', accepted: '접수', partially_filled: '부분 체결', filled: '체결', rejected: '증권사 거절', canceled: '취소',
+  unknown: '결과 모름', stuck: '확정 못 함(정지)', reconciled: '대사',
+};
+
+/**
+ * The intent's way from the strategy's decision through the sleeve's and the account's risk checks
+ * and the quote book read before sending (a held buy, a skipped one) to the broker's events.
+ */
+export function timeline(intent: TradingIntent): Step[] {
+  const steps: Step[] = [];
+  const price = (v: number) => priceText(v, intent.currency);
+  const s = intent.signal;
+  if (s !== undefined) {
+    const target = s.targetKind === 'weight' ? `목표 비중 ${percentText(s.target)}` : `목표 ${formatFixed(s.target, 0)}주`;
+    steps.push({ kind: 'decide', at: s.createdAt, title: `판단 · ${strategyLabel(s.strategy)}`, tone: 'plain',
+      lines: [target, ...Object.entries(s.evidence ?? {}).map(([k, v]) => evidenceText(k, v))] });
+  }
+  const risk = intent.risk;
+  if (risk !== null) {
+    const failed = [...risk.sleeve.checks.map((c) => ({ c, of: '묶음' })), ...risk.account.checks.map((c) => ({ c, of: '계좌' }))]
+      .filter(({ c }) => !c.ok);
+    const passed = risk.sleeve.outcome === 'pass' && risk.account.outcome === 'pass';
+    steps.push({
+      kind: 'risk', at: null, title: passed ? '위험 검사 통과' : '위험 검사 거절', tone: passed ? 'ok' : 'fail',
+      lines: passed
+        ? [`묶음 ${risk.sleeve.checks.length}개 · 계좌 ${risk.account.checks.length}개 검사`]
+        : failed.map(({ c, of }) => `${of} ${checkText(c)}`),
+    });
+    const b = risk.book;
+    if (b !== undefined) {
+      const lines: string[] = [];
+      if (b.state === 'ok' && b.bid !== undefined && b.ask !== undefined) {
+        lines.push(`매수호가 ${price(b.bid)} · 매도호가 ${price(b.ask)}`);
+        lines.push(`스프레드 ${formatFixed(b.spreadBp ?? 0, 1)}bp${b.ticks !== undefined ? ` (${formatFixed(b.ticks, 0)}틱)` : ''}` +
+          `${b.depthRatio !== undefined ? ` · 잔량 대비 ${percentText(b.depthRatio)}` : ''}`);
+      } else {
+        lines.push({ none: '호가를 읽지 못함', invalid: '쓸 수 없는 호가', stale: '오래된 호가', ok: '' }[b.state]);
+      }
+      for (const c of b.checks ?? []) if (!c.ok) lines.push(checkText(c));
+      if (b.held !== undefined) {
+        lines.unshift(`${seoulTime(b.held.since)}부터 ${b.held.checks}번 미룸 (그때 스프레드 ${formatFixed(b.held.spreadBp, 1)}bp)`);
+      }
+      const skipped = b.outcome === 'reject';
+      steps.push({
+        kind: 'book', at: b.at ?? null, lines,
+        title: skipped ? '호가 넓음 · 그날 건너뜀' : b.held !== undefined ? '호가 보류 뒤 보냄' : intent.side === 'buy' ? '호가 확인' : '호가 기록',
+        tone: skipped ? 'fail' : b.held !== undefined ? 'wait' : 'ok',
+      });
+    }
+  }
+  for (const e of intent.events ?? []) {
+    const lines: string[] = [];
+    if (e.filledQuantity !== null && e.avgPrice !== null) lines.push(`누적 ${formatFixed(e.filledQuantity, 0)}주 · 평균 ${price(e.avgPrice)}`);
+    if (e.errorCode !== null) lines.push(`오류 코드 ${e.errorCode}`);
+    const bad = e.kind === 'rejected' || e.kind === 'unknown' || e.kind === 'stuck';
+    steps.push({ kind: 'order', at: e.at, title: EVENT_LABEL[e.kind] ?? e.kind, lines,
+      tone: bad ? 'fail' : e.kind === 'filled' ? 'ok' : 'plain' });
+  }
+  return steps;
+}
+
+const AUDIT_LABEL: Record<TradingAuditEntry['action'], string> = {
+  mode: '모드', limit: '한도', halt: '정지', reduce: '신규 매수 정지', resume: '재개', release: '종목 막힘 풀기',
+};
+const HALT_WORD: Record<string, string> = { active: '정상', reducing: '신규 매수 정지', halted: '정지' };
+const MODE_WORD: Record<string, string> = { off: '꺼짐', paper: '페이퍼', mock: '모의', live: '실주문' };
+
+/** An audit row in words: its action, and what it changed when the detail says. */
+export function auditText(e: TradingAuditEntry): { title: string; change: string; reason: string } {
+  const d = (typeof e.detail === 'object' && e.detail !== null ? e.detail : {}) as Record<string, unknown>;
+  const from = d.from as Record<string, unknown> | number | undefined;
+  const to = d.to as Record<string, unknown> | number | undefined;
+  let change = '';
+  if (e.action === 'limit') {
+    change = `${d.sleeve ? `${String(d.sleeve)} ` : ''}${String(d.key ?? '')} ${from ?? '없음'} → ${to ?? ''}`.trim();
+  } else if (typeof from === 'object' && typeof to === 'object') {
+    const word = e.action === 'mode' ? (s: Record<string, unknown>) => `${MODE_WORD[String(s.mode)] ?? s.mode} · ${HALT_WORD[String(s.halt)] ?? s.halt}`
+      : (s: Record<string, unknown>) => HALT_WORD[String(s.halt)] ?? String(s.halt);
+    change = `${word(from)} → ${word(to)}`;
+  }
+  const reason = typeof to === 'object' && typeof to.reason === 'string' ? to.reason : '';
+  return { title: AUDIT_LABEL[e.action] ?? e.action, change, reason };
+}
+
+/** The span of trading days a log reads: the `days` up to today, inclusive. */
+export function logSpan(today: string, days: number): { from: string; to: string } {
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - (days - 1));
+  return { from: d.toISOString().slice(0, 10), to: today };
+}
