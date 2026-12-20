@@ -78,6 +78,7 @@ func drain(a *Alerts) []string {
 
 func TestAPIStatusShowsEachSleeveAndTheAccount(t *testing.T) {
 	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.55, Strategy: hold("A000001", 20)}, Sleeve{ID: "cash", Weight: 0.25})
+	a.e.cfg.SP500 = map[string]string{"A000001": "S&P 500", "A000009": "S&P 500"}
 	a.startAndFill()
 	a.at("2026-12-21 10:04:00")
 	a.quote("A000001", 10_500, time.Second)
@@ -112,12 +113,17 @@ func TestAPIStatusShowsEachSleeveAndTheAccount(t *testing.T) {
 	if len(st.Recent) != 1 || st.Recent[0].State != StateFilled || st.Recent[0].FilledQuantity != 20 || st.Recent[0].Events != nil {
 		t.Fatalf("recent intents = %+v", st.Recent)
 	}
+	// The S&P 500 listings held, over the capital plus the profit.
+	if e := st.SP500; *e.Value != 210_000 || *e.Weight != 210_000.0/5_010_000 || len(e.Parts) != 1 || e.Parts[0].Symbol != "A000001" ||
+		e.Parts[0].Index != "S&P 500" || *e.Parts[0].Weight != *e.Weight {
+		t.Fatalf("S&P 500 exposure = %+v", e)
+	}
 
 	// A holding without a quote leaves the values unknown, not zero.
 	a.e.seen.Store(&seenMarket{at: a.clock, mkt: market{quotes: map[string]Quote{}}})
 	if st := a.statusOf(); st.Sleeves[0].Value != nil || st.Sleeves[0].DayPnL != nil || st.Account.Unrealized != nil ||
-		st.Sleeves[0].Holdings[0].Price != nil {
-		t.Fatalf("status without quotes = %+v", st.Sleeves[0])
+		st.Sleeves[0].Holdings[0].Price != nil || st.SP500.Weight != nil || st.SP500.Value != nil || len(st.SP500.Parts) != 1 {
+		t.Fatalf("status without quotes = %+v, %+v", st.Sleeves[0], st.SP500)
 	}
 }
 

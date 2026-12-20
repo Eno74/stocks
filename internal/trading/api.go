@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -235,6 +237,66 @@ type statusJSON struct {
 		On           bool `json:"on"`
 		HaltFailures int  `json:"haltFailures"`
 	} `json:"alerts"`
+	// SP500 is the account's exposure to the S&P 500 through the listings of Config.SP500, shown only.
+	SP500 exposureJSON `json:"sp500"`
+}
+
+// exposureJSON is the market value of the listings of one index family the account holds, over the
+// account's equity (its capital plus the realized and unrealized profit, fees not counted), and each
+// listing's part. A value is null while a listing held has no quote; a weight also without a capital.
+type exposureJSON struct {
+	Weight *float64           `json:"weight"`
+	Value  *float64           `json:"value"`
+	Parts  []exposurePartJSON `json:"parts"`
+}
+
+type exposurePartJSON struct {
+	Symbol string   `json:"symbol"`
+	Index  string   `json:"index"`
+	Value  *float64 `json:"value"`
+	Weight *float64 `json:"weight"`
+}
+
+// exposure is the account's (book's) exposure through the listings of index (symbol → its index) the
+// sleeves ps hold, at the quotes.
+func exposure(ps []*positions, index map[string]string, quotes map[string]Quote, usdkrw float64, book bookJSON) exposureJSON {
+	out := exposureJSON{Parts: []exposurePartJSON{}}
+	held, currency := map[string]float64{}, map[string]string{}
+	for _, p := range ps {
+		for symbol, l := range p.lots {
+			if _, ok := index[symbol]; ok && l.qty != 0 {
+				held[symbol] += l.qty
+				currency[symbol] = l.currency
+			}
+		}
+	}
+	equity := 0.0
+	if book.Capital != nil && book.Unrealized != nil {
+		equity = *book.Capital + book.Realized + *book.Unrealized
+	}
+	weight := func(v float64) *float64 {
+		if equity > 0 {
+			return new(v / equity)
+		}
+		return nil
+	}
+	total, priced := 0.0, true
+	for _, symbol := range slices.Sorted(maps.Keys(held)) {
+		part := exposurePartJSON{Symbol: symbol, Index: index[symbol]}
+		q, ok := quotes[symbol]
+		if fx := wonPer(currency[symbol], usdkrw); ok && q.Price > 0 && fx > 0 {
+			v := held[symbol] * q.Price * fx
+			part.Value, part.Weight = new(v), weight(v)
+			total += v
+		} else {
+			priced = false
+		}
+		out.Parts = append(out.Parts, part)
+	}
+	if priced {
+		out.Value, out.Weight = new(total), weight(total)
+	}
+	return out
 }
 
 // measure is the money of the sleeves ps (with open, their intents in flight, and rows, their daily
@@ -391,6 +453,11 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 	if capital, ok := account[LimitCapitalKRW]; ok {
 		out.Account.Capital = new(capital)
 	}
+	var index map[string]string
+	if a.engine != nil {
+		index = a.engine.cfg.SP500
+	}
+	out.SP500 = exposure(sleevesOf(books, ids...), index, quotes, usdkrw, out.Account)
 	for _, in := range recent {
 		out.Recent = append(out.Recent, intentOut(in, books[in.Sleeve].filledShares(in.ID)))
 	}

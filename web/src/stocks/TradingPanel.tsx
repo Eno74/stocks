@@ -14,6 +14,7 @@ import {
   type PanelFocus,
   reasonLabel,
   resumeTrading,
+  sp500Label,
   type TradingFailure,
   tradingFailure,
   useTradingPanel,
@@ -80,6 +81,7 @@ function TradingPanelBody({ focus }: { focus: PanelFocus }) {
 
 function TradingFacts({ status }: { status: TradingStatus }) {
   const reason = reasonLabel(status);
+  const sp500 = sp500Label(status.sp500);
   return (
     <dl className="trading-facts">
       <dt>모드</dt>
@@ -108,6 +110,12 @@ function TradingFacts({ status }: { status: TradingStatus }) {
       <dd>{whenLabel(status.quotesAt)}</dd>
       <dt>오늘 주문</dt>
       <dd>{status.account.ordersToday}건</dd>
+      {sp500 !== null && (
+        <>
+          <dt>S&amp;P 500 노출</dt>
+          <dd>{sp500}</dd>
+        </>
+      )}
     </dl>
   );
 }

@@ -52,7 +52,8 @@ type Dividend struct {
 // bars of the market references of the circuit breaker checks by name (backtestReferences), oldest
 // first, and for the judgment sleeve each candidate's grades by trading day (oldest first), the notices
 // of its filings and how far those filings reach (ReadAt is not used: a run takes them as read at every
-// tick from From on).
+// tick from From on), and the high-yield spread the dual momentum's credit rule reads by US date,
+// oldest first (each reading shown from when the server would have stored it, storedFrom).
 type BacktestData struct {
 	Prices    map[string]PriceHistory
 	Daily     map[string][]Close
@@ -62,6 +63,7 @@ type BacktestData struct {
 	Grades    map[string][]Grade
 	Notices   []Notice
 	Filings   map[string]FilingCover
+	HighYield []Observation
 }
 
 // backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
@@ -115,6 +117,20 @@ type BacktestResult struct {
 	Benchmark     *BenchmarkResult   `json:"benchmark,omitempty"`
 	Coverage      []BacktestCoverage `json:"coverage"`
 	MarketActions []MarketAction     `json:"marketActions"`
+	Credit        *CreditResult      `json:"credit,omitempty"`
+}
+
+// CreditResult is what the dual momentum's credit rule judged over a run (nil without the rule on):
+// its thresholds, the span of the spread readings given, and the month ends of the run's sessions under
+// stress and without a reading (YYYY-MM-DD).
+type CreditResult struct {
+	Cut          float64  `json:"cut"`
+	Level        float64  `json:"level"`
+	Rise         float64  `json:"rise"`
+	FirstReading string   `json:"firstReading"`
+	LastReading  string   `json:"lastReading"`
+	Stressed     []string `json:"stressed"`
+	Unread       []string `json:"unread"`
 }
 
 // MarketAction is a market check that stopped a backtest's orders: on a market's local date, a circuit
@@ -428,6 +444,13 @@ func (b *backtest) daily(t time.Time) map[string][]Close {
 	return out
 }
 
+// highYield is the spread readings the server would have stored by t.
+func (b *backtest) highYield(t time.Time) []Observation {
+	points := b.data.HighYield
+	j := sort.Search(len(points), func(i int) bool { return storedFrom(points[i].Date).After(t) })
+	return points[:j:j]
+}
+
 // earnings are the reports released by t.
 func (b *backtest) earnings(t time.Time) []Earnings {
 	var out []Earnings
@@ -553,7 +576,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			quotes[symbol] = q
 		}
 	}
-	daily, earnings, cal, grades := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t)
+	daily, earnings, cal, grades, spread := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t), b.highYield(t)
 	notices, filings := b.notices(t)
 	var runs []ran
 	leftover, partial, sweep := 0.0, false, -1
@@ -562,7 +585,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		snap := Snapshot{Now: t, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 			Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: b.cfg.USDKRW,
 			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal, Grades: grades, Notices: notices,
-			Filings: filings}
+			Filings: filings, HighYield: spread}
 		for _, symbol := range s.Strategy.Symbols() {
 			if q, ok := quotes[symbol]; ok {
 				snap.Quotes[symbol] = q
@@ -815,6 +838,16 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 		}
 		r.Orders += sr.Orders
 		r.Sleeves = append(r.Sleeves, sr)
+		if m, ok := s.Strategy.(DualMomentum); ok && m.Credit.Cut > 0 {
+			c := &CreditResult{Cut: m.Credit.Cut, Level: m.Credit.Level, Rise: m.Credit.Rise, Stressed: []string{}, Unread: []string{}}
+			if n := len(b.data.HighYield); n > 0 {
+				c.FirstReading, c.LastReading = b.data.HighYield[0].Date, b.data.HighYield[n-1].Date
+			}
+			stressed, unread := CreditStress(m.Credit, b.data.HighYield, first, last,
+				func(day time.Time) bool { return b.session("KR", day) })
+			c.Stressed, c.Unread = append(c.Stressed, stressed...), append(c.Unread, unread...)
+			r.Credit = c
+		}
 	}
 	if b.bench != nil {
 		br := &BenchmarkResult{Symbol: b.bench.symbol, Equity: b.bench.equity[len(b.bench.equity)-1]}

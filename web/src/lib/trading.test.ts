@@ -9,6 +9,7 @@ import {
   reasonLabel,
   RESUME_NEEDS_SIGN_IN,
   resumeTrading,
+  sp500Label,
   tradingFailure,
 } from './trading.ts';
 
@@ -21,7 +22,7 @@ const state = { mode: 'paper', halt: 'halted', reason: 'feed_down', changedAt: '
 const status: TradingStatus = {
   ...state, engineMode: 'paper', running: true, reconciled: true, tradingDay: '2026-12-21', quotesAt: null, usdKrw: null,
   account: { capital: null, invested: 0, value: null, realized: 0, unrealized: null, dayPnl: null, drawdown: null, ordersToday: 0 },
-  sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 },
+  sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
 };
 
 /** Answers /api/auth/me with a session and the trading route with answer, recording the trading request. */
@@ -90,6 +91,19 @@ describe('trading words', () => {
     expect(modeLabel({ ...status, engineMode: 'live', mode: 'live' })).toBe('실주문');
     expect(modeShort(status)).toBe('페이퍼');
     expect(modeShort({ ...status, engineMode: 'live', mode: 'paper' })).toBe('실주문 대기');
+  });
+
+  it('sums up the S&P 500 exposure', () => {
+    expect(sp500Label(status.sp500)).toBeNull();
+    expect(sp500Label({ weight: 0, value: 0, parts: [] })).toBe('계좌의 0.0%');
+    expect(sp500Label({
+      weight: 0.6234, value: 3_117_000, parts: [
+        { symbol: '9X0001', index: 'S&P 500', value: 2_750_000, weight: 0.55 },
+        { symbol: '9X0002', index: 'NASDAQ-100', value: 367_000, weight: 0.0734 },
+      ],
+    })).toBe('계좌의 62.3% (9X0001 55.0% · 9X0002 NASDAQ-100 7.3%)');
+    expect(sp500Label({ weight: null, value: null, parts: [{ symbol: '9X0001', index: 'S&P 500', value: null, weight: null }] }))
+      .toBe('시세 없음 (9X0001 시세 없음)');
   });
 
   it('checks the status fields the page reads', () => {

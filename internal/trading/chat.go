@@ -175,6 +175,7 @@ func (c *Chat) Status(ctx context.Context) string {
 	}
 	fmt.Fprintf(&b, "- 계좌: %s · %s · %d건\n", optionalWon(out.Account.Value, false), optionalWon(out.Account.DayPnL, true),
 		out.Account.OrdersToday)
+	b.WriteString(sp500Line(out.SP500))
 
 	pending := make([]string, 0, len(open))
 	for _, in := range open {
@@ -198,6 +199,36 @@ func (c *Chat) Status(ctx context.Context) string {
 		b.WriteString(c.resumeLine())
 	}
 	return b.String()
+}
+
+// sp500Line is the account's S&P 500 exposure as one line, each listing's part after it (the index
+// named when it is not the S&P 500 itself); "" while the account holds none and has no capital.
+func sp500Line(e exposureJSON) string {
+	pct := func(v *float64) string {
+		if v == nil {
+			return "시세 없음"
+		}
+		return strconv.FormatFloat(*v*100, 'f', 1, 64) + "%"
+	}
+	if e.Weight == nil && len(e.Parts) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(e.Parts))
+	for _, p := range e.Parts {
+		name := p.Symbol
+		if p.Index != "S&P 500" {
+			name += " " + p.Index
+		}
+		parts = append(parts, name+" "+pct(p.Weight))
+	}
+	line := "S&P 500 노출: " + pct(e.Weight)
+	if e.Weight != nil {
+		line = "S&P 500 노출: 계좌의 " + pct(e.Weight)
+	}
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, " · ") + ")"
+	}
+	return line + "\n"
 }
 
 // watchText is what the data and market checks of e watch after its latest tick (guard.go).

@@ -80,7 +80,22 @@ const (
 	defaultJudgmentVetoDays = 30
 	defaultJudgmentBefore   = 7
 	defaultJudgmentAfter    = 3
+	// The dual momentum's credit rule (docs/trading.md 9), off unless the owner sets the cut (0.5 stops
+	// a pick's new buying at half its slot): its backtest did not meet the owner's bar. Stress is the
+	// market weather's line (a high-yield spread above 5%) or a rise of a percentage point within a month.
+	defaultCreditCut   = 0
+	defaultCreditLevel = 5
+	defaultCreditRise  = 1
 )
+
+// sp500Listings are the KRX listings among the sleeves' default and optional symbols whose index is the
+// S&P 500 or lies mostly within it, by index (docs/trading.md 9): the account's S&P 500 exposure adds
+// them up for the screen and the chat. No risk check reads it.
+var sp500Listings = map[string]string{
+	"360750": "S&P 500",    // TIGER 미국S&P500, the dca sleeve's
+	"379800": "S&P 500",    // KODEX 미국S&P500, a momentum candidate
+	"133690": "NASDAQ-100", // TIGER 미국나스닥100, a candidate of the wider momentum list
+}
 
 var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "judgment": 0.25}
 
@@ -107,6 +122,16 @@ func envSymbols(name, fallback string) ([]string, bool) {
 		}
 	}
 	return out, true
+}
+
+// envFloat reads a number in lo..hi from name, fallback when it is empty.
+func envFloat(name string, fallback, lo, hi float64) (float64, bool) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return fallback, true
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	return f, err == nil && f >= lo && f <= hi
 }
 
 // envInt reads a whole number in lo..hi from name, fallback when it is empty.
@@ -201,7 +226,25 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 				problems = append(problems, "STOCKS_TRADING_MOMENTUM_TOP is not 1 to the number of candidates: the momentum sleeve is left out")
 				continue
 			}
-			s.Strategy = DualMomentum{Candidates: symbols, Cash: cash[0], Months: momentumMonths, Top: top}
+			m := DualMomentum{Candidates: symbols, Cash: cash[0], Months: momentumMonths, Top: top}
+			for _, v := range []struct {
+				name             string
+				to               *float64
+				fallback, lo, hi float64
+			}{
+				{"STOCKS_TRADING_MOMENTUM_CREDIT_CUT", &m.Credit.Cut, defaultCreditCut, 0, 1},
+				{"STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", &m.Credit.Level, defaultCreditLevel, 0, 100},
+				{"STOCKS_TRADING_MOMENTUM_CREDIT_RISE", &m.Credit.Rise, defaultCreditRise, 0, 100},
+			} {
+				if *v.to, ok = envFloat(v.name, v.fallback, v.lo, v.hi); !ok {
+					problems = append(problems, fmt.Sprintf("%s is not %g to %g: the momentum sleeve is left out", v.name, v.lo, v.hi))
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			s.Strategy = m
 		case "drift":
 			if symbols, ok = envSymbols("STOCKS_TRADING_DRIFT_SYMBOLS", ""); !ok {
 				problems = append(problems, "STOCKS_TRADING_DRIFT_SYMBOLS is not a symbol list: the drift sleeve is left out")
@@ -343,7 +386,7 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 // checks are GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings, the grades, the
 // notices and the readers of the market checks are the caller's.
 func ConfigFromEnv(watch []string) (Config, []string) {
-	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}}
+	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}, SP500: sp500Listings}
 	var problems []string
 	keys := make([]string, 0, len(limitKeys))
 	for key := range limitKeys {

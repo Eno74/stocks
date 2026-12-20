@@ -29,6 +29,16 @@ const (
 	driftStaleDays = 120
 	// minEstimate is the smallest estimate (in dollars) a surprise is measured against.
 	minEstimate = 0.01
+	// creditLagDays: the dual momentum's credit rule reads the high-yield spread dated at least this
+	// many days before the month end. FRED posts a day's spread on the next US weekday and the server
+	// stores it at 08:00 Seoul after that (storedFrom), so such a reading is stored before the new
+	// month's first KRX session whatever the weekday, and the engine and a backtest read the same one.
+	creditLagDays = 4
+	// creditStaleDays: a latest reading older than this before the month end is no reading.
+	creditStaleDays = 14
+	// creditChangeDays: the change is against the last reading at least this many days earlier, as in
+	// the market weather.
+	creditChangeDays = 30
 )
 
 // wonPrice is one share of symbol in won at its quote (and the USD/KRW rate for a dollar symbol).
@@ -201,10 +211,87 @@ type DualMomentum struct {
 	Cash       string
 	Months     int
 	Top        int
+	// Credit cuts the picks' new buying under credit stress; the zero value never cuts.
+	Credit CreditRule
+}
+
+// CreditRule is the dual momentum's cut of new risk under credit stress (docs/trading.md 9): when the
+// high-yield spread read before the month end (stress) is above Level, or rose by Rise or more
+// over creditChangeDays, each pick's slot is bought only up to 1 - Cut of it and the rest of the slot
+// holds the cash ETF. What a pick already holds above that stays: sales follow the momentum rules
+// alone. Without a reading it does not cut. Cut 0 (the zero value) never cuts.
+type CreditRule struct {
+	Cut, Level, Rise float64
+}
+
+// creditReading is the spread the credit rule judged at a month end.
+type creditReading struct {
+	date          string
+	value, change float64
+	stress        bool
+}
+
+// stress reads the spread of points (oldest first) for the month end end: the latest reading dated
+// creditLagDays or more before end, and no more than creditStaleDays before end, its change from the
+// latest reading creditChangeDays or more before it, and whether either crosses c's thresholds. ok is
+// false without both readings.
+func (c CreditRule) stress(points []Observation, end time.Time) (creditReading, bool) {
+	upTo := end.AddDate(0, 0, -creditLagDays).Format(shared.DateLayout)
+	i := sort.Search(len(points), func(i int) bool { return points[i].Date > upTo }) - 1
+	if i < 0 || points[i].Date < end.AddDate(0, 0, -creditStaleDays).Format(shared.DateLayout) {
+		return creditReading{}, false
+	}
+	last := points[i]
+	d, err := time.Parse(shared.DateLayout, last.Date)
+	if err != nil {
+		return creditReading{}, false
+	}
+	before := d.AddDate(0, 0, -creditChangeDays).Format(shared.DateLayout)
+	j := sort.Search(i, func(j int) bool { return points[j].Date > before }) - 1
+	if j < 0 {
+		return creditReading{}, false
+	}
+	r := creditReading{date: last.Date, value: last.Value, change: last.Value - points[j].Value}
+	r.stress = r.value > c.Level || r.change >= c.Rise
+	return r, true
+}
+
+// CreditStress reports the month ends of the KRX sessions from from to to (Seoul dates, inclusive)
+// whose spread in points crosses the thresholds of rule, and the ones without a reading: what the
+// credit rule of a dual momentum judged in a run over that span (a session's month end is the last one
+// before its month). sessions reports whether KRX had a session on a Seoul date.
+func CreditStress(rule CreditRule, points []Observation, from, to time.Time, sessions func(time.Time) bool) (stressed, unread []string) {
+	cal := Calendar(func(market string, day time.Time) bool { return market == "KR" && sessions(day) })
+	seen := map[string]bool{}
+	for day := from; !day.After(to); day = day.AddDate(0, 0, 1) {
+		if !sessions(day) {
+			continue
+		}
+		end, ok := monthEnd(cal, day)
+		key := end.Format(shared.DateLayout)
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch r, ok := rule.stress(points, end); {
+		case !ok:
+			unread = append(unread, key)
+		case r.stress:
+			stressed = append(stressed, key)
+		}
+	}
+	return stressed, unread
 }
 
 func (m DualMomentum) Name() string { return "dual_momentum" }
-func (m DualMomentum) Version() int { return 2 }
+
+// Version is 3 with the credit rule on: it buys differently under credit stress.
+func (m DualMomentum) Version() int {
+	if m.Credit.Cut > 0 {
+		return 3
+	}
+	return 2
+}
 func (m DualMomentum) Symbols() []string {
 	return append(append([]string{}, m.Candidates...), m.Cash)
 }
@@ -305,6 +392,30 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 	if len(picks) == 0 {
 		d.Rest = "the best candidate's return is not above cash: every slot holds the cash symbol"
 	}
+	keepOf := 1.0 // the part of a pick's slot it buys up to
+	if m.Credit.Cut > 0 {
+		r, ok := m.Credit.stress(s.HighYield, end)
+		switch {
+		case !ok:
+			ev["hy_stress"] = -1
+			if d.Rest == "" {
+				d.Rest = "no high-yield spread read before the month end: new buys are not cut"
+			}
+		case r.stress:
+			ev["hy_stress"] = 1
+			keepOf = 1 - m.Credit.Cut
+			if d.Rest == "" && len(picks) > 0 {
+				d.Rest = "the high-yield spread is under stress: the picks' new buys are cut and the rest holds the cash symbol"
+			}
+		default:
+			ev["hy_stress"] = 0
+		}
+		if ok {
+			date, _ := time.Parse(shared.DateLayout, r.date)
+			ev["hy_spread"], ev["hy_change"] = r.value, r.change
+			ev["hy_date"] = float64(date.Year()*10000 + int(date.Month())*100 + date.Day())
+		}
+	}
 	keep := map[string]bool{m.Cash: true}
 	for _, c := range m.Candidates {
 		keep[c] = true
@@ -314,12 +425,17 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 	}
 	d.Targets = append(d.Targets, sellOthers(s, keep)...)
 	slot := s.Capital / float64(m.Top)
+	// Cash holds the slots without a pick and what the credit rule cuts off a pick's slot: the slot less
+	// the larger of the pick's budget and its cost (a pick held above its budget is not sold down).
 	parked := slot * float64(m.Top-len(picks))
+	for _, p := range picks {
+		parked += slot - math.Max(slot*keepOf, math.Min(s.Cost[p], slot))
+	}
 	ev["picks"] = float64(len(picks))
 	if held, cost := s.Holdings[m.Cash], s.Cost[m.Cash]; held > 0 && cost > parked {
-		// Trim Cash to its slots in whole shares at average cost; all of it when no slot is left.
+		// Trim Cash to its part in whole shares at average cost; all of it when it has none.
 		over := held
-		if len(picks) < m.Top {
+		if parked > 0 {
 			over = math.Floor((cost - parked) / (cost / held))
 		}
 		if over >= 1 {
@@ -334,7 +450,7 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 		buys = append(slices.Clone(picks), m.Cash)
 	}
 	for _, symbol := range buys {
-		want := slot
+		want := slot * keepOf
 		if symbol == m.Cash {
 			want = parked
 		}

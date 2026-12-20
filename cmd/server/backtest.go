@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,7 +12,9 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,6 +55,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	dividendTax := f.Float64("dividend-tax", 0.154, "tax withheld from a distribution")
 	etfs := f.String("etf", "", "KRX symbols free of the transaction tax (default: the symbols of the ETF sleeves)")
 	benchmark := f.String("benchmark", "", "symbol bought with the whole capital and held, to compare (default: the dca sleeve's; - for none)")
+	spreadCSV := f.String("hy-spread", "", "FRED CSV of "+stocks.HighYieldSeries+" (observation_date,value) adding readings older than the stored ones")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -113,6 +117,13 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	data, err := backtestData(ctx, market, symbols, judged, *to)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *path, err)
+	}
+	if *spreadCSV != "" {
+		more, err := readFredCSV(*spreadCSV)
+		if err != nil {
+			return fmt.Errorf("-hy-spread %s: %w", *spreadCSV, err)
+		}
+		data.HighYield = mergeReadings(data.HighYield, more)
 	}
 	// A watchlist stock listed after the run, or never collected, is no candidate of it.
 	if n := trading.KeepCandidates(sleeves, func(s string) bool { return len(data.Prices[s].Bars) > 0 }); n > 0 {
@@ -180,6 +191,11 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []
 	if err != nil {
 		return data, err
 	}
+	spread, err := tradingHighYield(market)(ctx)
+	if err != nil {
+		return data, err
+	}
+	data.HighYield = spread
 	data.Indices = make(map[string][]trading.Bar, len(indices))
 	for name, bars := range indices {
 		for _, b := range bars {
@@ -194,6 +210,58 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []
 	}
 	data.Notices, data.Filings, err = tradingNotices(market)(ctx, judged, "")
 	return data, err
+}
+
+// readFredCSV reads a FRED download (fredgraph.csv: a header, then date,value rows, '.' or empty for a
+// day without a value), oldest first.
+func readFredCSV(path string) ([]trading.Observation, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("empty file")
+	}
+	var out []trading.Observation
+	for i, row := range rows[1:] {
+		if len(row) != 2 {
+			return nil, fmt.Errorf("row %d: want date,value", i+2)
+		}
+		if _, err := time.Parse(shared.DateLayout, row[0]); err != nil {
+			return nil, fmt.Errorf("row %d: date %q is not YYYY-MM-DD", i+2, row[0])
+		}
+		if row[1] == "." || row[1] == "" {
+			continue
+		}
+		v, err := strconv.ParseFloat(row[1], 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("row %d: value %q is not a number", i+2, row[1])
+		}
+		out = append(out, trading.Observation{Date: row[0], Value: v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out, nil
+}
+
+// mergeReadings is stored with the readings of more on dates stored lacks, oldest first.
+func mergeReadings(stored, more []trading.Observation) []trading.Observation {
+	have := make(map[string]bool, len(stored))
+	for _, o := range stored {
+		have[o.Date] = true
+	}
+	out := slices.Clone(stored)
+	for _, o := range more {
+		if !have[o.Date] {
+			out = append(out, o)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out
 }
 
 // won formats a won amount with thousands separators.
@@ -227,6 +295,24 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 	if b := r.Benchmark; b != nil {
 		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
 			"volatility %.2f%%\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR), b.MaxDrawdown*100, b.Volatility*100)
+	}
+	if c := r.Credit; c != nil {
+		span := "none"
+		if c.FirstReading != "" {
+			span = c.FirstReading + ".." + c.LastReading
+		}
+		fmt.Fprintf(out, "credit rule: momentum picks buy %g of their slot when the high-yield spread read before a month end is "+
+			"above %g%% or rose %g points in 30 days; readings %s\n", 1-c.Cut, c.Level, c.Rise, span)
+		for _, l := range []struct {
+			what  string
+			dates []string
+		}{{"under stress", c.Stressed}, {"without a reading (no cut)", c.Unread}} {
+			fmt.Fprintf(out, "  month ends %s: %d", l.what, len(l.dates))
+			for _, d := range l.dates {
+				fmt.Fprint(out, " ", d)
+			}
+			fmt.Fprintln(out)
+		}
 	}
 	fmt.Fprintf(out, "market checks on the stored indices' opening gaps: %d\n", len(r.MarketActions))
 	for _, a := range r.MarketActions {

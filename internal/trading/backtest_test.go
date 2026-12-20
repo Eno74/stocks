@@ -2,6 +2,7 @@ package trading
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -81,6 +82,10 @@ func mixData(t *testing.T) BacktestData {
 		data.Notices = append(data.Notices, Notice{"9B0006", date, NoticeEarnings})
 	}
 	data.Dividends = []Dividend{{"9B0001", "2023-04-27", 150}, {"9B0001", "2023-10-27", 150}, {"BTUS", "2023-06-15", 0.2}}
+	// A high-yield spread that swings across the credit rule's level of 5 on the US weekdays.
+	for i, bar := range data.Prices["BTUS"].Bars {
+		data.HighYield = append(data.HighYield, Observation{Date: bar.Date, Value: 4 + 1.6*math.Sin(float64(i)/37)})
+	}
 	data.Earnings = []Earnings{
 		{Symbol: "BTUS", Date: "2023-01-25", Timing: "post", Estimate: 1, EPS: 1.2},
 		{Symbol: "BTUS", Date: "2023-04-25", Timing: "pre", Estimate: 1, EPS: 1.1},
@@ -106,7 +111,8 @@ func mixSleeves(wrap func(Strategy) Strategy) []Sleeve {
 		{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: wrap(Accumulate{Symbol: "9B0001", Day: 1, Months: 12})},
 		{ID: "cash", Weight: 0.15, PositionWeight: 1, Sweep: true, Strategy: wrap(Park{Symbol: "9B0002"})},
 		{ID: "momentum", Weight: 0.15, PositionWeight: 1,
-			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12, Top: 1})},
+			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12, Top: 1,
+				Credit: CreditRule{Cut: 0.5, Level: 5, Rise: 1}})},
 		{ID: "drift", Weight: 0.05, PositionWeight: 0.2, Strategy: wrap(EarningsDrift{Candidates: []string{"BTUS"}, Hold: 20, Entry: 2})},
 		{ID: "judgment", Weight: 0.10, PositionWeight: 0.25,
 			Strategy: wrap(Judgment{Candidates: judged, Max: 2, MinGrade: 1, VetoDays: 30, Before: 7, After: 3})},
@@ -164,8 +170,14 @@ func TestBacktestSeesNoFuture(t *testing.T) {
 	if len(seen) < 5*400 {
 		t.Fatalf("%d snapshots, want a run of every sleeve at each of about 500 ticks", len(seen))
 	}
-	graded, noticed := 0, 0
+	graded, noticed, spread := 0, 0, 0
 	for _, s := range seen {
+		if n := len(s.HighYield); n > 0 {
+			spread++
+			if last := s.HighYield[n-1].Date; storedFrom(last).After(s.Now) {
+				t.Fatalf("at %v the high-yield spread of %s, before the server stored it", s.Now, last)
+			}
+		}
 		for symbol, grades := range s.Grades {
 			graded++
 			if last := grades[len(grades)-1]; !closedBy("KR", last.Date, s.Now) || !closedBy("US", last.Date, s.Now) {
@@ -234,8 +246,50 @@ func TestBacktestSeesNoFuture(t *testing.T) {
 			}
 		}
 	}
-	if graded == 0 || noticed == 0 {
-		t.Fatalf("%d grades and %d notices were seen: the run does not exercise them", graded, noticed)
+	if graded == 0 || noticed == 0 || spread == 0 {
+		t.Fatalf("%d grades, %d notices and %d spreads were seen: the run does not exercise them", graded, noticed, spread)
+	}
+}
+
+// The credit rule cuts the momentum picks' buys at the month ends whose spread was under stress, and
+// the run names those month ends.
+func TestBacktestCreditRule(t *testing.T) {
+	l := backtestLedger(t)
+	res, err := Backtest(context.Background(), l, mixConfig(mixSleeves(func(s Strategy) Strategy { return s })), mixData(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Credit
+	if c == nil || len(c.Stressed) == 0 || len(c.Stressed) == 12 || len(c.Unread) != 0 || c.FirstReading != "2021-06-01" {
+		t.Fatalf("credit = %+v, want some of the twelve month ends under stress, each read", c)
+	}
+	rows, err := l.db.Query(`SELECT evidence FROM trade_signals WHERE sleeve = 'momentum'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	stressed := map[float64]bool{}
+	for _, d := range c.Stressed {
+		day, _ := time.Parse(shared.DateLayout, d)
+		stressed[float64(day.Year()*10000+int(day.Month())*100+day.Day())] = true
+	}
+	n := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var ev map[string]float64
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if want := stressed[ev["month_end"]]; (ev["hy_stress"] == 1) != want {
+			t.Fatalf("a signal of the month end %v has hy_stress %v", ev["month_end"], ev["hy_stress"])
+		}
+		n++
+	}
+	if n == 0 {
+		t.Fatal("the momentum sleeve gave no signal")
 	}
 }
 
@@ -308,6 +362,11 @@ func TestBacktestFutureDoesNotChangeThePast(t *testing.T) {
 		}
 	}
 	changed.Dividends = append(changed.Dividends, Dividend{"9B0002", "2023-07-05", 5_000})
+	for i, o := range changed.HighYield {
+		if o.Date >= cut {
+			changed.HighYield[i].Value = 9 - o.Value
+		}
+	}
 	changed.Earnings = append(changed.Earnings, Earnings{Symbol: "BTUS", Date: cut, Timing: "pre", Estimate: 1, EPS: 0.5})
 	for _, symbol := range judged {
 		for i, g := range changed.Grades[symbol] {

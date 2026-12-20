@@ -53,12 +53,16 @@ type marketSignal struct {
 	risky     func(value, change, threshold float64) bool
 }
 
+// HighYieldSeries is the FRED series of the ICE BofA US High Yield option-adjusted spread (percent),
+// which the dual momentum's credit rule also reads (StoredSeries, docs/trading.md 9).
+const HighYieldSeries = "BAMLH0A0HYM2"
+
 var marketSignals = []marketSignal{
 	// 10-year minus 2-year Treasury: an inverted curve has preceded every US recession since the 1970s.
 	{"curve", "T10Y2Y", 0, func(v, _, t float64) bool { return v < t }},
 	// ICE BofA US High Yield option-adjusted spread, percent: above 5 credit markets price stress
 	// (calm markets sit near 3-4; 2008, 2011, 2016, 2020 and 2022 all crossed 5).
-	{"highYield", "BAMLH0A0HYM2", 5, func(v, _, t float64) bool { return v > t }},
+	{"highYield", HighYieldSeries, 5, func(v, _, t float64) bool { return v > t }},
 	// CBOE VIX close: the long-run average is near 19-20; above 25 is elevated fear.
 	{"vix", "VIXCLS", 25, func(v, _, t float64) bool { return v > t }},
 	// 10-year Treasury yield: a rise of half a percentage point or more within a month is a rate shock.
@@ -352,6 +356,24 @@ func (c *weatherCollector) weather(ctx context.Context) (MarketWeather, error) {
 		out.Status = "ok"
 	}
 	return out, nil
+}
+
+// StoredSeries reads the stored observations of one market weather series, oldest first; none before
+// it is stored. It never calls FRED.
+func (s *Server) StoredSeries(ctx context.Context, series string) ([]MarketPoint, error) {
+	var data string
+	err := s.db.QueryRowContext(ctx, `SELECT observations FROM market_series WHERE series = ?`, series).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var points []MarketPoint
+	if err := json.Unmarshal([]byte(data), &points); err != nil {
+		return nil, fmt.Errorf("market series %s: %w", series, err)
+	}
+	return points, nil
 }
 
 // getMarketWeather serves GET /api/stocks/market-weather from the stored series; it never calls FRED.
