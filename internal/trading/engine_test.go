@@ -48,7 +48,7 @@ func (s *fixedTargets) Symbols() []string {
 	}
 	return out
 }
-func (s *fixedTargets) Targets(Snapshot) []Target { return slices.Clone(s.targets) }
+func (s *fixedTargets) Decide(Snapshot) Decision { return Decision{Targets: slices.Clone(s.targets)} }
 
 func hold(symbol string, shares float64) *fixedTargets {
 	return &fixedTargets{targets: []Target{{Symbol: symbol, Kind: TargetQuantity, Value: shares}}}

@@ -1,0 +1,449 @@
+package trading
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+// Every symbol, price, return and report here is made up.
+
+func seoul(t *testing.T, s string) time.Time { return at(t, shared.Seoul, s) }
+func ny(t *testing.T, s string) time.Time    { return at(t, shared.NewYork, s) }
+
+func krQuote(price float64) Quote { return Quote{Market: "KR", Currency: "KRW", Price: price} }
+func usQuote(price float64) Quote { return Quote{Market: "US", Currency: "USD", Price: price} }
+
+// targetsOf reduces targets to symbol → shares.
+func targetsOf(ts []Target) map[string]float64 {
+	out := map[string]float64{}
+	for _, t := range ts {
+		if t.Kind != TargetQuantity {
+			out[t.Symbol] = -1
+			continue
+		}
+		out[t.Symbol] = t.Value
+	}
+	return out
+}
+
+func checkDecision(t *testing.T, name string, got Decision, targets map[string]float64, leftover float64, rest string, partial bool) {
+	t.Helper()
+	if g := targetsOf(got.Targets); !reflect.DeepEqual(g, targets) {
+		t.Errorf("%s: targets = %v, want %v", name, g, targets)
+	}
+	if diff := got.Leftover - leftover; diff > 1e-6 || diff < -1e-6 {
+		t.Errorf("%s: leftover = %v, want %v", name, got.Leftover, leftover)
+	}
+	if got.Rest != rest || got.Partial != partial {
+		t.Errorf("%s: rest %q partial %v, want %q %v", name, got.Rest, got.Partial, rest, partial)
+	}
+}
+
+// Accumulation buys the installments due at cost, catches up on missed ones, stops at the last, never
+// sells, and leaves what whole shares cannot buy as the leftover.
+func TestAccumulate(t *testing.T) {
+	start, _ := parseYearMonth("2027-01")
+	a := Accumulate{Symbol: "A000001", Day: 10, Months: 12, Start: start}
+	none := map[string]float64{}
+	for _, tc := range []struct {
+		name     string
+		a        Accumulate
+		now      string
+		started  string
+		price    float64
+		held     float64
+		cost     float64
+		pw       float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+		partial  bool
+	}{
+		{name: "before the first due day", a: a, now: "2027-01-05 10:00:00", price: 30_000, targets: none, rest: "before the first installment"},
+		{name: "first installment", a: a, now: "2027-01-10 09:30:00", price: 30_000, targets: map[string]float64{"A000001": 3}, leftover: 10_000},
+		{name: "second installment carries the remainder", a: a, now: "2027-02-10 09:30:00", price: 30_000, held: 3, cost: 90_000,
+			targets: map[string]float64{"A000001": 6}, leftover: 20_000},
+		{name: "bought this month", a: a, now: "2027-02-20 09:30:00", price: 30_000, held: 6, cost: 180_000, targets: none, leftover: 20_000},
+		{name: "missed months are caught up", a: a, now: "2027-04-15 09:30:00", price: 30_000, held: 3, cost: 90_000,
+			targets: map[string]float64{"A000001": 13}, leftover: 10_000},
+		{name: "the last installment caps the goal", a: a, now: "2028-06-10 09:30:00", price: 30_000, held: 36, cost: 1_080_000,
+			targets: map[string]float64{"A000001": 40}},
+		{name: "a short month's last day is the due day", a: Accumulate{Symbol: "A000001", Day: 31, Months: 12, Start: start},
+			now: "2027-02-28 09:30:00", price: 30_000, held: 3, cost: 90_000, targets: map[string]float64{"A000001": 6}, leftover: 20_000},
+		{name: "a rise never sells", a: a, now: "2027-02-20 09:30:00", price: 60_000, held: 6, cost: 180_000, targets: none, leftover: 20_000},
+		{name: "the position cap trims", a: a, now: "2027-02-10 09:30:00", price: 30_000, held: 3, cost: 90_000, pw: 0.1,
+			targets: map[string]float64{"A000001": 4}},
+		{name: "started after the due day buys at the start", a: Accumulate{Symbol: "A000001", Day: 10, Months: 12},
+			now: "2027-01-20 11:00:00", started: "2027-01-20 10:00:00", price: 30_000, targets: map[string]float64{"A000001": 3}, leftover: 10_000},
+		{name: "no quote", a: a, now: "2027-01-10 09:30:00", targets: none, rest: "no quote", partial: true},
+	} {
+		s := Snapshot{Now: seoul(t, tc.now), Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
+			Capital: 1_200_000, PositionWeight: 1}
+		if tc.pw > 0 {
+			s.PositionWeight = tc.pw
+		}
+		if tc.started != "" {
+			s.Started = seoul(t, tc.started)
+		}
+		if tc.price > 0 {
+			s.Quotes["A000001"] = krQuote(tc.price)
+		}
+		if tc.held > 0 {
+			s.Holdings["A000001"], s.Cost["A000001"] = tc.held, tc.cost
+		}
+		checkDecision(t, tc.name, tc.a.Decide(s), tc.targets, tc.leftover, tc.rest, tc.partial)
+	}
+}
+
+// The cash sleeve fills its capital at cost and sells whole shares only once a full share is over it.
+func TestPark(t *testing.T) {
+	p := Park{Symbol: "C000001"}
+	none := map[string]float64{}
+	for _, tc := range []struct {
+		name    string
+		capital float64
+		quoted  bool
+		held    float64
+		cost    float64
+		targets map[string]float64
+		partial bool
+	}{
+		{name: "fills its capital", capital: 1_000_000, quoted: true, targets: map[string]float64{"C000001": 10}},
+		{name: "full", capital: 1_000_000, quoted: true, held: 10, cost: 1_000_000, targets: none},
+		{name: "takes the others' leftovers", capital: 1_250_000, quoted: true, held: 10, cost: 1_000_000,
+			targets: map[string]float64{"C000001": 12}},
+		{name: "gives back whole shares", capital: 800_000, quoted: true, held: 10, cost: 1_000_000, targets: map[string]float64{"C000001": 8}},
+		{name: "less than a share over stays", capital: 950_000, quoted: true, held: 10, cost: 1_000_000, targets: none},
+		{name: "no quote", capital: 1_000_000, targets: none, partial: true},
+	} {
+		s := Snapshot{Now: seoul(t, "2027-01-11 10:00:00"), Quotes: map[string]Quote{}, Holdings: map[string]float64{},
+			Cost: map[string]float64{}, Capital: tc.capital, PositionWeight: 1}
+		if tc.quoted {
+			s.Quotes["C000001"] = krQuote(100_000)
+		}
+		if tc.held > 0 {
+			s.Holdings["C000001"], s.Cost["C000001"] = tc.held, tc.cost
+		}
+		rest := ""
+		if tc.partial {
+			rest = "no quote"
+		}
+		checkDecision(t, tc.name, p.Decide(s), tc.targets, 0, rest, tc.partial)
+	}
+}
+
+// monthEnd is KRX's last session of the month before: 2026-12-31 is the year-end close.
+func TestMonthEnd(t *testing.T) {
+	for now, want := range map[string]string{
+		"2027-02-03 10:00:00": "2027-01-29",
+		"2027-01-05 10:00:00": "2026-12-30",
+		"2027-01-01 00:30:00": "2026-12-30",
+	} {
+		got, ok := monthEnd(seoul(t, now))
+		if !ok || got.Format(shared.DateLayout) != want {
+			t.Errorf("month end at %s = %v %v, want %s", now, got, ok, want)
+		}
+	}
+	if _, ok := monthEnd(seoul(t, "2031-03-02 10:00:00")); ok {
+		t.Error("a month end in a year the calendar lacks")
+	}
+}
+
+// series is a made-up total-return series: dates and closes in pairs.
+func series(v ...any) []Close {
+	var out []Close
+	for i := 0; i < len(v); i += 2 {
+		out = append(out, Close{Date: v[i].(string), Close: float64(v[i+1].(int))})
+	}
+	return out
+}
+
+// Dual momentum holds the leader of the 12-month total returns to the latest month end, sells the
+// others, and holds nothing when the leader is not above cash; without the closes it holds still.
+func TestDualMomentum(t *testing.T) {
+	m := DualMomentum{Candidates: []string{"A000001", "A000002"}, Cash: "C000001", Months: 12}
+	daily := func(a, b, cash []Close) map[string][]Close {
+		return map[string][]Close{"A000001": a, "A000002": b, "C000001": cash}
+	}
+	a := series("2026-01-28", 99, "2026-01-29", 100, "2027-01-28", 119, "2027-01-29", 120) // +20%
+	b := series("2026-01-27", 100, "2027-01-29", 110)                                      // +10%, lookback two days before
+	cash := series("2026-01-29", 100, "2027-01-29", 103)                                   // +3%
+	none := map[string]float64{}
+	for _, tc := range []struct {
+		name     string
+		daily    map[string][]Close
+		quotes   map[string]Quote
+		held     map[string]float64
+		cost     map[string]float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+		partial  bool
+	}{
+		{name: "buys the leader", daily: daily(a, b, cash), targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "switches", daily: daily(b, a, cash), held: map[string]float64{"A000001": 10}, cost: map[string]float64{"A000001": 300_000},
+			targets: map[string]float64{"A000001": 0, "A000002": 11}, leftover: 10_000},
+		{name: "holds the leader", daily: daily(a, b, cash), held: map[string]float64{"A000001": 18},
+			cost: map[string]float64{"A000001": 720_000}, targets: none, leftover: 30_000},
+		{name: "below cash rests in cash", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 125)),
+			held: map[string]float64{"A000001": 18}, cost: map[string]float64{"A000001": 720_000},
+			targets: map[string]float64{"A000001": 0}, rest: "the best candidate's return is not above cash"},
+		{name: "equal to cash rests", daily: daily(a, b, series("2026-01-29", 100, "2027-01-29", 120)),
+			targets: none, rest: "the best candidate's return is not above cash"},
+		{name: "a position no candidate names ends", daily: daily(a, b, cash), held: map[string]float64{"A000009": 3},
+			cost: map[string]float64{"A000009": 90_000}, targets: map[string]float64{"A000009": 0, "A000001": 16}, leftover: 20_000},
+		{name: "no month-end close", daily: daily(series("2026-01-29", 100, "2027-01-28", 120), b, cash),
+			held: map[string]float64{"A000001": 18}, cost: map[string]float64{"A000001": 720_000},
+			targets: none, rest: "no month-end or lookback close of a candidate"},
+		{name: "lookback close too old", daily: daily(a, b, series("2026-01-10", 100, "2027-01-29", 103)),
+			targets: none, rest: "no month-end or lookback close of the cash symbol"},
+		{name: "no closes", daily: nil, targets: none, rest: "no month-end or lookback close of the cash symbol"},
+		{name: "a dollar candidate", daily: daily(a, b, cash), quotes: map[string]Quote{"A000001": krQuote(40_000), "A000002": usQuote(30)},
+			targets: none, rest: "a candidate is not priced in won and no USD/KRW history is stored"},
+		{name: "no quote", daily: daily(a, b, cash), quotes: map[string]Quote{"A000001": krQuote(40_000)},
+			targets: none, rest: "no quote", partial: true},
+	} {
+		s := Snapshot{Now: seoul(t, "2027-02-03 10:00:00"), Quotes: tc.quotes, Holdings: tc.held, Cost: tc.cost,
+			Capital: 750_000, PositionWeight: 1, Daily: tc.daily}
+		if s.Quotes == nil {
+			s.Quotes = map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000)}
+		}
+		if s.Holdings == nil {
+			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
+		}
+		got := m.Decide(s)
+		checkDecision(t, tc.name, got, tc.targets, tc.leftover, tc.rest, tc.partial)
+		if tc.name == "buys the leader" {
+			ev := got.Targets[0].Evidence
+			if ev["return_A000001"] < 0.1999 || ev["return_A000001"] > 0.2001 || ev["cash_return"] < 0.0299 || ev["month_end"] != 20270129 {
+				t.Errorf("evidence = %v", ev)
+			}
+		}
+	}
+}
+
+// The drift holds a beaten estimate's symbol from the next regular session for 20 sessions, buys only
+// in the first two, sells at the end or on a miss, and rests where the reports are missing or stale.
+func TestEarningsDrift(t *testing.T) {
+	d := EarningsDrift{Candidates: []string{"ZZZZ", "YYYY"}, Hold: 20, Entry: 2}
+	beat := Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1.00, EPS: 1.10}
+	other := Earnings{Symbol: "YYYY", Date: "2027-01-21", Timing: "pre", Estimate: 2.00, EPS: 1.90}
+	none := map[string]float64{}
+	held := map[string]float64{"ZZZZ": 1}
+	cost := map[string]float64{"ZZZZ": 28_000}
+	for _, tc := range []struct {
+		name     string
+		d        EarningsDrift
+		now      string
+		reports  []Earnings
+		price    float64
+		held     map[string]float64
+		cost     map[string]float64
+		usdkrw   float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+		partial  bool
+	}{
+		{name: "the release day itself is before the span", d: d, now: "2027-01-26 17:00:00", reports: []Earnings{beat, other},
+			targets: none},
+		{name: "buys in the first session after a release after the close", d: d, now: "2027-01-27 10:00:00",
+			reports: []Earnings{beat, other}, targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
+		{name: "a release before the open starts that day", d: d, now: "2027-01-26 10:00:00",
+			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "pre", Estimate: 1, EPS: 1.1}, other},
+			targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
+		{name: "second session still buys", d: d, now: "2027-01-28 10:00:00", reports: []Earnings{beat, other},
+			targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
+		{name: "third session holds and buys nothing", d: d, now: "2027-01-29 10:00:00", reports: []Earnings{beat, other},
+			targets: none, leftover: 50_000},
+		// Jan 27 to Feb 24 are the 20 sessions (Feb 15 is a NYSE holiday).
+		{name: "held through the twentieth session", d: d, now: "2027-02-24 10:00:00", reports: []Earnings{beat, other}, held: held,
+			cost: cost, targets: none, leftover: 22_000},
+		{name: "the session after the span sells", d: d, now: "2027-02-25 10:00:00", reports: []Earnings{beat, other},
+			held: held, cost: cost, targets: map[string]float64{"ZZZZ": 0}},
+		{name: "a miss sells", d: d, now: "2027-01-29 10:00:00", held: held, cost: cost,
+			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1, EPS: 0.9}, other},
+			targets: map[string]float64{"ZZZZ": 0}},
+		{name: "a tiny estimate is no beat", d: d, now: "2027-01-27 10:00:00",
+			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 0.005, EPS: 0.5}, other}, targets: none},
+		{name: "a share over the position budget is all leftover", d: d, now: "2027-01-27 10:00:00", reports: []Earnings{beat, other},
+			price: 50, targets: none, leftover: 50_000},
+		{name: "a candidate without reports is named", d: d, now: "2027-01-27 10:00:00", reports: []Earnings{beat},
+			targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000, rest: "1 of 2 candidates lack a fresh earnings report"},
+		{name: "no reports: rests and holds still", d: d, now: "2027-01-27 10:00:00", held: held, cost: cost,
+			targets: none, rest: "no candidate has a fresh earnings report"},
+		{name: "a stale report rests and its expired position ends", d: d, now: "2027-01-27 10:00:00", held: held, cost: cost,
+			reports: []Earnings{{Symbol: "ZZZZ", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1},
+				{Symbol: "YYYY", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1}},
+			targets: map[string]float64{"ZZZZ": 0}, rest: "no candidate has a fresh earnings report"},
+		{name: "a position no candidate names ends", d: EarningsDrift{Candidates: []string{"YYYY"}, Hold: 20, Entry: 2},
+			now: "2027-01-27 10:00:00", reports: []Earnings{other}, held: held, cost: cost, targets: map[string]float64{"ZZZZ": 0}},
+		{name: "no candidates", d: EarningsDrift{Hold: 20, Entry: 2}, now: "2027-01-27 10:00:00", targets: none, rest: "no candidates"},
+		{name: "no exchange rate", d: d, now: "2027-01-27 10:00:00", reports: []Earnings{beat, other}, usdkrw: -1,
+			targets: none, rest: "no quote", partial: true},
+	} {
+		s := Snapshot{Now: ny(t, tc.now), Quotes: map[string]Quote{"ZZZZ": usQuote(20), "YYYY": usQuote(20)}, Holdings: tc.held,
+			Cost: tc.cost, Capital: 250_000, PositionWeight: 0.2, USDKRW: 1_400, Earnings: tc.reports}
+		if tc.price > 0 {
+			s.Quotes["ZZZZ"] = usQuote(tc.price)
+		}
+		if tc.usdkrw < 0 {
+			s.USDKRW = 0
+		}
+		if s.Holdings == nil {
+			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
+		}
+		checkDecision(t, tc.name, tc.d.Decide(s), tc.targets, tc.leftover, tc.rest, tc.partial)
+	}
+}
+
+func clearSleeveEnv(t *testing.T) {
+	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
+		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_DRIFT_SYMBOLS"} {
+		t.Setenv(v, "")
+	}
+}
+
+// The sleeve mix defaults to the owner's choice and its variables change it; what does not read runs
+// no sleeve or leaves a kind out.
+func TestSleevesFromEnv(t *testing.T) {
+	type sleeve struct {
+		id     string
+		weight float64
+		pw     float64
+		sweep  bool
+		syms   []string
+	}
+	for _, tc := range []struct {
+		name     string
+		env      map[string]string
+		want     []sleeve
+		problems int
+	}{
+		{name: "defaults", want: []sleeve{
+			{"dca", 0.55, 1, false, []string{"360750"}},
+			{"cash", 0.25, 1, true, []string{"153130"}},
+			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
+			{"drift", 0.05, 0.2, false, []string{}},
+		}},
+		{name: "changed", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5, dca:0.3:0.8 drift:0.2",
+			"STOCKS_TRADING_DCA_SYMBOL": "A000001", "STOCKS_TRADING_CASH_SYMBOL": "C000001", "STOCKS_TRADING_DRIFT_SYMBOLS": "ZZZZ YYYY",
+			"STOCKS_TRADING_DCA_START": "2027-03"},
+			want: []sleeve{
+				{"cash", 0.5, 1, true, []string{"C000001"}},
+				{"dca", 0.3, 0.8, false, []string{"A000001"}},
+				{"drift", 0.2, 0.2, false, []string{"ZZZZ", "YYYY"}},
+			}},
+		{name: "an unknown kind", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.5,swing:0.1"}, problems: 1},
+		{name: "weights over 1", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.7,cash:0.4"}, problems: 1},
+		{name: "a position weight over 1", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.5:1.5"}, problems: 1},
+		{name: "a kind twice", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.2,dca:0.2"}, problems: 1},
+		{name: "a bad day leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.5,cash:0.5",
+			"STOCKS_TRADING_DCA_DAY": "32"}, want: []sleeve{{"cash", 0.5, 1, true, []string{"153130"}}}, problems: 1},
+		{name: "a bad start month leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.5",
+			"STOCKS_TRADING_DCA_START": "March"}, problems: 1},
+	} {
+		clearSleeveEnv(t)
+		for k, v := range tc.env {
+			t.Setenv(k, v)
+		}
+		got, problems := sleevesFromEnv()
+		if len(problems) != tc.problems {
+			t.Errorf("%s: problems = %q", tc.name, problems)
+		}
+		var have []sleeve
+		for _, s := range got {
+			have = append(have, sleeve{s.ID, s.Weight, s.PositionWeight, s.Sweep, append([]string{}, s.Strategy.Symbols()...)})
+		}
+		if !reflect.DeepEqual(have, tc.want) {
+			t.Errorf("%s: sleeves = %+v, want %+v", tc.name, have, tc.want)
+		}
+	}
+	clearSleeveEnv(t)
+	t.Setenv("STOCKS_TRADING_DCA_START", "2027-03")
+	t.Setenv("STOCKS_TRADING_DCA_DAY", "15")
+	got, _ := sleevesFromEnv()
+	if a := got[0].Strategy.(Accumulate); a.Day != 15 || a.Months != 12 || !a.Start.Equal(seoul(t, "2027-03-01 00:00:00")) {
+		t.Fatalf("dca = %+v", a)
+	}
+}
+
+// leftover is a test strategy that holds a symbol and reports a leftover.
+type leftover struct {
+	*fixedTargets
+	left    float64
+	partial bool
+}
+
+func (l *leftover) Decide(s Snapshot) Decision {
+	d := l.fixedTargets.Decide(s)
+	d.Leftover, d.Partial = l.left, l.partial
+	return d
+}
+
+// The sweep sleeve's capital takes the other sleeves' leftovers, and waits while one of them lacks an
+// input; an order over the order amount limit goes in parts.
+func TestEngineSweepsLeftoversAndSplitsOrders(t *testing.T) {
+	ctx := context.Background()
+	core := &leftover{fixedTargets: hold("A000001", 2), left: 200_000, partial: true}
+	r := newRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: core},
+		Sleeve{ID: "cash", Weight: 0.1, Strategy: Park{Symbol: "A000002"}, PositionWeight: 1, Sweep: true})
+	r.at("2026-12-21 10:00:00")
+	r.quote("A000001", 10_000, time.Second)
+	r.quote("A000002", 50_000, time.Second)
+	r.tick()
+	r.resume()
+	r.at("2026-12-21 10:01:00")
+	r.quote("A000001", 10_000, time.Second)
+	r.quote("A000002", 50_000, time.Second)
+	r.tick()
+	if got := r.intents(); len(got) != 1 || got[0].Symbol != "A000001" {
+		t.Fatalf("the sweep sleeve ran beside a partial sleeve: %+v", got)
+	}
+
+	core.partial = false
+	r.at("2026-12-21 10:02:00")
+	r.quote("A000001", 9_990, time.Second)
+	r.quote("A000002", 50_000, time.Second)
+	r.tick()
+	got := r.intents()
+	if len(got) != 2 || got[1].Sleeve != "cash" || got[1].Quantity != 10 || got[1].State != StateAccepted {
+		t.Fatalf("the sweep sleeve's first part = %+v", got)
+	}
+	signals, err := r.ledger.Signals(ctx, r.clock, r.clock.Add(time.Second))
+	if err != nil || len(signals) != 1 || signals[0].Target != 14 || signals[0].Strategy != "park" {
+		t.Fatalf("signals = %+v, %v", signals, err)
+	}
+	var v RiskVerdict
+	if err := json.Unmarshal(got[1].Risk, &v); err != nil || v.Outcome != RiskPass {
+		t.Fatalf("risk = %s", got[1].Risk)
+	}
+}
+
+// A sleeve's own position weight replaces the account's either way, and its row still tightens it.
+func TestSleevePositionWeight(t *testing.T) {
+	account := Limits{LimitCapitalKRW: 5_000_000, LimitPositionWeight: 0.6}
+	for _, tc := range []struct {
+		pw    float64
+		saved []Limit
+		want  float64
+	}{
+		{0, nil, 0.6},
+		{1, nil, 1},
+		{0.2, nil, 0.2},
+		{0.2, []Limit{{Sleeve: "drift", Key: LimitPositionWeight, Value: 0.1}}, 0.1},
+		{0.2, []Limit{{Sleeve: "drift", Key: LimitPositionWeight, Value: 0.5}}, 0.2},
+	} {
+		if got := SleeveLimits(account, "drift", 0.05, tc.pw, tc.saved)[LimitPositionWeight]; got != tc.want {
+			t.Errorf("position weight %v with %v = %v, want %v", tc.pw, tc.saved, got, tc.want)
+		}
+	}
+	if _, ok := SleeveLimits(Limits{LimitCapitalKRW: 1}, "drift", 1, 0.2, nil)[LimitPositionWeight]; ok {
+		t.Error("a sleeve position weight without the account's")
+	}
+}

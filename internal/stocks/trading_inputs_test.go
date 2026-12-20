@@ -1,0 +1,62 @@
+package stocks
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// The symbols the strategies read join the daily collections of their market, and the readers answer
+// the stored total-return closes and the complete Alpha Vantage quarters. Every value is made up.
+func TestTradingInputs(t *testing.T) {
+	ctx := context.Background()
+	s, _ := thesesTestServer(t)
+	s.CollectAlso([]string{"9Z0001", "ZZZZ"})
+	s.CollectAlso([]string{"9Z0001"})
+	for market, want := range map[string]string{"KR": "9Z0001", "US": "ZZZZ"} {
+		candles, err := s.candleSymbols(ctx, market)
+		if err != nil || !reflect.DeepEqual(candles, []string{want}) {
+			t.Fatalf("%s candle symbols = %v (%v)", market, candles, err)
+		}
+		history, err := s.historySymbols(ctx, market)
+		if err != nil || !slices.Equal(history, []string{want}) {
+			t.Fatalf("%s history symbols = %v (%v)", market, history, err)
+		}
+	}
+
+	for _, row := range []struct {
+		symbol, date string
+		close, adj   float64
+	}{
+		{"9Z0001", "2026-01-28", 100, 90}, {"9Z0001", "2026-01-29", 101, 91}, {"9Z0001", "2027-01-29", 120, 118},
+		{"9Z0002", "2026-01-29", 50, 50},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1)`, row.symbol, row.date, row.close, row.close, row.close, row.close, row.adj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closes, err := s.TotalReturnCloses(ctx, []string{"9Z0001", "9Z0003"}, "2026-01-29")
+	want := map[string][]DailyClose{"9Z0001": {{"2026-01-29", 91}, {"2027-01-29", 118}}}
+	if err != nil || !reflect.DeepEqual(closes, want) {
+		t.Fatalf("closes = %v (%v)", closes, err)
+	}
+
+	for _, q := range []string{
+		`('ZZZZ', 'alphavantage', '2026-12-31', '2027-01-26', 'post', 1.0, 1.1, 0)`,
+		`('ZZZZ', 'alphavantage', '2026-09-30', '2026-10-27', NULL, 0.9, 0.8, 0)`,
+		`('ZZZZ', 'alphavantage', '2026-06-30', '2026-07-28', 'pre', NULL, 0.8, 0)`,
+		`('ZZZZ', 'edgar', '2026-12-31', '2027-02-10', NULL, NULL, 1.0, 0)`,
+		`('YYYY', 'alphavantage', '2026-12-31', '2027-01-21', 'pre', 2.0, 1.9, 0)`,
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_quarterly_eps (symbol, source, period_end, date, timing, estimate, eps, derived) VALUES ` + q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports, err := s.EarningsReports(ctx, []string{"ZZZZ"})
+	wantReports := []EarningsReport{{"ZZZZ", "2026-10-27", "", 0.9, 0.8}, {"ZZZZ", "2027-01-26", "post", 1.0, 1.1}}
+	if err != nil || !reflect.DeepEqual(reports, wantReports) {
+		t.Fatalf("reports = %+v (%v)", reports, err)
+	}
+}

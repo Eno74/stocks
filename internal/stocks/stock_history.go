@@ -13,9 +13,9 @@ import (
 )
 
 // Daily candle collection: after each market's close the server stores the daily candles of every
-// stocks account's watchlist, of the grade universe and of open theses (candleSymbols; one
-// shared series per symbol, Toss), of the domestic
-// indices (Toss) and of the US indices (KIS) in stock_daily_candles, fetched with the server's keys.
+// stocks account's watchlist, of the grade universe, of open theses and of the auto-trading sleeves
+// (candleSymbols; one shared series per symbol, Toss), of the domestic indices (Toss) and of the US
+// indices (KIS) in stock_daily_candles, fetched with the server's keys.
 // The stored series are the shared input of grades, volatility, backtests and thesis judgements and feed
 // the index sparklines.
 

@@ -263,6 +263,18 @@ type rowQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// started is when the trading state was first saved (its first mode audit row), zero when it never was.
+func (l *Ledger) started(ctx context.Context) (time.Time, error) {
+	var at sql.NullInt64
+	if err := l.db.QueryRowContext(ctx, `SELECT MIN(at) FROM trading_audit WHERE action = ?`, AuditMode).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	if !at.Valid {
+		return time.Time{}, nil
+	}
+	return time.UnixMilli(at.Int64), nil
+}
+
 // State reads the saved trading state: mode off and halted when none was saved.
 func (l *Ledger) State(ctx context.Context) (State, error) { return stateOf(ctx, l.db) }
 

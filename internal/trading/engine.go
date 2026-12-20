@@ -27,24 +27,32 @@ const (
 	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
 	// before it is decided again, so a standing rejection is written once in a while, not every tick.
 	retryRejected = 30 * time.Minute
+	// inputsEvery is how often the engine reads the strategies' daily closes and earnings again; they
+	// change after each market's daily collection.
+	inputsEvery = 10 * time.Minute
 )
 
 // Sleeve is one part of the trading capital (docs/trading.md 5): Weight of the capital (0..1) run by
 // one strategy under the sleeve's own limits as well as the account's. A sleeve without a strategy
-// keeps its part in cash.
+// keeps its part in cash. PositionWeight, when above 0, is the sleeve's own position_weight in place of
+// the account's (in either direction; the sleeve's trading_limits row still only tightens it). The
+// Sweep sleeve's capital takes the other sleeves' leftovers (Decision.Leftover) each tick.
 type Sleeve struct {
-	ID       string
-	Weight   float64
-	Strategy Strategy
+	ID             string
+	Weight         float64
+	Strategy       Strategy
+	PositionWeight float64
+	Sweep          bool
 }
 
 var sleeveIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
-// checkSleeves refuses sleeves whose ids are not unique lower-case names or whose weights are not
-// 0..1 adding up to at most 1.
+// checkSleeves refuses sleeves whose ids are not unique lower-case names, whose weights are not 0..1
+// adding up to at most 1, whose position weights are not 0..1, or more than one sweep sleeve.
 func checkSleeves(sleeves []Sleeve) error {
 	seen := map[string]bool{}
 	sum := 0.0
+	sweeps := 0
 	for _, s := range sleeves {
 		if !sleeveIDRe.MatchString(s.ID) || seen[s.ID] {
 			return fmt.Errorf("trading: sleeve id %q is not a unique lower-case name", s.ID)
@@ -52,8 +60,17 @@ func checkSleeves(sleeves []Sleeve) error {
 		if !(s.Weight >= 0 && s.Weight <= 1) {
 			return fmt.Errorf("trading: sleeve %s weight %v is not 0 to 1", s.ID, s.Weight)
 		}
+		if !(s.PositionWeight >= 0 && s.PositionWeight <= 1) {
+			return fmt.Errorf("trading: sleeve %s position weight %v is not 0 to 1", s.ID, s.PositionWeight)
+		}
+		if s.Sweep {
+			sweeps++
+		}
 		seen[s.ID] = true
 		sum += s.Weight
+	}
+	if sweeps > 1 {
+		return errors.New("trading: more than one sweep sleeve")
 	}
 	if sum > 1+1e-9 {
 		return fmt.Errorf("trading: sleeve weights add up to %v, over 1", sum)
@@ -61,12 +78,14 @@ func checkSleeves(sleeves []Sleeve) error {
 	return nil
 }
 
-// Config is what an engine trades with: quotes and the USD/KRW rate, the sleeves (none: the engine
-// only follows its orders), the STOCKS_TRADING_MAX_* caps by limit key and the symbols the owner lets
-// it trade.
+// Config is what an engine trades with: quotes and the USD/KRW rate, the strategies' daily closes and
+// earnings (nil: none), the sleeves (none: the engine only follows its orders), the
+// STOCKS_TRADING_MAX_* caps by limit key and the symbols the owner lets it trade.
 type Config struct {
 	Quotes   QuoteFunc
 	USDKRW   func(context.Context) (float64, error)
+	Daily    DailyFunc
+	Earnings EarningsFunc
 	Sleeves  []Sleeve
 	Caps     map[string]float64
 	Universe map[string]bool
@@ -94,6 +113,12 @@ type Engine struct {
 	mismatch   bool                       // the latest reconciliation failed, logged once
 	closed     map[string]bool            // trading days whose snapshot is written
 	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
+
+	started  time.Time          // the first saved trading state, zero until read
+	inputsAt time.Time          // when daily and earnings were last read
+	daily    map[string][]Close // the strategies' total-return daily closes
+	earnings []Earnings         // the strategies' earnings reports
+	rests    map[string]string  // each sleeve's latest logged Decision.Rest
 }
 
 // NewPaperEngine is the engine of the paper mode on db: its broker is the paper broker and the limits
@@ -111,7 +136,7 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 
 func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
 	return &Engine{ledger: NewLedger(db), broker: broker, match: match, mode: ModePaper, cfg: cfg, now: time.Now,
-		newID: newClientOrderID, closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{}}
+		newID: newClientOrderID, closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{}, rests: map[string]string{}}
 }
 
 // newClientOrderID is a random UUID, the 36 characters a Toss clientOrderId takes.
@@ -229,7 +254,46 @@ func (e *Engine) tick(ctx context.Context) error {
 	if st.Halt == HaltHalted {
 		return e.cancelOpen(ctx, open)
 	}
+	if err := e.inputs(ctx, now); err != nil {
+		return err
+	}
 	return e.decide(ctx, now, st.Halt, open, books, mkt, account, saved)
+}
+
+// inputs reads, at most every inputsEvery, the daily closes and earnings of the strategies' symbols,
+// and once the time of the first saved trading state. A read that fails keeps what was read before.
+func (e *Engine) inputs(ctx context.Context, now time.Time) error {
+	if e.started.IsZero() {
+		started, err := e.ledger.started(ctx)
+		if err != nil {
+			return err
+		}
+		e.started = started
+	}
+	if !e.inputsAt.IsZero() && now.Sub(e.inputsAt) < inputsEvery && !now.Before(e.inputsAt) {
+		return nil
+	}
+	symbols := SleeveSymbols(e.cfg.Sleeves)
+	if len(symbols) == 0 {
+		return nil
+	}
+	e.inputsAt = now
+	if e.cfg.Daily != nil {
+		from := now.Add(-dailySpan).In(shared.Seoul).Format(shared.DateLayout)
+		if daily, err := e.cfg.Daily(ctx, symbols, from); err != nil {
+			log.Printf("trading: daily closes: %v", err)
+		} else {
+			e.daily = daily
+		}
+	}
+	if e.cfg.Earnings != nil {
+		if earnings, err := e.cfg.Earnings(ctx, symbols); err != nil {
+			log.Printf("trading: earnings: %v", err)
+		} else {
+			e.earnings = earnings
+		}
+	}
+	return nil
 }
 
 // state reads the saved trading state. The first start of the engine (nothing saved yet) saves its
@@ -597,7 +661,7 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 		if err := e.ledger.RecordPositions(ctx, day, broker, sleeve, days[sleeve].ps); err != nil {
 			return err
 		}
-		capital := SleeveLimits(account, sleeve, weights[sleeve], saved)[LimitCapitalKRW]
+		capital := SleeveLimits(account, sleeve, weights[sleeve], 0, saved)[LimitCapitalKRW]
 		if capital <= 0 {
 			continue
 		}
@@ -614,6 +678,61 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 	return nil
 }
 
+// ran is one sleeve's strategy run of a tick: its limits and its decision.
+type ran struct {
+	index  int
+	sleeve Sleeve
+	limits Limits
+	d      Decision
+}
+
+// run runs sleeve s's strategy on its snapshot: the quotes of its symbols, its holdings and their cost,
+// its capital (its weight of the account's, plus extra won for the sweep sleeve) and the inputs.
+func (e *Engine) run(now time.Time, i int, s Sleeve, books map[string]*positions, mkt market, account Limits,
+	saved []Limit, extra float64) ran {
+	weight := s.Weight
+	if capital := account[LimitCapitalKRW]; extra > 0 && capital > 0 {
+		weight += extra / capital
+	}
+	limits := SleeveLimits(account, s.ID, weight, s.PositionWeight, saved)
+	snap := Snapshot{Now: now, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
+		Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: mkt.usdkrw,
+		Started: e.started, Daily: e.daily, Earnings: e.earnings}
+	for _, symbol := range s.Strategy.Symbols() {
+		if q, ok := mkt.quotes[symbol]; ok {
+			snap.Quotes[symbol] = q
+		}
+	}
+	if p := books[s.ID]; p != nil {
+		for symbol, l := range p.lots {
+			if l.qty != 0 {
+				snap.Holdings[symbol], snap.Cost[symbol] = l.qty, l.cost
+			}
+		}
+	}
+	d := s.Strategy.Decide(snap)
+	if e.rests[s.ID] != d.Rest {
+		e.rests[s.ID] = d.Rest
+		if d.Rest == "" {
+			log.Printf("trading: sleeve %s decides again", s.ID)
+		} else {
+			log.Printf("trading: sleeve %s rests: %s", s.ID, d.Rest)
+		}
+	}
+	return ran{index: i, sleeve: s, limits: limits, d: d}
+}
+
+// orderShares is the most whole shares at price won one order may be under the order amount limits of
+// the sleeve and the account; ok is false while either is unset.
+func orderShares(sleeve, account Limits, price float64) (float64, bool) {
+	a, ok := sleeve[LimitOrderAmountKRW]
+	b, ok2 := account[LimitOrderAmountKRW]
+	if !ok || !ok2 || !(price > 0) {
+		return 0, false
+	}
+	return math.Floor(math.Min(a, b) / price), true
+}
+
 // candidate is an order a sleeve's target asks for, waiting since since.
 type candidate struct {
 	index  int // the sleeve's place in the configuration
@@ -626,13 +745,15 @@ type candidate struct {
 }
 
 // decide runs each sleeve's strategy and turns the targets that move a holding into intents
-// (docs/trading.md 5, 7). A target counts only with a quote of a trade (and the USD/KRW rate for a
-// dollar symbol), no rejection of the sleeve's symbol within retryRejected, its market's order window
-// open and the halt state allowing the side; the order is a limit order at the quote's price. Sleeves
-// never net their orders: one order of a symbol is in flight at a time, and the sleeve that has wanted
-// the symbol longest (then the earlier in the configuration) goes first. The risk check of the sleeve
-// and of the account decides, a halt the account's check calls for is applied, and the intent is
-// written before the order is sent.
+// (docs/trading.md 5, 7, 9). The sweep sleeve runs last, its capital raised by the other sleeves'
+// leftovers, and only when every other sleeve decided fully. A target counts only with a quote of a
+// trade (and the USD/KRW rate for a dollar symbol), no rejection of the sleeve's symbol within
+// retryRejected, its market's order window open and the halt state allowing the side; the order is a
+// limit order at the quote's price, cut to the whole shares the order amount limits allow (the rest
+// follows in later orders). Sleeves never net their orders: one order of a symbol is in flight at a
+// time, and the sleeve that has wanted the symbol longest (then the earlier in the configuration) goes
+// first. The risk check of the sleeve and of the account decides, a halt the account's check calls for
+// is applied, and the intent is written before the order is sent.
 func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
 	mkt market, account Limits, saved []Limit) error {
 	broker := e.broker.Broker()
@@ -640,28 +761,29 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 	if err != nil {
 		return err
 	}
-	var queue []candidate
-	seen, queued := map[sleeveSymbol]bool{}, map[sleeveSymbol]bool{}
+	var runs []ran
+	leftover, partial, sweep := 0.0, false, -1
 	for i, s := range e.cfg.Sleeves {
 		if s.Strategy == nil {
 			continue
 		}
-		p := books[s.ID]
-		snap := Snapshot{Now: now, Quotes: map[string]Quote{}, Holdings: map[string]float64{}}
-		for _, symbol := range s.Strategy.Symbols() {
-			if q, ok := mkt.quotes[symbol]; ok {
-				snap.Quotes[symbol] = q
-			}
+		if s.Sweep {
+			sweep = i
+			continue
 		}
-		if p != nil {
-			for symbol, l := range p.lots {
-				if l.qty != 0 {
-					snap.Holdings[symbol] = l.qty
-				}
-			}
-		}
-		limits := SleeveLimits(account, s.ID, s.Weight, saved)
-		for _, t := range s.Strategy.Targets(snap) {
+		r := e.run(now, i, s, books, mkt, account, saved, 0)
+		leftover += math.Max(0, r.d.Leftover)
+		partial = partial || r.d.Partial
+		runs = append(runs, r)
+	}
+	if sweep >= 0 && !partial {
+		runs = append(runs, e.run(now, sweep, e.cfg.Sleeves[sweep], books, mkt, account, saved, leftover))
+	}
+	var queue []candidate
+	seen, queued := map[sleeveSymbol]bool{}, map[sleeveSymbol]bool{}
+	for _, r := range runs {
+		i, s, limits, p := r.index, r.sleeve, r.limits, books[r.sleeve.ID]
+		for _, t := range r.d.Targets {
 			key := sleeveSymbol{s.ID, t.Symbol}
 			if seen[key] {
 				continue
@@ -684,6 +806,9 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				Quantity: want - p.held(t.Symbol), LimitPrice: q.Price}
 			if o.Quantity < 0 {
 				o.Side, o.Quantity = SideSell, -o.Quantity
+			}
+			if most, ok := orderShares(limits, account, q.Price*fx); ok && most >= 1 && o.Quantity > most {
+				o.Quantity = most
 			}
 			if o.Quantity == 0 || !halt.Allows(o.Side) {
 				continue

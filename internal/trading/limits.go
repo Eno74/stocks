@@ -33,10 +33,12 @@ var limitKeys = map[string]bool{
 
 // PaperDefaults are the limits of the paper mode for the keys without a STOCKS_TRADING_MAX_* cap
 // (docs/trading.md 5): the owner's paper capital of 5,000,000 won, one order at most 10% of it, and the
-// values the auto-trading report proposed. One window margin serves both markets, so its close is the
-// larger of the proposals (15 minutes: KRX stops at 15:05, NYSE at 15:45).
+// values the auto-trading report proposed, except the position weight: 0.6 lets the accumulation
+// sleeve (55%) hold its one ETF, and each sleeve sets its own (Sleeve.PositionWeight; 0.2 for the
+// sleeve of single stocks). One window margin serves both markets, so its close is the larger of the
+// proposals (15 minutes: KRX stops at 15:05, NYSE at 15:45).
 var PaperDefaults = map[string]float64{
-	LimitCapitalKRW: 5_000_000, LimitOrderAmountKRW: 500_000, LimitPositionWeight: 0.2, LimitPriceBand: 0.02,
+	LimitCapitalKRW: 5_000_000, LimitOrderAmountKRW: 500_000, LimitPositionWeight: 0.6, LimitPriceBand: 0.02,
 	LimitDailyLoss: 0.02, LimitDrawdown: 0.08, LimitDailyOrders: 20, LimitCooldownMin: 30, LimitQuoteAgeSec: 10,
 	LimitMarketOrders: 0, LimitWindowOpenMin: 5, LimitWindowCloseMin: 15,
 }
@@ -82,15 +84,20 @@ func ResolveLimits(caps, defaults map[string]float64, saved []Limit) Limits {
 }
 
 // SleeveLimits are the limits of a sleeve's own check (docs/trading.md 5): the account's with the
-// capital scaled by the sleeve's weight, each tightened by the sleeve's trading_limits row among saved.
-// A row never loosens what the sleeve inherits, and a key the account lacks stays unset.
-func SleeveLimits(account Limits, sleeve string, weight float64, saved []Limit) Limits {
+// capital scaled by the sleeve's weight and, when positionWeight is above 0, the sleeve's own position
+// weight in place of the account's (either way: the account's check still bounds the symbol across
+// sleeves), each tightened by the sleeve's trading_limits row among saved. A row never loosens what
+// the sleeve inherits, and a key the account lacks stays unset.
+func SleeveLimits(account Limits, sleeve string, weight, positionWeight float64, saved []Limit) Limits {
 	lim := make(Limits, len(account))
 	for key, v := range account {
 		lim[key] = v
 	}
 	if capital, ok := lim[LimitCapitalKRW]; ok {
 		lim[LimitCapitalKRW] = capital * weight
+	}
+	if _, ok := lim[LimitPositionWeight]; ok && positionWeight > 0 {
+		lim[LimitPositionWeight] = positionWeight
 	}
 	for _, row := range saved {
 		if bound, ok := lim[row.Key]; ok && row.Sleeve == sleeve && tighter(row.Key, row.Value, bound) {

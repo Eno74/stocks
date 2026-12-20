@@ -66,6 +66,9 @@ type Server struct {
 	// universe is the grade universe by market (gradeUniverses; nil in tests unless set): collected
 	// with the tracked symbols and the comparison set of accounts with fewer than gradeMinPeers.
 	universe map[string][]string
+	// trading holds the symbols the auto-trading strategies read (CollectAlso), collected daily with
+	// the tracked ones.
+	trading  []string
 	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
 	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
 	alertsOn atomic.Bool

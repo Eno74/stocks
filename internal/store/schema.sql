@@ -101,9 +101,10 @@ CREATE TABLE IF NOT EXISTS stock_daily_candles (
 ) STRICT, WITHOUT ROWID;
 
 -- Daily history from Yahoo Finance (stock_history_yahoo.go), a secondary source: Toss stays the source of
--- current prices and of stock_daily_candles. Symbols: every stocks account's watchlist and the symbols of
--- open theses, in our (Toss) form. date: market-local 'YYYY-MM-DD', back to 20 years. close is adjusted for
--- splits, adj_close for splits and dividends; a symbol whose newest stored bar stops matching Yahoo is
+-- current prices and of stock_daily_candles. Symbols: every stocks account's watchlist, the symbols of open
+-- theses and those the paper trading sleeves read (their total returns), in our (Toss) form. date:
+-- market-local 'YYYY-MM-DD', back to 20 years. close is adjusted for splits, adj_close for splits and
+-- dividends; a symbol whose newest stored bar stops matching Yahoo is
 -- replaced whole, with its splits and dividends. Rows of symbols no longer collected are pruned.
 CREATE TABLE IF NOT EXISTS stock_yahoo_candles (
   symbol    TEXT NOT NULL,

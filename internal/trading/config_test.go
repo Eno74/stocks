@@ -42,6 +42,7 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("STOCKS_TRADING_MAX_ORDER_AMOUNT_KRW", "-1")
 	t.Setenv("STOCKS_TRADING_MAX_COOLDOWN_MIN", "45")
 	t.Setenv("STOCKS_TRADING_SYMBOLS", "A000001, ZZZZ,,bad!symbol BRK.B")
+	clearSleeveEnv(t)
 	cfg, problems := ConfigFromEnv()
 	if want := map[string]float64{LimitCapitalKRW: 3_000_000, LimitCooldownMin: 45}; !reflect.DeepEqual(cfg.Caps, want) {
 		t.Fatalf("caps = %v, want %v", cfg.Caps, want)
@@ -53,6 +54,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"STOCKS_TRADING_MAX_DAILY_LOSS is not a non-negative number: that limit is unset",
 		"STOCKS_TRADING_MAX_ORDER_AMOUNT_KRW is not a non-negative number: that limit is unset",
 		"STOCKS_TRADING_SYMBOLS: 1 entries are not symbols and are skipped",
+		"STOCKS_TRADING_SYMBOLS lacks 4 symbols the sleeves read: their orders are refused",
 	}
 	if !reflect.DeepEqual(problems, want) {
 		t.Fatalf("problems = %q", problems)
