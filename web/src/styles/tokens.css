@@ -44,7 +44,8 @@
   --hair: light-dark(#eaedf0, #2b3037);
   --ink: light-dark(#1c2026, #e8eaed);
   --ink2: light-dark(#59616b, #a9b0b9);
-  --ink3: light-dark(#878f99, #7f8792);
+  /* Darker than the Figma file's ink3 (#878f99, #7f8792): 4.5:1 text on paper and well in both themes. */
+  --ink3: light-dark(#666e78, #8e96a1);
   --up: light-dark(#d22f3b, #f0646d);
   --up-soft: light-dark(#fbe8e9, #3b2327);
   --dn: light-dark(#1c60d0, #5f9cff);

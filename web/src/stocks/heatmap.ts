@@ -56,9 +56,9 @@ export function heatTiles(
 
 /** A tile's fill is at least this strong, so a small move still shows its direction. */
 const HEAT_MIN = 10;
-/** The fill at HEAT_FULL and beyond. */
-const HEAT_MAX = 80;
-/** From this fill on, the tile's text turns white. */
+/** The fill at HEAT_FULL and beyond: the strongest where the tile's text still keeps 4.5:1 in either theme. */
+const HEAT_MAX = 70;
+/** From this fill on, the tile's text turns white in the dark theme (stocks.css .heat-tile.is-strong). */
 export const HEAT_STRONG = 55;
 
 /**

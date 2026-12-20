@@ -24,7 +24,7 @@
   --stocks-warning-fg: var(--note);
   --stocks-warning-border: color-mix(in srgb, var(--note) 45%, transparent);
   /* Green: a clear market, an open session, a live price, an achieved thesis, the cloud. */
-  --stocks-green: light-dark(#1f7a4a, #8fe3b0);
+  --stocks-green: light-dark(#1c7044, #8fe3b0);
   /* Thesis status: its own hues, never a price direction or grade color. */
   --thesis-open: var(--ink);
   --thesis-achieved: var(--stocks-green);
@@ -337,6 +337,8 @@
 .top-search { position: relative; flex: 0 1 240px; min-width: 0; margin-inline-start: auto; }
 .top-search .stocks-search input { width: 100%; min-height: 32px; padding-left: 30px; background: var(--paper); }
 .top-search-icon { position: absolute; top: 9px; left: 10px; width: 14px; height: 14px; color: var(--ink3); pointer-events: none; }
+/* Alerts that rang in the last day (Alerts.tsx RungAlertsLink): amber, the one colour for what needs a look. */
+.top-tools .pill.top-alerts { gap: var(--space-4); padding: 0 var(--space-8); color: var(--note); font-weight: var(--weight-semibold); }
 .top-search .stocks-search-out {
   position: absolute;
   top: calc(100% + 6px);
@@ -734,7 +736,7 @@
 .stocks-chart-tag rect { fill: var(--ink2); }
 .stocks-chart-tag.is-up rect { fill: var(--up); }
 .stocks-chart-tag.is-down rect { fill: var(--dn); }
-.stocks-chart-tag text { fill: #fff; font-size: 11.5px; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.stocks-chart-tag text { fill: var(--paper); font-size: 11.5px; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .stocks-chart-tag.is-range rect { fill: var(--paper); stroke: var(--stocks-range); }
 .stocks-chart-tag.is-range text { fill: var(--stocks-range-fg); }
 .stocks-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--size-aux); color: var(--ink2); }
@@ -773,7 +775,8 @@
 }
 button.stocks-disclosure-when { cursor: pointer; text-decoration: underline dotted var(--ink3); text-underline-offset: 3px; }
 button.stocks-disclosure-when:hover, .stocks-disclosure.is-focused .stocks-disclosure-when { color: var(--ink); }
-.stocks-disclosure-kind { color: var(--kind); font-size: 12px; font-weight: 600; }
+/* The moving-average hues are line colours; as text they lean toward the ink to keep 4.5:1. */
+.stocks-disclosure-kind { color: color-mix(in srgb, var(--kind) 70%, var(--ink)); font-size: 12px; font-weight: 600; }
 .stocks-disclosure-title { color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; text-decoration: none; }
 a.stocks-disclosure-title:hover { text-decoration: underline; }
 .stocks-disclosure-today { padding: 4px; border-top: 1px dashed var(--stocks-warning-border); color: var(--stocks-warning); font-size: 11px; font-weight: 600; }
@@ -1178,9 +1181,14 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .heat-tile:hover { box-shadow: inset 0 0 0 1px var(--ink); }
 .heat-tile[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--ink); }
 .heat-tile:focus-visible { outline-offset: -3px; }
-.heat-tile.is-strong { color: #fff; }
+/* Dark fills under light text; in the light theme the ink keeps 4.5:1 up to the strongest fill (heatmap.ts HEAT_MAX). */
+.heat-tile.is-strong { color: light-dark(var(--ink), #fff); }
 .heat-name { max-width: 100%; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .heat-rate { flex: none; font-weight: var(--weight-semibold); }
+/* The tile places are shares of the box, so how much text fits depends on the box's width: a tile
+   narrower than its figure shows only its colour (the tooltip and the label keep the figure). */
+.heat-tile { container-type: inline-size; }
+@container (max-width: 48px) { .heat-rate { display: none; } }
 .heat-tile.is-big .heat-name { font-size: var(--size-card); }
 .heat-tile.is-big .heat-rate { font-size: 20px; }
 .heat-tile.is-small { padding: 4px 6px; font-size: 11.5px; }

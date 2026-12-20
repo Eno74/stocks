@@ -206,6 +206,44 @@ function AlertItem({ alert: a, onDeleted, onOpen }: { alert: PriceAlert; onDelet
 /** A fired alert counts as just rung for this long. */
 const RUNG_MS = 24 * 3_600_000;
 
+const hasRung = (alert: PriceAlert, now: number) => alert.firedAt !== null && now - Date.parse(alert.firedAt) < RUNG_MS;
+
+/** The home 알림 card's id, where the top bar's rung-alert count leads. */
+export const HOME_ALERTS_ID = 'home-alerts';
+
+/** How often the top bar asks again whether an alert rang; the server checks the quotes every minute. */
+const RUNG_POLL_MS = 5 * 60_000;
+
+/**
+ * The top bar's count of the alerts that rang in the last day, a link to the home 알림 card; nothing
+ * while none rang (or the alerts could not be read). `onOpen` runs before the link moves to home.
+ */
+export function RungAlertsLink({ href, onOpen }: { href: string; onOpen(): void }) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let current = true;
+    const read = () => getStockAlerts().then(
+      (data) => { if (current) setCount(data.alerts.filter((a) => hasRung(a, Date.now())).length); },
+      () => {},
+    );
+    void read();
+    const timer = setInterval(() => void read(), RUNG_POLL_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, []);
+  if (count === 0) return null;
+  return (
+    <a className="pill pill-quiet top-alerts" href={href} aria-label={`울린 알림 ${count}건, 홈의 알림으로`} title="하루 안에 울린 알림" onClick={onOpen}>
+      <svg viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M3.5 10V6.5a3.5 3.5 0 0 1 7 0V10l1 1h-9zM5.8 12.3a1.3 1.3 0 0 0 2.4 0" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      </svg>
+      <span className="num">{count}</span>
+    </a>
+  );
+}
+
 /**
  * 알림 card of the stocks home: every price alert on one line, those that rang in the last day first
  * with an amber dot and the price now, the waiting ones after with how far the price still has to go.
@@ -216,7 +254,7 @@ export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) 
   const quotes = useCached(caches.stocksQuotes).data;
   const [setting, setSetting] = useState(false);
   const now = Date.now();
-  const rang = (a: PriceAlert) => a.firedAt !== null && now - Date.parse(a.firedAt) < RUNG_MS;
+  const rang = (a: PriceAlert) => hasRung(a, now);
   const alerts = state === null || 'error' in state ? [] : state.data.alerts;
   const rung = alerts.filter(rang).sort((a, b) => Date.parse(b.firedAt ?? '') - Date.parse(a.firedAt ?? ''));
   const waiting = alerts.filter((a) => !rang(a));
@@ -225,6 +263,9 @@ export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) 
   const counts = loaded ? `울린 것 ${rung.length}, 대기 ${alerts.filter((a) => a.armed).length}` : undefined;
   return (
     <Card
+      id={HOME_ALERTS_ID}
+      // Focus lands here when the top bar's count leads to it.
+      tabIndex={-1}
       title="알림"
       meta={
         <>
