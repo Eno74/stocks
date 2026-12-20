@@ -17,7 +17,8 @@ import (
 
 // Quote is the latest trade of a symbol as the engine reads it: its price and when it traded (zero when
 // the broker reports no trade). Suspended means the symbol does not trade now (not listed, delisted or
-// halted on KRX); BuyWarning that buying it calls for caution (a delisting trade).
+// halted on KRX); BuyWarning that buying it calls for caution (a delisting trade). ETF marks an ETF or
+// ETN, which KRX quotes in ticks of their own (tickSize).
 type Quote struct {
 	Market     string // "KR" or "US"
 	Currency   string // "KRW" or "USD"
@@ -25,6 +26,7 @@ type Quote struct {
 	At         time.Time
 	Suspended  bool
 	BuyWarning bool
+	ETF        bool
 }
 
 // QuoteFunc reads the quotes of symbols; a symbol it cannot quote is missing from the answer.
@@ -132,9 +134,10 @@ func TossQuotes(m *toss.Market) QuoteFunc {
 				return nil, err
 			}
 			var infos []struct {
-				Symbol string `json:"symbol"`
-				Status string `json:"status"`
-				KR     *struct {
+				Symbol   string `json:"symbol"`
+				Status   string `json:"status"`
+				Security string `json:"securityType"`
+				KR       *struct {
 					Liquidation bool `json:"liquidationTrading"`
 					Suspended   bool `json:"krxTradingSuspended"`
 				} `json:"koreanMarketDetail"`
@@ -147,6 +150,7 @@ func TossQuotes(m *toss.Market) QuoteFunc {
 				listed[in.Symbol] = Quote{
 					Suspended:  in.Status != "ACTIVE" || in.KR != nil && in.KR.Suspended,
 					BuyWarning: in.KR != nil && in.KR.Liquidation,
+					ETF:        in.Security == "ETF" || in.Security == "ETN",
 				}
 			}
 			for _, p := range prices {
@@ -173,6 +177,62 @@ func TossQuotes(m *toss.Market) QuoteFunc {
 				}
 				quote.Currency, quote.Price = p.Currency, price
 				out[p.Symbol] = quote
+			}
+		}
+		return out, nil
+	}
+}
+
+// TossOrderbook reads the top of a symbol's order book through the market-data capability of a Toss
+// client (/api/v1/orderbook, docs/trading.md 7 '주문 전 호가 확인'): the lowest ask and the highest bid
+// with the volume quoted at each, whatever order Toss lists the levels in. A level at or below zero
+// is no level, and a side without one is zero; a timestamp Toss leaves out is the zero time.
+func TossOrderbook(m *toss.Market) OrderbookFunc {
+	type level struct {
+		Price  string `json:"price"`
+		Volume string `json:"volume"`
+	}
+	read := func(l level) (float64, float64, error) {
+		price, err := strconv.ParseFloat(strings.TrimSpace(l.Price), 64)
+		volume, err2 := strconv.ParseFloat(strings.TrimSpace(l.Volume), 64)
+		if err != nil || err2 != nil || math.IsInf(price, 0) || math.IsInf(volume, 0) {
+			return 0, 0, errTossQuote
+		}
+		return price, volume, nil
+	}
+	return func(ctx context.Context, symbol string) (Orderbook, error) {
+		var res struct {
+			Timestamp *string `json:"timestamp"`
+			Asks      []level `json:"asks"`
+			Bids      []level `json:"bids"`
+		}
+		if err := m.Get(ctx, "/api/v1/orderbook", url.Values{"symbol": {symbol}}, &res); err != nil {
+			return Orderbook{}, err
+		}
+		var out Orderbook
+		if res.Timestamp != nil {
+			at, err := time.Parse(time.RFC3339, *res.Timestamp)
+			if err != nil {
+				return Orderbook{}, errTossQuote
+			}
+			out.At = at
+		}
+		for _, l := range res.Asks {
+			price, volume, err := read(l)
+			if err != nil {
+				return Orderbook{}, err
+			}
+			if price > 0 && (out.Ask == 0 || price < out.Ask) {
+				out.Ask, out.AskVolume = price, volume
+			}
+		}
+		for _, l := range res.Bids {
+			price, volume, err := read(l)
+			if err != nil {
+				return Orderbook{}, err
+			}
+			if price > out.Bid {
+				out.Bid, out.BidVolume = price, volume
 			}
 		}
 		return out, nil

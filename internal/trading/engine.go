@@ -85,9 +85,11 @@ func checkSleeves(sleeves []Sleeve) error {
 // STOCKS_TRADING_MAX_* caps by limit key, the symbols the owner lets it trade, and where its alerts go
 // (nil: nowhere). The data and market checks (guard.go) run on Guard (zero fields take their defaults)
 // and read the market references, the KRX symbols' warnings (each tick) and status (every statusEvery)
-// and the newest stored daily bars; a nil reader skips its checks.
+// and the newest stored daily bars; a nil reader skips its checks. Orderbook reads the top of a
+// symbol's book right before its order is sent (spread.go); nil skips the book check.
 type Config struct {
 	Quotes    QuoteFunc
+	Orderbook OrderbookFunc
 	USDKRW    func(context.Context) (float64, error)
 	Calendar  CalendarFunc
 	Daily     DailyFunc
@@ -141,6 +143,7 @@ type Engine struct {
 	rejected   map[sleeveSymbol]string    // the failed checks of the latest alerted risk rejection
 	closed     map[string]bool            // trading days whose snapshot is written
 	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
+	holds      map[sleeveSymbol]BookHold  // the buys the book check holds (spread.go), this trading day
 
 	hours map[string]brokerHours // the broker's market hours as last read, by market
 
@@ -181,9 +184,9 @@ func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[strin
 	cfg.Guard = cfg.Guard.withDefaults()
 	return &Engine{ledger: NewLedger(db), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
-		waiting: map[sleeveSymbol]time.Time{}, rests: map[string]string{}, rejected: map[sleeveSymbol]string{},
-		hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{}, prev: map[string]Quote{},
-		flagged: map[string]flagged{}, held: map[string]string{}}
+		waiting: map[sleeveSymbol]time.Time{}, holds: map[sleeveSymbol]BookHold{}, rests: map[string]string{},
+		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
+		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}}
 }
 
 // NewLiveEngine is the engine of the live mode on db (docs/trading.md 5): its orders go to the real
@@ -1092,7 +1095,8 @@ func orderShares(sleeve, account Limits, price float64) (float64, bool) {
 	return math.Floor(math.Min(a, b) / price), true
 }
 
-// candidate is an order a sleeve's target asks for, waiting since since.
+// candidate is an order a sleeve's target asks for, waiting since since; its order window closes at
+// closes.
 type candidate struct {
 	index  int // the sleeve's place in the configuration
 	sleeve Sleeve
@@ -1101,6 +1105,7 @@ type candidate struct {
 	quote  Quote
 	order  Order
 	since  time.Time
+	closes time.Time
 }
 
 // decide runs each sleeve's strategy and turns the targets that move a holding into intents
@@ -1112,8 +1117,8 @@ type candidate struct {
 // shares the order amount limits allow (the rest follows in later orders). Sleeves never net their
 // orders: one order of a symbol is in flight at a time, and the sleeve that has wanted the symbol
 // longest (then the earlier in the configuration) goes first. The risk check of the sleeve and of the
-// account decides, a halt the account's check calls for is applied, and the intent is written before
-// the order is sent.
+// account decides, a halt the account's check calls for is applied, an order that passed is checked
+// against its quote book (Engine.book), and the intent is written before the order is sent.
 func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
 	mkt market, account Limits, saved []Limit) error {
 	broker := e.name
@@ -1155,7 +1160,8 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				!last[key].rejected.IsZero() && now.Sub(last[key].rejected) < retryRejected {
 				continue
 			}
-			if w, ok := OrderWindow(q.Market, now, account); !ok || !w.Contains(now) || !e.brokerOpen(ctx, q.Market, now) {
+			w, ok := OrderWindow(q.Market, now, account)
+			if !ok || !w.Contains(now) || !e.brokerOpen(ctx, q.Market, now) {
 				continue
 			}
 			want, ok := targetShares(t, q, limits, fx)
@@ -1179,13 +1185,19 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				e.waiting[key] = now
 			}
 			queued[key] = true
-			queue = append(queue, candidate{index: i, sleeve: s, limits: limits, target: t, quote: q, order: o, since: since})
+			queue = append(queue, candidate{index: i, sleeve: s, limits: limits, target: t, quote: q, order: o, since: since,
+				closes: w.Close})
 		}
 	}
-	// A sleeve's place in a symbol's line lasts while it keeps wanting the symbol.
+	// A sleeve's place in a symbol's line, and the hold of its buy, last while it keeps wanting the symbol.
 	for key := range e.waiting {
 		if !queued[key] {
 			delete(e.waiting, key)
+		}
+	}
+	for key := range e.holds {
+		if !queued[key] {
+			delete(e.holds, key)
 		}
 	}
 	if len(queue) == 0 {
@@ -1228,6 +1240,9 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				return err
 			}
 		}
+		if v.Outcome == RiskPass && e.cfg.Orderbook != nil {
+			v = e.book(ctx, now, c, v)
+		}
 		if v.Outcome != RiskWait {
 			in, err := e.record(ctx, now, c, v)
 			if err != nil {
@@ -1245,7 +1260,10 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 			} else {
 				log.Printf("trading: intent %d rejected by the risk check", in.ID)
 				// A standing rejection is written every retryRejected; it is alerted when its checks change.
-				if failed := failedChecks(v); e.rejected[key] != failed {
+				// A buy the quote book skips is alerted every time: it is once a trading day.
+				if failed := failedChecks(v); v.Book != nil && v.Book.Outcome == RiskReject {
+					e.cfg.Alerts.bookSkipped(in, failed, now)
+				} else if e.rejected[key] != failed {
 					e.rejected[key] = failed
 					e.cfg.Alerts.riskRejected(in, failed, now)
 				}
@@ -1309,6 +1327,43 @@ func (e *Engine) check(now time.Time, halt Halt, c candidate, open []Intent, boo
 	whole.DayPnL, whole.Drawdown = accountDay, accountDrawdown
 	whole.OrdersToday, whole.LastOrderAt = orders, lastPassed
 	return CheckSleeveOrder(c.order, sleeve, c.limits, whole, account), true
+}
+
+// book reads the top of the book of c's symbol and checks c's order, as v (which passed) lets it be
+// sent, against it (CheckBook): the last check before its order window closes skips a buy the book
+// still holds. A hold is kept for the trading day while the sleeve keeps wanting the symbol, and the
+// intent written at its end (sent or skipped) carries it. The read failing is recorded as no book.
+func (e *Engine) book(ctx context.Context, now time.Time, c candidate, v RiskVerdict) RiskVerdict {
+	o := c.order
+	o.Quantity = v.Quantity
+	var top *Orderbook
+	if ob, err := e.cfg.Orderbook(ctx, o.Symbol); err != nil {
+		log.Printf("trading: order book: %v", err)
+	} else {
+		top = &ob
+	}
+	b := CheckBook(o, top, c.quote.ETF, now, e.cfg.Guard, !now.Add(tradeEvery).Before(c.closes))
+	key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
+	h, held := e.holds[key]
+	held = held && tradingDay(h.Since) == tradingDay(now)
+	if b.Outcome == RiskWait {
+		if !held {
+			h = BookHold{Since: now, Bid: b.Bid, Ask: b.Ask, SpreadBp: b.SpreadBp, LastPrice: c.quote.Price}
+			log.Printf("trading: sleeve %s holds a buy on its quote book: %s", c.sleeve.ID, failedNames(b.Checks))
+		}
+		h.Checks++
+		e.holds[key] = h
+	} else {
+		if held {
+			b.Held = &h
+		}
+		delete(e.holds, key)
+	}
+	v.Book = &b
+	if b.Outcome != RiskPass {
+		v.Outcome, v.Quantity = b.Outcome, 0
+	}
+	return v
 }
 
 // targetShares is the whole shares t asks for at q's price: its Value in shares, or its weight of the

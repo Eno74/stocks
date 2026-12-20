@@ -174,6 +174,13 @@ func (a *Alerts) riskRejected(in Intent, failed string, now time.Time) {
 	a.send("주문 거절(위험 검사)", orderLine(in, in.Quantity)+"\n걸린 검사: "+failed, colorReject, now, false)
 }
 
+// bookSkipped alerts a buy the quote book check held until its order window's last check (spread.go):
+// it is not bought this trading day.
+func (a *Alerts) bookSkipped(in Intent, failed string, now time.Time) {
+	a.send("매수 건너뜀(호가)", orderLine(in, in.Quantity)+"\n주문 창이 닫힐 때까지 호가 간격이 넓거나 최우선 매도 잔량이 얕아 오늘은 사지 않습니다. 걸린 검사: "+failed,
+		colorReject, now, false)
+}
+
 // stuck alerts an intent whose sending did not settle within the resend window.
 func (a *Alerts) stuck(in Intent, now time.Time) {
 	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n다시 보낼 수 있는 시간 안에 결과를 확정하지 못해 이 종목의 주문을 막았습니다. 주문 내역을 확인하세요.",
@@ -246,22 +253,31 @@ func (a *Alerts) mismatch(broker Broker, now time.Time) {
 		colorHalt, now, false)
 }
 
-// failedChecks names the checks of v that failed, the sleeve's and then the account's.
+// failedChecks names the checks of v that failed: the sleeve's, the account's, then the quote book's.
 func failedChecks(v RiskVerdict) string {
+	var book []RiskCheck
+	if v.Book != nil {
+		book = v.Book.Checks
+	}
 	var parts []string
 	for _, r := range []struct {
-		label string
-		res   RiskResult
-	}{{"묶음", v.Sleeve}, {"계좌", v.Account}} {
-		var names []string
-		for _, c := range r.res.Checks {
-			if !c.OK {
-				names = append(names, c.Check)
-			}
-		}
-		if len(names) > 0 {
-			parts = append(parts, r.label+" "+strings.Join(names, ", "))
+		label  string
+		checks []RiskCheck
+	}{{"묶음", v.Sleeve.Checks}, {"계좌", v.Account.Checks}, {"호가", book}} {
+		if names := failedNames(r.checks); names != "" {
+			parts = append(parts, r.label+" "+names)
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// failedNames names the checks of checks that failed, by commas.
+func failedNames(checks []RiskCheck) string {
+	var names []string
+	for _, c := range checks {
+		if !c.OK {
+			names = append(names, c.Check)
+		}
+	}
+	return strings.Join(names, ", ")
 }

@@ -50,6 +50,11 @@ type Guard struct {
 	KRBreaker float64
 	KRSidecar float64
 	USBreaker float64
+	// SpreadBp and DepthRatio are the quote book check of a buy (CheckBook): a spread wider than this
+	// many basis points of the mid (and more than one tick), or more shares than this fraction of the
+	// best ask's volume, holds it.
+	SpreadBp   float64
+	DepthRatio float64
 }
 
 // guardKey is one threshold: its key (the variable is guardEnv of it), its default, whether it is a
@@ -73,6 +78,8 @@ var guardKeys = []guardKey{
 	{"kr_breaker", 0.08, true, func(g *Guard) *float64 { return &g.KRBreaker }},
 	{"kr_sidecar", 0.04, true, func(g *Guard) *float64 { return &g.KRSidecar }},
 	{"us_breaker", 0.07, true, func(g *Guard) *float64 { return &g.USBreaker }},
+	{"spread_bp", 20, false, func(g *Guard) *float64 { return &g.SpreadBp }},
+	{"depth_ratio", 0.5, false, func(g *Guard) *float64 { return &g.DepthRatio }},
 }
 
 // guardEnv is the variable of a threshold: STOCKS_TRADING_GUARD_ and the key in upper case.

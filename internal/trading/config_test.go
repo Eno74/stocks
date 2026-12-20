@@ -113,7 +113,7 @@ func TestTossQuotes(t *testing.T) {
 			fmt.Fprint(w, `{"result":[
 				{"symbol":"A000001","status":"ACTIVE","koreanMarketDetail":{"liquidationTrading":false,"krxTradingSuspended":true}},
 				{"symbol":"ZZZZ","status":"ACTIVE","koreanMarketDetail":null},
-				{"symbol":"A000002","status":"ACTIVE","koreanMarketDetail":{"liquidationTrading":true,"krxTradingSuspended":false}},
+				{"symbol":"A000002","status":"ACTIVE","securityType":"ETF","koreanMarketDetail":{"liquidationTrading":true,"krxTradingSuspended":false}},
 				{"symbol":"YYYY","status":"ACTIVE"}]}`)
 		case "/api/v1/exchange-rate":
 			fmt.Fprint(w, `{"result":{"baseCurrency":"USD","quoteCurrency":"KRW","midRate":"1392.5"}}`)
@@ -131,7 +131,7 @@ func TestTossQuotes(t *testing.T) {
 	want := map[string]Quote{
 		"A000001": {Market: "KR", Currency: "KRW", Price: 72_000, Suspended: true},
 		"ZZZZ":    {Market: "US", Currency: "USD", Price: 600.5},
-		"A000002": {Market: "KR", Currency: "KRW", Price: 1_000, BuyWarning: true},
+		"A000002": {Market: "KR", Currency: "KRW", Price: 1_000, BuyWarning: true, ETF: true},
 	}
 	if len(got) != len(want) || !got["A000001"].At.Equal(at) {
 		t.Fatalf("quotes = %+v", got)

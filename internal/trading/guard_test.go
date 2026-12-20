@@ -101,9 +101,10 @@ func TestGuardFromEnv(t *testing.T) {
 	t.Setenv("STOCKS_TRADING_GUARD_KR_SIDECAR", "2")
 	t.Setenv("STOCKS_TRADING_GUARD_FEED_DOWN_MIN", "-1")
 	t.Setenv("STOCKS_TRADING_GUARD_FX_MISSING_MIN", "five")
+	t.Setenv("STOCKS_TRADING_GUARD_DEPTH_RATIO", "1.5")
 	g, problems := GuardFromEnv()
 	want := Guard{FeedDownMin: 5, QuoteStallMin: 10, SymbolStallMin: 3, PriceJump: 0.2, FXMissingMin: 5, DailyLagSessions: 2,
-		KRBreaker: 0.08, KRSidecar: 0.04, USBreaker: 0.07}
+		KRBreaker: 0.08, KRSidecar: 0.04, USBreaker: 0.07, SpreadBp: 20, DepthRatio: 1.5}
 	if g != want {
 		t.Fatalf("guard = %+v", g)
 	}
@@ -116,7 +117,7 @@ func TestGuardFromEnv(t *testing.T) {
 		t.Fatalf("problems = %q", problems)
 	}
 	if (Guard{}).withDefaults() != (Guard{FeedDownMin: 5, QuoteStallMin: 5, SymbolStallMin: 3, PriceJump: 0.1, FXMissingMin: 5,
-		DailyLagSessions: 2, KRBreaker: 0.08, KRSidecar: 0.04, USBreaker: 0.07}) {
+		DailyLagSessions: 2, KRBreaker: 0.08, KRSidecar: 0.04, USBreaker: 0.07, SpreadBp: 20, DepthRatio: 0.5}) {
 		t.Fatalf("defaults = %+v", (Guard{}).withDefaults())
 	}
 }
