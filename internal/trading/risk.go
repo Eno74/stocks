@@ -219,7 +219,8 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 // (trade_intents.risk): the order against the sleeve's limits and the sleeve's book, and against the
 // account's. It passes only when both pass, with the smaller quantity; a rejection outranks a wait.
 // Only the account's check moves the halt state (Escalate, Trigger): a sleeve at its own limits has
-// its orders refused and leaves the other sleeves trading.
+// its orders refused and leaves the other sleeves trading. Book is the quote book check of an order
+// both passed (Engine.book), which may still hold or skip a buy; nil when it was not read.
 type RiskVerdict struct {
 	Outcome  Outcome     `json:"outcome"`
 	Quantity float64     `json:"quantity"`
@@ -227,6 +228,7 @@ type RiskVerdict struct {
 	Trigger  HaltTrigger `json:"trigger,omitempty"`
 	Sleeve   RiskResult  `json:"sleeve"`
 	Account  RiskResult  `json:"account"`
+	Book     *BookCheck  `json:"book,omitempty"`
 }
 
 // CheckSleeveOrder checks o with CheckOrder twice, for the sleeve and for the account, and combines

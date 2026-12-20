@@ -129,6 +129,7 @@ var marketPaths = map[string]bool{
 	"/api/v1/stocks":                   true,
 	"/api/v1/stocks/all":               true,
 	"/api/v1/prices":                   true,
+	"/api/v1/orderbook":                true,
 	"/api/v1/candles":                  true,
 	"/api/v1/market-indicators/prices": true,
 	"/api/v1/exchange-rate":            true,

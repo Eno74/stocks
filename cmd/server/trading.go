@@ -93,6 +93,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 		log.Print(p)
 	}
 	cfg.Quotes, cfg.USDKRW = trading.TossQuotes(tc.Market()), trading.TossUSDKRW(tc.Market())
+	cfg.Orderbook = trading.TossOrderbook(tc.Market())
 	cfg.Calendar = trading.TossCalendar(tc.Market())
 	cfg.Indices, cfg.Warnings = trading.TossIndices(tc.Market()), trading.TossWarnings(tc.Market())
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)

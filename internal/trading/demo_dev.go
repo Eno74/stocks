@@ -16,10 +16,10 @@ import (
 
 // demoQuotes are the demo's latest trades: four won ETFs and one dollar stock.
 var demoQuotes = map[string]Quote{
-	"0DTF01": {Market: "KR", Currency: "KRW", Price: 21_450},
-	"0DTF02": {Market: "KR", Currency: "KRW", Price: 105_230},
-	"0DTF03": {Market: "KR", Currency: "KRW", Price: 36_900},
-	"0DTF04": {Market: "KR", Currency: "KRW", Price: 18_650},
+	"0DTF01": {Market: "KR", Currency: "KRW", Price: 21_450, ETF: true},
+	"0DTF02": {Market: "KR", Currency: "KRW", Price: 105_230, ETF: true},
+	"0DTF03": {Market: "KR", Currency: "KRW", Price: 36_900, ETF: true},
+	"0DTF04": {Market: "KR", Currency: "KRW", Price: 18_650, ETF: true},
 	"ACM1":   {Market: "US", Currency: "USD", Price: 41.2},
 }
 
@@ -144,7 +144,13 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 	verdict := RiskVerdict{Outcome: RiskPass, Quantity: o.qty,
 		Sleeve:  RiskResult{Outcome: RiskPass, Quantity: o.qty, Checks: []RiskCheck{{Check: "order_amount", Value: o.qty * o.price, Limit: new(500_000.0), OK: true}}},
 		Account: RiskResult{Outcome: RiskPass, Quantity: o.qty, Checks: []RiskCheck{{Check: "daily_orders", Value: 1, Limit: new(10.0), OK: true}}}}
-	if !passed {
+	if passed {
+		// A made-up book one tick wide, the ask at the order's price.
+		book := CheckBook(Order{Symbol: o.symbol, Market: q.Market, Currency: q.Currency, Side: o.side, OrderType: OrderLimit,
+			Quantity: o.qty, LimitPrice: o.price}, &Orderbook{At: at.Add(-time.Second), Bid: o.price - tickSize(q.Market, o.price, q.ETF),
+			Ask: o.price, BidVolume: 1_200, AskVolume: 900}, q.ETF, at, Guard{}.withDefaults(), false)
+		verdict.Book = &book
+	} else {
 		verdict.Outcome, verdict.Quantity = RiskReject, 0
 		verdict.Account = RiskResult{Outcome: RiskReject, Checks: []RiskCheck{{Check: "price_band", Value: 0.031, Limit: new(0.02), OK: false}}}
 	}

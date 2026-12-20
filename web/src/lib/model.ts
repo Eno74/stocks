@@ -121,7 +121,29 @@ export interface TradingRiskResult {
   checks: TradingRiskCheck[];
 }
 
-/** The risk check of an order, against its sleeve and against the account. */
+/**
+ * The quote book an order that passed the risk check was decided on (docs/trading.md 7 '주문 전 호가 확인').
+ * Prices are in the order's currency; `spreadBp`, `tick`, `ticks` and `depthRatio` are absent unless `state` is
+ * 'ok'. `outcome` 'reject' is a buy held until its order window's last check and skipped for the day.
+ */
+export interface TradingBookCheck {
+  state: 'ok' | 'none' | 'invalid' | 'stale';
+  at?: string;
+  bid?: number;
+  ask?: number;
+  bidVolume?: number;
+  askVolume?: number;
+  spreadBp?: number;
+  tick?: number;
+  ticks?: number;
+  depthRatio?: number;
+  outcome: 'pass' | 'reject' | 'wait';
+  checks?: TradingRiskCheck[];
+  /** The wait of a buy held before: since when, for how many checks, and the book at the first hold. */
+  held?: { since: string; checks: number; bid: number; ask: number; spreadBp: number; lastPrice: number };
+}
+
+/** The risk check of an order, against its sleeve and against the account, and its quote book. */
 export interface TradingRiskVerdict {
   outcome: 'pass' | 'reject' | 'wait';
   quantity: number;
@@ -129,6 +151,7 @@ export interface TradingRiskVerdict {
   trigger?: string;
   sleeve: TradingRiskResult;
   account: TradingRiskResult;
+  book?: TradingBookCheck;
 }
 
 /** One order intent of a sleeve. `events` is present in the log (GET /api/trading/intents) only. */
