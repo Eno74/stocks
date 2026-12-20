@@ -98,7 +98,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Indices, cfg.Warnings = trading.TossIndices(tc.Market()), trading.TossWarnings(tc.Market())
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
 	cfg.Grades, cfg.Notices = tradingGrades(market.StoredGrades), tradingNotices(market)
-	cfg.Collected = tradingCollected(market)
+	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
 	if market.HasKIS() {
 		cfg.Status = tradingStatus(market)
 	} else {
@@ -143,6 +143,21 @@ func tradingDaily(market *stocks.Server) trading.DailyFunc {
 			for _, c := range closes {
 				out[symbol] = append(out[symbol], trading.Close{Date: c.Date, Close: c.Close})
 			}
+		}
+		return out, nil
+	}
+}
+
+// tradingHighYield reads the high-yield spread the market weather stored (stocks.HighYieldSeries).
+func tradingHighYield(market *stocks.Server) trading.SeriesFunc {
+	return func(ctx context.Context) ([]trading.Observation, error) {
+		points, err := market.StoredSeries(ctx, stocks.HighYieldSeries)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]trading.Observation, len(points))
+		for i, p := range points {
+			out[i] = trading.Observation{Date: p.Date, Value: p.Value}
 		}
 		return out, nil
 	}

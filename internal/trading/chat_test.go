@@ -118,13 +118,14 @@ func TestChatStatusAndToday(t *testing.T) {
 	a.e.held["KR"] = "sidecar"
 	a.e.flagged["A000005"] = flagged{market: "KR", flags: []string{FlagVI}}
 	a.e.publishWatch()
+	a.e.cfg.SP500 = map[string]string{"A000001": "NASDAQ-100"}
 
 	status := chat.Status(ctx)
 	for _, want := range []string{
 		"모드: 페이퍼(서버 안의 가상 계좌) · 실주문 잠김", "정지 상태: 정상(ACTIVE)", "대사: 통과", "마지막 시세: 12-21 10:02",
 		"- core(50%): 199,800원 · -200원 · 3건", "- cash(25%): 0원 · 0원 · 0건", "**미체결** 1건", "**A000004** 매수 1주 · 묶음 core · 보내는 중",
 		"- 시세 연결 끊김: 12-21 10:01부터 실패(장중 5분 이어지면 정지)", "- KR 신규 매수 보류: 사이드카 추정",
-		"- **A000005** 주문 막음: VI 발동", "거래 알림: 꺼짐",
+		"- **A000005** 주문 막음: VI 발동", "거래 알림: 꺼짐", "S&P 500 노출: 계좌의 4.0% (A000001 NASDAQ-100 4.0%)",
 	} {
 		if !strings.Contains(status, want) {
 			t.Errorf("status lacks %q:\n%s", want, status)

@@ -3,6 +3,7 @@ package trading
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -230,6 +231,94 @@ func TestDualMomentum(t *testing.T) {
 	}
 }
 
+func readings(v ...any) []Observation {
+	var out []Observation
+	for i := 0; i < len(v); i += 2 {
+		out = append(out, Observation{Date: v[i].(string), Value: float64(v[i+1].(int)) / 100})
+	}
+	return out
+}
+
+// Under credit stress (the spread above the level, or a rise of Rise within a month) the pick is bought
+// up to half its slot and the rest holds the cash ETF; nothing held is sold down for it, and the cut
+// lifts with the stress. Only readings dated creditLagDays before the month end count, and without one
+// (none, stale, or no reading a month earlier) nothing is cut.
+func TestDualMomentumCredit(t *testing.T) {
+	m := DualMomentum{Candidates: []string{"A000001", "A000002"}, Cash: "C000001", Months: 12, Top: 1,
+		Credit: CreditRule{Cut: 0.5, Level: 5, Rise: 1}}
+	daily := map[string][]Close{"A000001": series("2026-01-29", 100, "2027-01-29", 120), // +20%
+		"A000002": series("2026-01-29", 100, "2027-01-29", 110), "C000001": series("2026-01-29", 100, "2027-01-29", 103)}
+	// The month end is 2027-01-29: readings up to 2027-01-25 count.
+	calm := readings("2026-12-20", 300, "2027-01-25", 320)
+	level := readings("2026-12-20", 480, "2027-01-25", 550)
+	rise := readings("2026-12-20", 300, "2027-01-25", 410)
+	none := map[string]float64{}
+	const stressed = "the high-yield spread is under stress: the picks' new buys are cut and the rest holds the cash symbol"
+	const unread = "no high-yield spread read before the month end: new buys are not cut"
+	for _, tc := range []struct {
+		name     string
+		spread   []Observation
+		held     map[string]float64
+		cost     map[string]float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+	}{
+		{name: "calm buys the whole slot", spread: calm, targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "above the level", spread: level, targets: map[string]float64{"A000001": 9, "C000001": 3}, leftover: 90_000, rest: stressed},
+		{name: "a rise of a point", spread: rise, targets: map[string]float64{"A000001": 9, "C000001": 3}, leftover: 90_000, rest: stressed},
+		{name: "a full position is not sold down", spread: level, held: map[string]float64{"A000001": 18},
+			cost: map[string]float64{"A000001": 720_000}, targets: none, leftover: 30_000, rest: stressed},
+		{name: "the cut lifts with the stress", spread: calm, held: map[string]float64{"A000001": 9, "C000001": 3},
+			cost: map[string]float64{"A000001": 360_000, "C000001": 300_000}, targets: map[string]float64{"C000001": 0, "A000001": 11},
+			leftover: 10_000},
+		{name: "a reading inside the lag does not count", spread: append(readings("2026-12-20", 300, "2027-01-25", 320),
+			readings("2027-01-27", 900)...), targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "no reading", targets: map[string]float64{"A000001": 18}, leftover: 30_000, rest: unread},
+		{name: "a stale reading", spread: readings("2026-11-20", 300, "2027-01-10", 900), targets: map[string]float64{"A000001": 18},
+			leftover: 30_000, rest: unread},
+		{name: "no reading a month before", spread: readings("2027-01-20", 900), targets: map[string]float64{"A000001": 18},
+			leftover: 30_000, rest: unread},
+	} {
+		s := Snapshot{Now: seoul(t, "2027-02-03 10:00:00"), Holdings: tc.held, Cost: tc.cost, Capital: 750_000, PositionWeight: 1,
+			Daily: daily, HighYield: tc.spread,
+			Quotes: map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000), "C000001": krQuote(100_000)}}
+		if s.Holdings == nil {
+			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
+		}
+		got := m.Decide(s)
+		checkDecision(t, tc.name, got, tc.targets, tc.leftover, tc.rest, false)
+		if tc.name == "a rise of a point" {
+			ev := got.Targets[0].Evidence
+			if ev["hy_stress"] != 1 || ev["hy_spread"] != 4.1 || math.Abs(ev["hy_change"]-1.1) > 1e-9 || ev["hy_date"] != 20270125 {
+				t.Errorf("evidence = %v", ev)
+			}
+		}
+	}
+	if m.Version() != 3 || (DualMomentum{}).Version() != 2 {
+		t.Errorf("versions %d and %d: the credit rule must keep its signals apart", m.Version(), DualMomentum{}.Version())
+	}
+}
+
+// A reading is stored the morning after FRED posts it on the next US weekday, so the reading the credit
+// rule takes (creditLagDays before a month end) is stored before the next session on any weekday.
+func TestStoredFrom(t *testing.T) {
+	for date, want := range map[string]string{"2027-01-20": "2027-01-22 08:00:00", "2027-01-22": "2027-01-26 08:00:00",
+		"2027-01-23": "2027-01-26 08:00:00"} {
+		if got := storedFrom(date); !got.Equal(seoul(t, want)) {
+			t.Errorf("storedFrom(%s) = %v, want %s", date, got, want)
+		}
+	}
+	for i := range 5 { // month ends from Monday to Friday
+		end := seoul(t, "2027-01-25 00:00:00").AddDate(0, 0, i)
+		reading := end.AddDate(0, 0, -creditLagDays).Format(shared.DateLayout)
+		if next := end.AddDate(0, 0, 1).Add(9 * time.Hour); storedFrom(reading).After(next) {
+			t.Errorf("the reading of %s for the month end %s is stored at %v, after the next session", reading,
+				end.Format(shared.DateLayout), storedFrom(reading))
+		}
+	}
+}
+
 // With more candidates the top ones hold equal slots, a slot whose candidate is not above cash holds
 // the cash ETF, and only candidates with a close back to the lookback start compete.
 func TestDualMomentumTop(t *testing.T) {
@@ -373,7 +462,8 @@ func clearSleeveEnv(t *testing.T) {
 	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
 		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_MOMENTUM_TOP",
 		"STOCKS_TRADING_DRIFT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
-		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER"} {
+		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER",
+		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE"} {
 		t.Setenv(v, "")
 	}
 }
@@ -432,6 +522,8 @@ func TestSleevesFromEnv(t *testing.T) {
 			"STOCKS_TRADING_MOMENTUM_TOP": "3"}, problems: 1},
 		{name: "the cash symbol as a candidate leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
 			"STOCKS_TRADING_MOMENTUM_SYMBOLS": "069500,153130"}, problems: 1},
+		{name: "a bad credit cut leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
+			"STOCKS_TRADING_MOMENTUM_CREDIT_CUT": "1.5"}, problems: 1},
 	} {
 		clearSleeveEnv(t)
 		for k, v := range tc.env {
@@ -462,7 +554,7 @@ func TestSleevesFromEnv(t *testing.T) {
 	if a := got[0].Strategy.(Accumulate); a.Day != 15 || a.Months != 12 || !a.Start.Equal(seoul(t, "2027-03-01 00:00:00")) {
 		t.Fatalf("dca = %+v", a)
 	}
-	if m := got[2].Strategy.(DualMomentum); m.Top != 1 {
+	if m := got[2].Strategy.(DualMomentum); m.Top != 1 || m.Credit != (CreditRule{Cut: 0, Level: 5, Rise: 1}) {
 		t.Fatalf("momentum = %+v", m)
 	}
 	want := Judgment{Candidates: watch, Max: 4, MinGrade: 2, VetoDays: 60, Before: 5, After: 1}
@@ -481,8 +573,11 @@ func TestSleevesFromEnv(t *testing.T) {
 	}
 	t.Setenv("STOCKS_TRADING_MOMENTUM_SYMBOLS", "069500 379800 133690")
 	t.Setenv("STOCKS_TRADING_MOMENTUM_TOP", "2")
+	t.Setenv("STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "0.5")
+	t.Setenv("STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", "4.5")
+	t.Setenv("STOCKS_TRADING_MOMENTUM_CREDIT_RISE", "0.75")
 	got, _ = sleevesFromEnv(watch)
-	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 {
+	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 || m.Credit != (CreditRule{Cut: 0.5, Level: 4.5, Rise: 0.75}) {
 		t.Fatalf("momentum = %+v", m)
 	}
 }

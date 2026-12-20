@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,6 +57,11 @@ func TestRunStrategyBacktest(t *testing.T) {
 	if _, err := tx.Exec(`INSERT INTO stock_dividends (symbol, date, amount) VALUES ('9D0001', '2025-04-28', 60)`); err != nil {
 		t.Fatal(err)
 	}
+	// The stored spread reaches back to 2025-03 only; the file adds the readings before it.
+	if _, err := tx.Exec(`INSERT INTO market_series (series, fetched_at, observations) VALUES ('BAMLH0A0HYM2', 1, ?)`,
+		`[{"date":"2025-03-24","value":3.1},{"date":"2025-12-15","value":3.3}]`); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +69,8 @@ func TestRunStrategyBacktest(t *testing.T) {
 
 	for name, value := range map[string]string{"STOCKS_TRADING_SLEEVES": "", "STOCKS_TRADING_DCA_SYMBOL": "9D0001",
 		"STOCKS_TRADING_CASH_SYMBOL": "9D0002", "STOCKS_TRADING_MOMENTUM_SYMBOLS": "9D0003,9D0004", "STOCKS_TRADING_DRIFT_SYMBOLS": "",
-		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": "", "STOCKS_TRADING_JUDGMENT_SYMBOLS": ""} {
+		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": "", "STOCKS_TRADING_JUDGMENT_SYMBOLS": "",
+		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT": "", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL": "", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE": ""} {
 		t.Setenv(name, value)
 	}
 	ledger := filepath.Join(dir, "backtest.db")
@@ -79,9 +86,30 @@ func TestRunStrategyBacktest(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}
 	}
-	// The default mix has no judgment sleeve.
-	if strings.Contains(text, "judgment") {
-		t.Errorf("a run of the default mix names the judgment sleeve:\n%s", text)
+	// The default mix has no judgment sleeve, and the credit rule is off.
+	if strings.Contains(text, "judgment") || strings.Contains(text, "credit rule") {
+		t.Errorf("a run of the default mix names the judgment sleeve or the credit rule:\n%s", text)
+	}
+
+	// With the credit rule on, a FRED download adds the readings older than the stored ones (a stored
+	// day keeps its value); a month end without a fresh reading and one a month before it is not read.
+	csvPath := filepath.Join(dir, "fred.csv")
+	if err := os.WriteFile(csvPath, []byte("observation_date,BAMLH0A0HYM2\n2024-12-20,3.0\n2024-12-25,.\n2025-01-24,6.0\n"+
+		"2025-03-24,9.9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "0.5")
+	out.Reset()
+	credit := []string{"-db", src, "-out", filepath.Join(dir, "credit.db"), "-strategy", "momentum", "-from", "2024-12-21",
+		"-to", "2025-04-30", "-hy-spread", csvPath}
+	if err := runStrategyBacktest(credit, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	for _, want := range []string{"above 5% or rose 1 points in 30 days; readings 2024-12-20..2025-12-15",
+		"month ends under stress: 1 2025-01-31\n", "month ends without a reading (no cut): 3 2024-11-29 2024-12-31 2025-02-28\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
 	}
 
 	out.Reset()

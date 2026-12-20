@@ -2,7 +2,10 @@ package trading
 
 import (
 	"context"
+	"math"
 	"time"
+
+	"stocks/internal/shared"
 )
 
 // Strategy turns a snapshot into a decision (docs/trading.md 2, 9). Decide must be a pure function of
@@ -53,6 +56,9 @@ type Snapshot struct {
 	// reach; a symbol whose filings were never read is missing.
 	Notices []Notice
 	Filings map[string]FilingCover
+	// HighYield is the stored ICE BofA US High Yield option-adjusted spread (FRED BAMLH0A0HYM2, percent)
+	// by US date, oldest first; nil when none is stored.
+	HighYield []Observation
 }
 
 // Calendar reports whether market ("KR" or "US") has a regular session on the local date of day (day
@@ -160,6 +166,30 @@ type FilingCover struct {
 	ReadAt  time.Time
 	Company bool
 }
+
+// Observation is one daily reading of a market series: its US date ('YYYY-MM-DD') and value.
+type Observation struct {
+	Date  string
+	Value float64
+}
+
+// storedFrom is when the server has the reading of a FRED daily series dated date (US): FRED posts a
+// day's reading on the next US weekday, and the server collects at 08:00 Seoul (internal/stocks), so
+// from 08:00 Seoul on the day after that weekday. A backtest shows a reading from then on.
+func storedFrom(date string) time.Time {
+	d, err := time.ParseInLocation(shared.DateLayout, date, shared.Seoul)
+	if err != nil {
+		return time.Unix(math.MaxInt32, 0)
+	}
+	d = d.AddDate(0, 0, 1)
+	for d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+		d = d.AddDate(0, 0, 1)
+	}
+	return d.AddDate(0, 0, 1).Add(8 * time.Hour)
+}
+
+// SeriesFunc reads a stored market series, oldest first; nil when none is stored.
+type SeriesFunc func(ctx context.Context) ([]Observation, error)
 
 // DailyFunc reads the total-return daily closes of symbols from the date from ('YYYY-MM-DD') on, oldest
 // first; a symbol without closes is missing from the answer.

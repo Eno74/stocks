@@ -4,7 +4,15 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from './api.ts';
 import { isRecord, isStrOrNull } from './guards.ts';
-import type { TradingActor, TradingHalt, TradingHaltResult, TradingMode, TradingState, TradingStatus } from './model.ts';
+import type {
+  TradingActor,
+  TradingExposure,
+  TradingHalt,
+  TradingHaltResult,
+  TradingMode,
+  TradingState,
+  TradingStatus,
+} from './model.ts';
 
 const HALTS: readonly string[] = ['active', 'reducing', 'halted'];
 const MODES: readonly string[] = ['off', 'paper', 'mock', 'live'];
@@ -19,7 +27,7 @@ function isTradingState(v: unknown): v is TradingState {
 export function isTradingStatus(v: unknown): v is TradingStatus {
   return isRecord(v) && isTradingState(v) && MODES.includes(v.engineMode as string) && typeof v.running === 'boolean' &&
     typeof v.reconciled === 'boolean' && typeof v.tradingDay === 'string' && isStrOrNull(v.quotesAt) &&
-    isRecord(v.account) && typeof v.account.ordersToday === 'number';
+    isRecord(v.account) && typeof v.account.ordersToday === 'number' && isRecord(v.sp500) && Array.isArray(v.sp500.parts);
 }
 
 export async function getTradingStatus(): Promise<TradingStatus> {
@@ -83,6 +91,23 @@ const TRIGGER_LABEL: Record<string, string> = {
   price_jump: '가격 급변', price_invalid: '가격 이상(0원 이하)', fx_missing: '환율 누락', daily_stale: '일봉 수집 밀림',
   kr_circuit_breaker: '국내 서킷브레이커(지수 급락 추정)', us_circuit_breaker: '미국 서킷브레이커(SPY 급락 추정)',
 };
+
+/** "62.3%" of a fraction, '시세 없음' for null. */
+function percent(v: number | null): string {
+  return v === null ? '시세 없음' : `${(v * 100).toFixed(1)}%`;
+}
+
+/**
+ * The account's S&P 500 exposure in words, each listing's part after it (its index named when it is
+ * not the S&P 500 itself); null while the account holds none and has no capital. The chat's line
+ * (internal/trading/chat.go sp500Line) says the same.
+ */
+export function sp500Label(e: TradingExposure): string | null {
+  if (e.weight === null && e.parts.length === 0) return null;
+  const parts = e.parts.map((p) => `${p.symbol}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${percent(p.weight)}`);
+  const total = e.weight === null ? percent(null) : `계좌의 ${percent(e.weight)}`;
+  return parts.length === 0 ? total : `${total} (${parts.join(' · ')})`;
+}
 
 /** The reason of the saved state in words: an automatic halt's trigger named, the owner's words as written. */
 export function reasonLabel(state: TradingState): string {

@@ -105,6 +105,11 @@ type Config struct {
 	Warnings  FlagFunc
 	Status    FlagFunc
 	Collected CollectedFunc
+	// HighYield reads the stored high-yield spread the dual momentum's credit rule judges (nil: none).
+	HighYield SeriesFunc
+	// SP500 names the index of each listing that adds up to the account's S&P 500 exposure, which the
+	// status shows (nil: none).
+	SP500 map[string]string
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -164,6 +169,7 @@ type Engine struct {
 	grades   map[string][]Grade     // the strategies' stored composite grades
 	notices  []Notice               // the strategies' filings and earnings releases
 	filings  map[string]FilingCover // how far each symbol's stored filings reach
+	spread   []Observation          // the stored high-yield spread
 	rests    map[string]string      // each sleeve's latest logged Decision.Rest
 }
 
@@ -459,8 +465,8 @@ func (e *Engine) tick(ctx context.Context) error {
 }
 
 // inputs reads, at most every inputsEvery, the daily closes, earnings, stored grades and notices of the
-// strategies' symbols, and once the time of the first saved trading state. A read that fails keeps
-// what was read before.
+// strategies' symbols and the stored high-yield spread, and once the time of the first saved trading
+// state. A read that fails keeps what was read before.
 func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 	if e.started.IsZero() {
 		started, err := e.ledger.started(ctx)
@@ -506,6 +512,13 @@ func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 			log.Printf("trading: notices: %v", err)
 		} else {
 			e.notices, e.filings = notices, filings
+		}
+	}
+	if e.cfg.HighYield != nil {
+		if spread, err := e.cfg.HighYield(ctx); err != nil {
+			log.Printf("trading: high-yield spread: %v", err)
+		} else {
+			e.spread = spread
 		}
 	}
 	return nil
@@ -1007,7 +1020,8 @@ func (e *Engine) run(now time.Time, i int, s Sleeve, books map[string]*positions
 	limits := SleeveLimits(account, s.ID, weight, s.PositionWeight, saved)
 	snap := Snapshot{Now: now, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 		Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: mkt.usdkrw,
-		Started: e.started, Daily: e.daily, Earnings: e.earnings, Grades: e.grades, Notices: e.notices, Filings: e.filings}
+		Started: e.started, Daily: e.daily, Earnings: e.earnings, Grades: e.grades, Notices: e.notices, Filings: e.filings,
+		HighYield: e.spread}
 	for _, symbol := range s.Strategy.Symbols() {
 		if q, ok := mkt.quotes[symbol]; ok {
 			snap.Quotes[symbol] = q

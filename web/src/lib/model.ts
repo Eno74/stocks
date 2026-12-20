@@ -203,6 +203,20 @@ export interface TradingStatus extends TradingState {
   recentIntents: TradingIntent[];
   /** on: alerts go to the Discord trading channel; haltFailures: halt alerts that failed in a row. */
   alerts: { on: boolean; haltFailures: number };
+  /** The account's S&P 500 exposure, shown only: no risk check reads it. */
+  sp500: TradingExposure;
+}
+
+/**
+ * The market value of the listings of one index family the account holds, over its equity (capital
+ * plus realized and unrealized profit). Values are null while a listing has no quote; weights also
+ * without a capital.
+ */
+export interface TradingExposure {
+  weight: number | null;
+  value: number | null;
+  /** Each listing held, by symbol: `index` is the S&P 500 or one mostly inside it (NASDAQ-100). */
+  parts: { symbol: string; index: string; value: number | null; weight: number | null }[];
 }
 
 /** The answer of POST /api/trading/halt, POST /api/trading/resume and POST /api/trading/live. */
