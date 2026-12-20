@@ -47,7 +47,7 @@ func TestMarketRefusesNonMarketPaths(t *testing.T) {
 	srv, reqs := fakeToss(t)
 	m := New("tid", "tsecret", srv.URL).Market()
 	var out any
-	for _, path := range []string{"/api/v1/orders", "/api/v1/accounts", "/api/v1/holdings", "/api/v1/stocks/005930/orders", "/api/v1/market-indicators/KOSPI/orders", "/api/v1/market-indicators/../orders/candles"} {
+	for _, path := range []string{"/api/v1/orders", "/api/v1/accounts", "/api/v1/holdings", "/api/v1/stocks/005930/orders", "/api/v1/market-indicators/KOSPI/orders", "/api/v1/market-indicators/../orders/candles", "/api/v1/stocks/../orders/warnings", "/api/v1/stocks/005930/warnings/x"} {
 		if err := m.Get(context.Background(), path, nil, &out); !errors.Is(err, ErrPathNotAllowed) {
 			t.Errorf("Get %s err = %v, want ErrPathNotAllowed", path, err)
 		}
@@ -75,8 +75,11 @@ func TestMarketOnlyReadsWithoutAccount(t *testing.T) {
 	if err := m.Get(ctx, "/api/v1/market-indicators/KOSPI/candles", nil, &out); err != nil {
 		t.Errorf("indicator candles: %v", err)
 	}
+	if err := m.Get(ctx, "/api/v1/stocks/005930/warnings", nil, &out); err != nil {
+		t.Errorf("stock warnings: %v", err)
+	}
 	got := reqs()
-	if want := len(marketPaths) + 1 + 1; len(got) != want {
+	if want := len(marketPaths) + 2 + 1; len(got) != want {
 		t.Fatalf("%d requests, want %d (one token)", len(got), want)
 	}
 	for _, r := range got {

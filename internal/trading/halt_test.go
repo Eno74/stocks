@@ -53,6 +53,8 @@ func TestHaltTriggers(t *testing.T) {
 		TriggerDailyLoss: HaltReducing, TriggerDailyOrders: HaltReducing, TriggerStaleQuotes: HaltReducing,
 		TriggerDrawdown: HaltHalted, TriggerMismatch: HaltHalted, TriggerUnknownOrder: HaltHalted,
 		TriggerBrokerErrors: HaltHalted, TriggerTokenRevoked: HaltHalted, TriggerClockSkew: HaltHalted,
+		TriggerFeedDown: HaltHalted, TriggerQuoteStall: HaltHalted, TriggerPriceJump: HaltHalted, TriggerBadPrice: HaltHalted,
+		TriggerNoFX: HaltHalted, TriggerDailyStale: HaltHalted, TriggerKRBreaker: HaltHalted, TriggerUSBreaker: HaltHalted,
 	} {
 		if got := trigger.Halt(); got != want {
 			t.Errorf("%s calls for %s, want %s", trigger, got, want)

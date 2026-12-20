@@ -82,17 +82,25 @@ func checkSleeves(sleeves []Sleeve) error {
 // Config is what an engine trades with: quotes and the USD/KRW rate, the broker's own market hours
 // (nil: only the holiday table decides), the strategies' daily closes and earnings (nil: none), the
 // sleeves (none: the engine only follows its orders), the STOCKS_TRADING_MAX_* caps by limit key, the
-// symbols the owner lets it trade, and where its alerts go (nil: nowhere).
+// symbols the owner lets it trade, and where its alerts go (nil: nowhere). The data and market checks
+// (guard.go) run on Guard (zero fields take their defaults) and read the market references, the KRX
+// symbols' warnings (each tick) and status (every statusEvery) and the newest stored daily bars; a nil
+// reader skips its checks.
 type Config struct {
-	Quotes   QuoteFunc
-	USDKRW   func(context.Context) (float64, error)
-	Calendar CalendarFunc
-	Daily    DailyFunc
-	Earnings EarningsFunc
-	Sleeves  []Sleeve
-	Caps     map[string]float64
-	Universe map[string]bool
-	Alerts   *Alerts
+	Quotes    QuoteFunc
+	USDKRW    func(context.Context) (float64, error)
+	Calendar  CalendarFunc
+	Daily     DailyFunc
+	Earnings  EarningsFunc
+	Sleeves   []Sleeve
+	Caps      map[string]float64
+	Universe  map[string]bool
+	Alerts    *Alerts
+	Guard     Guard
+	Indices   IndexFunc
+	Warnings  FlagFunc
+	Status    FlagFunc
+	Collected CollectedFunc
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -132,6 +140,16 @@ type Engine struct {
 
 	hours map[string]brokerHours // the broker's market hours as last read, by market
 
+	// The data and market checks (guard.go).
+	failing   map[HaltTrigger]time.Time // since when the input behind a trigger has kept failing
+	prev      map[string]Quote          // each symbol's latest quote, for the price jump check
+	status    map[string][]string       // Config.Status's flags as last read (nil: unread)
+	statusAt  time.Time                 // when status was read
+	statusFor []string                  // the symbols status was read for
+	dailyAt   time.Time                 // when the stored daily bars were last checked
+	flagged   map[string]flagged        // symbols whose orders are blocked, by symbol
+	held      map[string]string         // markets whose buys are held, and why
+
 	started  time.Time          // the first saved trading state, zero until read
 	inputsAt time.Time          // when daily and earnings were last read
 	daily    map[string][]Close // the strategies' total-return daily closes
@@ -153,10 +171,12 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 }
 
 func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
+	cfg.Guard = cfg.Guard.withDefaults()
 	return &Engine{ledger: NewLedger(db), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
 		waiting: map[sleeveSymbol]time.Time{}, rests: map[string]string{}, rejected: map[sleeveSymbol]string{},
-		hours: map[string]brokerHours{}}
+		hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{}, prev: map[string]Quote{},
+		flagged: map[string]flagged{}, held: map[string]string{}}
 }
 
 // NewLiveEngine is the engine of the live mode on db (docs/trading.md 5): its orders go to the real
@@ -322,9 +342,9 @@ type market struct {
 	usdkrw float64
 }
 
-// tick is one check at e.now(): quotes, the paper fills, the intents in flight (reconciled with the
-// broker first after a start), the day's snapshot, then either the cancels of a halt or the sleeves'
-// strategies.
+// tick is one check at e.now(): quotes and the data checks on them, the paper fills, the intents in
+// flight (reconciled with the broker first after a start), the day's snapshot, then either the cancels
+// of a halt or the market checks and the sleeves' strategies.
 func (e *Engine) tick(ctx context.Context) error {
 	now := e.now()
 	st, err := e.state(ctx, now)
@@ -361,9 +381,21 @@ func (e *Engine) tick(ctx context.Context) error {
 	if !quoted {
 		// Orders are still followed; nothing is filled, decided or snapshot without quotes.
 		log.Printf("trading: quotes: %v", err)
-	} else {
+	}
+	if err := e.watchFeed(ctx, now, err); err != nil {
+		return err
+	}
+	var stalled []string
+	anomaly := false
+	if mkt.quotes != nil {
+		if stalled, anomaly, err = e.watchQuotes(ctx, now, mkt.quotes); err != nil {
+			return err
+		}
+	}
+	if quoted {
 		e.seen.Store(&seenMarket{at: now, mkt: mkt})
-		if e.match != nil {
+		// Nothing fills on quotes the data checks distrust.
+		if e.match != nil && !anomaly {
 			if err := e.match(ctx, mkt.quotes); err != nil {
 				return err
 			}
@@ -397,6 +429,16 @@ func (e *Engine) tick(ctx context.Context) error {
 		return err
 	}
 	if st.Halt == HaltHalted {
+		return e.cancelOpen(ctx, open)
+	}
+	halted, err := e.watchMarket(ctx, now, mkt, stalled)
+	if err == nil && !halted {
+		halted, err = e.watchDaily(ctx, now, mkt)
+	}
+	if err != nil {
+		return err
+	}
+	if halted {
 		return e.cancelOpen(ctx, open)
 	}
 	if err := e.inputs(ctx, now); err != nil {
@@ -551,7 +593,8 @@ func (e *Engine) books(ctx context.Context) (map[string]*positions, error) {
 }
 
 // read reads the quotes of the sleeves' symbols, the holdings and the intents in flight, and the
-// USD/KRW rate when one of them is in dollars. Nothing is read when there are no symbols.
+// USD/KRW rate when one of them is in dollars. Nothing is read when there are no symbols. An answer
+// without any of them is errNoQuotes; a rate that does not read is errNoFX, with the quotes.
 func (e *Engine) read(ctx context.Context, open []Intent, books map[string]*positions) (market, error) {
 	set := map[string]bool{}
 	dollars := false
@@ -587,12 +630,15 @@ func (e *Engine) read(ctx context.Context, open []Intent, books map[string]*posi
 	if m.quotes, err = e.cfg.Quotes(ctx, symbols); err != nil {
 		return market{}, err
 	}
+	if len(m.quotes) == 0 {
+		return market{}, errNoQuotes
+	}
 	for _, q := range m.quotes {
 		dollars = dollars || q.Currency == "USD"
 	}
 	if dollars {
-		if m.usdkrw, err = e.cfg.USDKRW(ctx); err != nil {
-			return market{}, err
+		if m.usdkrw, err = e.cfg.USDKRW(ctx); err != nil || !(m.usdkrw > 0) {
+			return market{quotes: m.quotes}, fmt.Errorf("%w: %v", errNoFX, err)
 		}
 	}
 	return m, nil
@@ -1036,12 +1082,13 @@ type candidate struct {
 // (docs/trading.md 5, 7, 9). The sweep sleeve runs last, its capital raised by the other sleeves'
 // leftovers, and only when every other sleeve decided fully. A target counts only with a quote of a
 // trade (and the USD/KRW rate for a dollar symbol), no rejection of the sleeve's symbol within
-// retryRejected, its market's order window open and the halt state allowing the side; the order is a
-// limit order at the quote's price, cut to the whole shares the order amount limits allow (the rest
-// follows in later orders). Sleeves never net their orders: one order of a symbol is in flight at a
-// time, and the sleeve that has wanted the symbol longest (then the earlier in the configuration) goes
-// first. The risk check of the sleeve and of the account decides, a halt the account's check calls for
-// is applied, and the intent is written before the order is sent.
+// retryRejected, its market's order window open, and the halt state and the market checks
+// (Engine.stops) allowing the side; the order is a limit order at the quote's price, cut to the whole
+// shares the order amount limits allow (the rest follows in later orders). Sleeves never net their
+// orders: one order of a symbol is in flight at a time, and the sleeve that has wanted the symbol
+// longest (then the earlier in the configuration) goes first. The risk check of the sleeve and of the
+// account decides, a halt the account's check calls for is applied, and the intent is written before
+// the order is sent.
 func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
 	mkt market, account Limits, saved []Limit) error {
 	broker := e.name
@@ -1098,7 +1145,7 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 			if most, ok := orderShares(limits, account, q.Price*fx); ok && most >= 1 && o.Quantity > most {
 				o.Quantity = most
 			}
-			if o.Quantity == 0 || !halt.Allows(o.Side) {
+			if o.Quantity == 0 || !halt.Allows(o.Side) || e.stops(t.Symbol, q.Market, o.Side) {
 				continue
 			}
 			since, ok := e.waiting[key]

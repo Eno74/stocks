@@ -16,15 +16,21 @@ import (
 	"stocks/internal/store"
 )
 
-// board is a made-up market: quotes by symbol and the USD/KRW rate.
+// board is a made-up market: quotes by symbol and the USD/KRW rate, and the errors their reads fail
+// with (nil: they read).
 type board struct {
-	quotes map[string]Quote
-	usdkrw float64
-	reads  int
+	quotes  map[string]Quote
+	usdkrw  float64
+	reads   int
+	fail    error
+	rateErr error
 }
 
 func (b *board) read(_ context.Context, symbols []string) (map[string]Quote, error) {
 	b.reads++
+	if b.fail != nil {
+		return nil, b.fail
+	}
 	out := map[string]Quote{}
 	for _, s := range symbols {
 		if q, ok := b.quotes[s]; ok {
@@ -34,7 +40,7 @@ func (b *board) read(_ context.Context, symbols []string) (map[string]Quote, err
 	return out, nil
 }
 
-func (b *board) rate(context.Context) (float64, error) { return b.usdkrw, nil }
+func (b *board) rate(context.Context) (float64, error) { return b.usdkrw, b.rateErr }
 
 // fixedTargets is the test strategy: the same targets whatever the snapshot.
 type fixedTargets struct{ targets []Target }
@@ -303,6 +309,7 @@ func TestReconcileMismatchHalts(t *testing.T) {
 	}
 	r.restart()
 	r.at("2026-12-21 10:07:00")
+	r.quote("A000001", 9_990, time.Second)
 	r.tick()
 	if st := r.state(); st.Halt != HaltHalted || st.Reason != string(TriggerMismatch) {
 		t.Fatalf("state with a stray order = %+v", st)
@@ -412,6 +419,7 @@ func TestUnknownOutcomeIsSentAgain(t *testing.T) {
 func TestUnsettledOutcomeIsStuckAndHalts(t *testing.T) {
 	r, f := flakyRig(t)
 	r.at("2026-12-21 10:12:00")
+	r.quote("A000001", 10_000, time.Second)
 	r.tick()
 	in := r.intents()[0]
 	if in.State != StateStuck || r.kinds(in.ID) != "sent,unknown,stuck" || len(f.submits) != 1 {

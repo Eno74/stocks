@@ -17,9 +17,10 @@ import (
 // of each market gets one tick at its order window's open, where every sleeve's Decide sees only what
 // was known then (closes of finished sessions, today's open, released earnings, past sessions), and the
 // targets of that market's symbols fill at once at the open, 0.1% worse as a paper market order. No
-// risk check, halt, order split or cooldown runs. Commissions, the KRX transaction tax and the
-// distributions (taxed) are booked, and every order, fill, day-end holding and daily profit goes to a
-// ledger in the paper format: a database of its own, never the server's.
+// risk check, order split or cooldown runs; of the engine's halts only the market checks do, on the
+// references' opening gaps (marketChecks). Commissions, the KRX transaction tax and the distributions
+// (taxed) are booked, and every order, fill, day-end holding and daily profit goes to a ledger in the
+// paper format: a database of its own, never the server's.
 
 // backtestRisk is the risk column of a backtest's intents: no risk check ran.
 var backtestRisk = json.RawMessage(`{"backtest":true}`)
@@ -47,13 +48,20 @@ type Dividend struct {
 }
 
 // BacktestData is what a backtest replays: the bars of every symbol it reads (fills and valuations),
-// their total-return closes (the strategies' Daily), distributions and earnings reports.
+// their total-return closes (the strategies' Daily), distributions and earnings reports, and the daily
+// bars of the market references of the circuit breaker checks by name (backtestReferences), oldest
+// first.
 type BacktestData struct {
 	Prices    map[string]PriceHistory
 	Daily     map[string][]Close
 	Dividends []Dividend
 	Earnings  []Earnings
+	Indices   map[string][]Bar
 }
+
+// backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
+// indices the engine reads, and the S&P 500 itself for the SPY the engine reads.
+var backtestReferences = map[string][]string{"KR": {"KOSPI", "KOSDAQ"}, "US": {"SPX"}}
 
 // Costs are the backtest's cost model, as fractions: the commission of a fill's value by market, the
 // transaction tax of a KRX sale (none for the symbols in TaxFree, the ETFs) and the tax withheld from
@@ -67,7 +75,8 @@ type Costs struct {
 
 // BacktestConfig is one run: the sleeves, the trading capital in won, the Seoul dates From to To
 // (inclusive), the won per dollar of every dollar symbol (no USD/KRW history is stored; 0 refuses them),
-// the costs, and the symbol held whole from the start as the yardstick ("" for none).
+// the costs, the symbol held whole from the start as the yardstick ("" for none), and the thresholds of
+// the market checks (zero fields take their defaults).
 type BacktestConfig struct {
 	Sleeves   []Sleeve
 	Capital   float64
@@ -75,6 +84,7 @@ type BacktestConfig struct {
 	USDKRW    float64
 	Costs     Costs
 	Benchmark string
+	Guard     Guard
 }
 
 // BacktestResult sums up a run. Amounts are won; returns, drawdowns and the volatility are fractions.
@@ -99,6 +109,19 @@ type BacktestResult struct {
 	Sleeves       []SleeveResult     `json:"sleeves"`
 	Benchmark     *BenchmarkResult   `json:"benchmark,omitempty"`
 	Coverage      []BacktestCoverage `json:"coverage"`
+	MarketActions []MarketAction     `json:"marketActions"`
+}
+
+// MarketAction is a market check that stopped a backtest's orders: on a market's local date, a circuit
+// breaker (its level) that stopped every order of that trading day, or a sidecar that held the market's
+// buys, and the reference that moved most at the open and its move from the previous close.
+type MarketAction struct {
+	Date      string  `json:"date"`
+	Market    string  `json:"market"`
+	Action    string  `json:"action"` // "circuit_breaker" or "sidecar"
+	Level     int     `json:"level,omitempty"`
+	Reference string  `json:"reference"`
+	Move      float64 `json:"move"`
 }
 
 // SleeveResult is one sleeve's part: its capital (weight of the account's), profit, that profit over the
@@ -166,6 +189,8 @@ type backtest struct {
 	days     []string
 	equity   []float64
 	bench    *holding
+	halted   string // the trading day a circuit breaker stopped
+	actions  []MarketAction
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -216,6 +241,7 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 			ErrBacktest, strings.Join(dollars, ", "))
 	}
 
+	cfg.Guard = cfg.Guard.withDefaults()
 	b := &backtest{cfg: cfg, data: data, ledger: l, account: ResolveLimits(nil, PaperDefaults, nil),
 		sessions: map[string]map[string]bool{"KR": {}, "US": {}}, books: map[string]*positions{}, today: map[string]*flows{},
 		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{}}
@@ -433,9 +459,44 @@ func (b *backtest) credit(market string, t time.Time) {
 	}
 }
 
+// marketChecks are the engine's market checks (docs/trading.md 6) on the day's bars at market's tick at
+// t: each stored reference's open against its previous close. A circuit breaker stops every order for
+// the rest of the trading day (the owner is taken to resume before the next); a sidecar holds the
+// market's buys at this tick. A market without a reference with today's bar and the one before is not
+// checked.
+func (b *backtest) marketChecks(market string, t time.Time) (halted, holdBuys bool) {
+	day := tradingDay(t)
+	if b.halted == day {
+		return true, false
+	}
+	loc, _, _ := locationOf(market)
+	today := t.In(loc).Format(shared.DateLayout)
+	var levels []IndexLevel
+	for _, name := range backtestReferences[market] {
+		bars := b.data.Indices[name]
+		if i := sort.Search(len(bars), func(i int) bool { return bars[i].Date >= today }); i > 0 && i < len(bars) && bars[i].Date == today {
+			levels = append(levels, IndexLevel{Name: name, Last: bars[i].Open, PrevClose: bars[i-1].Close})
+		}
+	}
+	c, ok := b.cfg.Guard.assessMarket(market, levels)
+	switch {
+	case !ok:
+	case c.breaker > 0:
+		b.halted = day
+		b.actions = append(b.actions, MarketAction{Date: today, Market: market, Action: "circuit_breaker", Level: c.breaker,
+			Reference: c.name, Move: c.move})
+		return true, false
+	case c.sidecar:
+		b.actions = append(b.actions, MarketAction{Date: today, Market: market, Action: "sidecar", Reference: c.name, Move: c.move})
+		return false, true
+	}
+	return false, false
+}
+
 // tick is one session's check of market at t: distributions, then every sleeve's strategy on what was
 // known at t (the sweep sleeve last, its capital raised by the others' leftovers, only when they all
-// decided fully), then the fills of the targets that move a holding of a symbol trading now.
+// decided fully), then the fills of the targets that move a holding of a symbol trading now, as the
+// market checks allow.
 func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	if b.started.IsZero() {
 		b.started = t
@@ -485,6 +546,10 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	if sweep >= 0 && !partial {
 		runs = append(runs, run(sweep, b.cfg.Sleeves[sweep], leftover))
 	}
+	halted, holdBuys := b.marketChecks(market, t)
+	if halted {
+		runs = nil
+	}
 	for _, r := range runs {
 		seen := map[string]bool{}
 		for _, target := range r.d.Targets {
@@ -501,7 +566,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			if !ok {
 				continue
 			}
-			if qty := want - b.books[r.sleeve.ID].held(target.Symbol); qty != 0 {
+			if qty := want - b.books[r.sleeve.ID].held(target.Symbol); qty < 0 || qty > 0 && !holdBuys {
 				if err := b.fill(ctx, t, r.sleeve, target, q, qty); err != nil {
 					return err
 				}
@@ -669,7 +734,8 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	last, _ := time.ParseInLocation(shared.DateLayout, b.days[len(b.days)-1], shared.Seoul)
 	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
 	r := BacktestResult{From: b.days[0], To: b.days[len(b.days)-1], Days: len(b.days), Capital: b.cfg.Capital,
-		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist}
+		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist,
+		MarketActions: b.actions}
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
 	mean := 0.0

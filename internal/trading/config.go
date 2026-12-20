@@ -252,8 +252,9 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 // the bot may trade (STOCKS_TRADING_SYMBOLS, split by commas or spaces) and the sleeve mix
 // (sleevesFromEnv). An empty cap is unset; one that is not a non-negative number stays unset too, and
 // an entry that is not a symbol is skipped. Each is a problem, named by variable only, as is a symbol
-// the sleeves read that the bot may not trade. Quotes, the USD/KRW rate, the daily closes and the
-// earnings are the caller's.
+// the sleeves read that the bot may not trade. The thresholds of the data and market checks are
+// GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings and the readers of the
+// market checks are the caller's.
 func ConfigFromEnv() (Config, []string) {
 	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}}
 	var problems []string
@@ -287,6 +288,8 @@ func ConfigFromEnv() (Config, []string) {
 	}
 	sleeves, more := sleevesFromEnv()
 	cfg.Sleeves, problems = sleeves, append(problems, more...)
+	guard, more := GuardFromEnv()
+	cfg.Guard, problems = guard, append(problems, more...)
 	outside := 0
 	for _, s := range SleeveSymbols(sleeves) {
 		if !cfg.Universe[s] {

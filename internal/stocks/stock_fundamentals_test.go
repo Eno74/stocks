@@ -16,8 +16,9 @@ import (
 )
 
 // fakeKisFundamentals answers the three fundamentals quotations. 005930 and 000660 are domestic
-// (000660 without foreign holdings), AAPL and QQQ (a fund: EPS and BPS 0) are on NASDAQ, KO (a loss)
-// on NYSE; anything else is quoted nowhere. KO's dividends come on two rights pages.
+// (000660 without foreign holdings, designated 관리종목, 단기과열 and 투자경고), AAPL and QQQ (a fund: EPS
+// and BPS 0) are on NASDAQ, KO (a loss) on NYSE; anything else is quoted nowhere. KO's dividends come
+// on two rights pages.
 func fakeKisFundamentals(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, fakeKisFundamentalsBody(t, w.Header(), r))
 }
@@ -32,9 +33,9 @@ func fakeKisFundamentalsBody(t *testing.T, out http.Header, r *http.Request) str
 		}
 		switch q.Get("FID_INPUT_ISCD") {
 		case "005930":
-			return ok + `{"stck_prpr":"70000","lstn_stcn":"1000","frgn_hldn_qty":"400","hts_frgn_ehrt":"80.00"}}`
+			return ok + `{"stck_prpr":"70000","lstn_stcn":"1000","frgn_hldn_qty":"400","hts_frgn_ehrt":"80.00","mang_issu_cls_code":"N","temp_stop_yn":"N","sltr_yn":"N","short_over_yn":"N","mrkt_warn_cls_code":"00"}}`
 		case "000660":
-			return ok + `{"stck_prpr":"100000","lstn_stcn":"500","frgn_hldn_qty":""}}`
+			return ok + `{"stck_prpr":"100000","lstn_stcn":"500","frgn_hldn_qty":"","mang_issu_cls_code":"Y","temp_stop_yn":"N","sltr_yn":"N","short_over_yn":"Y","mrkt_warn_cls_code":"02"}}`
 		}
 		return ok + `{"stck_prpr":"","lstn_stcn":"","frgn_hldn_qty":""}}`
 	case kisapi.OverseasDetailPath:

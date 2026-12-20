@@ -68,15 +68,16 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		}
 	}
 	sleeves, problems, err := trading.BacktestSleeves(*strategy)
-	for _, p := range problems {
+	guard, more := trading.GuardFromEnv()
+	for _, p := range append(problems, more...) {
 		fmt.Fprintln(out, "warning:", p)
 	}
 	if err != nil {
 		return err
 	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
-		Benchmark: *benchmark,
-		Costs:     trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{}}}
+		Benchmark: *benchmark, Guard: guard,
+		Costs: trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{}}}
 	switch cfg.Benchmark {
 	case "-":
 		cfg.Benchmark = ""
@@ -155,8 +156,20 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols []string, 
 	for _, d := range dividends {
 		data.Dividends = append(data.Dividends, trading.Dividend{Symbol: d.Symbol, Date: d.Date, Amount: d.Amount})
 	}
-	data.Earnings, err = tradingEarnings(market)(ctx, symbols)
-	return data, err
+	if data.Earnings, err = tradingEarnings(market)(ctx, symbols); err != nil {
+		return data, err
+	}
+	indices, err := market.TradingIndexBars(ctx, to)
+	if err != nil {
+		return data, err
+	}
+	data.Indices = make(map[string][]trading.Bar, len(indices))
+	for name, bars := range indices {
+		for _, b := range bars {
+			data.Indices[name] = append(data.Indices[name], trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close})
+		}
+	}
+	return data, nil
 }
 
 // won formats a won amount with thousands separators.
@@ -190,6 +203,14 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 	if b := r.Benchmark; b != nil {
 		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
 			"volatility %.2f%%\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR), b.MaxDrawdown*100, b.Volatility*100)
+	}
+	fmt.Fprintf(out, "market checks on the stored indices' opening gaps: %d\n", len(r.MarketActions))
+	for _, a := range r.MarketActions {
+		what := "sidecar: buys held"
+		if a.Action == "circuit_breaker" {
+			what = fmt.Sprintf("circuit breaker level %d: no order that trading day", a.Level)
+		}
+		fmt.Fprintf(out, "  %s %s %s (%s %s at the open)\n", a.Date, a.Market, what, a.Reference, pct(a.Move))
 	}
 	fmt.Fprintf(out, "\n%-10s %-15s %12s %12s %9s %9s %12s %6s  %s\n", "sleeve", "strategy", "capital", "profit", "contrib",
 		"return", "value", "orders", "rests at the end")
