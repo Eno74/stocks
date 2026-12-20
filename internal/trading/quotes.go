@@ -54,46 +54,60 @@ func TossUSDKRW(m *toss.Market) func(context.Context) (float64, error) {
 // market's date of at; ok is false when the broker has no regular session that day.
 type CalendarFunc func(ctx context.Context, market string, at time.Time) (Session, bool, error)
 
+// tossHours is a regular session of Toss's market calendar.
+type tossHours struct {
+	Start   string  `json:"startTime"`
+	Auction *string `json:"singlePriceAuctionStartTime"`
+	End     string  `json:"endTime"`
+}
+
+// tossRegular reads Toss's regular session of market ("KR" or "US") on its local date
+// (/api/v1/market-calendar/KR and US, docs/trading.md 7): nil on a day without one, errTossOtherDate
+// when Toss answers for another date. KR is the integrated (KRX and NXT) session.
+func tossRegular(ctx context.Context, m *toss.Market, market, date string) (*tossHours, error) {
+	var res struct {
+		Today struct {
+			Date       string `json:"date"`
+			Integrated *struct {
+				Regular *tossHours `json:"regularMarket"`
+			} `json:"integrated"`
+			Regular *tossHours `json:"regularMarket"`
+		} `json:"today"`
+	}
+	if err := m.Get(ctx, "/api/v1/market-calendar/"+market, url.Values{"date": {date}}, &res); err != nil {
+		return nil, err
+	}
+	regular := res.Today.Regular
+	if market == "KR" {
+		regular = nil
+		if res.Today.Integrated != nil {
+			regular = res.Today.Integrated.Regular
+		}
+	}
+	if res.Today.Date != date {
+		return nil, errTossOtherDate
+	}
+	return regular, nil
+}
+
+// errTossOtherDate is a market calendar answer for a date other than the one asked.
+var errTossOtherDate = errors.New("toss market calendar: the answer is for another date")
+
 // TossCalendar reads Toss's market hours through the market-data capability of a Toss client
 // (/api/v1/market-calendar/KR and US): the regular session of the day, for KRX up to its closing
 // auction. A day Toss does not answer for, or without a regular session, is closed.
 func TossCalendar(m *toss.Market) CalendarFunc {
-	type hours struct {
-		Start   string  `json:"startTime"`
-		Auction *string `json:"singlePriceAuctionStartTime"`
-		End     string  `json:"endTime"`
-	}
 	return func(ctx context.Context, market string, at time.Time) (Session, bool, error) {
-		loc := shared.Seoul
-		switch market {
-		case "KR":
-		case "US":
-			loc = shared.NewYork
-		default:
+		loc := shared.MarketLocation(market)
+		if loc == nil {
 			return Session{}, false, nil
 		}
-		date := at.In(loc).Format(shared.DateLayout)
-		var res struct {
-			Today struct {
-				Date       string `json:"date"`
-				Integrated *struct {
-					Regular *hours `json:"regularMarket"`
-				} `json:"integrated"`
-				Regular *hours `json:"regularMarket"`
-			} `json:"today"`
+		regular, err := tossRegular(ctx, m, market, at.In(loc).Format(shared.DateLayout))
+		if errors.Is(err, errTossOtherDate) || err == nil && regular == nil {
+			return Session{}, false, nil
 		}
-		if err := m.Get(ctx, "/api/v1/market-calendar/"+market, url.Values{"date": {date}}, &res); err != nil {
+		if err != nil {
 			return Session{}, false, err
-		}
-		regular := res.Today.Regular
-		if market == "KR" {
-			regular = nil
-			if res.Today.Integrated != nil {
-				regular = res.Today.Integrated.Regular
-			}
-		}
-		if res.Today.Date != date || regular == nil {
-			return Session{}, false, nil
 		}
 		end := regular.End
 		if regular.Auction != nil {

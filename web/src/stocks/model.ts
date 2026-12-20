@@ -136,6 +136,33 @@ export interface StockEventList {
   sources: StockEventSource[];
 }
 
+/** A trading day whose regular session is not the usual one, on its market's wall clock (HH:MM; a KRX close ends the closing auction). */
+export interface MarketSpecialHour {
+  date: string;
+  open: string;
+  close: string;
+}
+
+/**
+ * One market's calendar as the server's order sessions use it: the closed weekdays and the days of special
+ * hours from `from` through `to` (market-local dates), merged from the broker's calendar and the built-in
+ * tables. `source` and `fetchedAt` name the broker calendar in use, null when the tables answer alone.
+ */
+export interface MarketCalendarMarket {
+  market: 'KR' | 'US';
+  from: string;
+  to: string;
+  closed: string[];
+  hours: MarketSpecialHour[];
+  source: string | null;
+  fetchedAt: string | null;
+}
+
+/** GET /api/stocks/market-calendar. */
+export interface MarketCalendar {
+  markets: MarketCalendarMarket[];
+}
+
 /** FRED series behind the market weather: 10Y−2Y curve, high-yield spread, VIX and the US 10-year yield. */
 export type MarketSignalId = 'curve' | 'highYield' | 'vix' | 'us10y';
 

@@ -39,6 +39,10 @@ func TestRegularSession(t *testing.T) {
 		{"US", newYorkAt("2026-12-03 16:00"), false},
 		{"US", newYorkAt("2026-11-26 11:00"), false}, // Thanksgiving
 		{"US", newYorkAt("2027-03-26 11:00"), false}, // Good Friday
+		{"US", newYorkAt("2026-11-27 12:59"), true},  // early close at 13:00
+		{"US", newYorkAt("2026-11-27 13:00"), false},
+		{"KR", seoulAt(t, "2026-11-19 09:30"), false}, // the exam day opens at 10:00
+		{"KR", seoulAt(t, "2026-11-19 16:29"), true},  // and closes at 16:30
 		{"US", newYorkAt("2026-12-25 11:00"), false},
 		// The New York date decides: 23:30 Seoul on a Seoul holiday is a US session.
 		{"US", seoulAt(t, "2026-12-31 23:30"), true},

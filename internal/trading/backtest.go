@@ -318,11 +318,11 @@ func containsString(list []string, s string) bool {
 }
 
 // locationOf is market's location and its regular hours.
-func locationOf(market string) (*time.Location, shared.Hours, map[int][]string) {
+func locationOf(market string) (*time.Location, shared.Hours) {
 	if market == "US" {
-		return shared.NewYork, shared.NYSEHours, shared.NYSEHolidays
+		return shared.NewYork, shared.NYSEHours
 	}
-	return shared.Seoul, shared.KRXHours, shared.KRXHolidays
+	return shared.Seoul, shared.KRXHours
 }
 
 func marketOfLocation(loc *time.Location) string {
@@ -332,12 +332,12 @@ func marketOfLocation(loc *time.Location) string {
 	return "KR"
 }
 
-// session reports whether market has a session on the local date of day: the holiday table's answer in
-// a year it lists, else whether a stored bar of the market has that date.
+// session reports whether market has a session on the local date of day: the calendar's answer on a
+// day it covers (shared.MarketDay), else whether a stored bar of the market has that date.
 func (b *backtest) session(market string, day time.Time) bool {
-	_, _, holidays := locationOf(market)
-	if _, listed := holidays[day.Year()]; listed {
-		_, ok := OrderSession(market, time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location()))
+	noon := time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, day.Location())
+	if _, known := shared.MarketDay(market, noon); known {
+		_, ok := OrderSession(market, noon)
 		return ok
 	}
 	return b.sessions[market][day.Format(shared.DateLayout)]
@@ -346,7 +346,7 @@ func (b *backtest) session(market string, day time.Time) bool {
 // calendar is the sessions as known at now: none after now's local date.
 func (b *backtest) calendar(now time.Time) Calendar {
 	return func(market string, day time.Time) bool {
-		loc, _, _ := locationOf(market)
+		loc, _ := locationOf(market)
 		if day.Format(shared.DateLayout) > now.In(loc).Format(shared.DateLayout) {
 			return false
 		}
@@ -364,13 +364,13 @@ func (b *backtest) tickAt(market string, local time.Time) (time.Time, bool) {
 	if s, ok := OrderSession(market, local.Add(12*time.Hour)); ok {
 		return s.Open.Add(open), true
 	}
-	_, hours, _ := locationOf(market)
+	_, hours := locationOf(market)
 	return local.Add(time.Duration(hours.Open) * time.Minute).Add(open), true
 }
 
 // settled is the last local date of market whose session had closed at t (regular hours).
 func settled(market string, t time.Time) string {
-	loc, hours, _ := locationOf(market)
+	loc, hours := locationOf(market)
 	local := t.In(loc)
 	if local.Hour()*60+local.Minute() >= hours.Close {
 		return local.Format(shared.DateLayout)
@@ -380,7 +380,7 @@ func settled(market string, t time.Time) string {
 
 // closedAt is when market's regular session of date closed.
 func closedAt(market, date string) time.Time {
-	loc, hours, _ := locationOf(market)
+	loc, hours := locationOf(market)
 	d, _ := time.ParseInLocation(shared.DateLayout, date, loc)
 	return d.Add(time.Duration(hours.Close) * time.Minute)
 }
@@ -408,7 +408,7 @@ func (b *backtest) quote(symbol, market string, t time.Time) (Quote, bool) {
 	bars := ph.Bars
 	q := Quote{Market: ph.Market, Currency: ph.Currency}
 	if ph.Market == market {
-		loc, _, _ := locationOf(market)
+		loc, _ := locationOf(market)
 		today := t.In(loc).Format(shared.DateLayout)
 		if i := sort.Search(len(bars), func(i int) bool { return bars[i].Date >= today }); i < len(bars) && bars[i].Date == today {
 			q.Price, q.At = bars[i].Open, t
@@ -484,7 +484,7 @@ func (b *backtest) notices(t time.Time) ([]Notice, map[string]FilingCover) {
 		if !ok {
 			return "", false
 		}
-		loc, _, _ := locationOf(ph.Market)
+		loc, _ := locationOf(ph.Market)
 		return t.In(loc).Format(shared.DateLayout), true
 	}
 	var out []Notice
@@ -505,7 +505,7 @@ func (b *backtest) notices(t time.Time) ([]Notice, map[string]FilingCover) {
 // credit books the distributions of market's symbols whose ex-date has come by t's tick, on the shares
 // held before it (the tick's orders come after).
 func (b *backtest) credit(market string, t time.Time) {
-	loc, _, _ := locationOf(market)
+	loc, _ := locationOf(market)
 	today := t.In(loc).Format(shared.DateLayout)
 	for i, dv := range b.data.Dividends {
 		ph, ok := b.data.Prices[dv.Symbol]
@@ -537,7 +537,7 @@ func (b *backtest) marketChecks(market string, t time.Time) (halted, holdBuys bo
 	if b.halted == day {
 		return true, false
 	}
-	loc, _, _ := locationOf(market)
+	loc, _ := locationOf(market)
 	today := t.In(loc).Format(shared.DateLayout)
 	var levels []IndexLevel
 	for _, name := range backtestReferences[market] {

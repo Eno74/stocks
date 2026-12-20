@@ -15,6 +15,8 @@ func TestOrderSession(t *testing.T) {
 		{"KRX day", "KR", "2026-12-21 08:00", "09:00", "15:20"},
 		{"KRX exam day", "KR", "2026-11-19 12:00", "10:00", "16:20"},
 		{"KRX first session of 2027", "KR", "2027-01-04 12:00", "10:00", "15:20"},
+		{"KRX exam day 2027", "KR", "2027-11-18 12:00", "10:00", "16:20"},
+		{"KRX Labor Day substitute 2027", "KR", "2027-05-03 12:00", "", ""},
 		{"KRX holiday", "KR", "2026-12-25 12:00", "", ""},
 		{"KRX year-end closure", "KR", "2026-12-31 12:00", "", ""},
 		{"KRX Saturday", "KR", "2026-12-26 12:00", "", ""},

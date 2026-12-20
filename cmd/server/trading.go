@@ -124,6 +124,18 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	return engine, cfg.Alerts
 }
 
+// marketCalendar is the daily refresh of the holiday calendar from Toss's market calendar
+// (docs/trading.md 7 '휴장일 표 갱신') through the market-data capability of tc, nil without a Toss
+// client (a demo has none): the built-in tables alone answer then. Its alerts go with the trading
+// alerts, which only log when nil.
+func marketCalendar(db *sql.DB, tc *toss.Client, alerts *trading.Alerts) *trading.CalendarRefresher {
+	if tc == nil {
+		log.Print("no Toss client: the holiday calendar is the built-in tables only")
+		return nil
+	}
+	return trading.NewCalendarRefresher(db, trading.TossCalendarDay(tc.Market()), trading.CalendarSourceToss, alerts)
+}
+
 // webSession is what the trading API reads of a request's session: its audit reference and whether
 // it signed in recently (auth.RecentLogin).
 func webSession(r *http.Request) trading.WebSession {

@@ -14,6 +14,7 @@ import {
   watchSession,
 } from './lib/session.ts';
 import {
+  getMarketCalendar,
   getMarketIndices,
   getMarketWeather,
   getStockEvents,
@@ -45,6 +46,8 @@ async function refreshStocksMarket(): Promise<boolean> {
 }
 
 const SLOW_TARGETS: readonly RefreshTarget[] = ['stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures'];
+/** The market calendar drives session times on every screen, so it refreshes whatever is on screen. */
+const CALENDAR_TARGET: RefreshTarget = 'stocksCalendar';
 
 /** Registers the refreshers and starts the periodic refresh. Returns a function that stops everything. */
 export function startApp(): () => void {
@@ -61,6 +64,7 @@ export function startApp(): () => void {
     stocksWeather: guarded(() => refreshCache(caches.stocksWeather, getMarketWeather)),
     stocksGrades: guarded(() => refreshCache(caches.stocksGrades, getStockGrades)),
     stocksFigures: guarded(() => refreshCache(caches.stocksFigures, getWatchlistFigures)),
+    stocksCalendar: guarded(() => refreshCache(caches.stocksCalendar, getMarketCalendar)),
   });
 
   const refreshActive = (targets: readonly RefreshTarget[]) => {
@@ -80,6 +84,7 @@ export function startApp(): () => void {
       slowAt = Date.now();
       marketAt = slowAt;
       refreshActive(['stocksMarket', ...SLOW_TARGETS]);
+      void requestRefresh(CALENDAR_TARGET);
     } else if (key === null) {
       refreshedFor = null;
     }
@@ -101,6 +106,7 @@ export function startApp(): () => void {
     if (now - slowAt >= SLOW_PERIOD_MS) {
       slowAt = now;
       refreshActive(SLOW_TARGETS);
+      void requestRefresh(CALENDAR_TARGET);
     }
   };
 

@@ -17,36 +17,28 @@ type Session struct{ Open, Close time.Time }
 func (s Session) Contains(t time.Time) bool { return !t.Before(s.Open) && t.Before(s.Close) }
 
 // OrderSession is the continuous regular session of market ("KR" or "US") on the local date of at
-// (docs/trading.md 7): KRX 09:00–15:20 Seoul, NYSE 09:30–16:00 New York, moved on the days of
-// shared.KRXSpecialHours and shared.NYSESpecialHours. It fails closed: ok is false on a weekend, a
-// holiday, a date whose year the holiday table lacks, and an unknown market. Pre-market, after-hours
-// and NXT trading are never in it.
+// (docs/trading.md 7): KRX 09:00–15:20 Seoul, NYSE 09:30–16:00 New York, as shared.MarketDay has the
+// day from the fetched broker calendar and the built-in tables (the stricter of the two where both
+// answer), so special hours (a late open, an early close) move it. It fails closed: ok is false on a
+// weekend, a holiday, a weekday neither calendar covers, and an unknown market. Pre-market,
+// after-hours and NXT trading are never in it.
 func OrderSession(market string, at time.Time) (Session, bool) {
-	var (
-		loc      *time.Location
-		holidays map[int][]string
-		hours    shared.Hours
-		special  map[string]shared.Hours
-		auction  time.Duration
-	)
-	switch market {
-	case "KR":
-		loc, holidays, hours, special, auction = shared.Seoul, shared.KRXHolidays, shared.KRXHours, shared.KRXSpecialHours, krxClosingAuction
-	case "US":
-		loc, holidays, hours, special = shared.NewYork, shared.NYSEHolidays, shared.NYSEHours, shared.NYSESpecialHours
-	default:
+	day, known := shared.MarketDay(market, at)
+	if !known || !day.Open {
 		return Session{}, false
 	}
-	local := at.In(loc)
-	if trading, listed := shared.TradingDay(holidays, local); !trading || !listed {
-		return Session{}, false
+	var auction time.Duration
+	if market == "KR" {
+		auction = krxClosingAuction
 	}
-	if h, ok := special[local.Format(shared.DateLayout)]; ok {
-		hours = h
-	}
+	local := at.In(shared.MarketLocation(market))
 	y, m, d := local.Date()
-	open := time.Date(y, m, d, hours.Open/60, hours.Open%60, 0, 0, loc)
-	closing := time.Date(y, m, d, hours.Close/60, hours.Close%60, 0, 0, loc).Add(-auction)
+	loc := local.Location()
+	open := time.Date(y, m, d, day.Hours.Open/60, day.Hours.Open%60, 0, 0, loc)
+	closing := time.Date(y, m, d, day.Hours.Close/60, day.Hours.Close%60, 0, 0, loc).Add(-auction)
+	if !open.Before(closing) {
+		return Session{}, false
+	}
 	return Session{Open: open, Close: closing}, true
 }
 

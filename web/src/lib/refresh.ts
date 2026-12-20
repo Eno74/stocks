@@ -2,7 +2,7 @@
 // fetched. The page registers the refreshers once at start-up (bootstrap.ts);
 // cards call requestRefresh, which reports the outcome only.
 
-export const REFRESH_TARGETS = ['stocksMarket', 'stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures'] as const;
+export const REFRESH_TARGETS = ['stocksMarket', 'stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures', 'stocksCalendar'] as const;
 
 export type RefreshTarget = (typeof REFRESH_TARGETS)[number];
 
