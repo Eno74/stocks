@@ -17,10 +17,13 @@ import (
 // the alerts it sends to the Discord trading channel (nil without one); a nil engine when trading is
 // off or cannot run, why logged by variable name only. Its quotes and USD/KRW rate come through the
 // market-data capability of tc, the Toss client stocks uses, so both share its one token; its
-// strategies' daily closes and earnings come from market's store, and the symbols they read join
-// market's daily collections (so call it before the collectors start). No order capability is built:
-// the paper broker is in the server.
+// strategies' daily closes and earnings come from market's store. The symbols the configured sleeves
+// read join market's daily collections in every mode, so a backtest has their history (docs/trading.md
+// 11; call it before the collectors start). No order capability is built: the paper broker is in the
+// server.
 func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts) {
+	cfg, problems := trading.ConfigFromEnv()
+	market.CollectAlso(trading.SleeveSymbols(cfg.Sleeves))
 	mode, err := trading.ModeFromEnv()
 	if err != nil {
 		log.Printf("%v: auto-trading is off", err)
@@ -33,7 +36,6 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 		log.Print("TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: paper trading is off")
 		return nil, nil
 	}
-	cfg, problems := trading.ConfigFromEnv()
 	for _, p := range problems {
 		log.Print(p)
 	}
@@ -45,7 +47,6 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 		log.Printf("%v: paper trading is off", err)
 		return nil, nil
 	}
-	market.CollectAlso(trading.SleeveSymbols(cfg.Sleeves))
 	log.Printf("paper trading: %d sleeves; halted until the paper broker reconciles, then under the saved halt state", len(cfg.Sleeves))
 	return engine, cfg.Alerts
 }

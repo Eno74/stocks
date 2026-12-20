@@ -59,4 +59,36 @@ func TestTradingInputs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(reports, wantReports) {
 		t.Fatalf("reports = %+v (%v)", reports, err)
 	}
+
+	// A backtest's bars: Toss's where it has the date, Yahoo's split-adjusted ones before, none after to.
+	for _, row := range []struct {
+		symbol, date string
+		open, close  float64
+	}{
+		{"9Z0001", "2026-01-29", 102, 103}, {"9Z0001", "2026-01-30", 104, 105}, {"9Z0001", "2027-02-01", 130, 131},
+		{"ZZZZ", "2026-01-29", 10, 11},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+			VALUES ('stock', ?, ?, ?, 0, 0, ?, 0)`, row.symbol, row.date, row.open, row.close); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prices, err := s.TradingPrices(ctx, []string{"9Z0001", "ZZZZ", "9Z0003"}, "2027-01-29")
+	wantPrices := map[string]PriceHistory{
+		"9Z0001": {"KR", "KRW", []PriceBar{{"2026-01-28", 100, 100}, {"2026-01-29", 102, 103}, {"2026-01-30", 104, 105},
+			{"2027-01-29", 120, 120}}},
+		"ZZZZ": {"US", "USD", []PriceBar{{"2026-01-29", 10, 11}}},
+	}
+	if err != nil || !reflect.DeepEqual(prices, wantPrices) {
+		t.Fatalf("prices = %+v (%v)", prices, err)
+	}
+	for _, q := range []string{`('ZZZZ', '2026-02-10', 0.5)`, `('ZZZZ', '2027-02-10', 0.5)`, `('9Z0002', '2026-03-10', 300)`} {
+		if _, err := s.db.Exec(`INSERT INTO stock_dividends (symbol, date, amount) VALUES ` + q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dividends, err := s.TradingDividends(ctx, []string{"ZZZZ"}, "2027-01-29")
+	if err != nil || !reflect.DeepEqual(dividends, []Distribution{{"ZZZZ", "2026-02-10", 0.5}}) {
+		t.Fatalf("dividends = %+v (%v)", dividends, err)
+	}
 }

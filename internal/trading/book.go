@@ -72,31 +72,40 @@ func replay(fills []fill) map[string]*positions {
 	for _, f := range fills {
 		p := out[f.sleeve]
 		if p == nil {
-			p = &positions{lots: map[string]*lot{}, realized: map[string]float64{}, filled: map[int64]float64{}}
+			p = newPositions()
 			out[f.sleeve] = p
 		}
-		l := p.lots[f.symbol]
-		if l == nil {
-			l = &lot{currency: f.currency}
-			p.lots[f.symbol] = l
-		}
-		p.filled[f.intentID] += f.quantity
-		if f.side == SideBuy {
-			l.qty += f.quantity
-			l.cost += f.quantity * f.price * f.fx
-			l.local += f.quantity * f.price
-			continue
-		}
-		share, local := l.cost/l.qty, l.avg()
-		p.realized[tradingDay(f.at)] += (f.price*f.fx - share) * f.quantity
-		l.qty -= f.quantity
-		l.cost -= share * f.quantity
-		l.local -= local * f.quantity
-		if l.qty == 0 {
-			l.cost, l.local = 0, 0
-		}
+		p.apply(f)
 	}
 	return out
+}
+
+func newPositions() *positions {
+	return &positions{lots: map[string]*lot{}, realized: map[string]float64{}, filled: map[int64]float64{}}
+}
+
+// apply books f, the next fill of the sleeve.
+func (p *positions) apply(f fill) {
+	l := p.lots[f.symbol]
+	if l == nil {
+		l = &lot{currency: f.currency}
+		p.lots[f.symbol] = l
+	}
+	p.filled[f.intentID] += f.quantity
+	if f.side == SideBuy {
+		l.qty += f.quantity
+		l.cost += f.quantity * f.price * f.fx
+		l.local += f.quantity * f.price
+		return
+	}
+	share, local := l.cost/l.qty, l.avg()
+	p.realized[tradingDay(f.at)] += (f.price*f.fx - share) * f.quantity
+	l.qty -= f.quantity
+	l.cost -= share * f.quantity
+	l.local -= local * f.quantity
+	if l.qty == 0 {
+		l.cost, l.local = 0, 0
+	}
 }
 
 // held is the shares of symbol held.

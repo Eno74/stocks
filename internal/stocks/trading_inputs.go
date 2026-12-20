@@ -94,3 +94,85 @@ func (s *Server) EarningsReports(ctx context.Context, symbols []string) ([]Earni
 	}
 	return out, rows.Err()
 }
+
+// PriceBar is one stored daily bar of a symbol: its market-local date and the open and close adjusted
+// for splits only.
+type PriceBar struct {
+	Date        string
+	Open, Close float64
+}
+
+// PriceHistory is a symbol's market ("KR" or "US"), currency and stored daily bars, oldest first.
+type PriceHistory struct {
+	Market   string
+	Currency string
+	Bars     []PriceBar
+}
+
+// TradingPrices reads, for a backtest of the strategies, each symbol's stored daily bars up to the date
+// to (inclusive): Toss's daily candles, and Yahoo's split-adjusted open and close on the dates Toss has
+// none (Yahoo goes back further). A symbol without any bar is missing.
+func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string) (map[string]PriceHistory, error) {
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, open, close FROM stock_daily_candles
+		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1)) AND date <= ?2
+		UNION ALL
+		SELECT symbol, date, open, close FROM stock_yahoo_candles y
+		WHERE symbol IN (SELECT value FROM json_each(?1)) AND date <= ?2 AND NOT EXISTS (SELECT 1 FROM stock_daily_candles d
+			WHERE d.kind = 'stock' AND d.symbol = y.symbol AND d.date = y.date)
+		ORDER BY 1, 2`, string(list), to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]PriceHistory{}
+	for rows.Next() {
+		var symbol string
+		var b PriceBar
+		if err := rows.Scan(&symbol, &b.Date, &b.Open, &b.Close); err != nil {
+			return nil, err
+		}
+		h, ok := out[symbol]
+		if !ok {
+			h = PriceHistory{Market: stockMarketOf(symbol), Currency: stockCurrencyOf(symbol)}
+		}
+		h.Bars = append(h.Bars, b)
+		out[symbol] = h
+	}
+	return out, rows.Err()
+}
+
+// Distribution is one stored cash dividend of a symbol: per share in its currency on its market-local
+// ex-date, adjusted for later splits.
+type Distribution struct {
+	Symbol string
+	Date   string
+	Amount float64
+}
+
+// TradingDividends reads the stored dividends of symbols with an ex-date up to to (inclusive), oldest
+// first.
+func (s *Server) TradingDividends(ctx context.Context, symbols []string, to string) ([]Distribution, error) {
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, amount FROM stock_dividends
+		WHERE symbol IN (SELECT value FROM json_each(?)) AND date <= ? ORDER BY date, symbol`, string(list), to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Distribution
+	for rows.Next() {
+		var d Distribution
+		if err := rows.Scan(&d.Symbol, &d.Date, &d.Amount); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
