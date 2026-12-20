@@ -1,0 +1,93 @@
+/*
+ * Design tokens: the same names and values as the variables of the Figma file 'stocks D안'
+ * (collections Color with Light and Dark modes, Spacing, Radius, Typography). A Figma name
+ * a/b is --b here (bg/paper is --paper, space/12 is --space-12, size/body is --size-body).
+ * Colour is for data: red up, blue down, amber for what needs a look; the chrome stays in
+ * ink and grey. The page follows the system's light or dark setting.
+ */
+
+/* IBM Plex Sans KR cut down to the app's glyphs and renamed (OFL Reserved Font Name);
+   scripts/subset-fonts.py writes the files, assets/fonts/OFL.txt is the license. */
+@font-face {
+  font-family: 'Stocks Sans KR';
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/StocksSansKR-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Stocks Sans KR';
+  font-weight: 500;
+  font-display: swap;
+  src: url('../assets/fonts/StocksSansKR-Medium.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Stocks Sans KR';
+  font-weight: 600;
+  font-display: swap;
+  src: url('../assets/fonts/StocksSansKR-SemiBold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Stocks Sans KR';
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/StocksSansKR-Bold.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Color: light-dark(Light, Dark). */
+  --paper: light-dark(#ffffff, #1a1d22);
+  --well: light-dark(#f3f4f6, #21252b);
+  --sunk: light-dark(#e9ecef, #2a2f36);
+  --rule: light-dark(#d9dde2, #363c45);
+  --hair: light-dark(#eaedf0, #2b3037);
+  --ink: light-dark(#1c2026, #e8eaed);
+  --ink2: light-dark(#59616b, #a9b0b9);
+  --ink3: light-dark(#878f99, #7f8792);
+  --up: light-dark(#d22f3b, #f0646d);
+  --up-soft: light-dark(#fbe8e9, #3b2327);
+  --dn: light-dark(#1c60d0, #5f9cff);
+  --dn-soft: light-dark(#e7eefb, #1f2a3d);
+  --note: light-dark(#9c6210, #e3a64c);
+  --note-soft: light-dark(#fbf0dc, #3a2f1c);
+  --ma5: light-dark(#c27f12, #e0a33c);
+  --ma20: light-dark(#7651d9, #a58cf2);
+  --ma60: light-dark(#11807a, #3fb5ad);
+  --focus: light-dark(#1c2026, #e8eaed);
+
+  /* Spacing. */
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-10: 10px;
+  --space-12: 12px;
+  --space-14: 14px;
+  --space-16: 16px;
+  --space-18: 18px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-28: 28px;
+  --space-32: 32px;
+  --space-36: 36px;
+
+  /* Radius: small tags, then inputs and buttons; sections have no frame. */
+  --radius-tag: 4px;
+  --radius-control: 6px;
+  --radius-none: 0;
+
+  /* Typography. */
+  --font-family: 'Stocks Sans KR', 'IBM Plex Sans KR', system-ui, sans-serif;
+  --size-price: 38px;
+  --size-summary: 27px;
+  --size-section: 18px;
+  --size-card: 15px;
+  --size-body: 14px;
+  --size-table: 13px;
+  --size-aux: 12px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+}

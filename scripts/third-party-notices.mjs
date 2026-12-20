@@ -58,12 +58,15 @@ function goPackages() {
   ];
 }
 
-/** npm packages with code in a production build of web/, from the same plugin that writes web/dist's notices. */
-async function webPackages(bundledPackages) {
+/** npm packages with code in a production build of web/ and the fonts it ships, from the same plugin that writes web/dist's notices. */
+async function webPackages(bundledPackages, bundledFonts) {
   const { build } = await import(pathToFileURL(join(web, 'node_modules', 'vite', 'dist', 'node', 'index.js')).href);
   const result = await build({ root: web, logLevel: 'error', build: { write: false } });
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((bundle) => bundle.output);
-  return bundledPackages(outputs.flatMap((item) => (item.type === 'chunk' ? item.moduleIds : [])));
+  return [
+    ...bundledPackages(outputs.flatMap((item) => (item.type === 'chunk' ? item.moduleIds : []))),
+    ...bundledFonts(outputs.map((item) => item.fileName)),
+  ];
 }
 
 function summary(packages) {
@@ -73,9 +76,9 @@ function summary(packages) {
 }
 
 if (!existsSync(join(web, 'node_modules', 'vite'))) throw new Error('run `npm --prefix web ci` first');
-const { bundledPackages, formatNotices } = await import(pathToFileURL(join(web, 'notices.mjs')).href);
+const { bundledPackages, bundledFonts, formatNotices } = await import(pathToFileURL(join(web, 'notices.mjs')).href);
 const goList = goPackages();
-const webList = await webPackages(bundledPackages);
+const webList = await webPackages(bundledPackages, bundledFonts);
 const text = [
   'Third-party notices for stocks',
   '',
@@ -86,7 +89,7 @@ const text = [
   'Go modules linked into the server (cmd/server):',
   summary(goList),
   '',
-  'npm packages bundled into the web app (web/dist, also shipped as web/dist/THIRD_PARTY_NOTICES.txt):',
+  'npm packages and fonts bundled into the web app (web/dist, also shipped as web/dist/THIRD_PARTY_NOTICES.txt):',
   summary(webList),
   '',
   rule,

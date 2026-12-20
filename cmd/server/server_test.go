@@ -238,6 +238,7 @@ func newWebDir(t *testing.T) string {
 		"assets/app.js":   "console.log(1)",
 		"assets/app.css":  "body{}",
 		"assets/logo.svg": "<svg/>",
+		"assets/a.woff2":  "wOF2",
 		".env":            "SECRET",
 	} {
 		p := filepath.Join(web, filepath.FromSlash(name))
@@ -263,6 +264,7 @@ func TestStaticServesThePageAndItsFiles(t *testing.T) {
 		{"/assets/app.js", "text/javascript; charset=utf-8", "console.log"},
 		{"/assets/app.css", "text/css; charset=utf-8", "body{}"},
 		{"/assets/logo.svg", "image/svg+xml", "<svg/>"},
+		{"/assets/a.woff2", "font/woff2", "wOF2"},
 	} {
 		rec := do(h, "GET", tc.target, "", "", "")
 		expect(t, rec, http.StatusOK)

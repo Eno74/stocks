@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { startApp } from './bootstrap.ts';
+import './styles/tokens.css';
 import './style.css';
 import './styles/layout.css';
 import './stocks/stocks.css';

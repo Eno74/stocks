@@ -21,6 +21,7 @@ var contentTypes = map[string]string{
 	".webmanifest": "application/manifest+json; charset=utf-8",
 	".map":         "application/json; charset=utf-8",
 	".svg":         "image/svg+xml",
+	".woff2":       "font/woff2",
 	".wasm":        "application/wasm",
 	".txt":         "text/plain; charset=utf-8",
 }

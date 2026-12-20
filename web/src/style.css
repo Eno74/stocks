@@ -1,3 +1,4 @@
+/* Base of every page: type, links, form controls, focus, numbers. Tokens are in styles/tokens.css. */
 html,
 body,
 #root {
@@ -9,17 +10,29 @@ body,
    the layout from shifting sideways. */
 html {
   scrollbar-gutter: stable;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
-  /* A fixed night-sky tint behind the translucent cards. */
-  background: radial-gradient(120% 70% at 50% -10%, #1a2342 0%, #0c1122 45%, #05050a 100%) fixed #05050a;
-  color: #e6e3f5;
-  font-family: sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--weight-regular) var(--size-body) / 1.5 var(--font-family);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.005em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
+/* Links are ink with a grey underline that darkens on hover; colour stays for data. */
 a {
-  color: #a9b8ff;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  text-decoration-color: var(--ink);
 }
 
 button,
@@ -28,10 +41,15 @@ select,
 textarea {
   font: inherit;
   color: inherit;
-  background: #14141f;
-  border: 1px solid #3a3a52;
-  border-radius: 4px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
   padding: 0.25rem 0.5rem;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink3);
 }
 
 button {
@@ -43,6 +61,19 @@ button:disabled {
   opacity: 0.5;
 }
 
+/* One focus ring for every control: ink, outside the box. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
+  border-color: var(--ink);
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -52,9 +83,35 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* Numbers (ui/Figure.tsx): fixed-width digits, the unit after them small and grey. */
+.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.num-unit {
+  margin-left: 1px;
+  font-size: 0.66em;
+  font-weight: var(--weight-medium);
+  color: var(--ink2);
+}
+
+/* Direction by Korean convention: up red, down blue, unchanged grey. */
+.stock-up {
+  color: var(--up);
+}
+
+.stock-down {
+  color: var(--dn);
+}
+
+.stock-flat {
+  color: var(--ink2);
+}
+
 .cache-error,
 [role='alert'] {
-  color: #e8a0a0;
+  color: var(--note);
 }
 
 .cache-error {
@@ -79,17 +136,18 @@ button:disabled {
 .toast {
   margin: 0;
   padding: 0.65rem 1.1rem;
-  border: 1px solid #dbe8ff26;
-  border-radius: 1rem;
-  background: #111c32e6;
-  color: #e6ecf5;
-  box-shadow: 0 8px 28px #02071340;
+  border: 1px solid var(--ink);
+  border-radius: var(--radius-control);
+  background: var(--ink);
+  color: var(--paper);
   pointer-events: auto;
   animation: toast-in 0.2s ease-out;
 }
 
 .toast-alert {
-  border-color: #ff8a8a80;
+  border-color: var(--note);
+  background: var(--note-soft);
+  color: var(--note);
 }
 
 @keyframes toast-in {
