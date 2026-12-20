@@ -151,4 +151,9 @@ func TestNewIsOffWithoutBothValuesAndNamesOnlyTheVariable(t *testing.T) {
 	if c, err := New(" "+testToken+"\n", " "+testChannel+" "); c == nil || err != nil || c.token != testToken || c.channel != testChannel {
 		t.Fatalf("padded values = %v, %v", c, err)
 	}
+	// Another channel's errors name its own variable.
+	if _, err := NewChannel(testToken, "#trades", "STOCKS_DISCORD_TRADE_CHANNEL_ID"); err == nil ||
+		err.Error() != "STOCKS_DISCORD_TRADE_CHANNEL_ID is not a channel ID" {
+		t.Fatalf("trading channel error = %v", err)
+	}
 }

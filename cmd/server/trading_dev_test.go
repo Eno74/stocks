@@ -1,0 +1,51 @@
+//go:build dev
+
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"stocks/internal/trading"
+)
+
+// The demo's trading engine never runs, but the page reads made-up sleeves, holdings and orders from
+// it and can halt and resume it.
+func TestDemoTrading(t *testing.T) {
+	t.Setenv("STOCKS_DEMO", "1")
+	s, db := newTestServer(t, "")
+	engine, alerts, run := newTrading(db, nil, s.stocks, "")
+	if engine == nil || alerts != nil || run {
+		t.Fatalf("demo trading: engine %v, alerts %v, run %v", engine != nil, alerts != nil, run)
+	}
+	s.trading = trading.NewAPI(db, engine, nil, webSession)
+	h := s.routes()
+	token := session(t, db, "sub-a", "a@example.com")
+	csrf := csrfOf(t, h, token)
+
+	rec := do(h, "GET", "/api/trading/status", "", token, "")
+	expect(t, rec, http.StatusOK)
+	var st struct {
+		Mode, Halt string
+		Reconciled bool
+		Sleeves    []struct {
+			ID       string
+			Holdings []struct{ Symbol string }
+		}
+		Account       struct{ Value *float64 }
+		RecentIntents []struct{ State string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 4 || len(st.Sleeves[0].Holdings) != 1 ||
+		st.Account.Value == nil || len(st.RecentIntents) != 8 || st.RecentIntents[0].State != "accepted" {
+		t.Fatalf("demo status = %s", rec.Body.String())
+	}
+	for _, path := range []string{"/api/trading/intents", "/api/trading/signals", "/api/trading/pnl", "/api/trading/audit", "/api/trading/limits"} {
+		expect(t, do(h, "GET", path, "", token, ""), http.StatusOK)
+	}
+	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/resume", `{}`, token, csrf), http.StatusOK)
+}

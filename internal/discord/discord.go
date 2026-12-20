@@ -44,9 +44,16 @@ type Client struct {
 	gap                  time.Duration // retryGap; tests set 0
 }
 
-// New is the client of channel with the bot token, or nil without both: the feature is off. A
-// missing or malformed value is an error that names the variable, never its value.
+// New is the client of channel (STOCKS_DISCORD_CHANNEL_ID) with the bot token, or nil without both:
+// the feature is off. A missing or malformed value is an error that names the variable, never its
+// value.
 func New(token, channel string) (*Client, error) {
+	return NewChannel(token, channel, "STOCKS_DISCORD_CHANNEL_ID")
+}
+
+// NewChannel is New for the channel set in the variable channelVar, which its errors name (the
+// trading channel's STOCKS_DISCORD_TRADE_CHANNEL_ID).
+func NewChannel(token, channel, channelVar string) (*Client, error) {
 	token, channel = strings.TrimSpace(token), strings.TrimSpace(channel)
 	switch {
 	case token == "" && channel == "":
@@ -54,11 +61,11 @@ func New(token, channel string) (*Client, error) {
 	case token == "":
 		return nil, errors.New("STOCKS_DISCORD_BOT_TOKEN is empty")
 	case channel == "":
-		return nil, errors.New("STOCKS_DISCORD_CHANNEL_ID is empty")
+		return nil, errors.New(channelVar + " is empty")
 	case strings.ContainsAny(token, " \t\r\n"):
 		return nil, errors.New("STOCKS_DISCORD_BOT_TOKEN is malformed")
 	case !channelRe.MatchString(channel):
-		return nil, errors.New("STOCKS_DISCORD_CHANNEL_ID is not a channel ID")
+		return nil, errors.New(channelVar + " is not a channel ID")
 	}
 	return &Client{
 		base:    shared.EnvOr("DISCORD_BASE_URL", defaultBase),

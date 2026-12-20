@@ -107,6 +107,14 @@ func (p *positions) held(symbol string) float64 {
 	return p.lots[symbol].qty
 }
 
+// filledShares is the shares of intent id filled.
+func (p *positions) filledShares(id int64) float64 {
+	if p == nil {
+		return 0
+	}
+	return p.filled[id]
+}
+
 // pnl is the profit of the sleeves ps in won at now (docs/trading.md 5), measured against rows, those
 // sleeves' daily rows. day is the trading day's profit: realized today plus the unrealized now less the
 // unrealized of the latest day before today. drawdown is how far the equity now (realized to date plus

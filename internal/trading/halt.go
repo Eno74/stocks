@@ -117,25 +117,48 @@ func StartupHalt(saved Halt, reconciled bool) Halt {
 // in the same transaction. It returns the state after and whether it changed; an unchanged state
 // writes nothing.
 func (l *Ledger) ApplyHalt(ctx context.Context, r HaltRequest, at time.Time) (State, bool, error) {
+	st, action, err := l.applyHalt(ctx, r, at, eitherWay)
+	return st, action != "", err
+}
+
+// haltWay is the direction a halt state change must take from the saved state.
+type haltWay int
+
+const (
+	eitherWay haltWay = iota
+	tightenOnly
+	loosenOnly
+)
+
+// errHaltWay refuses a change against its way: a halt that would loosen the saved state, or a resume
+// that would tighten it.
+var errHaltWay = errors.New("trading: the halt state change goes the other way")
+
+// applyHalt is ApplyHalt, refusing with errHaltWay a change to a state on the other side of the saved
+// one than way allows, and returning the audit action of the change ("" for none).
+func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
-		return State{}, false, err
+		return State{}, "", err
 	}
 	defer tx.Rollback()
 	prev, err := stateOf(ctx, tx)
 	if err != nil {
-		return State{}, false, err
+		return State{}, "", err
+	}
+	if from, to := prev.Halt.level(), r.To.level(); way == tightenOnly && to < from || way == loosenOnly && to > from {
+		return prev, "", fmt.Errorf("%w: from %s to %s", errHaltWay, prev.Halt, r.To)
 	}
 	halt, action, err := NextHalt(prev.Halt, r)
 	if err != nil || action == "" {
-		return prev, false, err
+		return prev, "", err
 	}
 	next := State{Mode: prev.Mode, Halt: halt, Reason: r.Reason, ChangedAt: at, ChangedBy: r.Actor.Kind}
 	if err := writeState(ctx, tx, prev, next, r.Actor, action, at); err != nil {
-		return State{}, false, err
+		return State{}, "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return State{}, false, err
+		return State{}, "", err
 	}
-	return next, true, nil
+	return next, action, nil
 }

@@ -12,10 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"stocks/internal/auth"
+	"stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 	"stocks/internal/stocks"
+	"stocks/internal/trading"
 )
 
 // This file exists only in a build made with -tags dev (see also internal/auth/dev.go and
@@ -74,6 +77,21 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 	clients := newBrokerClients()
 	market := stocks.New(db, clients.market())
 	return market, market.Start, clients, nil
+}
+
+// newTrading is, in demo mode, the demo's auto-trading engine on a ledger of made-up orders, which
+// never runs and sends no alert; otherwise what a production build runs.
+func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts, bool) {
+	if demo() {
+		engine, err := trading.NewDemoEngine(db, time.Now())
+		if err != nil {
+			log.Printf("demo trading: %v", err)
+			return nil, nil, false
+		}
+		return engine, nil, false
+	}
+	engine, alerts := tradingEngine(db, tc, market, publicURL)
+	return engine, alerts, engine != nil
 }
 
 // checkBuild lets a dev build start without a Google client; the dev login replaces it.

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -557,6 +558,13 @@ func (l *Ledger) Intent(ctx context.Context, id int64) (Intent, error) {
 // Intents reads the intents created in [from, to), oldest first.
 func (l *Ledger) Intents(ctx context.Context, from, to time.Time) ([]Intent, error) {
 	return l.intents(ctx, `created_at >= ? AND created_at < ?`, from.UnixMilli(), to.UnixMilli())
+}
+
+// RecentIntents reads the newest n intents, newest first.
+func (l *Ledger) RecentIntents(ctx context.Context, n int) ([]Intent, error) {
+	out, err := l.intents(ctx, `id IN (SELECT id FROM trade_intents ORDER BY created_at DESC, id DESC LIMIT ?)`, n)
+	slices.Reverse(out)
+	return out, err
 }
 
 // OpenIntents reads the intents in flight (submitting, accepted, partially filled, unknown or stuck),

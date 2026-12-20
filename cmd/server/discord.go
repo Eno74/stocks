@@ -4,10 +4,30 @@ import (
 	"context"
 	"log"
 	"os"
+	"strings"
 
 	"stocks/internal/discord"
 	"stocks/internal/stocks"
+	"stocks/internal/trading"
 )
+
+// tradingAlerts sends the auto-trading alerts (docs/trading.md 8) with the stocks bot to its own
+// channel, STOCKS_DISCORD_TRADE_CHANNEL_ID; nil when that channel is empty or a value does not read,
+// why logged by variable name only.
+func tradingAlerts(publicURL string) *trading.Alerts {
+	channel := os.Getenv("STOCKS_DISCORD_TRADE_CHANNEL_ID")
+	if strings.TrimSpace(channel) == "" {
+		log.Print("STOCKS_DISCORD_TRADE_CHANNEL_ID is empty: the Discord trading alerts are off")
+		return nil
+	}
+	bot, err := discord.NewChannel(os.Getenv("STOCKS_DISCORD_BOT_TOKEN"), channel, "STOCKS_DISCORD_TRADE_CHANNEL_ID")
+	if err != nil {
+		log.Printf("%v: the Discord trading alerts are off", err)
+		return nil
+	}
+	log.Print("Discord trading alerts: fills, rejections, halts and reconciliation mismatches")
+	return trading.NewAlerts(bot.Send, publicURL)
+}
 
 // discordJobs are the Discord loops this server runs: the morning summary, the price and thesis
 // alerts, the important-filing alerts and the breaking-news alerts, each when it can run. None runs

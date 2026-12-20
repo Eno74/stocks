@@ -1,6 +1,6 @@
 # 자동투자 방침과 설계
 
-이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **증권사 주문 코드는 아직 없다.** 들어온 것은 원장 표와 그 읽기·쓰기(8절), 위험 검사(5절)·긴급 정지 상태 머신(6절)·주문용 장 시간 판정(7절), 그리고 엔진·실행기·서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`, 4·5·7절)다(`internal/trading`). 첫 묶음 조합과 그 전략 네 개(정기 적립·현금·듀얼 모멘텀·실적 드리프트, 9절)도 들어왔다. 서버는 증권사에서 시세만 조회하며 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래 중 구현되지 않은 부분은 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
+이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **증권사 주문 코드는 아직 없다.** 들어온 것은 원장 표와 그 읽기·쓰기(8절), 위험 검사(5절)·긴급 정지 상태 머신(6절)·주문용 장 시간 판정(7절), 그리고 엔진·실행기·서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`, 4·5·7절)다(`internal/trading`). 첫 묶음 조합과 그 전략 네 개(정기 적립·현금·듀얼 모멘텀·실적 드리프트, 9절), 화면 API(`/api/trading/*`)와 디스코드 거래 알림(8절)도 들어왔다. 서버는 증권사에서 시세만 조회하며 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래 중 구현되지 않은 부분은 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
 
 값이 "미정"인 것은 소유자가 아직 정하지 않은 것이다(10절). 정해지면 이 문서에 적는다.
 
@@ -169,7 +169,7 @@ type Adapter interface {
 
 | 거는 방법 | 어디서 | 풀기 |
 |---|---|---|
-| 웹 '정지' | `POST /api/trading/halt`(세션과 CSRF) | 웹 '재개': 최근 로그인 세션, CSRF, 대사 통과 |
+| 웹 '정지' | `POST /api/trading/halt`(세션과 CSRF) | 웹 '재개'(`POST /api/trading/resume`): 로그인한 지 15분 안의 세션(`auth.RecentLogin`), CSRF, 대사 통과 |
 | 디스코드 `/halt`(선택, 미정) | HTTP 인터랙션 엔드포인트, Ed25519 서명 검사(표준 `crypto/ed25519`). 정지만 할 수 있다 | 웹만 |
 | 자동 | 손실 한도, 대사 불일치, 결과 모르는 주문, 증권사 오류 연속, 시세 끊김, 토큰 폐기 반복, 시계 어긋남 | 웹만(원인 확인 후) |
 | 서버 시작 | 서버는 늘 `HALTED`로 뜬다 | 대사가 통과하면 저장된 상태로 돌아감(정지였으면 정지 그대로) |
@@ -186,7 +186,7 @@ type Adapter interface {
 - 같은 상태로의 요청은 아무것도 쓰지 않는다(같은 자동 사유가 되풀이돼도 감사 행이 쌓이지 않는다). 허용되지 않는 요청은 `ErrHalt`.
 - 자동 사유(`HaltTrigger`)와 요구 상태: 일 손실(`daily_loss`), 일 주문 수(`daily_orders`), 시세 오래됨(`stale_quotes`)은 `REDUCING`; 기간 손실(`drawdown`), 대사 불일치(`reconcile_mismatch`), 결과 모르는 주문(`unknown_order`), 증권사 오류 연속(`broker_errors`), 토큰 폐기 반복(`token_revoked`), 시계 어긋남(`clock_skew`)은 `HALTED`. 자동 사유의 이름이 `reason`에 남는다.
 - `StartupHalt(저장된 상태, 대사 통과)`: 서버가 뜬 뒤 쓰는 상태. 대사가 통과하기 전에는 `HALTED`, 통과하면 저장된 상태. DB에는 쓰지 않는다.
-- 엔진(`engine.go`)은 뜬 뒤 대사가 통과하기 전에는 아무 주문도 내지 않는다. `Engine.ApplyHalt`는 `Ledger.ApplyHalt`에 엔진의 대사 결과를 넣어 부르므로, 그 전에는 재개가 `ErrHalt`다(화면 API가 이것을 부른다, 10절 6단계). 대사가 어긋나면 `reconcile_mismatch`로 `HALTED`를 저장하고 1분마다 다시 대사한다. 맞으면 저장된 상태로 돌고, 정지였으면 소유자가 재개할 때까지 정지다.
+- 엔진(`engine.go`)은 뜬 뒤 대사가 통과하기 전에는 아무 주문도 내지 않는다. `Engine.ApplyHalt`는 `Ledger.ApplyHalt`에 엔진의 대사 결과를 넣어 부르므로, 그 전에는 재개가 `ErrHalt`다(화면 API가 이것을 부른다, 8절 '화면 API'). 이 호출은 진행 중인 엔진 확인이 끝날 때까지 기다린 뒤 저장하므로, 웹 정지가 답한 뒤에는 그 전 상태로 판단한 주문이 나가지 않는다. 대사가 어긋나면 `reconcile_mismatch`로 `HALTED`를 저장하고 1분마다 다시 대사한다. 맞으면 저장된 상태로 돌고, 정지였으면 소유자가 재개할 때까지 정지다.
 - 저장된 상태가 `HALTED`면 엔진은 진행 중인 접수된 주문의 취소를 1분마다 요청한다(뜬 직후의 대사 전 `HALTED`는 취소하지 않는다).
 - `Halt.Allows(방향)`: `ACTIVE`는 매수·매도, `REDUCING`은 매도만, `HALTED`는 없음. 취소는 늘 된다.
 - 서버에 들어갈 수 없을 때를 위해 증권사 쪽에서 끄는 법을 `owner-checklist.md`에 한 줄로 둔다(실주문 단계에서).
@@ -234,7 +234,7 @@ type Adapter interface {
 
 ### 원장 표
 
-표는 `internal/store/schema.sql`에 있고 열과 규칙은 `data-model.md` 2절이 기준이다. 읽기·쓰기는 `internal/trading`의 `Ledger`(`ledger.go`)가 하고 엔진이 부른다. 웹 타입은 화면 API(10절 6단계)와 함께 만든다. 계좌번호와 잔고 원문은 넣지 않는다.
+표는 `internal/store/schema.sql`에 있고 열과 규칙은 `data-model.md` 2절이 기준이다. 읽기·쓰기는 `internal/trading`의 `Ledger`(`ledger.go`)가 하고 엔진과 화면 API가 부른다. 웹 타입은 `web/src/lib/model.ts`의 `Trading*`이다. 계좌번호와 잔고 원문은 넣지 않는다.
 
 | 표 | 내용 |
 |---|---|
@@ -257,7 +257,7 @@ type Adapter interface {
 
 ### 키와 계좌 정보
 
-- 서버 환경변수로만 읽는다(`architecture.md` 4절, 운영 환경 파일). 지금 읽는 것: `STOCKS_TRADING_MODE`, `STOCKS_TRADING_MAX_*`, `STOCKS_TRADING_SYMBOLS`. 앞으로(예정): `TOSS_ACCOUNT_SEQ`, `STOCKS_DISCORD_TRADE_CHANNEL_ID`. 선택 기능을 쓸 때만: `KIS_MOCK_APP_KEY`·`KIS_MOCK_APP_SECRET`·`KIS_MOCK_ACCOUNT_NO`(한투 모의), `STOCKS_DISCORD_PUBLIC_KEY`(디스코드 정지). `deploy/server.env.example`에는 이름과 빈 값만 둔다.
+- 서버 환경변수로만 읽는다(`architecture.md` 4절, 운영 환경 파일). 지금 읽는 것: `STOCKS_TRADING_MODE`, `STOCKS_TRADING_MAX_*`, `STOCKS_TRADING_SYMBOLS`, 묶음 변수(9절), `STOCKS_DISCORD_TRADE_CHANNEL_ID`. 앞으로(예정): `TOSS_ACCOUNT_SEQ`. 선택 기능을 쓸 때만: `KIS_MOCK_APP_KEY`·`KIS_MOCK_APP_SECRET`·`KIS_MOCK_ACCOUNT_NO`(한투 모의), `STOCKS_DISCORD_PUBLIC_KEY`(디스코드 정지). `deploy/server.env.example`에는 이름과 빈 값만 둔다.
 - 토스에는 조회 전용 키가 없다. 서버의 토스 키는 지금도 주문할 수 있는 키이고, 자동투자 코드는 키의 권한을 늘리지 않고 주문하는 코드 경로를 더한다. 허용 목록·모드 게이트·위험 검사는 **버그를 막는 장치**이며 서버 장악은 막지 못한다. 그때는 6절의 증권사 쪽 정지를 쓴다.
 - 토스 키는 이 서버 전용이다. 같은 키를 다른 도구에서 쓰면 토큰이 서로 폐기되어 주문 중에 끊긴다.
 - 한투 계좌번호는 한투로 주문하지 않으면 넣지 않는다.
@@ -279,14 +279,21 @@ type Adapter interface {
 
 ### 알림
 
-- 지금의 주식 전용 디스코드 봇(`STOCKS_DISCORD_BOT_TOKEN`)으로 거래 전용 채널(`STOCKS_DISCORD_TRADE_CHANNEL_ID`)에 보낸다.
-- 보낼 것: 장 시작 전 오늘 계획(목표와 예상 주문), 주문 접수·체결·거절·결과 모름·`stuck`, 손실 한도 접근과 도달, 정지·재개(주체 포함), 대사 불일치, 장 마감 뒤 일일 보고(손익·수수료·원장 건수).
-- 금액 표시: 미정(금액 그대로 또는 운용 자금 대비 비율). 계좌 정보는 보내지 않는다.
-- 알림 전송 실패로 주문을 멈추지는 않는다. 정지 알림이 연속으로 실패하면 웹 상태에 표시한다.
+- 주식 전용 디스코드 봇(`STOCKS_DISCORD_BOT_TOKEN`, 대시보드 봇과 별개)으로 거래 전용 채널(`STOCKS_DISCORD_TRADE_CHANNEL_ID`)에 보낸다(`alerts.go`). 채널이 비어 있으면 알림만 꺼지고 엔진은 돈다. 페이퍼 엔진이 돌 때만 켜진다.
+- 지금 보내는 것: 체결·부분 체결, 거절(증권사의 거절과 오류 코드, 위험 검사의 거절과 걸린 검사 이름), 결과 모름(`stuck`), 정지 상태가 바뀔 때(정지·매수 정지·재개, 주체와 이유), 대사 불일치(뜬 뒤 대사가 맞을 때까지 한 번). 같은 묶음·종목의 위험 검사 거절은 30분마다 다시 기록되지만 걸린 검사가 바뀔 때만 알린다.
+- 아직 보내지 않는 것: 장 시작 전 오늘 계획, 주문 접수, 손실 한도 접근, 장 마감 뒤 일일 보고.
+- 내용은 종목, 묶음, 방향, 주식 수, 체결가(그 종목의 통화)까지다. 원화 합계와 계좌 정보는 보내지 않는다(금액 표시는 미정, 10절). 멘션은 누구도 부르지 않는다.
+- 알림은 메모리 대기열(64건)에서 하나씩 보낸다. 전송 실패나 넘친 대기열로 주문을 멈추지 않고 로그에 남긴다. 정지 상태 알림이 연속으로 실패한 수는 상태 API(`alerts.haltFailures`)에 나온다.
 
-### 화면이 받을 API (계약만)
+### 화면 API
 
-`GET /api/trading/status`(모드, 정지 상태와 이유, 오늘 손익 비율, 한도 사용률), `POST /api/trading/halt`, `POST /api/trading/resume`(최근 로그인), `GET /api/trading/intents?date=`, `GET /api/trading/positions`(봇 몫 보유), `GET /api/trading/signals`, `GET`·`PUT /api/trading/limits`(조이기만), `GET /api/trading/events`(감사). dev 빌드 예시 데이터는 지어낸 계좌·종목으로 만든다.
+화면은 다른 PR이 만든다. 경로와 응답은 `architecture.md` 3절 API 표, 웹 타입은 `web/src/lib/model.ts`의 `Trading*`이다. 모두 세션이 필요하고 쓰기는 CSRF가 필요하다. 응답은 원장과 엔진이 마지막 확인에서 읽은 시세만 쓰고 증권사를 부르지 않는다.
+
+- `GET /api/trading/status`: 저장된 모드·정지 상태와 이유, 엔진이 도는지와 대사 통과 여부, 묶음별(설정 순서, 설정에서 빠졌지만 체결이 있는 묶음은 뒤) 자금·투입액·평가액·실현·평가 손익·오늘 손익·고점 대비 손실·오늘 주문 수·보유, 계좌 합계, 최근 주문 의도 20건, 알림 상태.
+- `POST /api/trading/halt`(`{to?: halted|reducing, reason?}`, 기본 `halted`): 조이기만 한다. `POST /api/trading/resume`(`{to?: active|reducing, reason?}`, 기본 `active`): 풀기만 하고, 로그인한 지 15분 안의 세션(아니면 403), 도는 엔진(아니면 503), 뜬 뒤 통과한 대사(아니면 409)가 있어야 한다. 반대 방향 요청은 409.
+- 로그(원장 읽기): `GET /api/trading/intents?date=`(그 거래일의 의도와 이벤트), `GET /api/trading/signals?date=`, `GET /api/trading/pnl?from=&to=`(일일 손익 행), `GET /api/trading/audit?limit=`(감사, 계정과 세션은 빼고).
+- `GET /api/trading/limits`: 키마다 상한·기본값·계좌 행·지금 값, 묶음마다 행과 지금 값. `PUT /api/trading/limits`(`{sleeve?, key, value}`): 상한 안(`CheckLimit`)이면서 지금 값보다 조이는 값만 저장한다. 같은 값은 그대로 저장되고, 느슨하게 되돌리는 경로는 웹에 없다(상한이 없는 키를 풀려면 행을 손으로 지운다).
+- dev 빌드의 예시 데이터 모드(`STOCKS_DEMO=1`)는 지어낸 종목의 묶음과 사흘 치 주문·정지·한도 기록을 가진 엔진을 만든다(`demo_dev.go`). 이 엔진은 돌지 않아 시세를 읽거나 주문하지 않고, 대사를 통과한 것으로 쳐서 정지·재개를 눌러 볼 수 있다.
 
 ## 9. 첫 묶음 조합과 전략
 
@@ -372,7 +379,24 @@ STOCKS_TRADING_DCA_START=2027-01
 STOCKS_TRADING_DRIFT_SYMBOLS=
 ```
 
-토스 키(`TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`)가 있어야 돈다. 처음 켜면 정지로 저장되어 웹에서 재개해야 움직인다(5절). 묶음 종목은 서버가 뜰 때 한 번 도는 일봉·야후 수집부터 대상에 들어가고(새 종목은 토스 10년, 야후 20년 치), 듀얼 모멘텀은 그 야후 수집이 끝나야 판단한다.
+토스 키(`TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`)가 있어야 돈다. 거래 알림을 받으려면 `STOCKS_DISCORD_TRADE_CHANNEL_ID`도 넣는다. 처음 켜면 정지로 저장되어 웹에서 재개해야 움직인다(5절, 아래 '화면 없이 재개하기'). 묶음 종목은 서버가 뜰 때 한 번 도는 일봉·야후 수집부터 대상에 들어가고(새 종목은 토스 10년, 야후 20년 치), 듀얼 모멘텀은 그 야후 수집이 끝나야 판단한다.
+
+### 화면 없이 재개하기
+
+정지·재개 단추는 화면 개편 PR이 만든다. 그 전에는 브라우저 콘솔에서 같은 API를 부른다.
+
+1. 서버가 뜬 뒤 첫 확인(1분 안)이 대사를 마치면 로그에 `trading: reconciled with the paper broker`가 남는다.
+2. 서비스에 다시 로그인한다. 재개는 로그인한 지 15분 안의 세션만 받는다.
+3. 그 탭의 개발자 도구 콘솔에서 부른다. 페이지의 `fetch`라서 세션 쿠키와 출처는 브라우저가 붙인다.
+
+```js
+const { csrf } = await (await fetch('/api/auth/me')).json();
+(await (await fetch('/api/trading/status')).json()).reconciled; // true여야 한다
+await (await fetch('/api/trading/resume', { method: 'POST', headers: { 'X-CSRF-Token': csrf },
+  body: JSON.stringify({ reason: '페이퍼 시작' }) })).json(); // { changed: true, state: { halt: 'active', … } }
+```
+
+멈출 때는 같은 방법으로 `POST /api/trading/halt`(`{ reason }`)를 부른다(최근 로그인은 필요 없다).
 
 ## 10. 진행 순서와 정할 것
 
@@ -386,7 +410,7 @@ PR 하나에 한 단계씩, 돈이 움직이지 않는 것부터 한다.
 | 3 | 거래 원장 표 | 없음 |
 | 4 | 위험 검사, 긴급 정지 상태 머신, 주문용 장 시간 판정(순수 함수) | 없음 |
 | 5 | 엔진, 실행기, 페이퍼 브로커, 묶음, `STOCKS_TRADING_MODE=off\|paper`, 첫 묶음 조합과 전략(9절, 들어옴) | 없음 |
-| 6 | `/api/trading/*`, 거래 알림, dev 예시 데이터 | 없음 |
+| 6 | `/api/trading/*`, 거래 알림, dev 예시 데이터(들어옴) | 없음 |
 | 7 | 같은 전략으로 저장된 일봉 리플레이(백테스트) | 없음 |
 | 8 | 토스 주문 어댑터(꺼진 채, 가짜 토스 서버 테스트만, `live` 모드 없음) | 없음 |
 | 선택 | 한투 모의 어댑터(`mock`), 디스코드 `/halt` | 없음 |
