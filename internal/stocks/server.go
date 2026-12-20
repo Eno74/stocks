@@ -11,7 +11,17 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+
+	kisapi "stocks/internal/brokerapi/kis"
+	tossapi "stocks/internal/brokerapi/toss"
 )
+
+// Brokers are the market-data capabilities of the broker clients cmd/server builds; the package never
+// sees the clients themselves. A nil field turns that source off.
+type Brokers struct {
+	Toss *tossapi.Market
+	KIS  *kisapi.Market
+}
 
 // queryer is a *sql.DB or *sql.Tx for the readers that run in and out of a transaction.
 type queryer interface {
@@ -63,11 +73,11 @@ type Server struct {
 	morningAt atomic.Pointer[MorningTime]
 }
 
-// New builds the stocks server over db. Stocks stay disabled (every route answers 403) unless
-// STOCKS_OWNER_EMAIL is set.
-func New(db *sql.DB) *Server {
+// New builds the stocks server over db and the brokers' market data. Stocks stay disabled (every
+// route answers 403) unless STOCKS_OWNER_EMAIL is set.
+func New(db *sql.DB, brokers Brokers) *Server {
 	s := &Server{db: db}
-	s.stocks = newStocksService()
+	s.stocks = newStocksService(brokers)
 	s.universe = gradeUniverses
 	if s.stocks != nil {
 		s.events = newEventCollector(s)

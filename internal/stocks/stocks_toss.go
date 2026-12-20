@@ -2,34 +2,27 @@ package stocks
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"log"
-	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	tossapi "stocks/internal/brokerapi/toss"
 )
 
-// Toss Securities Open API, market data only (prices, candles, indices, FX, listings). Account, holding,
-// order and conditional-order endpoints are never called: call, the only request path besides the
-// token, GETs nothing but the tossMarketPaths.
+// Toss Securities market data (prices, candles, indices, FX, listings) through the market-data
+// capability of internal/brokerapi/toss, which holds the token and refuses every other path.
 
-// tossClient holds the one valid access token of the client; issuing a new token revokes the old one.
+// tossClient decodes the Toss market-data endpoints this package reads.
 type tossClient struct {
-	base, id, secret string
+	market *tossapi.Market
 	// universeGap spaces /stocks/all calls, whose rate group allows one call per second.
 	universeGap time.Duration
-	mu          sync.Mutex
-	token       string
-	expires     time.Time
 }
 
-func newTossClient(id, secret, base string) *tossClient {
-	return &tossClient{base: base, id: id, secret: secret, universeGap: 1100 * time.Millisecond}
+func newTossClient(market *tossapi.Market) *tossClient {
+	return &tossClient{market: market, universeGap: 1100 * time.Millisecond}
 }
 
 type tossStockInfo struct {
@@ -54,169 +47,9 @@ type tossCandle struct {
 	Open, High, Low, Close, Volume float64
 }
 
-// tossErrorCode extracts error.code (API errors) or the OAuth2 error string for logs.
-func tossErrorCode(data []byte) string {
-	var env struct {
-		Error json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(data, &env) != nil || len(env.Error) == 0 {
-		return ""
-	}
-	var code string
-	if json.Unmarshal(env.Error, &code) == nil {
-		return code
-	}
-	var api struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(env.Error, &api)
-	return api.Code
-}
-
-func (c *tossClient) accessToken(ctx context.Context) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token != "" && time.Now().Before(c.expires) {
-		return c.token, nil
-	}
-	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.id}, "client_secret": {c.secret}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/oauth2/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	data, status, _, err := readStockResponse(req)
-	if err != nil {
-		log.Printf("toss /oauth2/token: %v", err)
-		return "", errStockUpstream
-	}
-	var tok struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if status != http.StatusOK || json.Unmarshal(data, &tok) != nil || tok.AccessToken == "" {
-		log.Printf("toss /oauth2/token: status %d %s", status, tossErrorCode(data))
-		return "", errStockUpstream
-	}
-	c.token = tok.AccessToken
-	c.expires = time.Now().Add(time.Duration(tok.ExpiresIn)*time.Second - time.Minute)
-	return c.token, nil
-}
-
-// dropToken forgets a rejected token unless another request already replaced it.
-func (c *tossClient) dropToken(used string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token == used {
-		c.token = ""
-	}
-}
-
-// tossMarketPaths are the market-data reads call may reach. Anything else, such as an account or
-// order endpoint, is refused before a token is issued or a request is sent.
-var tossMarketPaths = map[string]bool{
-	"/api/v1/stocks":                   true,
-	"/api/v1/stocks/all":               true,
-	"/api/v1/prices":                   true,
-	"/api/v1/candles":                  true,
-	"/api/v1/market-indicators/prices": true,
-	"/api/v1/exchange-rate":            true,
-}
-
-var tossIndicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
-
-var errTossPathNotAllowed = errors.New("toss path is not a market-data read")
-
-func tossMarketPath(path string) bool {
-	return tossMarketPaths[path] || tossIndicatorCandlesRe.MatchString(path)
-}
-
-// call GETs a tossMarketPaths path and decodes result into out. A 401 drops the token and retries
-// once, a 429 waits Retry-After (at most tossRetryWait) and retries twice; a 404 is errStockNotFound,
-// a path outside tossMarketPaths errTossPathNotAllowed and every other failure errStockUpstream.
+// call GETs a market-data path and decodes result into out; errors are the stock errors.
 func (c *tossClient) call(ctx context.Context, path string, q url.Values, out any) error {
-	if !tossMarketPath(path) {
-		log.Printf("toss %s: refused, not a market-data read", path)
-		return errTossPathNotAllowed
-	}
-	throttled := 0
-	for attempt := 0; ; attempt++ {
-		token, err := c.accessToken(ctx)
-		if err != nil {
-			return err
-		}
-		target := c.base + path
-		if len(q) > 0 {
-			target += "?" + q.Encode()
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/json")
-		data, status, header, err := readStockResponse(req)
-		if err != nil {
-			log.Printf("toss %s: %v", path, err)
-			return errStockUpstream
-		}
-		switch {
-		case status == http.StatusUnauthorized && attempt == 0:
-			c.dropToken(token)
-			continue
-		case status == http.StatusTooManyRequests && throttled < 2:
-			throttled++
-			if err := sleepCtx(ctx, retryAfter(header.Get("Retry-After"), tossRetryWait)); err != nil {
-				return err
-			}
-			continue
-		case status == http.StatusNotFound:
-			return errStockNotFound
-		case status/100 != 2:
-			hint := ""
-			if status == http.StatusForbidden {
-				hint = " (allowed IP?)"
-			}
-			log.Printf("toss %s: status %d %s%s", path, status, tossErrorCode(data), hint)
-			return errStockUpstream
-		}
-		var env struct {
-			Result json.RawMessage `json:"result"`
-		}
-		if json.Unmarshal(data, &env) != nil || len(env.Result) == 0 || json.Unmarshal(env.Result, out) != nil {
-			log.Printf("toss %s: malformed response", path)
-			return errStockUpstream
-		}
-		return nil
-	}
-}
-
-// tossRetryWait caps the wait for a 429 answer.
-const tossRetryWait = 3 * time.Second
-
-// retryAfter reads a Retry-After seconds value; missing or unreadable is one second, and at most limit.
-func retryAfter(v string, limit time.Duration) time.Duration {
-	d := time.Second
-	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
-		d = time.Duration(n) * time.Second
-	}
-	return min(d, limit)
-}
-
-// sleepCtx waits d or until ctx ends.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return brokerErr(c.market.Get(ctx, path, q, out))
 }
 
 func badToss(path string) error {

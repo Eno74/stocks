@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"stocks/internal/shared"
 )
 
 // US statements of the valuation bands (stock_valuation.go) from SEC EDGAR XBRL company facts: one call per
@@ -317,7 +319,7 @@ func edgarDebt(series map[string]edgarSeries, end string) *float64 {
 // companyFacts reads the facts of cik that edgarValuationConcepts names: figure -> concept name -> facts in
 // the figure's unit. A company EDGAR does not know (404) has none.
 func (e *edgarSource) companyFacts(ctx context.Context, cik int) (map[string]map[string][]edgarFact, error) {
-	if err := sleepCtx(ctx, e.gap); err != nil {
+	if err := shared.Sleep(ctx, e.gap); err != nil {
 		return nil, err
 	}
 	data, status, err := fetchStockEventResponse(ctx, stockEventsClient,

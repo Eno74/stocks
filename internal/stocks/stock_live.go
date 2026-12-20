@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"stocks/internal/shared"
 )
 
 // Live prices: one Toss trade stream shared by every viewer, relayed to browsers as server-sent
@@ -394,7 +396,7 @@ func (h *liveHub) run(ctx context.Context) {
 		}
 		wait := backoff/2 + rand.N(backoff/2+1)
 		log.Printf("stocks live: %v; reconnecting in %s", err, wait.Round(100*time.Millisecond))
-		if sleepCtx(ctx, wait) != nil {
+		if shared.Sleep(ctx, wait) != nil {
 			return
 		}
 		backoff = min(backoff*2, liveMaxBackoff)
@@ -404,7 +406,7 @@ func (h *liveHub) run(ctx context.Context) {
 // session runs one connection: declares the stream set whenever it changes, pings, and returns
 // when the connection fails, Toss ends it, or nobody has watched for linger (errLiveIdle).
 func (h *liveHub) session(ctx context.Context) error {
-	conn, token, err := h.toss.dialStream(ctx, h.wsURL)
+	conn, token, err := h.toss.market.DialStream(ctx, h.wsURL)
 	if err != nil {
 		return err
 	}
@@ -436,7 +438,7 @@ func (h *liveHub) session(ctx context.Context) error {
 			return ctx.Err()
 		case err := <-frames:
 			if errors.Is(err, errTossAuthRevoked) {
-				h.toss.dropToken(token)
+				h.toss.market.DropToken(token)
 			}
 			return err
 		case <-h.wake:

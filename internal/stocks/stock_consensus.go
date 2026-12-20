@@ -197,7 +197,7 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 			return failed + 1
 		}
 		if !have {
-			if err := sleepCtx(ctx, time.Until(last.Add(c.gap))); err != nil {
+			if err := shared.Sleep(ctx, time.Until(last.Add(c.gap))); err != nil {
 				return failed
 			}
 			snap, err := c.p.consensus(ctx, sym)
@@ -225,7 +225,7 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 		if have {
 			continue
 		}
-		if err := sleepCtx(ctx, time.Until(last.Add(c.gap))); err != nil {
+		if err := shared.Sleep(ctx, time.Until(last.Add(c.gap))); err != nil {
 			return failed
 		}
 		snap, err := c.p.consensusAsOf(ctx, sym, monthAgo)

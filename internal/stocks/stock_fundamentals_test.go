@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -25,7 +26,7 @@ func fakeKisFundamentalsBody(t *testing.T, out http.Header, r *http.Request) str
 	path, q := r.URL.Path, r.URL.Query()
 	const ok = `{"rt_cd":"0","msg_cd":"MCA00000","output":`
 	switch path {
-	case kisDomesticPricePath:
+	case kisapi.DomesticPricePath:
 		if q.Get("FID_COND_MRKT_DIV_CODE") != "J" {
 			t.Errorf("kis domestic price query %v", q)
 		}
@@ -36,7 +37,7 @@ func fakeKisFundamentalsBody(t *testing.T, out http.Header, r *http.Request) str
 			return ok + `{"stck_prpr":"100000","lstn_stcn":"500","frgn_hldn_qty":""}}`
 		}
 		return ok + `{"stck_prpr":"","lstn_stcn":"","frgn_hldn_qty":""}}`
-	case kisOverseasDetailPath:
+	case kisapi.OverseasDetailPath:
 		quotes := map[string]string{
 			"NAS:AAPL": `{"last":"200.0000","shar":"100","epsx":"8.00","bpsx":"4.00"}`,
 			"NAS:QQQ":  `{"last":"500.0000","shar":"10","epsx":"0.00","bpsx":"0.00"}`,
@@ -265,8 +266,8 @@ func TestFundamentalsCollect(t *testing.T) {
 	// A rerun in the slot asks nobody; the next day asks KIS for quotes only (statements are fresh)
 	// and remembers which exchange quotes each US stock.
 	calls := func() [4]int {
-		return [4]int{kis.callCount(kisDomesticPricePath), kis.callCount(kisOverseasDetailPath),
-			kis.callCount(kisRightsPath), dart.count("/api/alotMatter.json")}
+		return [4]int{kis.callCount(kisapi.DomesticPricePath), kis.callCount(kisapi.OverseasDetailPath),
+			kis.callCount(kisapi.RightsPath), dart.count("/api/alotMatter.json")}
 	}
 	before := calls()
 	c.collect(context.Background(), now)

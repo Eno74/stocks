@@ -56,7 +56,7 @@ cmd/server ─┬─> internal/stocks  ──┐
             └─> internal/discord   └─> internal/store, internal/shared
 ```
 
-- `internal/brokerapi/toss`, `internal/brokerapi/kis`: 지금 `internal/stocks/stocks_toss.go`·`stocks_kis.go`에 있는 토큰 관리·호출 간격·호출·오류 처리를 옮긴다. 토스는 클라이언트당 유효 토큰이 하나라서 시세와 주문이 같은 토큰 관리자를 써야 하므로 두 쪽이 함께 쓰는 패키지에 둔다.
+- `internal/brokerapi/toss`, `internal/brokerapi/kis`: `internal/stocks/stocks_toss.go`·`stocks_kis.go`에 있던 토큰 관리·호출 간격·호출·오류 처리를 옮겼다(공통 HTTP·오류는 `internal/brokerapi`). `cmd/server`가 클라이언트를 만들고 `stocks.New`에는 `Market()`만 넘긴다. 토스는 클라이언트당 유효 토큰이 하나라서 시세와 주문이 같은 토큰 관리자를 써야 하므로 두 쪽이 함께 쓰는 패키지에 둔다.
 - 권한은 객체로 나눈다(같은 토큰, 다른 허용 목록):
   - `toss.Client.Market()`: 지금의 시세 경로 허용 목록, GET만. `internal/stocks`는 이것만 받는다.
   - `toss.Client.Trader(accountSeq)`: 주문 허용 목록(메서드와 경로), 계좌 헤더를 붙이는 유일한 곳. `cmd/server`가 모드가 `off`가 아닐 때만 만들어 `internal/trading`에 넘긴다.
@@ -67,7 +67,7 @@ cmd/server ─┬─> internal/stocks  ──┐
 
 | 대상 | 지금 | 바뀐 뒤 |
 |---|---|---|
-| 토스 시세 | `tossMarketPaths`, GET | 그대로(`Market()`), 기존 테스트 유지 |
+| 토스 시세 | `marketPaths`(`toss.Market`), GET | 그대로(`Market()`), 기존 테스트 유지 |
 | 토스 주문 | 없음(거절) | `Trader()`만: `POST /api/v1/orders`, `POST /api/v1/orders/{id}/cancel`, `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `GET /api/v1/holdings`, `GET /api/v1/buying-power`, `GET /api/v1/sellable-quantity`, `GET /api/v1/commissions`, `GET /api/v1/market-calendar/{KR,US}`, `GET /api/v1/stocks/{symbol}/warnings`. 정정과 조건주문은 처음엔 열지 않는다. 계좌 헤더 값은 `TOSS_ACCOUNT_SEQ` 하나만 받는다 |
 | 토스 웹소켓 | `trade:kr`, `trade:us` | 거래 모드일 때만 `personal:order`(그 계좌 하나)를 같은 연결의 선언에 더한다(계정당 연결이 2개뿐) |
 | 한투 시세 | GET 고정, 경로 목록 없음 | 지금 쓰는 `/quotations/` 경로만 허용 |

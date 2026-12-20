@@ -126,7 +126,7 @@ func dataGoKrItems(raw json.RawMessage) ([]map[string]string, error) {
 func (g *dataGoKrSource) rows(ctx context.Context, path string, q url.Values, maxPages int) ([]map[string]string, error) {
 	var out []map[string]string
 	for page := 1; page <= maxPages; page++ {
-		if err := sleepCtx(ctx, g.gap); err != nil {
+		if err := shared.Sleep(ctx, g.gap); err != nil {
 			return nil, err
 		}
 		q.Set("serviceKey", g.key)

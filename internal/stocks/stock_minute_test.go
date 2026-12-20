@@ -146,7 +146,7 @@ func TestMinuteCandles(t *testing.T) {
 func TestMinuteCandlesRefresh(t *testing.T) {
 	_, toss := minuteTestServer(t)
 	toss.add("005930", minutesFrom(kst(25, 9, 0), 10)...)
-	st := newStocksService()
+	st := newStocksService(envBrokers())
 	ctx := t.Context()
 	if _, err := st.minuteCandles(ctx, "005930", 1, 1); err != nil {
 		t.Fatal(err)

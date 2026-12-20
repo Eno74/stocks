@@ -217,7 +217,7 @@ func TestSummaryWithoutTheOwner(t *testing.T) {
 
 	// An owner who has not signed in yet has no list; another account's list does not stand in.
 	t.Setenv("STOCKS_OWNER_EMAIL", "o@example.com")
-	s.stocks = newStocksService()
+	s.stocks = newStocksService(envBrokers())
 	setWatchlist(t, s.db, ownerUID(t, s), "AAPL")
 	if _, raw := getSummary(t, s); raw != `{"asOf":null,"weather":null,"items":[]}`+"\n" {
 		t.Fatalf("summary without the owner's account = %s", raw)

@@ -244,7 +244,7 @@ func (s *Server) userTrackedSymbols(ctx context.Context, uid int64, market strin
 
 // fetch calls the upstream for one page, spaced by the series' gap.
 func (c *candleCollector) fetch(ctx context.Context, se candleSeries, before string) ([]tossCandle, string, error) {
-	if err := sleepCtx(ctx, time.Until(c.last.Add(se.gap))); err != nil {
+	if err := shared.Sleep(ctx, time.Until(c.last.Add(se.gap))); err != nil {
 		return nil, "", err
 	}
 	defer func() { c.last = time.Now() }()

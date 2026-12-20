@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -97,14 +98,14 @@ func newFakeSentimentSources(t *testing.T) *fakeSentimentSources {
 			fmt.Fprintf(w, `{"StatisticSearch":{"list_total_count":2,"row":[{"TIME":"202609","DATA_VALUE":%q},{"TIME":"202610","DATA_VALUE":%q}]}}`, value[0], value[1])
 		case r.URL.Path == "/oauth2/tokenP":
 			fmt.Fprint(w, `{"access_token":"tok","expires_in":86400}`)
-		case r.URL.Path == kisIndexPricePath:
+		case r.URL.Path == kisapi.IndexPricePath:
 			fmt.Fprint(w, `{"rt_cd":"0","output":{"bstp_nmix_prpr":"731.20"}}`)
-		case r.URL.Path == kisOptionListPath:
+		case r.URL.Path == kisapi.OptionListPath:
 			fmt.Fprint(w, `{"rt_cd":"0","output":[{"mtrt_yymm":"202701"},{"mtrt_yymm":"202612"}]}`)
-		case r.URL.Path == kisOptionBoardPath:
+		case r.URL.Path == kisapi.OptionBoardPath:
 			m := q.Get("FID_MTRT_CNT")[3:]
 			fmt.Fprintf(w, `{"rt_cd":"0","output1":[{"acpr":"1595.00","optn_shrn_iscd":"B01%sC41"}],"output2":[{"acpr":"1595.00","optn_shrn_iscd":"C01%sC41"}]}`, m, m)
-		case r.URL.Path == kisOptionPricePath:
+		case r.URL.Path == kisapi.OptionPricePath:
 			// December has 3 days left, so January is the front month.
 			quotes := map[string]string{
 				"B01612730": `{"hts_kor_isnm":"C 202612   730.0","acpr":"730.00","hts_ints_vltl":"60.0","hts_rmnn_dynu":"3"}`,
@@ -138,8 +139,7 @@ func sentimentTestServer(t *testing.T) (*Server, http.Handler, *sentimentCollect
 	t.Setenv("ECOS_BASE_URL", f.srv.URL)
 	s, h := newTestServer(t, t.TempDir()+"/d.db")
 	enableStocks(t, s)
-	kis := newKisClient("k", "s", f.srv.URL)
-	kis.gap = 0
+	kis := newTestKis(f.srv.URL)
 	c := newSentimentCollector(s.db, kis)
 	c.dataGoKr.gap = 0
 	s.sentiment = c
@@ -227,8 +227,8 @@ func TestSentimentCollect(t *testing.T) {
 	}
 
 	// Before the close nothing is taken from KIS.
-	calls := f.count(kisOptionPricePath)
-	if !c.collect(context.Background(), time.Date(2026, 11, 25, 10, 0, 0, 0, shared.Seoul)) || f.count(kisOptionPricePath) != calls {
+	calls := f.count(kisapi.OptionPricePath)
+	if !c.collect(context.Background(), time.Date(2026, 11, 25, 10, 0, 0, 0, shared.Seoul)) || f.count(kisapi.OptionPricePath) != calls {
 		t.Fatal("KIS asked before the close")
 	}
 }

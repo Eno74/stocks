@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -217,10 +218,10 @@ func TestCandleCollectTrackedSymbolsAndIndexHistory(t *testing.T) {
 	}
 
 	// The next run finds the stored newest close in the first page of each index and writes nothing.
-	before := kis.callCount(kisIndexPath)
+	before := kis.callCount(kisapi.IndexChartPath)
 	c.collect(ctx, "US", now)
-	if n, _, _ := storedCandles(t, s, "index", "SPX"); n != usDays || kis.callCount(kisIndexPath)-before != 3 {
-		t.Fatalf("repeated run: SPX %d rows, %d calls", n, kis.callCount(kisIndexPath)-before)
+	if n, _, _ := storedCandles(t, s, "index", "SPX"); n != usDays || kis.callCount(kisapi.IndexChartPath)-before != 3 {
+		t.Fatalf("repeated run: SPX %d rows, %d calls", n, kis.callCount(kisapi.IndexChartPath)-before)
 	}
 
 	value, spx := 2610.0, 5900.1
@@ -271,7 +272,7 @@ func TestTossRetriesRateLimited(t *testing.T) {
 		fmt.Fprint(w, `{"result":{"candles":[],"nextBefore":null}}`)
 	}))
 	t.Cleanup(srv.Close)
-	toss := newTossClient("id", "secret", srv.URL)
+	toss := newTestToss(srv.URL)
 	if _, _, err := toss.dailyCandles(context.Background(), "005930", 1, ""); err != nil || calls != 3 {
 		t.Fatalf("after two 429s: err %v, %d calls", err, calls)
 	}
@@ -282,12 +283,6 @@ func TestTossRetriesRateLimited(t *testing.T) {
 	})
 	if _, _, err := toss.dailyCandles(context.Background(), "005930", 1, ""); !errors.Is(err, errStockUpstream) || calls != 3 {
 		t.Fatalf("persistent 429: err %v, %d calls", err, calls)
-	}
-	if got := retryAfter("", time.Minute); got != time.Second {
-		t.Fatalf("missing Retry-After waits %v", got)
-	}
-	if got := retryAfter("30", tossRetryWait); got != tossRetryWait {
-		t.Fatalf("Retry-After 30 waits %v", got)
 	}
 }
 
@@ -307,8 +302,7 @@ func TestKisRetriesThrottled(t *testing.T) {
 		fmt.Fprint(w, `{"rt_cd":"0","output1":{},"output2":[{"stck_bsop_date":"20261120","ovrs_nmix_prpr":"1","ovrs_nmix_oprc":"1","ovrs_nmix_hgpr":"1","ovrs_nmix_lwpr":"1","acml_vol":"0"}]}`)
 	}))
 	t.Cleanup(srv.Close)
-	kis := newKisClient("k", "s", srv.URL)
-	kis.gap, kis.throttleWait = 0, 0
+	kis := newTestKis(srv.URL)
 	if got, next, err := kis.indexDailyCandles(context.Background(), "SPX", "20261121"); err != nil || len(got) != 1 || next != "" || calls != 3 {
 		t.Fatalf("after two EGW00201: %d bars, next %q, err %v, %d calls", len(got), next, err, calls)
 	}
