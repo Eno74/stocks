@@ -110,6 +110,9 @@ type Config struct {
 	// SP500 names the index of each listing that adds up to the account's S&P 500 exposure, which the
 	// status shows (nil: none).
 	SP500 map[string]string
+	// Funds names the fund type of each ETF listing (fundTypes), which the status shows on the
+	// holdings for the screen's account tax comparison (nil: none).
+	Funds map[string]string
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the

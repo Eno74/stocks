@@ -1725,3 +1725,46 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 /* Each sleeve's table has the same columns, so they line up down the card. */
 .trading-sleeve .trading-table { table-layout: fixed; min-width: 36rem; }
 .trading-sleeve .trading-table :is(th, td):first-child { width: 16%; }
+
+/* ---- 계좌 세금 비교 (stocks/AccountTaxScreen.tsx): the form, the result table, the yearly chart ---- */
+.tax-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: var(--space-10) var(--space-12); margin: 0; }
+.tax-form label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: var(--size-table); }
+.tax-form .is-wide { grid-column: 1 / -1; }
+.tax-input { box-sizing: border-box; width: 100%; min-height: 34px; background: var(--well); font-variant-numeric: tabular-nums; }
+.tax-hint { color: var(--ink2); font-size: var(--size-aux); line-height: 1.45; }
+p.tax-hint { margin: 0; }
+.tax-weights { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-8) var(--space-10); margin: 0; padding: var(--space-10) 0 0; border: 0; border-top: 1px solid var(--hair); }
+.tax-weights legend { padding: 0; font-size: var(--size-table); font-weight: var(--weight-medium); }
+.tax-weights-tools { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); }
+.tax-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); padding-top: var(--space-10); border-top: 1px solid var(--hair); font-size: var(--size-table); }
+.tax-choice-label { font-weight: var(--weight-medium); }
+.tax-form label.tax-check { flex-direction: row; align-items: center; gap: var(--space-6); }
+.tax-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
+.tax-caution { margin: 0; padding: var(--space-6) var(--space-10); border-radius: var(--radius-control); background: var(--note-soft); color: var(--note); font-size: var(--size-table); }
+.tax-lead { margin: 0; font-size: var(--size-body); }
+.stocks-table.tax-table tbody tr, .stocks-table.tax-table tbody tr:hover { cursor: default; background: none; }
+.stocks-table.tax-table tbody th { font-weight: var(--weight-medium); }
+.stocks-table.tax-table tbody tr.is-best th { font-weight: var(--weight-bold); }
+.tax-row-note { display: block; max-width: 16rem; color: var(--ink2); font-size: var(--size-aux); font-weight: var(--weight-regular); white-space: normal; }
+.stocks-table.tax-rules tbody td { white-space: normal; min-width: 10rem; line-height: 1.45; }
+.stocks-table.tax-table td.tax-na { color: var(--ink3); }
+.tax-notes { margin: var(--space-10) 0 0; padding-left: 1.1rem; color: var(--ink2); font-size: var(--size-aux); line-height: 1.5; }
+.tax-result .tax-notes { margin: 0; }
+.tax-years { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); }
+.tax-years-note { margin: 0; color: var(--ink2); font-size: var(--size-aux); }
+.tax-years-table { max-height: 24rem; overflow-y: auto; }
+.tax-chart { margin: 0; }
+.tax-chart svg { display: block; max-width: 100%; overflow: visible; }
+.tax-key { display: inline-block; width: 16px; height: 0; margin-inline-end: var(--space-6); vertical-align: middle; border-top: 2px solid var(--tax-line); }
+.tax-key.is-paid, .tax-key.is-pensionCancel, .tax-key.is-zero { border-top-style: dashed; }
+.tax-line { fill: none; stroke: var(--tax-line); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.tax-line.is-paid, .tax-line.is-pensionCancel { stroke-dasharray: 5 4; }
+:is(.tax-key, .tax-line).is-paid { --tax-line: var(--ink3); }
+.tax-key.is-zero { --tax-line: var(--ink3); }
+:is(.tax-key, .tax-line).is-general { --tax-line: var(--ink); }
+:is(.tax-key, .tax-line).is-isa { --tax-line: var(--ma60); }
+:is(.tax-key, .tax-line).is-isaCommoner { --tax-line: var(--ma20); }
+:is(.tax-key, .tax-line):is(.is-pensionAnnuity, .is-pensionCancel) { --tax-line: var(--ma5); }
+@media (max-width: 560px) {
+  .tax-form, .tax-weights { grid-template-columns: minmax(0, 1fr); }
+}

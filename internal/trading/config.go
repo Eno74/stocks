@@ -97,6 +97,28 @@ var sp500Listings = map[string]string{
 	"133690": "NASDAQ-100", // TIGER 미국나스닥100, a candidate of the wider momentum list
 }
 
+// Fund types of an ETF listing for the account tax comparison (docs/account-tax.md): a KRX equity
+// fund's trading gain is not taxed, every other fund's is taxed as a dividend like its distributions.
+const (
+	fundDomesticEquity = "domestic_equity"
+	fundForeignEquity  = "foreign_equity"
+	fundBond           = "bond"
+	fundCommodity      = "commodity"
+)
+
+// fundTypes are the fund types of the sleeves' default and optional symbols (docs/trading.md 9).
+var fundTypes = map[string]string{
+	"069500": fundDomesticEquity, // KODEX 200
+	"396500": fundDomesticEquity, // TIGER 반도체TOP10
+	"360750": fundForeignEquity,  // TIGER 미국S&P500
+	"379800": fundForeignEquity,  // KODEX 미국S&P500
+	"133690": fundForeignEquity,  // TIGER 미국나스닥100
+	"195980": fundForeignEquity,  // PLUS 신흥국MSCI(합성 H)
+	"153130": fundBond,           // KODEX 단기채권
+	"453850": fundBond,           // ACE 미국30년국채액티브(H)
+	"411060": fundCommodity,      // ACE KRX금현물
+}
+
 var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "judgment": 0.25}
 
 // etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no
@@ -386,7 +408,7 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 // checks are GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings, the grades, the
 // notices and the readers of the market checks are the caller's.
 func ConfigFromEnv(watch []string) (Config, []string) {
-	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}, SP500: sp500Listings}
+	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}, SP500: sp500Listings, Funds: fundTypes}
 	var problems []string
 	keys := make([]string, 0, len(limitKeys))
 	for key := range limitKeys {
