@@ -47,7 +47,7 @@ export function stocksViewOf(hash: string): StocksView {
   }
 }
 
-/** Items of the top menu. 공시·뉴스 opens the stock tab's filings sub-tab, so it is the stock tab's own item there. */
+/** Items of the top menu. 공시·리포트 opens the stock tab's filings sub-tab, so it is the stock tab's own item there. */
 export type StocksMenu = 'home' | 'stock' | 'filings' | 'schedule';
 
 /** The menu item a view belongs to. */

@@ -18,7 +18,7 @@ const TIMING_SHORT = { pre: '장 전', post: '장 마감 후' } as const;
 const MONTH_DAY = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', timeZone: 'UTC' });
 
 /** A price without the currency word: 24,500 or $189.50, for figures whose unit is plain. */
-function plainPrice(value: number, currency: StockCurrency): string {
+export function plainPrice(value: number, currency: StockCurrency): string {
   return currency === 'KRW' ? formatKrw(value, false) : formatUsd(value);
 }
 
@@ -48,7 +48,7 @@ export interface HeadEarnings {
   days: number;
 }
 
-export function StockHead({ symbol, market, name, quote, quoteError, quoteLoading, liveLabel, currency, daily, cell, statsNote, grade, earnings, star }: {
+export function StockHead({ symbol, market, name, quote, quoteError, quoteLoading, liveLabel, currency, daily, cell, statsNote, grade, earnings, actions }: {
   symbol: string;
   market: string;
   name: string;
@@ -62,8 +62,8 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
   statsNote: string | undefined;
   grade: StockGrade | undefined;
   earnings: HeadEarnings | null;
-  /** The watchlist button, when the watchlist is known. */
-  star: ReactNode;
+  /** The buttons under the name: the watchlist star (when the watchlist is known) and 알림 추가. */
+  actions: ReactNode;
 }) {
   const year = daily === null ? null : fiftyTwoWeekRange(daily);
   const now = quote?.price ?? null;
@@ -79,7 +79,7 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
           <span className="stocks-head-tag">{quote?.market ?? market}</span>
         </p>
         <h2 id="stocks-quote-h">{name}</h2>
-        {star}
+        <div className="stocks-head-actions">{actions}</div>
       </div>
       <div className="stocks-head-quote">
         {quote !== null ? (

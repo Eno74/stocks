@@ -32,7 +32,7 @@ import { WatchRail } from './WatchRail.tsx';
 const MENU: readonly { id: StocksMenu; label: string }[] = [
   { id: 'home', label: '홈' },
   { id: 'stock', label: '종목 분석' },
-  { id: 'filings', label: '공시·뉴스' },
+  { id: 'filings', label: '공시·리포트' },
   { id: 'schedule', label: '시장 일정' },
 ];
 
@@ -74,7 +74,7 @@ export function StocksPage() {
   const view = stocksViewOf(hash);
   const { tab, symbol: shownSymbol, sub } = view;
   // The last symbol opened stays picked on the other views and is where 종목 분석 returns, on the
-  // sub-tab last shown there (공시·뉴스 is its own menu item).
+  // sub-tab last shown there (공시·리포트 is its own menu item).
   const [selected, setSelected] = useState<string | null>(shownSymbol);
   if (shownSymbol !== null && shownSymbol !== selected) setSelected(shownSymbol);
   const [selectedSub, setSelectedSub] = useState<StockSub>(sub === 'filings' ? 'overview' : sub);

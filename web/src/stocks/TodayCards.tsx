@@ -181,7 +181,7 @@ export function MorningCard({ near, recent }: { near: readonly NearThesis[] | nu
 
 /**
  * 새 공시·리포트 under the watchlist rail: the last week's filings and broker report changes of the
- * watchlist, newest first. A row opens the symbol's filings sub-tab (a report its value sub-tab).
+ * watchlist, newest first. A row opens the symbol's 공시·리포트 sub-tab, where both live.
  */
 export function RecentFilingsCard({ recent, limit, onOpen }: {
   recent: RecentState | null;
@@ -211,7 +211,7 @@ export function RecentFilingsCard({ recent, limit, onOpen }: {
         <ul className="recent-list">
           {recent.data.items.slice(0, limit).map((item) => (
             <li key={`${item.symbol}|${item.filing?.id ?? 'reports'}|${item.date}`} className="recent-item">
-              <button type="button" className="recent-open" onClick={() => onOpen(item.symbol, item.filing !== null ? 'filings' : 'value')}>
+              <button type="button" className="recent-open" onClick={() => onOpen(item.symbol, 'filings')}>
                 {recentFilingText(item)}
               </button>
               <span className="recent-source">

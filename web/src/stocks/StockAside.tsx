@@ -1,13 +1,16 @@
-// The stock tab's right column: 체결 (live trades), 오늘 시세 (today's and the year's range), 가설·알림
-// (the symbol's theses and price alerts) and 기관·내부자 (who holds and who trades it).
-import { formatKrw, formatLargeAmount, formatUsd } from '../lib/format.ts';
+// The stock tab's right column: 오늘 시세 (today's and the year's range), 체결 (live trades), 가설·알림
+// (the symbol's theses and price alerts) and 보유 주체 (who holds and who trades it).
+import { formatKrw, formatLargeAmount, formatPointChange, formatUsd } from '../lib/format.ts';
 import { pushHash, stocksHash } from '../lib/route.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { SymbolAlerts, useAlerts } from './Alerts.tsx';
-import { formatShares } from './flows.ts';
-import { useInsiders } from './InsiderTradesCard.tsx';
-import { useInstitutions } from './InstitutionsCard.tsx';
-import { formatPoints, formatWeight, latestPeriod, quarterName, watchlistPositions, weightChange } from './institutions.ts';
+import { flowsNote, type FlowsState, shortDate as flowDate } from './FlowCard.tsx';
+import { foreignChange, formatShares } from './flows.ts';
+import { type InsidersState, useInsiders } from './InsiderTradesCard.tsx';
+import { type InstitutionsState, useInstitutions } from './InstitutionsCard.tsx';
+import {
+  formatPoints, formatWeight, latestPeriod, quarterName, type WatchlistPosition, watchlistPositions, weightChange,
+} from './institutions.ts';
 import { liveLabelOf, TRADE_ROWS, tradingDateOf, useLive } from './live.ts';
 import type { LiveTick, StockCandle, StockCurrency, StockInsiderTrade, StockQuote } from './model.ts';
 import { fiftyTwoWeekRange, volumeRatio } from './stockIndicators.ts';
@@ -15,7 +18,7 @@ import { formatPrice, marketOf, toneOf } from './stocks.ts';
 import { SymbolTheses, useTheses } from './Theses.tsx';
 
 /** Trades shown; the rest of the kept list waits for the next ones. */
-const TRADES_SHOWN = 10;
+const TRADES_SHOWN = 8;
 /** The insiders' trades of this many days. */
 const INSIDER_DAYS = 90;
 const INSIDER_ROWS = 4;
@@ -47,11 +50,12 @@ export function TradesCard({ symbol, currency }: { symbol: string; currency: Sto
   const label = liveLabelOf(live, symbol, Date.now());
   const newest = trades[0];
   const tones = tickTones(trades.slice(0, TRADES_SHOWN + 1));
+  const shown = Math.min(trades.length, TRADES_SHOWN);
   return (
     <Card
       title="체결"
       className="stocks-trades"
-      meta={<span className="stocks-sub">{[label, newest === undefined ? null : clockOf(newest.at)].filter(Boolean).join(' · ') || '토스'}</span>}
+      meta={<span className="stocks-sub">{[shown === 0 ? null : `마지막 ${shown}건`, label].filter(Boolean).join(' · ') || '토스'}</span>}
       summary={newest === undefined ? undefined : formatPrice(newest.price, currency)}
     >
       {trades.length === 0 ? (
@@ -171,12 +175,13 @@ export function DayQuoteCard({ symbol, quote, daily, currency, loading }: {
         <CardState kind={loading ? 'loading' : 'empty'}>{loading ? '시세를 불러오는 중입니다…' : '시세 없음'}</CardState>
       ) : (
         <>
+          {/* Two columns read across: the day's prices on the left, the previous close and volume on the right. */}
           <dl className="stocks-day-stats">
             <div><dt>시가</dt><dd className={tone(today?.open ?? null)}>{price(today?.open)}</dd></div>
             <div><dt>전일</dt><dd>{price(prev)}</dd></div>
             <div><dt>고가</dt><dd className={tone(high)}>{price(high)}</dd></div>
-            <div><dt>저가</dt><dd className={tone(low)}>{price(low)}</dd></div>
             <div><dt>거래량</dt><dd>{today === null ? '—' : formatShares(today.volume)}</dd></div>
+            <div><dt>저가</dt><dd className={tone(low)}>{price(low)}</dd></div>
             <div><dt>20일 평균 대비</dt><dd>{ratio === null ? '—' : `${WHOLE.format(ratio)}%`}</dd></div>
           </dl>
           {low !== null && high !== null && <RangeBar label="오늘 범위" value={quote.price} low={low} high={high} currency={currency} />}
@@ -218,8 +223,17 @@ export function DayQuoteStrip({ symbol, quote, daily, currency }: {
   );
 }
 
-/** 가설·알림: the symbol's theses and its Discord price alerts in one card. */
-export function PlansCard({ symbol, price, currency }: { symbol: string; price: number | null; currency: StockCurrency }) {
+/**
+ * 가설·알림: the symbol's theses and its Discord price alerts in one card. The alert form's open state is
+ * the page's, so the header's 알림 추가 opens it too.
+ */
+export function PlansCard({ symbol, price, currency, addingAlert, onAddingAlert }: {
+  symbol: string;
+  price: number | null;
+  currency: StockCurrency;
+  addingAlert: boolean;
+  onAddingAlert(open: boolean): void;
+}) {
   const theses = useTheses(symbol);
   const alerts = useAlerts(symbol);
   const open = theses.state !== null && 'list' in theses.state ? theses.state.list.filter((t) => t.status === 'open').length : null;
@@ -232,7 +246,7 @@ export function PlansCard({ symbol, price, currency }: { symbol: string; price: 
       summary={[open === null ? null : `가설 ${open}건`, count === null ? null : `알림 ${count}개`].filter(Boolean).join(' · ') || undefined}
     >
       <SymbolTheses symbol={symbol} price={price} currency={currency} theses={theses} />
-      <SymbolAlerts symbol={symbol} price={price} currency={currency} alerts={alerts} />
+      <SymbolAlerts symbol={symbol} price={price} currency={currency} alerts={alerts} adding={addingAlert} onAdding={onAddingAlert} />
     </Card>
   );
 }
@@ -259,30 +273,87 @@ function InsiderRows({ trades, currency }: { trades: readonly StockInsiderTrade[
   );
 }
 
-/**
- * 기관·내부자: for a US symbol the followed 13F managers that reported it and the Form 4 trades, for a
- * Korean one the DART insider and large-holder trades; the last 90 days of open-market trades first.
- */
-export function HoldersCard({ symbol, tick }: { symbol: string; tick: number | null }) {
-  const us = marketOf(symbol) === 'US';
+/** Who holds and trades one symbol, read once for the right column and the flows tab's key figure. */
+export interface Holders {
+  insiders: InsidersState | null;
+  institutions: InstitutionsState | null;
+  /** The insiders' trades of the last 90 days; null until they load. */
+  recent: StockInsiderTrade[] | null;
+  /** The followed 13F managers that reported the symbol. */
+  holderRows: WatchlistPosition[];
+  /** The newest 13F quarter reported. */
+  period: string | null;
+}
+
+export function useHolders(symbol: string | null, tick: number | null): Holders {
   const insiders = useInsiders(symbol, tick);
   const institutions = useInstitutions();
   const data = insiders?.kind === 'done' ? insiders.data : null;
   const since = new Date(Date.now() - INSIDER_DAYS * 86_400_000).toISOString().slice(0, 10);
-  const recent = (data?.trades ?? []).filter((t) => t.date >= since);
-  const open = recent.filter((t) => t.openMarket);
-  const shown = (open.length > 0 ? open : recent).slice(0, INSIDER_ROWS);
-  const holders = institutions !== null && 'data' in institutions ? institutions.data : null;
-  const holderRows = holders === null ? [] : watchlistPositions(holders.managers).filter((p) => p.symbol === symbol);
-  const period = holders === null ? null : latestPeriod(holders.managers);
+  const recent = data === null ? null : data.trades.filter((t) => t.date >= since);
+  const managers = institutions !== null && 'data' in institutions ? institutions.data.managers : null;
+  const holderRows = managers === null ? [] : watchlistPositions(managers).filter((p) => p.symbol === symbol);
+  return { insiders, institutions, recent, holderRows, period: managers === null ? null : latestPeriod(managers) };
+}
+
+/**
+ * 외국인 보유율 in the right column (domestic symbols): the share foreigners hold as a bar of all listed
+ * shares, with its one-month change.
+ */
+function ForeignShare({ flows }: { flows: FlowsState | null }) {
+  const rates = flows?.kind === 'done' ? flows.data.foreignRates : [];
+  const last = rates.at(-1);
+  const change = foreignChange(rates, 30);
+  const note = flows?.kind === 'done' ? flowsNote(flows.data) : null;
+  return (
+    <section className="stocks-holders-part" aria-label="외국인 보유율">
+      <div className="stocks-holders-head">
+        <span>외국인 보유율</span>
+        {last !== undefined && <span>{flowDate(last.date)} 기준</span>}
+      </div>
+      {flows === null ? (
+        <CardState kind="loading">불러오는 중입니다…</CardState>
+      ) : flows.kind === 'failed' ? (
+        <CardState kind="error">{flows.message}</CardState>
+      ) : note !== null ? (
+        <p className="card-note">{note}</p>
+      ) : last === undefined ? (
+        <p className="card-note">아직 모은 자료가 없습니다.</p>
+      ) : (
+        <>
+          <div className="stocks-holders-share" role="img" aria-label={`상장 주식 중 외국인 ${last.rate.toFixed(2)}%`}>
+            <i style={{ width: `${Math.min(100, Math.max(0, last.rate))}%` }} />
+          </div>
+          <div className="stocks-holders-row">
+            <span className="stocks-holders-who stocks-sub">상장 주식 중</span>
+            <span>{last.rate.toFixed(2)}%</span>
+            <span className={`stock-${toneOf(change)}`}>{change === null ? '—' : `1개월 ${formatPointChange(change)}`}</span>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * 보유 주체: for a US symbol the followed 13F managers that reported it and the Form 4 trades, for a
+ * Korean one the foreign ownership and the DART insider and large-holder trades; the last 90 days of
+ * open-market trades first.
+ */
+export function HoldersCard({ symbol, holders, flows }: { symbol: string; holders: Holders; flows: FlowsState | null }) {
+  const us = marketOf(symbol) === 'US';
+  const { insiders, institutions, recent, holderRows, period } = holders;
+  const open = (recent ?? []).filter((t) => t.openMarket);
+  const shown = (open.length > 0 ? open : recent ?? []).slice(0, INSIDER_ROWS);
 
   return (
     <Card
-      title="기관·내부자"
+      title="보유 주체"
       className="stocks-holders"
       meta={<span className="stocks-sub">{us ? `13F${period === null ? '' : ` ${quarterName(period)}`} · Form 4 ${INSIDER_DAYS}일` : `DART · 최근 ${INSIDER_DAYS}일`}</span>}
-      summary={data === null ? undefined : `내부자 ${recent.length}건${us ? ` · 기관 ${holderRows.length}곳` : ''}`}
+      summary={recent === null ? undefined : `내부자 ${recent.length}건${us ? ` · 기관 ${holderRows.length}곳` : ''}`}
     >
+      {!us && <ForeignShare flows={flows} />}
       {us && (
         <section className="stocks-holders-part" aria-label="13F 팔로우 기관">
           <div className="stocks-holders-head"><span>13F 팔로우 기관</span><span>비중 · 변화</span></div>
@@ -313,7 +384,7 @@ export function HoldersCard({ symbol, tick }: { symbol: string; tick: number | n
         </section>
       )}
       <section className="stocks-holders-part" aria-label="내부자">
-        {us && <div className="stocks-holders-head"><span>내부자 (Form 4)</span></div>}
+        <div className="stocks-holders-head"><span>{us ? '내부자 (Form 4)' : '임원·주요 주주 (DART)'}</span></div>
         {insiders === null ? (
           <CardState kind="loading">내부자 거래를 불러오는 중입니다…</CardState>
         ) : insiders.kind === 'failed' ? (
@@ -330,8 +401,8 @@ export function HoldersCard({ symbol, tick }: { symbol: string; tick: number | n
           <InsiderRows trades={shown} currency={insiders.data.currency} />
         )}
       </section>
-      <button type="button" className="stocks-plans-add stocks-holders-more" onClick={() => pushHash(stocksHash('stock', symbol, 'flows'))}>
-        수급 탭에서 전체 보기
+      <button type="button" className="stocks-holders-more" onClick={() => pushHash(stocksHash('stock', symbol, 'flows'))}>
+        {us ? '수급 탭에서 내부자 거래와 옵션 보기' : '수급 탭에서 내부자 거래와 대차잔고 보기'}
       </button>
     </Card>
   );

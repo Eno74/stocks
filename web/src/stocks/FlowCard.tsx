@@ -20,8 +20,9 @@ export function shortDate(date: string): string {
 }
 
 /**
- * The stored flows of symbol, for the flows sub-tab's 수급, 외국인 보유율 and 대차잔고 cards; null symbol
- * loads nothing. The server collects once a day before the open, so it loads once per symbol.
+ * The stored flows of symbol, for the flows sub-tab's 수급, 외국인 보유율 and 대차잔고 cards, its key
+ * figure and the right column's foreign ownership; null symbol loads nothing. The server collects once
+ * a day before the open, so it loads once per symbol.
  */
 export function useFlows(symbol: string | null): FlowsState | null {
   const [state, setState] = useState<FlowsState | null>(null);

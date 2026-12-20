@@ -6,8 +6,8 @@ export interface PageTab<T extends string> {
   label: string;
   /** Hash of the tab; each tab is its own history entry. */
   hash: string;
-  /** Short mark after the label (a count, a D-day). */
-  badge?: ReactNode;
+  /** One line under the label: the tab's key figure ("등급 +1, 범위 …", "외국인 5일 +31억"). */
+  note?: ReactNode;
 }
 
 interface TabsProps<T extends string> {
@@ -39,7 +39,7 @@ export function PageTabs<T extends string>({ name, label, tabs, current, classNa
           onClick={() => pushHash(tab.hash)}
         >
           {tab.label}
-          {tab.badge}
+          {tab.note}
         </button>
       ))}
     </div>

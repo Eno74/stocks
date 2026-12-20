@@ -19,9 +19,9 @@ const PENDING_POLL_MS = 10_000;
 
 /**
  * The trades of symbol, read again on every tick, and every few seconds while the server is still reading
- * filings (the first fetch of a symbol, or a long one).
+ * filings (the first fetch of a symbol, or a long one). A null symbol loads nothing.
  */
-export function useInsiders(symbol: string, tick: number | null): InsidersState | null {
+export function useInsiders(symbol: string | null, tick: number | null): InsidersState | null {
   const [state, setState] = useState<InsidersState | null>(null);
   const [poll, setPoll] = useState(0);
   const reading = state?.symbol === symbol && state.kind === 'done' &&
@@ -29,6 +29,7 @@ export function useInsiders(symbol: string, tick: number | null): InsidersState 
   useEffect(() => {
     void tick;
     void poll;
+    if (symbol === null) return;
     let current = true;
     getStockInsiders(symbol).then(
       (data) => { if (current) setState({ symbol, kind: 'done', data }); },

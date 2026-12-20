@@ -9,7 +9,6 @@ import type {
   StockDisclosureKind,
   StockFundamentals,
   StockInterval,
-  StockEvent,
   StockQuote,
 } from './model.ts';
 import { chartMarks, DEFAULT_DISCLOSURE_KINDS, periodReaching } from './disclosures.ts';
@@ -37,6 +36,8 @@ import { Workspace } from '../layout/Workspace.tsx';
 import { type StockSub, stocksHash } from '../lib/route.ts';
 import { addDays, addSessions, daysUntil, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
+import { formatFlowAmount } from './flows.ts';
+import { gradeText } from './grades.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -58,8 +59,8 @@ import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { useValuation, ValuationCard } from './ValuationCard.tsx';
 import { FinancialsCard, ValueSummaryCard } from './ValueCards.tsx';
-import { DayQuoteCard, HoldersCard, PlansCard, TradesCard } from './StockAside.tsx';
-import { StockHead } from './StockHead.tsx';
+import { DayQuoteCard, HoldersCard, PlansCard, TradesCard, useHolders } from './StockAside.tsx';
+import { plainPrice, StockHead } from './StockHead.tsx';
 
 const INTERVALS: readonly { id: StockInterval; label: string }[] = [
   { id: '1m', label: '1분' },
@@ -106,7 +107,7 @@ const SUB_TABS: readonly { id: StockSub; label: string }[] = [
   { id: 'earnings', label: '실적' },
   { id: 'value', label: '밸류' },
   { id: 'flows', label: '수급' },
-  { id: 'filings', label: '공시·뉴스' },
+  { id: 'filings', label: '공시·리포트' },
 ];
 
 type SubCards = Readonly<Record<
@@ -118,13 +119,11 @@ type SubCards = Readonly<Record<
 /** Each sub-tab's cards in rows of the page grid. */
 function subRows(c: SubCards): Record<StockSub, Place[][]> {
   return {
-    overview: [
-      [{ size: 'M', cards: { grade: c.grade } }, { size: 'M', cards: { range: c.range } }],
-      [{ size: 'M', cards: { events: c.events } }],
-    ],
+    // The grade with its factor bars beside the range and the symbol's dates, all in the first view.
+    overview: [[{ size: 'M', cards: { grade: c.grade } }, { size: 'M', cards: { range: c.range, events: c.events } }]],
     earnings: [[{ size: 'L', cards: { reaction: c.reaction } }, { size: 'S', cards: { surprise: c.surprise, events: c.events } }]],
     value: [
-      [{ size: 'L', cards: { valuation: c.valuation } }, { size: 'S', cards: { reports: c.reports, summary: c.summary } }],
+      [{ size: 'L', cards: { valuation: c.valuation } }, { size: 'S', cards: { summary: c.summary } }],
       [{ size: 'F', cards: { financials: c.financials } }],
     ],
     flows: [
@@ -134,11 +133,30 @@ function subRows(c: SubCards): Record<StockSub, Place[][]> {
       [{ size: 'M', cards: { institutions: c.institutions } }, { size: 'M', cards: { options: c.options } }],
       [{ size: 'M', cards: { foreign: c.foreign } }, { size: 'M', cards: { lending: c.lending } }],
     ],
+    // Filings and the brokers' reports: the timeline and its AI summary, then the consensus moves beside news.
     filings: [
       [{ size: 'L', cards: { disclosures: c.disclosures } }, { size: 'S', cards: { digest: c.digest } }],
-      [{ size: 'F', cards: { news: c.news } }],
+      [{ size: 'M', cards: { reports: c.reports } }, { size: 'M', cards: { news: c.news } }],
     ],
   };
+}
+
+/** 12월 30일 from 2026-12-30. */
+function monthDay(date: string): string {
+  return `${Number(date.slice(5, 7))}월 ${Number(date.slice(8, 10))}일`;
+}
+
+/**
+ * The key figure under a sub-tab's label; an empty one (still loading) keeps its line. `more` follows
+ * the text where there is room (not on phones).
+ */
+function TabNote({ text, more, title, soon = false }: { text: string; more?: string; title?: string; soon?: boolean }) {
+  return (
+    <small className={soon ? 'page-tab-note is-soon' : 'page-tab-note'} title={title}>
+      {text}
+      {more !== undefined && <span className="page-tab-note-more">{more}</span>}
+    </small>
+  );
 }
 
 /** The filings sub-tab counts the filings of this many days, today included. */
@@ -249,9 +267,22 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
   const day = useCandles(accountId, symbol, 'day', 1, tick);
   const other = useCandles(accountId, symbol, interval === 'day' ? null : interval, minuteDays, tick);
   const fundamentals = useFundamentals(symbol, tick);
-  // The value and flows sub-tabs' cards share one answer each, read while their sub-tab is open.
+  // The value sub-tab's cards share one answer, read while that sub-tab is open.
   const valuation = useValuation(sub === 'value' ? symbol : null, tick);
-  const flows = useFlows(sub === 'flows' ? symbol : null);
+  // The flows feed the flows sub-tab, its key figure and the right column's foreign ownership.
+  const flows = useFlows(symbol);
+  const holders = useHolders(symbol, tick);
+  // The price alert form of the right column, opened by its own button or the header's 알림 추가.
+  const [alertFormFor, setAlertFormFor] = useState<string | null>(null);
+  const [alertPending, setAlertPending] = useState(false);
+  useEffect(() => {
+    if (!alertPending) return;
+    setAlertPending(false);
+    const input = document.querySelector<HTMLInputElement>('.stocks-plans .stocks-alert-form input');
+    const target = input ?? document.querySelector('.layout-slot[data-slot="plans"]');
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    input?.focus({ preventScroll: true });
+  }, [alertPending]);
   // Set by a filing's date: scroll to the chart once it drew the newly picked period.
   const [chartPending, setChartPending] = useState(false);
   useEffect(() => {
@@ -358,31 +389,99 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
   const earningsText = upcomingEarnings === null || earningsDays === null
     ? '—'
     : `D-${earningsDays}${upcomingEarnings.estimated ? ' (예상)' : ''}`;
-  const recentFilings = disclosures?.kind === 'done'
-    ? disclosures.data.items.filter((item) => !item.estimated && item.date <= today && daysUntil(item.date, today) < RECENT_FILING_DAYS).length
-    : 0;
-  const badges: Partial<Record<StockSub, ReactNode>> = {
-    earnings: <EventBadge events={inWatchlist ? events?.events ?? [] : []} symbol={symbol} today={today} />,
-    filings: recentFilings > 0 && (
-      <span className="page-tab-badge" title={`최근 ${RECENT_FILING_DAYS}일 공시 ${recentFilings}건`}>{recentFilings}</span>
+  const filed = disclosures?.kind === 'done' ? disclosures.data.items.filter((item) => !item.estimated && item.date <= today) : [];
+  const recentFilings = filed.filter((item) => daysUntil(item.date, today) < RECENT_FILING_DAYS).length;
+  const lastFiled = filed.reduce<string | null>((last, item) => (last === null || item.date > last ? item.date : last), null);
+  const warning = eventWarning(inWatchlist ? events?.events ?? [] : [], symbol, today);
+  const figure = (field: FundamentalField) => {
+    const { text } = cell(field);
+    return /\d/.test(text) ? text : null;
+  };
+  const flowData = flows?.kind === 'done' ? flows.data : null;
+  const foreign5 = flowData?.investors[0]?.foreign;
+  const foreignRate = flowData?.foreignRates.at(-1)?.rate;
+  const institutions = holders.institutions !== null && 'data' in holders.institutions ? holders.institutions.data : null;
+  // Each sub-tab's key figure under its label, so the tab row reads as a summary of the symbol.
+  const notes: Record<StockSub, ReactNode> = {
+    overview: (
+      <TabNote
+        title={`종합 등급과 ${RANGE_HORIZON}거래일 뒤 종가의 80% 예상 범위`}
+        text={[
+          grade !== undefined ? `등급 ${gradeText(grade.grade)}` : gradeState.kind === 'loading' ? null : '등급 없음',
+          range === null ? null : `범위 ${plainPrice(range.low, currency)}~${plainPrice(range.high, currency)}`,
+        ].filter(Boolean).join(', ')}
+      />
+    ),
+    earnings: warning !== null ? (
+      <TabNote
+        soon
+        title={`${stockEventTitle(warning.event)} · ${warning.event.date}`}
+        text={warning.label}
+        more={warning.event.kind === 'earnings'
+          ? `, ${monthDay(warning.event.date)}${warning.event.estimated ? ' 예상' : ''}`
+          : undefined}
+      />
+    ) : (
+      <TabNote
+        text={upcomingEarnings !== null
+          ? `다음 실적 ${monthDay(upcomingEarnings.date)}${upcomingEarnings.estimated ? ' 예상' : ''}`
+          : inWatchlist ? '예정된 실적 없음' : '일정은 관심 종목만'}
+      />
+    ),
+    value: (
+      <TabNote
+        text={[figure('per') === null ? null : `PER ${figure('per')}`, figure('pbr') === null ? null : `PBR ${figure('pbr')}`]
+          .filter(Boolean).join(', ') || (fundamentals === null ? '' : '멀티플 없음')}
+      />
+    ),
+    flows: (
+      <TabNote
+        text={market === 'KR'
+          ? foreign5 !== undefined ? `외국인 5일 ${formatFlowAmount(foreign5)}`
+            : foreignRate !== undefined ? `외국인 보유 ${foreignRate.toFixed(1)}%`
+            : flows === null ? '' : '수급 자료 없음'
+          : [
+            institutions?.configured ? `13F ${holders.holderRows.length}곳` : null,
+            holders.recent === null ? null : `내부자 ${holders.recent.length}건`,
+          ].filter(Boolean).join(', ')}
+      />
+    ),
+    filings: (
+      <TabNote
+        title={recentFilings > 0 ? `최근 ${RECENT_FILING_DAYS}일 공시 ${recentFilings}건` : undefined}
+        text={recentFilings > 0 ? `${RECENT_FILING_DAYS}일 공시 ${recentFilings}건`
+          : lastFiled !== null ? `마지막 공시 ${monthDay(lastFiled)}`
+          : disclosures?.kind === 'done' ? '공시 없음' : ''}
+      />
     ),
   };
+  const alertAdding = alertFormFor === symbol;
+  const openAlertForm = (open: boolean) => setAlertFormFor(open ? symbol : null);
 
   return (
     <Workspace
       rail={rail}
       aside={
-        // Live trades, today's range, the symbol's theses and alerts, then who holds and trades it. Below
-        // 900px these follow the sub-tab's cards; phones show today's range in the stock header instead.
+        // Today's range, live trades, the symbol's theses and alerts, then who holds and trades it. Below
+        // 1280px these follow the sub-tab's cards; phones show today's range in the stock header instead.
         <Grid
           phoneHidden={['quote']}
           rows={[[{
             size: 'F',
             cards: {
-              trades: <TradesCard symbol={symbol} currency={currency} />,
               quote: <DayQuoteCard symbol={symbol} quote={quote} daily={daily} currency={currency} loading={own === null && cachedQuote === undefined} />,
-              plans: <PlansCard key={symbol} symbol={symbol} price={quote?.price ?? null} currency={currency} />,
-              holders: <HoldersCard symbol={symbol} tick={tick} />,
+              trades: <TradesCard symbol={symbol} currency={currency} />,
+              plans: (
+                <PlansCard
+                  key={symbol}
+                  symbol={symbol}
+                  price={quote?.price ?? null}
+                  currency={currency}
+                  addingAlert={alertAdding}
+                  onAddingAlert={openAlertForm}
+                />
+              ),
+              holders: <HoldersCard symbol={symbol} holders={holders} flows={flows} />,
             },
           }]]}
         />
@@ -403,21 +502,36 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
           statsNote={statsLatest === null ? undefined : fundamentalsNote(statsLatest)}
           grade={grade}
           earnings={upcomingEarnings === null || earningsDays === null ? null : { event: upcomingEarnings, days: earningsDays }}
-          star={editor.known && (
-            <button
-              type="button"
-              className="pill stocks-star"
-              aria-pressed={inWatchlist}
-              aria-label={inWatchlist ? `${name} 관심 종목에서 빼기` : `${name} 관심 종목에 추가`}
-              title={inWatchlist ? '관심 종목에서 빼기' : '관심 종목에 추가'}
-              disabled={editor.saving}
-              onClick={() => void editor.commit(
-                inWatchlist ? editor.symbols.filter((s) => s !== symbol) : [...editor.symbols, symbol],
+          actions={
+            <>
+              {editor.known && (
+                <button
+                  type="button"
+                  className="pill stocks-star"
+                  aria-pressed={inWatchlist}
+                  aria-label={inWatchlist ? `${name} 관심 종목에서 빼기` : `${name} 관심 종목에 추가`}
+                  title={inWatchlist ? '관심 종목에서 빼기' : '관심 종목에 추가'}
+                  disabled={editor.saving}
+                  onClick={() => void editor.commit(
+                    inWatchlist ? editor.symbols.filter((s) => s !== symbol) : [...editor.symbols, symbol],
+                  )}
+                >
+                  <span className="stocks-star-mark" aria-hidden="true">{inWatchlist ? '★' : '☆'}</span>관심종목
+                </button>
               )}
-            >
-              <span className="stocks-star-mark" aria-hidden="true">{inWatchlist ? '★' : '☆'}</span>관심종목
-            </button>
-          )}
+              {/* Opens the price alert form of the right column (가설·알림) and moves there. */}
+              <button
+                type="button"
+                className="pill stocks-head-alert"
+                onClick={() => {
+                  openAlertForm(true);
+                  setAlertPending(true);
+                }}
+              >
+                알림 추가
+              </button>
+            </>
+          }
         />
       </Card>
       {/* The chart sits over the sub-tabs, so every sub-tab shows it. */}
@@ -529,7 +643,7 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
           label="종목 화면"
           className="stocks-subtabs"
           current={sub}
-          tabs={SUB_TABS.map((item) => ({ ...item, hash: stocksHash('stock', symbol, item.id), badge: badges[item.id] }))}
+          tabs={SUB_TABS.map((item) => ({ ...item, hash: stocksHash('stock', symbol, item.id), note: notes[item.id] }))}
         />
       </div>
       <PageTabPanel name="stock-sub" current={sub}>
@@ -598,17 +712,6 @@ export function StockDetail({ accountId, symbol, sub, rail }: { accountId: numbe
       {editor.saving && <Toast>관심 종목을 서버에 저장하는 중입니다…</Toast>}
       <SaveMessage state={editor.state} />
     </Workspace>
-  );
-}
-
-/** Short D-day mark of the symbol's nearest earnings, dividend or lock-up date within two weeks, for the earnings sub-tab. */
-function EventBadge({ events, symbol, today }: { events: readonly StockEvent[]; symbol: string; today: string }) {
-  const warning = eventWarning(events, symbol, today);
-  if (warning === null) return null;
-  return (
-    <span className="page-tab-badge is-warning" title={`${stockEventTitle(warning.event)} ${warning.label}`}>
-      D-{daysUntil(today, warning.event.date)}
-    </span>
   );
 }
 
