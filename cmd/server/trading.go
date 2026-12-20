@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"stocks/internal/auth"
@@ -22,20 +23,31 @@ type liveArmer func(tc *toss.Client) (func() (trading.Adapter, error), error)
 // it sends to the Discord trading channel (nil without one); a nil engine when trading is off or
 // cannot run, why logged by variable name only. Its quotes, USD/KRW rate, market hours, market
 // references and KRX buy cautions come through the market-data capability of tc, the Toss client
-// stocks uses, so both share its one token; its strategies' daily closes and earnings, and the newest
-// stored daily bars it checks, come from market's store, and the KRX symbols' designations from
-// market's KIS quotations when it has KIS keys. The symbols the configured sleeves read join market's
-// daily collections in every mode, so a backtest has their history (docs/trading.md 11; call it before
-// the collectors start).
+// stocks uses, so both share its one token; its strategies' daily closes, earnings, grades and filing
+// notices, and the newest stored daily bars it checks, come from market's store, and the KRX symbols'
+// designations from market's KIS quotations when it has KIS keys. The judgment sleeve's candidates are
+// the owner's watchlist as it is at the start. The symbols the configured sleeves read join market's
+// daily collections in every mode, so a backtest has their history (docs/trading.md 11), and the
+// filings a sleeve vetoes on are kept fresh; call it before the collectors start.
 //
 // In paper mode no order capability is built: the paper broker is in the server. Live mode needs
 // STOCKS_TRADING_MODE=live, a current STOCKS_TRADING_LIVE_ACK, the account and a build with live; the
 // engine it gives still builds no order capability before the owner allows live orders on the web. A
 // process that does not start in live mode withdraws that permission, so the next live start asks again.
 func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer) (*trading.Engine, *trading.Alerts) {
-	cfg, problems := trading.ConfigFromEnv()
+	watch, err := market.OwnerWatchlist(context.Background())
+	cfg, problems := trading.ConfigFromEnv(watch)
 	market.CollectAlso(trading.SleeveSymbols(cfg.Sleeves))
-	engine, alerts := buildEngine(db, tc, market, publicURL, live, cfg, problems)
+	market.KeepFilings(trading.FilingSymbols(cfg.Sleeves))
+	var engine *trading.Engine
+	var alerts *trading.Alerts
+	judged := slices.ContainsFunc(cfg.Sleeves, func(s trading.Sleeve) bool { _, ok := s.Strategy.(trading.Judgment); return ok })
+	if err != nil && judged {
+		// Without its candidates the judgment sleeve would sell what it holds.
+		log.Printf("read the owner's watchlist: %v: auto-trading is off", err)
+	} else {
+		engine, alerts = buildEngine(db, tc, market, publicURL, live, cfg, problems)
+	}
 	if engine == nil || engine.Mode() != trading.ModeLive {
 		switch revoked, err := trading.NewLedger(db).RevokeLive(context.Background(), time.Now()); {
 		case err != nil:
@@ -84,6 +96,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Calendar = trading.TossCalendar(tc.Market())
 	cfg.Indices, cfg.Warnings = trading.TossIndices(tc.Market()), trading.TossWarnings(tc.Market())
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
+	cfg.Grades, cfg.Notices = tradingGrades(market.StoredGrades), tradingNotices(market)
 	cfg.Collected = tradingCollected(market)
 	if market.HasKIS() {
 		cfg.Status = tradingStatus(market)
@@ -164,6 +177,56 @@ func tradingStatus(market *stocks.Server) trading.FlagFunc {
 			}
 		}
 		return out, nil
+	}
+}
+
+// tradingGrades hands the strategies the grades read reads: the owner's stored grades for the engine
+// (Server.StoredGrades), the ones made from the stored candles for a backtest (Server.PriceGrades).
+func tradingGrades(read func(context.Context, []string, string) (map[string][]stocks.TradingGrade, error)) trading.GradesFunc {
+	return func(ctx context.Context, symbols []string, from string) (map[string][]trading.Grade, error) {
+		got, err := read(ctx, symbols, from)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string][]trading.Grade, len(got))
+		for symbol, grades := range got {
+			for _, g := range grades {
+				out[symbol] = append(out[symbol], trading.Grade(g))
+			}
+		}
+		return out, nil
+	}
+}
+
+// noticeKinds are the strategies' names of the notices market reads out of its stored filings.
+var noticeKinds = map[string]trading.NoticeKind{
+	stocks.NoticeEarnings:    trading.NoticeEarnings,
+	stocks.NoticeEarningsDue: trading.NoticeEarningsDue,
+	stocks.NoticeOffering:    trading.NoticeOffering,
+	stocks.NoticeAudit:       trading.NoticeAudit,
+	stocks.NoticeHalt:        trading.NoticeHalt,
+	stocks.NoticeDesignation: trading.NoticeDesignation,
+}
+
+// tradingNotices reads the strategies' notices, and how far the filings behind them reach, from
+// market's stored filings.
+func tradingNotices(market *stocks.Server) trading.NoticesFunc {
+	return func(ctx context.Context, symbols []string, from string) ([]trading.Notice, map[string]trading.FilingCover, error) {
+		got, covers, err := market.FilingNotices(ctx, symbols, from)
+		if err != nil {
+			return nil, nil, err
+		}
+		notices := make([]trading.Notice, 0, len(got))
+		for _, n := range got {
+			if kind, ok := noticeKinds[n.Kind]; ok {
+				notices = append(notices, trading.Notice{Symbol: n.Symbol, Date: n.Date, Kind: kind})
+			}
+		}
+		filings := make(map[string]trading.FilingCover, len(covers))
+		for symbol, c := range covers {
+			filings[symbol] = trading.FilingCover(c)
+		}
+		return notices, filings, nil
 	}
 }
 

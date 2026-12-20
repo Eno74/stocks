@@ -95,6 +95,35 @@ func edgarImportant(form, items string) bool {
 	return false
 }
 
+// edgarRecentFilings is how many filings the submissions index lists at most: a copy holding that
+// many may have lost older ones of its window.
+const edgarRecentFilings = 1000
+
+// edgarAdverse is the adverse kind (NoticeOffering, NoticeAudit, NoticeDesignation) of a stored
+// filing by its form and its title, which names the 8-K items (edgarDisclosureTitle), "" for none:
+// what the auto-trading judgment sleeve vetoes entries on (docs/trading.md 9). A late annual or
+// quarterly report (NT 10-K, NT 10-Q) and Item 4.02 (earlier statements not to be relied on) are the
+// audit kind, Item 1.03 (bankruptcy) and Item 3.01 (failing a listing rule, delisting) the listing
+// kind, Item 3.02 (an unregistered sale of shares) the offering kind. A registered offering (424B,
+// S-1, S-3) is not read: the form does not tell shares from debt.
+func edgarAdverse(form, title string) string {
+	switch strings.TrimSuffix(form, "/A") {
+	case "NT 10-K", "NT 10-Q":
+		return NoticeAudit
+	case "8-K":
+		has := func(item string) bool { return strings.Contains(title, edgar8KItems[item]) }
+		switch {
+		case has("4.02"):
+			return NoticeAudit
+		case has("1.03"), has("3.01"):
+			return NoticeDesignation
+		case has("3.02"):
+			return NoticeOffering
+		}
+	}
+	return ""
+}
+
 func edgarDisclosureKind(form, items string) string {
 	switch strings.TrimSuffix(form, "/A") {
 	case "8-K":

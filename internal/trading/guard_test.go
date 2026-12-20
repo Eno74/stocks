@@ -361,6 +361,17 @@ func TestDataAnomaliesHalt(t *testing.T) {
 		r.tick()
 		r.wantHalt(TriggerDailyStale)
 	})
+	t.Run("a suspended symbol has no bars to collect", func(t *testing.T) {
+		r, _, _, _ := guardRig(t, core)
+		collected := map[string]Collected{"A000001": {Toss: "2026-12-16", Yahoo: "2026-12-16"}}
+		r.cfg.Collected = func(context.Context, []string) (map[string]Collected, error) { return collected, nil }
+		r.restart()
+		r.begin()
+		r.at("2026-12-21 15:25:00")
+		r.board.quotes["A000001"] = Quote{Market: "KR", Currency: "KRW", Price: 10_000, At: r.clock.Add(-96 * time.Hour), Suspended: true}
+		r.tick()
+		r.wantActive()
+	})
 }
 
 // A circuit breaker halts the engine and cancels its open orders; it stays halted when the market

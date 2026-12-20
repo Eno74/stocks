@@ -111,10 +111,15 @@ type storedDisclosures struct {
 }
 
 func (d *disclosureService) load(ctx context.Context, symbol string) (*storedDisclosures, error) {
+	return loadDisclosures(ctx, d.s.db, symbol)
+}
+
+// loadDisclosures reads the last fetch of symbol from q, nil without one.
+func loadDisclosures(ctx context.Context, q queryer, symbol string) (*storedDisclosures, error) {
 	var fetched int64
 	var filer int
 	var data string
-	err := d.s.db.QueryRowContext(ctx, `SELECT fetched_at, filer, items FROM stock_disclosure_fetches WHERE symbol = ?`,
+	err := q.QueryRowContext(ctx, `SELECT fetched_at, filer, items FROM stock_disclosure_fetches WHERE symbol = ?`,
 		symbol).Scan(&fetched, &filer, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

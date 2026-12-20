@@ -57,8 +57,11 @@ func capEnv(key string) string { return "STOCKS_TRADING_MAX_" + strings.ToUpper(
 var symbolRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.\-]{0,11}$`)
 
 // The first sleeve mix (docs/trading.md 9), the owner's choice of 2026-12-20, and its defaults: each
-// sleeve kind's symbols, the accumulation's day and installments, and each kind's position weight
-// within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the drift sleeve).
+// sleeve kind's symbols, the accumulation's day and installments, the judgment sleeve's rules, and each
+// kind's position weight within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the
+// drift sleeve and 0.25 of the judgment sleeve). The judgment sleeve is no part of the default mix:
+// STOCKS_TRADING_SLEEVES names it (0.10 out of the cash sleeve's weight is the owner's choice of
+// 2026-12-21).
 const (
 	defaultSleeves         = "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"
 	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
@@ -70,9 +73,16 @@ const (
 	momentumTop            = 1
 	driftHold              = 20
 	driftEntry             = 2
+	// The judgment sleeve: at most five stocks graded +1 or better, no entry for 30 days after an
+	// adverse filing, from 7 days before a results release to 3 days after it.
+	defaultJudgmentMax      = 5
+	defaultJudgmentMinGrade = 1
+	defaultJudgmentVetoDays = 30
+	defaultJudgmentBefore   = 7
+	defaultJudgmentAfter    = 3
 )
 
-var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2}
+var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "judgment": 0.25}
 
 // etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no
 // transaction tax.
@@ -110,16 +120,17 @@ func envInt(name string, fallback, lo, hi int) (int, bool) {
 }
 
 // sleevesFromEnv reads the sleeve mix: STOCKS_TRADING_SLEEVES lists kind:weight[:position_weight]
-// (kinds dca, cash, momentum, drift; default defaultSleeves), and each kind's own variables. A list
-// that does not read runs no sleeve; a kind whose variables do not read is left out. Either is a
-// problem named by variable.
-func sleevesFromEnv() ([]Sleeve, []string) {
-	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"))
+// (kinds dca, cash, momentum, drift, judgment; default defaultSleeves), and each kind's own variables.
+// watch are the owner's watchlist symbols, the judgment sleeve's candidates unless
+// STOCKS_TRADING_JUDGMENT_SYMBOLS names them. A list that does not read runs no sleeve; a kind whose
+// variables do not read is left out. Either is a problem named by variable.
+func sleevesFromEnv(watch []string) ([]Sleeve, []string) {
+	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"), watch)
 }
 
 // sleevesFrom reads the sleeve mix raw (kind:weight[:position_weight] entries, empty: defaultSleeves)
 // as sleevesFromEnv does.
-func sleevesFrom(raw string) ([]Sleeve, []string) {
+func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		raw = defaultSleeves
@@ -197,6 +208,35 @@ func sleevesFrom(raw string) ([]Sleeve, []string) {
 				continue
 			}
 			s.Strategy = EarningsDrift{Candidates: symbols, Hold: driftHold, Entry: driftEntry}
+		case "judgment":
+			if symbols, ok = envSymbols("STOCKS_TRADING_JUDGMENT_SYMBOLS", ""); !ok {
+				problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not a symbol list: the judgment sleeve is left out")
+				continue
+			}
+			if len(symbols) == 0 {
+				symbols = watch
+			}
+			j := Judgment{Candidates: symbols}
+			for _, v := range []struct {
+				name             string
+				to               *int
+				fallback, lo, hi int
+			}{
+				{"STOCKS_TRADING_JUDGMENT_MAX", &j.Max, defaultJudgmentMax, 1, 20},
+				{"STOCKS_TRADING_JUDGMENT_MIN_GRADE", &j.MinGrade, defaultJudgmentMinGrade, -2, 2},
+				{"STOCKS_TRADING_JUDGMENT_VETO_DAYS", &j.VetoDays, defaultJudgmentVetoDays, 0, 365},
+				{"STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", &j.Before, defaultJudgmentBefore, 0, 30},
+				{"STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER", &j.After, defaultJudgmentAfter, 0, 30},
+			} {
+				if *v.to, ok = envInt(v.name, v.fallback, v.lo, v.hi); !ok {
+					problems = append(problems, fmt.Sprintf("%s is not %d to %d: the judgment sleeve is left out", v.name, v.lo, v.hi))
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			s.Strategy = j
 		}
 		sleeves = append(sleeves, s)
 	}
@@ -208,19 +248,19 @@ func sleevesFrom(raw string) ([]Sleeve, []string) {
 }
 
 // BacktestSleeves are the sleeves a backtest of strategy runs (docs/trading.md 11): "all" is the mix
-// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift) that sleeve
-// alone with the whole capital. Each kind reads its own variables as the server does; problems are named
-// by variable.
-func BacktestSleeves(strategy string) ([]Sleeve, []string, error) {
+// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift, judgment)
+// that sleeve alone with the whole capital. Each kind reads its own variables as the server does, watch
+// being the watchlist the judgment sleeve's candidates default to; problems are named by variable.
+func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error) {
 	var sleeves []Sleeve
 	var problems []string
 	switch _, kind := sleevePositionWeight[strategy]; {
 	case strategy == "all":
-		sleeves, problems = sleevesFromEnv()
+		sleeves, problems = sleevesFromEnv(watch)
 	case kind:
-		sleeves, problems = sleevesFrom(strategy + ":1")
+		sleeves, problems = sleevesFrom(strategy+":1", watch)
 	default:
-		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum or drift", ErrBacktest, strategy)
+		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum, drift or judgment", ErrBacktest, strategy)
 	}
 	if len(sleeves) == 0 {
 		return nil, problems, fmt.Errorf("%w: no sleeve runs", ErrBacktest)
@@ -237,6 +277,41 @@ func ETFSymbols(sleeves []Sleeve) []string {
 			out = append(out, s.Strategy.Symbols()...)
 		}
 	}
+	return out
+}
+
+// KeepCandidates leaves the judgment sleeve of sleeves only the candidates keep accepts, and reports
+// how many it left out.
+func KeepCandidates(sleeves []Sleeve, keep func(symbol string) bool) int {
+	left := 0
+	for i, s := range sleeves {
+		j, ok := s.Strategy.(Judgment)
+		if !ok {
+			continue
+		}
+		var kept []string
+		for _, c := range j.Candidates {
+			if keep(c) {
+				kept = append(kept, c)
+			}
+		}
+		left += len(j.Candidates) - len(kept)
+		j.Candidates = kept
+		sleeves[i].Strategy = j
+	}
+	return left
+}
+
+// FilingSymbols are the symbols whose stored filings the strategies of sleeves veto entries on (the
+// judgment sleeve's candidates), sorted: what the filings collection must keep fresh for them.
+func FilingSymbols(sleeves []Sleeve) []string {
+	var out []string
+	for _, s := range sleeves {
+		if j, ok := s.Strategy.(Judgment); ok {
+			out = append(out, j.Candidates...)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -261,12 +336,13 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 
 // ConfigFromEnv reads the caps of the risk limits (capEnv of each key, docs/trading.md 5), the symbols
 // the bot may trade (STOCKS_TRADING_SYMBOLS, split by commas or spaces) and the sleeve mix
-// (sleevesFromEnv). An empty cap is unset; one that is not a non-negative number stays unset too, and
-// an entry that is not a symbol is skipped. Each is a problem, named by variable only, as is a symbol
-// the sleeves read that the bot may not trade. The thresholds of the data and market checks are
-// GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings and the readers of the
-// market checks are the caller's.
-func ConfigFromEnv() (Config, []string) {
+// (sleevesFromEnv, with the owner's watchlist watch). An empty cap is unset; one that is not a
+// non-negative number stays unset too, and an entry that is not a symbol is skipped. Each is a problem,
+// named by variable only, as is a symbol the sleeves read that the bot may not trade; the judgment
+// sleeve leaves such candidates out instead of deciding on them. The thresholds of the data and market
+// checks are GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings, the grades, the
+// notices and the readers of the market checks are the caller's.
+func ConfigFromEnv(watch []string) (Config, []string) {
 	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}}
 	var problems []string
 	keys := make([]string, 0, len(limitKeys))
@@ -297,10 +373,13 @@ func ConfigFromEnv() (Config, []string) {
 	if skipped > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS: %d entries are not symbols and are skipped", skipped))
 	}
-	sleeves, more := sleevesFromEnv()
+	sleeves, more := sleevesFromEnv(watch)
 	cfg.Sleeves, problems = sleeves, append(problems, more...)
 	guard, more := GuardFromEnv()
 	cfg.Guard, problems = guard, append(problems, more...)
+	if n := KeepCandidates(sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
+		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
+	}
 	outside := 0
 	for _, s := range SleeveSymbols(sleeves) {
 		if !cfg.Universe[s] {

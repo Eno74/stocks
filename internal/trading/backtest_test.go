@@ -55,13 +55,31 @@ func madeUpData(t *testing.T, first, last string, symbols ...madeUpSymbol) Backt
 	return data
 }
 
-// mixData is a made-up history for the four kinds of sleeves: an accumulated ETF, a cash ETF, two
-// momentum candidates and a US stock with quarterly reports that beat.
+// judged are the judgment sleeve's candidates of mixData.
+var judged = []string{"9B0005", "9B0006", "BJUS"}
+
+// mixData is a made-up history for the five kinds of sleeves: an accumulated ETF, a cash ETF, two
+// momentum candidates, a US stock with quarterly reports that beat, and three graded stocks (two
+// domestic, one US) whose grades swing on periods of their own, with an adverse filing, the results
+// releases of one and an announced release date.
 func mixData(t *testing.T) BacktestData {
 	data := madeUpData(t, "2021-06-01", "2023-12-29",
 		madeUpSymbol{"9B0001", "KR", 20_000, 0.0006}, madeUpSymbol{"9B0002", "KR", 100_000, 0.0001},
 		madeUpSymbol{"9B0003", "KR", 30_000, 0.0009}, madeUpSymbol{"9B0004", "KR", 15_000, -0.0002},
-		madeUpSymbol{"BTUS", "US", 20, 0.0004})
+		madeUpSymbol{"BTUS", "US", 20, 0.0004}, madeUpSymbol{"9B0005", "KR", 8_000, 0.0005},
+		madeUpSymbol{"9B0006", "KR", 12_000, 0.0003}, madeUpSymbol{"BJUS", "US", 15, 0.0002})
+	data.Grades, data.Filings = map[string][]Grade{}, map[string]FilingCover{}
+	for k, symbol := range judged {
+		for i, bar := range data.Prices[symbol].Bars {
+			wave := math.Sin(float64(i) / float64(23+11*k))
+			data.Grades[symbol] = append(data.Grades[symbol], Grade{Date: bar.Date, Grade: int(math.Round(2 * wave)), Score: 0.5 + 0.5*wave})
+		}
+		data.Filings[symbol] = FilingCover{From: "2021-06-01", Company: true}
+	}
+	data.Notices = []Notice{{"9B0005", "2023-03-20", NoticeOffering}, {"BJUS", "2023-09-05", NoticeEarningsDue}}
+	for _, date := range []string{"2022-02-10", "2022-05-12", "2022-08-11", "2022-11-10", "2023-02-09", "2023-05-11", "2023-08-10", "2023-11-09"} {
+		data.Notices = append(data.Notices, Notice{"9B0006", date, NoticeEarnings})
+	}
 	data.Dividends = []Dividend{{"9B0001", "2023-04-27", 150}, {"9B0001", "2023-10-27", 150}, {"BTUS", "2023-06-15", 0.2}}
 	data.Earnings = []Earnings{
 		{Symbol: "BTUS", Date: "2023-01-25", Timing: "post", Estimate: 1, EPS: 1.2},
@@ -86,10 +104,12 @@ func (s spied) Decide(snap Snapshot) Decision {
 func mixSleeves(wrap func(Strategy) Strategy) []Sleeve {
 	return []Sleeve{
 		{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: wrap(Accumulate{Symbol: "9B0001", Day: 1, Months: 12})},
-		{ID: "cash", Weight: 0.25, PositionWeight: 1, Sweep: true, Strategy: wrap(Park{Symbol: "9B0002"})},
+		{ID: "cash", Weight: 0.15, PositionWeight: 1, Sweep: true, Strategy: wrap(Park{Symbol: "9B0002"})},
 		{ID: "momentum", Weight: 0.15, PositionWeight: 1,
 			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12, Top: 1})},
 		{ID: "drift", Weight: 0.05, PositionWeight: 0.2, Strategy: wrap(EarningsDrift{Candidates: []string{"BTUS"}, Hold: 20, Entry: 2})},
+		{ID: "judgment", Weight: 0.10, PositionWeight: 0.25,
+			Strategy: wrap(Judgment{Candidates: judged, Max: 2, MinGrade: 1, VetoDays: 30, Before: 7, After: 3})},
 	}
 }
 
@@ -124,8 +144,9 @@ func closedBy(market, date string, now time.Time) bool {
 }
 
 // A strategy never sees what was not known at its tick: total-return closes of sessions that had not
-// closed, a price other than today's open or a settled close, a report not yet out, or a session after
-// today.
+// closed, a price other than today's open or a settled close, a report not yet out, a session after
+// today, a grade of a day either market had not closed, a filing of today or later, or an announced
+// release date.
 func TestBacktestSeesNoFuture(t *testing.T) {
 	data := mixData(t)
 	var seen []Snapshot
@@ -140,10 +161,32 @@ func TestBacktestSeesNoFuture(t *testing.T) {
 			t.Errorf("sleeve %s placed no order: the run does not exercise it", s.ID)
 		}
 	}
-	if len(seen) < 4*400 {
+	if len(seen) < 5*400 {
 		t.Fatalf("%d snapshots, want a run of every sleeve at each of about 500 ticks", len(seen))
 	}
+	graded, noticed := 0, 0
 	for _, s := range seen {
+		for symbol, grades := range s.Grades {
+			graded++
+			if last := grades[len(grades)-1]; !closedBy("KR", last.Date, s.Now) || !closedBy("US", last.Date, s.Now) {
+				t.Fatalf("at %v %s's grade of %s, before both markets closed that day", s.Now, symbol, last.Date)
+			}
+		}
+		for _, n := range s.Notices {
+			noticed++
+			loc := shared.Seoul
+			if data.Prices[n.Symbol].Market == "US" {
+				loc = shared.NewYork
+			}
+			if n.Kind == NoticeEarningsDue || n.Date >= s.Now.In(loc).Format(shared.DateLayout) {
+				t.Fatalf("at %v the %s notice of %s dated %s is seen", s.Now, n.Kind, n.Symbol, n.Date)
+			}
+		}
+		for symbol, c := range s.Filings {
+			if !c.ReadAt.Equal(s.Now) || !c.Company || c.From != "2021-06-01" {
+				t.Fatalf("at %v the filings of %s are %+v", s.Now, symbol, c)
+			}
+		}
 		for symbol, closes := range s.Daily {
 			market := data.Prices[symbol].Market
 			if last := closes[len(closes)-1]; !closedBy(market, last.Date, s.Now) {
@@ -172,6 +215,9 @@ func TestBacktestSeesNoFuture(t *testing.T) {
 				t.Fatalf("at %v %s quoted %v of %s, not a settled close", s.Now, symbol, q.Price, date)
 			}
 		}
+		if len(s.Grades) != len(judged) || len(s.Filings) != len(judged) {
+			t.Fatalf("at %v grades of %d symbols and filings of %d", s.Now, len(s.Grades), len(s.Filings))
+		}
 		for _, r := range s.Earnings {
 			d, _ := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
 			out := map[string]time.Time{"pre": d, "post": d.Add(16 * time.Hour), "": d.AddDate(0, 0, 1)}[r.Timing]
@@ -187,6 +233,9 @@ func TestBacktestSeesNoFuture(t *testing.T) {
 				}
 			}
 		}
+	}
+	if graded == 0 || noticed == 0 {
+		t.Fatalf("%d grades and %d notices were seen: the run does not exercise them", graded, noticed)
 	}
 }
 
@@ -231,8 +280,8 @@ func ledgerBefore(t *testing.T, l *Ledger, cut string) []string {
 	return out
 }
 
-// Changing everything from a date on (prices, total-return closes, a new distribution and a new report)
-// changes nothing the run wrote before that date.
+// Changing everything from a date on (prices, total-return closes, grades, a new distribution, a new
+// report and new filings) changes nothing the run wrote before that date.
 func TestBacktestFutureDoesNotChangeThePast(t *testing.T) {
 	const cut = "2023-07-03"
 	run := func(data BacktestData) *Ledger {
@@ -260,6 +309,16 @@ func TestBacktestFutureDoesNotChangeThePast(t *testing.T) {
 	}
 	changed.Dividends = append(changed.Dividends, Dividend{"9B0002", "2023-07-05", 5_000})
 	changed.Earnings = append(changed.Earnings, Earnings{Symbol: "BTUS", Date: cut, Timing: "pre", Estimate: 1, EPS: 0.5})
+	for _, symbol := range judged {
+		for i, g := range changed.Grades[symbol] {
+			if g.Date >= cut {
+				changed.Grades[symbol][i] = Grade{Date: g.Date, Grade: -g.Grade, Score: 1 - g.Score}
+			}
+		}
+		// A release date announced for a day before the cut is not replayed either: when it became
+		// known is not stored.
+		changed.Notices = append(changed.Notices, Notice{symbol, cut, NoticeAudit}, Notice{symbol, "2023-06-30", NoticeEarningsDue})
+	}
 	after := run(changed)
 
 	past, again := ledgerBefore(t, before, cut), ledgerBefore(t, after, cut)
@@ -370,11 +429,16 @@ func TestBacktestRefuses(t *testing.T) {
 		}
 	}
 	// One kind alone runs with the whole capital; an unknown kind is refused.
-	sleeves, _, err := BacktestSleeves("momentum")
+	sleeves, _, err := BacktestSleeves("momentum", nil)
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].ID != "momentum" {
 		t.Fatalf("momentum alone: %+v (%v)", sleeves, err)
 	}
-	if _, _, err := BacktestSleeves("grades"); err == nil || !strings.Contains(err.Error(), "grades") {
+	sleeves, _, err = BacktestSleeves("judgment", []string{"9C0001", "CUS"})
+	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 0.25 ||
+		!reflect.DeepEqual(sleeves[0].Strategy.Symbols(), []string{"9C0001", "CUS"}) {
+		t.Fatalf("judgment alone: %+v (%v)", sleeves, err)
+	}
+	if _, _, err := BacktestSleeves("grades", nil); err == nil || !strings.Contains(err.Error(), "grades") {
 		t.Fatalf("unknown kind: %v", err)
 	}
 }
