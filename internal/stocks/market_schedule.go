@@ -8,9 +8,11 @@ import (
 )
 
 // The market-wide schedule of the weekly review (weekly_review.go): FOMC decisions, US CPI releases,
-// option expiries and the exchanges' closures in a span of Seoul dates. The page computes the same
-// schedule in the browser (web/src/stocks/marketSchedule.ts); the FOMC and CPI tables are the same
-// official dates, and TestScheduleTablesMatchThePage keeps them so. A new year is a line in both.
+// option expiries and the exchanges' closures in a span of Seoul dates. Closures and the days that
+// move an expiry come from the merged calendar the order sessions use (shared.MarketDay). The page
+// computes the same schedule in the browser (web/src/stocks/marketSchedule.ts); the FOMC and CPI
+// tables are the same official dates, and TestScheduleTablesMatchThePage keeps them so. A new year is a
+// line in both.
 
 // fomcDecisionDays are the second days of the FOMC meetings, New York dates (federalreserve.gov).
 var fomcDecisionDays = []string{
@@ -83,6 +85,20 @@ func openOnOrBefore(d time.Time, open func(time.Time) bool) time.Time {
 	return d
 }
 
+// sessionOn is the regular session of market on the date of d (a noon UTC date) from the merged
+// calendar (shared.MarketDay: the broker's fetched calendar and the built-in tables); known is false
+// for a weekday neither covers.
+func sessionOn(market string, d time.Time) (shared.Day, bool) {
+	return shared.MarketDay(market, time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, shared.MarketLocation(market)))
+}
+
+// openOn reports whether market trades on the date of d; a date the calendar does not know counts as
+// a trading day, as the tables count a weekday of an unlisted year.
+func openOn(market string, d time.Time) bool {
+	day, known := sessionOn(market, d)
+	return day.Open || !known
+}
+
 // expiryEvents are the monthly option expiries in [from, to]: KOSPI 200 options on the second
 // Thursday (the KRX trading day before when closed), US monthly options on the third Friday (the NYSE
 // trading day before when closed); March, June, September and December are the quarterly ones.
@@ -91,8 +107,8 @@ func expiryEvents(from, to string) []ScheduleEvent {
 	if err != nil {
 		return nil
 	}
-	krOpen := func(d time.Time) bool { open, _ := shared.TradingDay(shared.KRXHolidays, d); return open }
-	usOpen := func(d time.Time) bool { open, _ := shared.TradingDay(shared.NYSEHolidays, d); return open }
+	krOpen := func(d time.Time) bool { return openOn("KR", d) }
+	usOpen := func(d time.Time) bool { return openOn("US", d) }
 	out := []ScheduleEvent{}
 	for m := time.Date(start.Year(), start.Month(), 1, 12, 0, 0, 0, time.UTC); m.Format(shared.DateLayout) <= to; m = m.AddDate(0, 1, 0) {
 		quarter := m.Month()%3 == 0
@@ -112,8 +128,9 @@ func expiryEvents(from, to string) []ScheduleEvent {
 	return out
 }
 
-// closureEvents are the KRX and NYSE weekday closures and the NYSE early closes in [from, to], each
-// on its market's local date.
+// closureEvents are the KRX and NYSE weekday closures and the days whose regular session moves (a
+// late open, an early close) in [from, to], each on its market's local date, from the merged calendar
+// the order sessions use.
 func closureEvents(from, to string) []ScheduleEvent {
 	start, err := time.Parse(shared.DateLayout, from)
 	if err != nil {
@@ -125,14 +142,24 @@ func closureEvents(from, to string) []ScheduleEvent {
 		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
 			continue
 		}
-		if open, listed := shared.TradingDay(shared.KRXHolidays, d); !open && listed {
-			out = append(out, ScheduleEvent{Date: date, Market: "KR", Title: "국내 증시 휴장"})
-		}
-		if open, listed := shared.TradingDay(shared.NYSEHolidays, d); !open && listed {
-			out = append(out, ScheduleEvent{Date: date, Market: "US", Title: "미국 증시 휴장"})
-		}
-		if h, ok := shared.NYSESpecialHours[date]; ok {
-			out = append(out, ScheduleEvent{Date: date, Market: "US", Title: fmt.Sprintf("미국 증시 %02d:%02d 조기 폐장(현지)", h.Close/60, h.Close%60)})
+		for _, m := range []struct {
+			market, name string
+			regular      shared.Hours
+		}{{"KR", "국내", shared.KRXHours}, {"US", "미국", shared.NYSEHours}} {
+			day, known := sessionOn(m.market, d)
+			switch {
+			case !known:
+			case !day.Open:
+				out = append(out, ScheduleEvent{Date: date, Market: m.market, Title: m.name + " 증시 휴장"})
+			case day.Hours == m.regular:
+			case day.Hours.Open == m.regular.Open:
+				out = append(out, ScheduleEvent{Date: date, Market: m.market, Title: m.name + " 증시 " + clock(day.Hours.Close) + " 조기 폐장(현지)"})
+			case day.Hours.Close == m.regular.Close:
+				out = append(out, ScheduleEvent{Date: date, Market: m.market, Title: m.name + " 증시 " + clock(day.Hours.Open) + " 늦게 개장(현지)"})
+			default:
+				out = append(out, ScheduleEvent{Date: date, Market: m.market, Title: fmt.Sprintf("%s 증시 %s~%s 정규장(현지)", m.name,
+					clock(day.Hours.Open), clock(day.Hours.Close))})
+			}
 		}
 	}
 	return out

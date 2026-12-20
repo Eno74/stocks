@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
 
@@ -325,6 +326,24 @@ func TestMarketScheduleOfAWeek(t *testing.T) {
 	}
 	if e := expiryEvents("2027-09-01", "2027-09-30"); len(e) != 2 || e[0].Title != "국내 선물·옵션 동시만기" || e[1].Title != "미국 트리플 위칭" {
 		t.Errorf("September 2027 %+v", e)
+	}
+}
+
+func TestMarketScheduleFollowsTheFetchedCalendar(t *testing.T) {
+	t.Cleanup(func() { shared.SetFetched("KR", shared.Fetched{}) })
+	// The broker closes KRX on 2027-01-14 (an expiry Thursday) and opens it late the day before.
+	shared.SetFetched("KR", shared.Fetched{Source: "toss", At: time.Now(), Days: map[string]shared.Day{
+		"2027-01-13": {Open: true, Hours: shared.Hours{Open: 10 * 60, Close: 15*60 + 30}},
+		"2027-01-14": {},
+	}})
+	var got []string
+	for _, e := range slices.Concat(closureEvents("2027-01-11", "2027-01-17"), expiryEvents("2027-01-11", "2027-01-17")) {
+		got = append(got, e.Date+" "+e.Market+" "+e.Title)
+	}
+	want := []string{"2027-01-13 KR 국내 증시 10:00 늦게 개장(현지)", "2027-01-14 KR 국내 증시 휴장", "2027-01-13 KR 국내 옵션 만기",
+		"2027-01-15 US 미국 옵션 만기"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
