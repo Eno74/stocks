@@ -31,6 +31,8 @@ import type {
   LendingBalance,
   LiveStatus,
   LiveTick,
+  MarketCalendar,
+  MarketCalendarMarket,
   MarketIndex,
   MarketPoint,
   MarketSentiment,
@@ -288,6 +290,39 @@ export async function getStockEvents(): Promise<StockEventList> {
     events: body.events.map(({ symbol, name, kind, date, estimated, timing, amount, exDate, shares, source }) =>
       ({ symbol, name, kind, date, estimated, timing, amount, exDate, shares, source })),
     sources: body.sources.map(({ id, status, updatedAt }) => ({ id, status, updatedAt })),
+  };
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const CLOCK = /^\d{2}:\d{2}$/;
+
+function isDay(v: unknown): v is string {
+  return typeof v === 'string' && DAY.test(v);
+}
+
+function isClock(v: unknown): v is string {
+  return typeof v === 'string' && CLOCK.test(v);
+}
+
+function isMarketCalendarMarket(v: unknown): v is MarketCalendarMarket {
+  return isRecord(v) && (v.market === 'KR' || v.market === 'US') && isDay(v.from) && isDay(v.to) &&
+    Array.isArray(v.closed) && v.closed.every(isDay) && Array.isArray(v.hours) &&
+    v.hours.every((h) => isRecord(h) && isDay(h.date) && isClock(h.open) && isClock(h.close)) &&
+    isStrOrNull(v.source) && isStrOrNull(v.fetchedAt);
+}
+
+export function isMarketCalendar(v: unknown): v is MarketCalendar {
+  return isRecord(v) && Array.isArray(v.markets) && v.markets.every(isMarketCalendarMarket);
+}
+
+/** GET /api/stocks/market-calendar: the closed weekdays and special hours the server's order sessions use. */
+export async function getMarketCalendar(): Promise<MarketCalendar> {
+  const body = await readStocks('/market-calendar');
+  if (!isMarketCalendar(body)) throw new Error(BAD_SHAPE);
+  return {
+    markets: body.markets.map(({ market, from, to, closed, hours, source, fetchedAt }) => ({
+      market, from, to, closed, hours: hours.map(({ date, open, close }) => ({ date, open, close })), source, fetchedAt,
+    })),
   };
 }
 

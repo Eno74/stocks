@@ -217,6 +217,28 @@ func (a *Alerts) hoursDisagree(market string, now time.Time) {
 		colorReject, now, false)
 }
 
+// calendarFailed alerts that the holiday calendar refresh has problems: the built-in tables answer
+// for what is missing.
+func (a *Alerts) calendarFailed(problems []string, now time.Time) {
+	a.send("휴장일 표 갱신 실패", strings.Join(problems, "\n")+"\n받지 못한 날은 내장 휴장일 표로 판단합니다(표에 없는 해의 평일에는 주문하지 않습니다).",
+		colorReject, now, false)
+}
+
+// calendarRecovered alerts that a refresh of the holiday calendar had no problem again.
+func (a *Alerts) calendarRecovered(now time.Time) {
+	a.send("휴장일 표 갱신 복구", "증권사 장 운영 캘린더를 다시 받았습니다.", colorResume, now, false)
+}
+
+// calendarDisagrees alerts the days the fetched calendar and the built-in tables answer differently
+// (lines), of which the stricter answer holds.
+func (a *Alerts) calendarDisagrees(lines []string, now time.Time) {
+	if len(lines) > calendarListed {
+		lines = append(lines[:calendarListed:calendarListed], fmt.Sprintf("외 %d일", len(lines)-calendarListed))
+	}
+	a.send("휴장일 표 불일치", "증권사 장 운영 캘린더와 내장 휴장일 표가 다릅니다. 보수적인 쪽(휴장, 늦은 개장, 이른 마감)으로 판단합니다.\n"+
+		strings.Join(lines, "\n"), colorReject, now, false)
+}
+
 // symbolFlagged alerts that symbol's orders are blocked for flags (all orders or buys, as the flags
 // say), or no longer blocked (no flags).
 func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {

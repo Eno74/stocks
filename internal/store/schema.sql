@@ -880,3 +880,21 @@ CREATE TABLE IF NOT EXISTS paper_orders (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS paper_orders_open ON paper_orders (state) WHERE state = 'open';
+
+-- The market calendar read from the broker (internal/trading/calendar.go, docs/trading.md 7 '휴장일 표
+-- 갱신'): one row a market and market-local weekday (date YYYY-MM-DD), read again every day for the
+-- coming 45 days. open 1 with the regular session's open_min and close_min (minutes after local
+-- midnight; a KRX close is the end of the closing auction), 0 closed with both null. source names where
+-- it came from ('toss'), fetched_at (Unix ms) when it was read; a later read of the date replaces the
+-- row. The order sessions use the rows read within 7 days, merged with the built-in tables.
+CREATE TABLE IF NOT EXISTS market_calendar (
+  market     TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  date       TEXT    NOT NULL,
+  open       INTEGER NOT NULL CHECK (open IN (0, 1)),
+  open_min   INTEGER,
+  close_min  INTEGER,
+  source     TEXT    NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (market, date),
+  CHECK ((open = 1) = (open_min IS NOT NULL AND close_min IS NOT NULL AND open_min < close_min))
+) STRICT;

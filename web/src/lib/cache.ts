@@ -1,5 +1,13 @@
-import { isMarketIndexList, isMarketWeather, isStockEventList, isStockGradeList, isWatchlistFigures } from '../stocks/api.ts';
-import type { MarketIndex, MarketWeather, StockEventList, StockGradeList, StockQuote, WatchlistFigures } from '../stocks/model.ts';
+import { isMarketCalendar, isMarketIndexList, isMarketWeather, isStockEventList, isStockGradeList, isWatchlistFigures } from '../stocks/api.ts';
+import type {
+  MarketCalendar,
+  MarketIndex,
+  MarketWeather,
+  StockEventList,
+  StockGradeList,
+  StockQuote,
+  WatchlistFigures,
+} from '../stocks/model.ts';
 import { isRecord } from './guards.ts';
 import { defineStore, removeStoredValues, type Store } from './store.ts';
 
@@ -53,6 +61,8 @@ export const caches = {
   stocksGrades: defineCache<StockGradeList>('stocksGrades', isStockGradeList),
   /** Market cap and last month of closes of each watchlist symbol; malformed stored shapes are dropped. */
   stocksFigures: defineCache<WatchlistFigures>('stocksFigures', isWatchlistFigures),
+  /** KRX and NYSE closed days and special hours as the server's order sessions have them (marketSchedule.ts). */
+  stocksCalendar: defineCache<MarketCalendar>('stocksCalendar', isMarketCalendar),
 };
 
 let generation = 0;

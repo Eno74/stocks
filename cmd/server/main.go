@@ -147,6 +147,7 @@ func run() error {
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
 	engine, alerts, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"))
+	holidays := marketCalendar(db, clients.toss, alerts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -160,6 +161,9 @@ func run() error {
 	}
 	if runEngine {
 		go engine.Run(ctx)
+	}
+	if holidays != nil {
+		go holidays.Run(ctx)
 	}
 
 	api := trading.NewAPI(db, engine, alerts, webSession)

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { caches } from '../lib/cache.ts';
 import {
-  ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, weekdaysOf,
+  addSessions, ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, weekdaysOf,
 } from './marketSchedule.ts';
 
 describe('weekdaysOf', () => {
@@ -97,5 +98,45 @@ describe('marketSession', () => {
     expect(text('KR', '2026-12-05T01:00:00Z')).toBe('12/7(월) 09:00 개장'); // Sat
     expect(text('KR', '2026-12-24T07:00:00Z')).toBe('12/28(월) 09:00 개장'); // Christmas, then the weekend
     expect(marketSession('US', new Date('2026-12-25T15:00:00Z')).open).toBe(false);
+    expect(text('KR', '2027-04-30T07:00:00Z')).toBe('5/4(화) 09:00 개장'); // Labor Day substitute 2027-05-03
+  });
+});
+
+describe('the server market calendar', () => {
+  afterEach(() => {
+    caches.stocksCalendar.set({ data: null, fetchedAt: null, error: null });
+  });
+  const load = () => caches.stocksCalendar.set({
+    data: {
+      markets: [
+        {
+          market: 'KR', from: '2027-10-20', to: '2027-12-31', closed: ['2027-11-17', '2027-12-27', '2027-12-31'],
+          hours: [{ date: '2027-11-18', open: '10:00', close: '16:30' }], source: 'toss', fetchedAt: '2027-11-15T22:00:00Z',
+        },
+        {
+          market: 'US', from: '2027-10-19', to: '2027-12-31', closed: ['2027-11-25', '2027-12-24'],
+          hours: [{ date: '2027-11-26', open: '09:30', close: '13:00' }], source: null, fetchedAt: null,
+        },
+      ],
+    },
+    fetchedAt: Date.parse('2027-11-16T00:00:00Z'),
+    error: null,
+  });
+  const text = (market: 'KR' | 'US', iso: string) => marketSessionText(marketSession(market, new Date(iso)), new Date(iso));
+
+  it('moves the session on days of special hours', () => {
+    load();
+    expect(text('KR', '2027-11-18T00:30:00Z')).toBe('10:00 개장'); // 09:30 Seoul on the exam day
+    expect(text('KR', '2027-11-18T07:00:00Z')).toBe('16:30 마감 · 30분 남음'); // 16:00 Seoul
+    expect(text('US', '2027-11-26T17:30:00Z')).toBe('03:00 마감 · 30분 남음'); // 12:30 New York, early close
+    expect(marketSession('US', new Date('2027-11-26T18:30:00Z')).open).toBe(false); // 13:30 New York
+  });
+
+  it('closes the days it lists, and the tables answer outside its dates', () => {
+    load();
+    expect(text('KR', '2027-11-16T07:00:00Z')).toBe('11/18(목) 10:00 개장'); // a closure the tables do not have
+    expect(addSessions('2027-11-16', 1, 'KR')).toBe('2027-11-18');
+    expect(addSessions('2027-12-30', 1, 'KR')).toBe('2028-01-03'); // no server date, no table entry
+    expect(addSessions('2027-10-01', 1, 'KR')).toBe('2027-10-05'); // the table's 2027-10-04 before the server's dates
   });
 });

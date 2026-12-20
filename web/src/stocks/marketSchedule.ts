@@ -1,7 +1,10 @@
 // Market calendar computed in the browser: official FOMC and CPI dates plus rule-based
 // option expiries and Korean export statistics. No upstream source; extend the tables each year.
 // Per-symbol events (earnings, dividends, lock-ups) come from the server and join as category 'mine'
-// (stockEvents.ts).
+// (stockEvents.ts). Exchange closures and special hours are the server's (GET /api/stocks/market-calendar,
+// the calendar its order sessions use) on the dates it covers, the tables below elsewhere.
+import { caches } from '../lib/cache.ts';
+import type { MarketCalendar } from './model.ts';
 
 export type MarketEventCategory = 'economy' | 'flow' | 'mine';
 export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports' | 'earnings' | 'dividend' | 'lockup';
@@ -42,11 +45,12 @@ const CPI_RELEASES: readonly (readonly [string, string])[] = [
   ['2027-11-10', '2027-10'], ['2027-12-10', '2027-11'],
 ];
 
-// KRX closed weekdays from 2026-11 (public holidays, substitute holidays, year-end close).
+// KRX closed weekdays from 2026-11 (public holidays, substitute holidays, year-end close), as in
+// internal/shared/calendar.go; used before the server's calendar has loaded and outside its dates.
 const KRX_HOLIDAYS: readonly string[] = [
   '2026-12-25', '2026-12-31',
-  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-05', '2027-05-13', '2027-08-16',
-  '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27', '2027-12-31',
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-03', '2027-05-05', '2027-05-13', '2027-07-19',
+  '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27', '2027-12-31',
 ];
 
 // NYSE closed weekdays from 2026-11.
@@ -87,28 +91,71 @@ function nthWeekday(year: number, month: number, dow: number, n: number): string
   return ymd(year, month, 1 + ((dow - first + 7) % 7) + (n - 1) * 7);
 }
 
-function isOpen(date: string, holidays: readonly string[]): boolean {
+type Market = 'KR' | 'US';
+
+/** Regular session minutes after local midnight; a KRX close is the end of the closing auction. */
+const SESSION_MINUTES: Readonly<Record<Market, readonly [number, number]>> = { KR: [9 * 60, 15 * 60 + 30], US: [9 * 60 + 30, 16 * 60] };
+const STATIC_CLOSED: Readonly<Record<Market, ReadonlySet<string>>> = { KR: new Set(KRX_HOLIDAYS), US: new Set(NYSE_HOLIDAYS) };
+
+interface ServerDays {
+  from: string;
+  to: string;
+  closed: ReadonlySet<string>;
+  hours: ReadonlyMap<string, readonly [number, number]>;
+}
+
+function minutesOf(clock: string): number {
+  return Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+}
+
+let serverMemo: { data: MarketCalendar | null; days: Partial<Record<Market, ServerDays>> } = { data: null, days: {} };
+
+/** The server's calendar of a market, when it has loaded. */
+function serverDays(market: Market): ServerDays | undefined {
+  const data = caches.stocksCalendar.get().data;
+  if (data !== serverMemo.data) {
+    const days: Partial<Record<Market, ServerDays>> = {};
+    for (const m of data?.markets ?? []) {
+      days[m.market] = {
+        from: m.from, to: m.to, closed: new Set(m.closed),
+        hours: new Map(m.hours.map((h) => [h.date, [minutesOf(h.open), minutesOf(h.close)] as const])),
+      };
+    }
+    serverMemo = { data, days };
+  }
+  return serverMemo.days[market];
+}
+
+/** A weekday the market trades on: the server's answer on the dates it covers, the tables above elsewhere. */
+function isOpen(date: string, market: Market): boolean {
   const dow = weekday(date);
-  return dow !== 0 && dow !== 6 && !holidays.includes(date);
+  if (dow === 0 || dow === 6) return false;
+  const server = serverDays(market);
+  if (server !== undefined && date >= server.from && date <= server.to) return !server.closed.has(date);
+  return !STATIC_CLOSED[market].has(date);
 }
 
-function previousOpen(date: string, holidays: readonly string[]): string {
+/** The regular session of a trading day in market minutes: special hours (a late open, an early close) where the server has them. */
+function sessionMinutes(date: string, market: Market): readonly [number, number] {
+  return serverDays(market)?.hours.get(date) ?? SESSION_MINUTES[market];
+}
+
+function previousOpen(date: string, market: Market): string {
   let d = date;
-  while (!isOpen(d, holidays)) d = addDays(d, -1);
+  while (!isOpen(d, market)) d = addDays(d, -1);
   return d;
 }
 
-function nextOpen(date: string, holidays: readonly string[]): string {
+function nextOpen(date: string, market: Market): string {
   let d = date;
-  while (!isOpen(d, holidays)) d = addDays(d, 1);
+  while (!isOpen(d, market)) d = addDays(d, 1);
   return d;
 }
 
-/** The date `sessions` open days after `date` on the market's calendar (weekends and listed holidays closed). */
-export function addSessions(date: string, sessions: number, market: 'KR' | 'US'): string {
-  const holidays = market === 'KR' ? KRX_HOLIDAYS : NYSE_HOLIDAYS;
+/** The date `sessions` open days after `date` on the market's calendar (weekends and holidays closed). */
+export function addSessions(date: string, sessions: number, market: Market): string {
   let d = date;
-  for (let n = 0; n < sessions; n++) d = nextOpen(addDays(d, 1), holidays);
+  for (let n = 0; n < sessions; n++) d = nextOpen(addDays(d, 1), market);
   return d;
 }
 
@@ -132,7 +179,7 @@ function wallClock(now: Date, offsetHours: number): { date: string; minutes: num
 
 /**
  * Whether a regular session is open at `now`: KRX 09:00–15:30 Seoul or NYSE 09:30–16:00 New York, on
- * the days the calendars above keep open. Early closes count as full days.
+ * the days the market calendar keeps open, moved on days of special hours.
  */
 export function regularSessionOpen(now: Date): boolean {
   return marketSession('KR', now).open || marketSession('US', now).open;
@@ -144,8 +191,6 @@ export interface MarketSession {
   /** Epoch ms of the close of the open session, or of the next open. */
   next: number;
 }
-
-const SESSION_MINUTES = { KR: [9 * 60, 15 * 60 + 30], US: [9 * 60 + 30, 16 * 60] } as const;
 
 /** The market's wall clock at `now`: Seoul, or New York with its daylight saving. */
 function marketClock(market: 'KR' | 'US', now: Date): { date: string; minutes: number } {
@@ -160,15 +205,14 @@ function marketTime(market: 'KR' | 'US', date: string, minutes: number): number 
   return Date.parse(`${date}T00:00:00Z`) + (minutes - offset * 60) * 60_000;
 }
 
-/** The regular session of KRX (09:00–15:30 Seoul) or NYSE (09:30–16:00 New York) at `now`; early closes count as full days. */
-export function marketSession(market: 'KR' | 'US', now: Date): MarketSession {
-  const holidays = market === 'KR' ? KRX_HOLIDAYS : NYSE_HOLIDAYS;
-  const [start, end] = SESSION_MINUTES[market];
+/** The regular session of KRX (09:00–15:30 Seoul) or NYSE (09:30–16:00 New York) at `now`, moved on days of special hours. */
+export function marketSession(market: Market, now: Date): MarketSession {
   const clock = marketClock(market, now);
-  const tradingDay = isOpen(clock.date, holidays);
+  const tradingDay = isOpen(clock.date, market);
+  const [start, end] = sessionMinutes(clock.date, market);
   if (tradingDay && clock.minutes >= start && clock.minutes < end) return { open: true, next: marketTime(market, clock.date, end) };
-  const day = tradingDay && clock.minutes < start ? clock.date : nextOpen(addDays(clock.date, 1), holidays);
-  return { open: false, next: marketTime(market, day, start) };
+  const day = tradingDay && clock.minutes < start ? clock.date : nextOpen(addDays(clock.date, 1), market);
+  return { open: false, next: marketTime(market, day, sessionMinutes(day, market)[0]) };
 }
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -234,11 +278,11 @@ function cpiEvents(): MarketEvent[] {
 
 function monthlyEvents(year: number, month: number): MarketEvent[] {
   const quarter = month % 3 === 0;
-  const kr = previousOpen(nthWeekday(year, month, 4, 2), KRX_HOLIDAYS);
-  const us = previousOpen(nthWeekday(year, month, 5, 3), NYSE_HOLIDAYS);
+  const kr = previousOpen(nthWeekday(year, month, 4, 2), 'KR');
+  const us = previousOpen(nthWeekday(year, month, 5, 3), 'US');
   const previousMonth = month === 1 ? 12 : month - 1;
-  const tenDay = nextOpen(ymd(year, month, 11), KRX_HOLIDAYS);
-  const twentyDay = nextOpen(ymd(year, month, 21), KRX_HOLIDAYS);
+  const tenDay = nextOpen(ymd(year, month, 11), 'KR');
+  const twentyDay = nextOpen(ymd(year, month, 21), 'KR');
   return [
     {
       id: `kr-expiry-${kr}`, date: kr, time: null, kind: 'option-expiry', category: 'flow', region: 'KR',
