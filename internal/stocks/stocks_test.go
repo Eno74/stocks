@@ -528,6 +528,103 @@ func TestTossCallRefusesNonMarketPaths(t *testing.T) {
 	}
 }
 
+func TestKisCallRefusesNonQuotationPaths(t *testing.T) {
+	f := newFakeBroker(t, func(f *fakeBroker, w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"kis-%d","expires_in":86400}`, f.issue())
+			return
+		}
+		if !f.admit(w, r, func(n int) string { return "" }) {
+			return
+		}
+		fmt.Fprint(w, `{"rt_cd":"0","msg_cd":"MCA00000","output":{}}`)
+	})
+	c := newKisClient("k", "s", f.srv.URL)
+	c.gap = 0
+	for _, path := range []string{
+		"/uapi/domestic-stock/v1/trading/order-cash",
+		"/uapi/domestic-stock/v1/trading/inquire-balance",
+		"/uapi/overseas-stock/v1/trading/order",
+		"/uapi/domestic-stock/v1/quotations/../trading/order-cash",
+		kisDomesticPricePath + "/",
+	} {
+		if _, err := c.call(context.Background(), path, "TTTC0802U", nil); !errors.Is(err, errKisPathNotAllowed) {
+			t.Errorf("call %s err = %v, want errKisPathNotAllowed", path, err)
+		}
+		if f.callCount(path) != 0 {
+			t.Errorf("call %s reached KIS", path)
+		}
+	}
+	if f.tokenCount() != 0 {
+		t.Fatalf("refused calls issued %d tokens", f.tokenCount())
+	}
+}
+
+// TestBrokerClientsOnlyReadWithoutAccount sends every allowed path of both clients and checks that
+// nothing but the token request is anything other than a GET, and that no request names an account.
+func TestBrokerClientsOnlyReadWithoutAccount(t *testing.T) {
+	type sent struct {
+		method, path string
+		header       http.Header
+		query        url.Values
+	}
+	var mu sync.Mutex
+	var reqs []sent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqs = append(reqs, sent{r.Method, r.URL.Path, r.Header.Clone(), r.URL.Query()})
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/oauth2/token", "/oauth2/tokenP":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		default:
+			fmt.Fprint(w, `{"rt_cd":"0","result":{}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx := context.Background()
+	toss := newTossClient("tid", "tsecret", srv.URL)
+	var out any
+	for path := range tossMarketPaths {
+		if err := toss.call(ctx, path, url.Values{"symbols": {"005930"}}, &out); err != nil {
+			t.Errorf("toss %s: %v", path, err)
+		}
+	}
+	if err := toss.call(ctx, "/api/v1/market-indicators/KOSPI/candles", nil, &out); err != nil {
+		t.Errorf("toss indicator candles: %v", err)
+	}
+	kis := newKisClient("k", "s", srv.URL)
+	kis.gap = 0
+	for path := range kisQuotationPaths {
+		if _, _, err := kis.callPage(ctx, path, "FHKST01010100", url.Values{"FID_INPUT_ISCD": {"005930"}}, true); err != nil {
+			t.Errorf("kis %s: %v", path, err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := len(tossMarketPaths) + 1 + len(kisQuotationPaths) + 2; len(reqs) != want {
+		t.Fatalf("%d requests, want %d (one token per client)", len(reqs), want)
+	}
+	for _, r := range reqs {
+		token := r.path == "/oauth2/token" || r.path == "/oauth2/tokenP"
+		if token && r.method != http.MethodPost || !token && r.method != http.MethodGet {
+			t.Errorf("%s %s: only a token POST and quotation GETs are allowed", r.method, r.path)
+		}
+		for name := range r.header {
+			if n := strings.ToLower(name); strings.Contains(n, "account") || n == "personalseckey" {
+				t.Errorf("%s sent account header %s", r.path, name)
+			}
+		}
+		for name := range r.query {
+			if n := strings.ToUpper(name); n == "CANO" || n == "ACNT_PRDT_CD" || strings.Contains(n, "ACCOUNT") {
+				t.Errorf("%s sent account parameter %s", r.path, name)
+			}
+		}
+	}
+}
+
 func TestSearchStocks(t *testing.T) {
 	_, h, _, _ := stocksTestServer(t, true, false)
 	for q, want := range map[string]string{"삼성": "005930,005935", "aapl": "AAPL", "0059": "005930,005935", "zzzz": ""} {
