@@ -879,6 +879,76 @@ BEGIN
   SELECT RAISE(ABORT, 'the trading audit is append-only');
 END;
 
+-- The decision ledger (internal/trading/decisions.go, docs/trading.md 13): each engine check, one row per
+-- sleeve whose market had its order window open, so the decision can be replayed. Rows are pruned by
+-- the retention (STOCKS_TRADING_DECISIONS_DAYS, STOCKS_TRADING_DECISIONS_MB), oldest first, and never
+-- updated.
+--
+-- A decision configuration, kept once by hash (SHA-256 hex of config): config the JSON of the sleeves with
+-- their strategies' names, versions and parameters, the limit caps and the mode's defaults, the symbols
+-- the bot may trade, the quote book thresholds, the decision code version and the binary's revision;
+-- env_hash the SHA-256 of the STOCKS_TRADING_* environment it came from (STOCKS_TRADING_LIVE_ACK aside);
+-- code the decision code version; created_at Unix ms of the first record. Never pruned.
+CREATE TABLE IF NOT EXISTS trade_decision_configs (
+  hash       TEXT    NOT NULL PRIMARY KEY,
+  config     TEXT    NOT NULL CHECK (json_valid(config)),
+  env_hash   TEXT    NOT NULL,
+  code       INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- The stored inputs of a sleeve's decisions, kept once by hash (SHA-256 hex of inputs): the JSON of the
+-- daily closes, earnings reports, grades, notices and filings cover of the sleeve's symbols and the
+-- high-yield spread, as the engine read them from the store. bytes: the length of inputs; created_at
+-- Unix ms of the first record. Deleted once no row of trade_decisions names it.
+CREATE TABLE IF NOT EXISTS trade_decision_inputs (
+  hash       TEXT    NOT NULL PRIMARY KEY,
+  inputs     TEXT    NOT NULL CHECK (json_valid(inputs)),
+  bytes      INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+-- One sleeve's decision at one check. at: Unix ms when the check had decided (every input was stored by
+-- then); now: Unix ms of the check, the time its strategy judged. strategy and version: the sleeve's
+-- strategy. config and inputs: its configuration and stored inputs. multiplier and adjust_source: the
+-- adjustment of new buys applied (1 and '' for none). intents: how many intents it wrote. snapshot: JSON of
+-- the rest of what it read (quotes and when they were read, the sleeve's holdings and cost, the newest
+-- fill they count, capital, position weight, the USD/KRW rate, the leftovers the sweep sleeve took, when
+-- the inputs were read, the halt state, the owner's limits); output: JSON of the strategy's decision, the
+-- adjustment and each target's order, risk check books and verdict, and intent. bytes: the length of
+-- snapshot and output.
+CREATE TABLE IF NOT EXISTS trade_decisions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  at            INTEGER NOT NULL,
+  now           INTEGER NOT NULL,
+  broker        TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  mode          TEXT    NOT NULL CHECK (mode IN ('paper', 'mock', 'live')),
+  sleeve        TEXT    NOT NULL CHECK (sleeve <> ''),
+  strategy      TEXT    NOT NULL,
+  version       INTEGER NOT NULL,
+  config        TEXT    NOT NULL REFERENCES trade_decision_configs (hash),
+  inputs        TEXT    NOT NULL REFERENCES trade_decision_inputs (hash),
+  multiplier    REAL    NOT NULL CHECK (multiplier >= 0.5 AND multiplier <= 1),
+  adjust_source TEXT    NOT NULL,
+  intents       INTEGER NOT NULL CHECK (intents >= 0),
+  snapshot      TEXT    NOT NULL CHECK (json_valid(snapshot)),
+  output        TEXT    NOT NULL CHECK (json_valid(output)),
+  bytes         INTEGER NOT NULL,
+  CHECK (now <= at),
+  CHECK (broker = CASE mode WHEN 'paper' THEN 'paper' WHEN 'mock' THEN 'kis-mock' ELSE 'toss' END)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS trade_decisions_at ON trade_decisions (at, bytes);
+CREATE INDEX IF NOT EXISTS trade_decisions_check ON trade_decisions (broker, now);
+CREATE INDEX IF NOT EXISTS trade_decisions_sleeve ON trade_decisions (broker, sleeve, adjust_source);
+CREATE INDEX IF NOT EXISTS trade_decisions_inputs ON trade_decisions (inputs);
+
+CREATE TRIGGER IF NOT EXISTS trade_decisions_no_update
+BEFORE UPDATE ON trade_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'decision records are never updated');
+END;
+
 -- The paper broker's orders (internal/trading/paper.go, docs/trading.md 4): the in-server simulator's
 -- own account, kept apart from the ledger so a restart reconciles the two as it would with a broker.
 -- client_order_id: the ledger intent's key; sent again with the same terms it answers the same row.

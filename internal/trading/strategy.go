@@ -77,54 +77,54 @@ func (c Calendar) on(market string, day time.Time) bool {
 
 // Decision is what a strategy wants this tick.
 type Decision struct {
-	Targets []Target
+	Targets []Target `json:"targets"`
 	// Leftover is the won of what the strategy wants invested now that whole shares leave unbought (a
 	// share costs more than the room left). The engine adds the other sleeves' leftovers to the capital
 	// of the sweep sleeve (docs/trading.md 9).
-	Leftover float64
+	Leftover float64 `json:"leftover,omitempty"`
 	// Rest says why the strategy holds still in whole or in part ("" when it does not): an input it lacks
 	// or its rule's choice. The engine logs it when it changes; it names neither symbols nor amounts.
-	Rest string
+	Rest string `json:"rest,omitempty"`
 	// Partial is set when an input the strategy needs is missing this tick, so its Leftover is not
 	// known: the sweep sleeve then waits for a tick where every other sleeve decided fully.
-	Partial bool
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Target is where a strategy wants one symbol: Value shares (TargetQuantity, whole shares count) or a
 // fraction 0..1 of the trading capital in the symbol's currency (TargetWeight). Evidence holds the
 // indicator values it used, kept with the signal.
 type Target struct {
-	Symbol   string
-	Kind     TargetKind
-	Value    float64
-	Evidence map[string]float64
+	Symbol   string             `json:"symbol"`
+	Kind     TargetKind         `json:"kind"`
+	Value    float64            `json:"value"`
+	Evidence map[string]float64 `json:"evidence,omitempty"`
 }
 
 // Close is one daily close of a symbol: its market-local date ('YYYY-MM-DD') and the close adjusted
 // for splits and dividends (dividends reinvested).
 type Close struct {
-	Date  string
-	Close float64
+	Date  string  `json:"date"`
+	Close float64 `json:"close"`
 }
 
 // Earnings is one stored quarterly earnings report: the release's New York date, its timing ("pre"
 // before the open, "post" after the close, "" unknown), the mean analyst EPS estimate and the EPS as
 // reported, in the symbol's currency.
 type Earnings struct {
-	Symbol   string
-	Date     string
-	Timing   string
-	Estimate float64
-	EPS      float64
+	Symbol   string  `json:"symbol"`
+	Date     string  `json:"date"`
+	Timing   string  `json:"timing,omitempty"`
+	Estimate float64 `json:"estimate"`
+	EPS      float64 `json:"eps"`
 }
 
 // Grade is the composite grade of a symbol on its market-local trading day Date ('YYYY-MM-DD'), as
 // stored that day (docs/trading.md 9): Grade from +2 (favorable) to -2, Score the 0..1 rank it was cut
 // from (1 best).
 type Grade struct {
-	Date  string
-	Grade int
-	Score float64
+	Date  string  `json:"date"`
+	Grade int     `json:"grade"`
+	Score float64 `json:"score"`
 }
 
 // NoticeKind names what a Notice reports.
@@ -152,9 +152,9 @@ func (k NoticeKind) adverse() bool {
 // Notice is one dated public event of a symbol: the market-local date ('YYYY-MM-DD') it became public
 // (for NoticeEarningsDue the date the release is announced for) and what it is.
 type Notice struct {
-	Symbol string
-	Date   string
-	Kind   NoticeKind
+	Symbol string     `json:"symbol"`
+	Date   string     `json:"date"`
+	Kind   NoticeKind `json:"kind"`
 }
 
 // FilingCover is how far the stored filings of a symbol reach: every filing public from the
@@ -162,15 +162,15 @@ type Notice struct {
 // that files periodic reports under the symbol (an ETF, a fund, a preferred share), so it is no stock
 // whose filings can be checked.
 type FilingCover struct {
-	From    string
-	ReadAt  time.Time
-	Company bool
+	From    string    `json:"from"`
+	ReadAt  time.Time `json:"readAt"`
+	Company bool      `json:"company,omitempty"`
 }
 
 // Observation is one daily reading of a market series: its US date ('YYYY-MM-DD') and value.
 type Observation struct {
-	Date  string
-	Value float64
+	Date  string  `json:"date"`
+	Value float64 `json:"value"`
 }
 
 // storedFrom is when the server has the reading of a FRED daily series dated date (US): FRED posts a

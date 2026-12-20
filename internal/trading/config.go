@@ -405,10 +405,13 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 // non-negative number stays unset too, and an entry that is not a symbol is skipped. Each is a problem,
 // named by variable only, as is a symbol the sleeves read that the bot may not trade; the judgment
 // sleeve leaves such candidates out instead of deciding on them. The thresholds of the data and market
-// checks are GuardFromEnv's. Quotes, the USD/KRW rate, the daily closes, the earnings, the grades, the
-// notices and the readers of the market checks are the caller's.
+// checks are GuardFromEnv's, the retention of the decision ledger DecisionRetentionFromEnv's, and
+// EnvHash the hash of the STOCKS_TRADING_* environment its records name. Quotes, the USD/KRW rate, the
+// daily closes, the earnings, the grades, the notices and the readers of the market checks are the
+// caller's.
 func ConfigFromEnv(watch []string) (Config, []string) {
-	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}, SP500: sp500Listings, Funds: fundTypes}
+	cfg := Config{Caps: map[string]float64{}, Universe: map[string]bool{}, SP500: sp500Listings, Funds: fundTypes,
+		EnvHash: envHash(os.Environ())}
 	var problems []string
 	keys := make([]string, 0, len(limitKeys))
 	for key := range limitKeys {
@@ -442,6 +445,8 @@ func ConfigFromEnv(watch []string) (Config, []string) {
 	cfg.Sleeves, problems = sleeves, append(problems, more...)
 	guard, more := GuardFromEnv()
 	cfg.Guard, problems = guard, append(problems, more...)
+	retention, more := DecisionRetentionFromEnv()
+	cfg.Decisions, problems = retention, append(problems, more...)
 	if n := KeepCandidates(sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
 	}

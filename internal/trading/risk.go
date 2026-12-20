@@ -7,13 +7,13 @@ import (
 
 // Order is an order the executor means to send, before the risk check.
 type Order struct {
-	Symbol     string
-	Market     string // "KR" or "US"
-	Currency   string // "KRW" for KR, "USD" for US
-	Side       string // SideBuy or SideSell
-	OrderType  string // OrderLimit or OrderMarket
-	Quantity   float64
-	LimitPrice float64 // 0 for a market order
+	Symbol     string  `json:"symbol"`
+	Market     string  `json:"market"`   // "KR" or "US"
+	Currency   string  `json:"currency"` // "KRW" for KR, "USD" for US
+	Side       string  `json:"side"`     // SideBuy or SideSell
+	OrderType  string  `json:"type"`     // OrderLimit or OrderMarket
+	Quantity   float64 `json:"quantity"`
+	LimitPrice float64 `json:"limitPrice,omitempty"` // 0 for a market order
 }
 
 // valid reports whether o is an order at all: a known side, a market with its currency, whole shares,
@@ -28,33 +28,34 @@ func (o Order) valid() bool {
 // Book is what the risk check knows when an order is decided, for the account or one sleeve. Amounts
 // are in won: the capital is one won amount, and a dollar order is changed into won at FX (the
 // virtual exchange of the paper mode). The caller builds it from the ledger, the broker and the saved
-// halt state; the check reads nothing else.
+// halt state; the check reads nothing else. A decision record keeps it without Universe, which is its
+// configuration's (decisions.go).
 type Book struct {
-	Now  time.Time
-	Halt Halt
+	Now  time.Time `json:"now"`
+	Halt Halt      `json:"halt"`
 	// LastPrice is the latest trade price the decision used, in the order's currency, and QuoteAt when
 	// it traded. FX is the won per unit of the order's currency: 1 for KRW, the USD/KRW rate for USD.
-	LastPrice float64
-	QuoteAt   time.Time
-	FX        float64
+	LastPrice float64   `json:"lastPrice"`
+	QuoteAt   time.Time `json:"quoteAt"`
+	FX        float64   `json:"fx"`
 	// Universe holds the symbols the owner lets the bot trade.
-	Universe map[string]bool
+	Universe map[string]bool `json:"-"`
 	// Suspended: the symbol does not trade (krxTradingSuspended, nxtTradingSuspended). BuyWarning: the
 	// broker shows a buy caution for it (investment warning, delisting trade, VI).
-	Suspended  bool
-	BuyWarning bool
+	Suspended  bool `json:"suspended,omitempty"`
+	BuyWarning bool `json:"buyWarning,omitempty"`
 	// Invested is the cost of the bot's holdings and open buys; Holding the market value of the bot's
 	// holding and open buys of this symbol.
-	Invested float64
-	Holding  float64
+	Invested float64 `json:"invested"`
+	Holding  float64 `json:"holding"`
 	// DayPnL is today's realized and unrealized profit (negative for a loss); Drawdown the loss from the
 	// equity peak (positive).
-	DayPnL   float64
-	Drawdown float64
+	DayPnL   float64 `json:"dayPnL"`
+	Drawdown float64 `json:"drawdown"`
 	// OrdersToday counts the trading day's intents that passed; LastOrderAt is this symbol's latest
 	// (zero for none).
-	OrdersToday int
-	LastOrderAt time.Time
+	OrdersToday int       `json:"ordersToday"`
+	LastOrderAt time.Time `json:"lastOrderAt,omitzero"`
 }
 
 // Outcome is what the risk check decided for an order.
