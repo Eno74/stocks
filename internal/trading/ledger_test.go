@@ -28,7 +28,7 @@ func newLedger(t *testing.T) (*Ledger, *sql.DB) {
 // intent is a made-up paper limit buy that passed its risk check.
 func intent(id, symbol string) Intent {
 	return Intent{
-		ClientOrderID: id, Broker: BrokerPaper, Mode: ModePaper, Symbol: symbol, Market: "KR", Currency: "KRW",
+		ClientOrderID: id, Sleeve: "core", Broker: BrokerPaper, Mode: ModePaper, Symbol: symbol, Market: "KR", Currency: "KRW",
 		Side: SideBuy, OrderType: OrderLimit, Quantity: 10, LimitPrice: 1000, ExpectedAmount: 10000,
 		RiskPassed: true, Risk: json.RawMessage(`{"orderAmount":10000,"maxOrderAmount":50000}`), CreatedAt: t0,
 	}
@@ -61,7 +61,7 @@ func mustFail(t *testing.T, db *sql.DB, want, q string, args ...any) {
 func TestIntentLifecycle(t *testing.T) {
 	ctx := context.Background()
 	l, _ := newLedger(t)
-	sig, err := l.RecordSignal(ctx, Signal{Strategy: "dca", Version: 1, Mode: ModePaper, AsOf: t0, Symbol: "A000001",
+	sig, err := l.RecordSignal(ctx, Signal{Sleeve: "core", Strategy: "dca", Version: 1, Mode: ModePaper, AsOf: t0, Symbol: "A000001",
 		TargetKind: TargetQuantity, Target: 10, Evidence: json.RawMessage(`{"close":1000}`), CreatedAt: t0})
 	if err != nil {
 		t.Fatal(err)
@@ -73,9 +73,9 @@ func TestIntentLifecycle(t *testing.T) {
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
 	mustEvent(t, l, OrderEvent{IntentID: id, At: at(1), Kind: EventSent, RequestID: "req-1"})
 	mustEvent(t, l, OrderEvent{IntentID: id, At: at(2), Kind: EventAccepted, BrokerOrderID: "b-1"})
-	mustEvent(t, l, OrderEvent{IntentID: id, At: at(3), Kind: EventPartiallyFilled, FilledQuantity: 4, AvgPrice: 990})
-	mustEvent(t, l, OrderEvent{IntentID: id, At: at(4), Kind: EventFilled, FilledQuantity: 10, AvgPrice: 995, BrokerOrderID: "b-1"})
-	mustEvent(t, l, OrderEvent{IntentID: id, At: at(5), Kind: EventReconciled, FilledQuantity: 10, AvgPrice: 995})
+	mustEvent(t, l, OrderEvent{IntentID: id, At: at(3), Kind: EventPartiallyFilled, FilledQuantity: 4, AvgPrice: 990, FX: 1})
+	mustEvent(t, l, OrderEvent{IntentID: id, At: at(4), Kind: EventFilled, FilledQuantity: 10, AvgPrice: 995, FX: 1, BrokerOrderID: "b-1"})
+	mustEvent(t, l, OrderEvent{IntentID: id, At: at(5), Kind: EventReconciled, FilledQuantity: 10, AvgPrice: 995, FX: 1})
 
 	got, err := l.Intent(ctx, id)
 	if err != nil {
@@ -94,15 +94,19 @@ func TestIntentLifecycle(t *testing.T) {
 		kinds = append(kinds, string(e.Kind))
 	}
 	if strings.Join(kinds, ",") != "sent,accepted,partially_filled,filled,reconciled" ||
-		events[0].RequestID != "req-1" || events[2].FilledQuantity != 4 || events[2].AvgPrice != 990 {
+		events[0].RequestID != "req-1" || events[2].FilledQuantity != 4 || events[2].AvgPrice != 990 || events[2].FX != 1 ||
+		events[4].Sleeve != "core" {
 		t.Fatalf("events = %+v", events)
+	}
+	if got.Sleeve != "core" {
+		t.Fatalf("intent sleeve = %q", got.Sleeve)
 	}
 	open, err := l.OpenIntents(ctx)
 	if err != nil || len(open) != 0 {
 		t.Fatalf("open = %v, %v", open, err)
 	}
 	signals, err := l.Signals(ctx, t0, t0.Add(time.Second))
-	if err != nil || len(signals) != 1 || signals[0].Target != 10 || string(signals[0].Evidence) != `{"close":1000}` {
+	if err != nil || len(signals) != 1 || signals[0].Target != 10 || string(signals[0].Evidence) != `{"close":1000}` || signals[0].Sleeve != "core" {
 		t.Fatalf("signals = %+v, %v", signals, err)
 	}
 }
@@ -112,7 +116,7 @@ func TestEventsMustFollowTheIntent(t *testing.T) {
 	l, _ := newLedger(t)
 	id := mustRecord(t, l, intent("c-1", "A000001"))
 	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventAccepted, BrokerOrderID: "b-1"})
-	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventPartiallyFilled, FilledQuantity: 6, AvgPrice: 1000})
+	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventPartiallyFilled, FilledQuantity: 6, AvgPrice: 1000, FX: 1})
 
 	for _, c := range []struct {
 		e    OrderEvent
@@ -126,6 +130,9 @@ func TestEventsMustFollowTheIntent(t *testing.T) {
 		{OrderEvent{Kind: EventFilled, FilledQuantity: 9, AvgPrice: 1000}, ErrEvent},
 		{OrderEvent{Kind: EventFilled, FilledQuantity: 11, AvgPrice: 1000}, ErrEvent},
 		{OrderEvent{Kind: EventCanceled, BrokerOrderID: "b-2"}, ErrEvent},
+		{OrderEvent{Kind: EventPartiallyFilled, FilledQuantity: 8, AvgPrice: 1000}, ErrEvent},           // fills without a rate
+		{OrderEvent{Kind: EventPartiallyFilled, FilledQuantity: 8, AvgPrice: 1000, FX: 1400}, ErrEvent}, // won fills are at 1
+		{OrderEvent{Kind: EventCanceled, FX: 1}, ErrEvent},                                              // a rate without fills
 	} {
 		c.e.IntentID, c.e.At = id, t0
 		if _, err := l.AppendEvent(ctx, c.e); !errors.Is(err, c.want) {
@@ -133,8 +140,8 @@ func TestEventsMustFollowTheIntent(t *testing.T) {
 		}
 	}
 
-	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventCanceled, FilledQuantity: 6, AvgPrice: 1000})
-	if _, err := l.AppendEvent(ctx, OrderEvent{IntentID: id, At: t0, Kind: EventFilled, FilledQuantity: 10, AvgPrice: 1000}); !errors.Is(err, ErrTransition) {
+	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventCanceled, FilledQuantity: 6, AvgPrice: 1000, FX: 1})
+	if _, err := l.AppendEvent(ctx, OrderEvent{IntentID: id, At: t0, Kind: EventFilled, FilledQuantity: 10, AvgPrice: 1000, FX: 1}); !errors.Is(err, ErrTransition) {
 		t.Fatalf("fill after cancel: err = %v", err)
 	}
 	events, err := l.Events(ctx, id)
@@ -193,7 +200,7 @@ func TestLedgerRowsAreKept(t *testing.T) {
 	l, db := newLedger(t)
 	id := mustRecord(t, l, intent("c-1", "A000001"))
 	mustEvent(t, l, OrderEvent{IntentID: id, At: t0, Kind: EventSent})
-	if _, err := l.RecordSignal(ctx, Signal{Strategy: "dca", Version: 1, Mode: ModePaper, AsOf: t0, Symbol: "A000001",
+	if _, err := l.RecordSignal(ctx, Signal{Sleeve: "core", Strategy: "dca", Version: 1, Mode: ModePaper, AsOf: t0, Symbol: "A000001",
 		TargetKind: TargetWeight, Target: 0.1, Evidence: json.RawMessage(`{}`), CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +208,8 @@ func TestLedgerRowsAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	mustFail(t, db, "sleeve is its intent's", `INSERT INTO trade_order_events (intent_id, sleeve, at, kind) VALUES (?, 'other', 0, 'sent')`, id)
+	mustFail(t, db, "terms are fixed", `UPDATE trade_intents SET sleeve = 'other'`)
 	mustFail(t, db, "append-only", `UPDATE trade_order_events SET kind = 'filled'`)
 	mustFail(t, db, "append-only", `DELETE FROM trade_order_events`)
 	mustFail(t, db, "append-only", `UPDATE trade_signals SET target = 1`)
@@ -235,6 +244,7 @@ func TestIntentChecks(t *testing.T) {
 		"US symbol in KRW":                func(in *Intent) { in.Market = "US" },
 		"no quantity":                     func(in *Intent) { in.Quantity = 0 },
 		"no risk record":                  func(in *Intent) { in.Risk = nil },
+		"no sleeve":                       func(in *Intent) { in.Sleeve = "" },
 	} {
 		in := intent("c-"+name, "A000001")
 		change(&in)
@@ -276,14 +286,18 @@ func TestStateLimitsAndAudit(t *testing.T) {
 		t.Fatalf("refused change was saved: %+v", st)
 	}
 
-	if err := l.SetLimit(ctx, "maxOrderAmount", 50000, web, t0); err != nil {
+	if err := l.SetLimit(ctx, "", "maxOrderAmount", 50000, web, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.SetLimit(ctx, "maxOrderAmount", 30000, web, t0.Add(time.Minute)); err != nil {
+	if err := l.SetLimit(ctx, "", "maxOrderAmount", 30000, web, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetLimit(ctx, "swing", "maxOrderAmount", 10000, web, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	limits, err := l.Limits(ctx)
-	if err != nil || len(limits) != 1 || limits[0].Value != 30000 || !limits[0].ChangedAt.Equal(t0.Add(time.Minute)) {
+	if err != nil || len(limits) != 2 || limits[0].Sleeve != "" || limits[0].Value != 30000 || !limits[0].ChangedAt.Equal(t0.Add(time.Minute)) ||
+		limits[1].Sleeve != "swing" || limits[1].Value != 10000 {
 		t.Fatalf("limits = %+v, %v", limits, err)
 	}
 	if _, err := l.AppendAudit(ctx, AuditEntry{At: t0, Actor: web, Action: AuditRelease, Detail: json.RawMessage(`{"symbol":"A000001"}`)}); err != nil {
@@ -300,6 +314,7 @@ func TestStateLimitsAndAudit(t *testing.T) {
 	}
 	want := []string{
 		`web release {"symbol":"A000001"}`,
+		`web limit {"sleeve":"swing","key":"maxOrderAmount","from":null,"to":10000}`,
 		`web limit {"key":"maxOrderAmount","from":50000,"to":30000}`,
 		`web limit {"key":"maxOrderAmount","from":null,"to":50000}`,
 		`auto halt {"from":{"mode":"paper","halt":"active","reason":""},"to":{"mode":"paper","halt":"halted","reason":"daily loss limit"}}`,
@@ -308,36 +323,41 @@ func TestStateLimitsAndAudit(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("audit:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if audit[0].Actor.UserID != 3 || len(audit[0].Actor.Session) != 32 || audit[3].Actor.Session != nil {
-		t.Fatalf("audit actors = %+v, %+v", audit[0].Actor, audit[3].Actor)
+	if audit[0].Actor.UserID != 3 || len(audit[0].Actor.Session) != 32 || audit[4].Actor.Session != nil {
+		t.Fatalf("audit actors = %+v, %+v", audit[0].Actor, audit[4].Actor)
 	}
 }
 
 func TestDailySnapshots(t *testing.T) {
 	ctx := context.Background()
 	l, _ := newLedger(t)
-	pos := func(symbol, currency string, q float64) Position {
-		return Position{Date: "2026-12-21", Broker: BrokerPaper, Symbol: symbol, Currency: currency, Quantity: q, AvgPrice: 100, Close: 110}
+	pos := func(sleeve, symbol, currency string, q float64) Position {
+		fx := 1.0
+		if currency == "USD" {
+			fx = 1400
+		}
+		return Position{Date: "2026-12-21", Broker: BrokerPaper, Sleeve: sleeve, Symbol: symbol, Currency: currency, Quantity: q,
+			AvgPrice: 100, Cost: q * 100 * fx, Close: 110, FX: fx}
 	}
-	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "KRW", []Position{pos("A000001", "KRW", 5), pos("A000002", "KRW", 1)}); err != nil {
+	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "core", []Position{pos("core", "A000001", "KRW", 5), pos("core", "US.FAKE", "USD", 2)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "USD", []Position{pos("US.FAKE", "USD", 2)}); err != nil {
+	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "swing", []Position{pos("swing", "A000001", "KRW", 1)}); err != nil {
 		t.Fatal(err)
 	}
-	// A KRW snapshot written again replaces only the KRW rows of that day.
-	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "KRW", []Position{pos("A000001", "KRW", 7)}); err != nil {
+	// A sleeve's snapshot written again replaces only that sleeve's rows of the day.
+	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "core", []Position{pos("core", "A000001", "KRW", 7)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "KRW", []Position{pos("US.FAKE", "USD", 1)}); err == nil {
-		t.Fatal("a USD position was written into the KRW snapshot")
+	if err := l.RecordPositions(ctx, "2026-12-21", BrokerPaper, "core", []Position{pos("swing", "A000002", "KRW", 1)}); err == nil {
+		t.Fatal("another sleeve's position was written into the snapshot")
 	}
 	got, err := l.Positions(ctx, "2026-12-21", BrokerPaper)
-	if err != nil || len(got) != 2 || got[0].Symbol != "A000001" || got[0].Quantity != 7 || got[1].Symbol != "US.FAKE" {
+	if err != nil || len(got) != 2 || got[0] != pos("core", "A000001", "KRW", 7) || got[1] != pos("swing", "A000001", "KRW", 1) {
 		t.Fatalf("positions = %+v, %v", got, err)
 	}
 
-	day := DailyPnL{Date: "2026-12-21", Broker: BrokerPaper, Currency: "KRW", Realized: 50, Unrealized: -20, Fees: 3, Taxes: 1, Capital: 100000}
+	day := DailyPnL{Date: "2026-12-21", Broker: BrokerPaper, Sleeve: "core", Realized: 50, Unrealized: -20, Fees: 3, Taxes: 1, Capital: 100000}
 	if err := l.RecordPnL(ctx, day); err != nil {
 		t.Fatal(err)
 	}
@@ -345,8 +365,12 @@ func TestDailySnapshots(t *testing.T) {
 	if err := l.RecordPnL(ctx, day); err != nil {
 		t.Fatal(err)
 	}
+	swing := DailyPnL{Date: "2026-12-21", Broker: BrokerPaper, Sleeve: "swing", Realized: -5, Capital: 50000}
+	if err := l.RecordPnL(ctx, swing); err != nil {
+		t.Fatal(err)
+	}
 	pnl, err := l.PnL(ctx, BrokerPaper, "2026-12-01", "2026-12-21")
-	if err != nil || len(pnl) != 1 || pnl[0] != day {
+	if err != nil || len(pnl) != 2 || pnl[0] != day || pnl[1] != swing {
 		t.Fatalf("pnl = %+v, %v", pnl, err)
 	}
 }

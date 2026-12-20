@@ -16,14 +16,27 @@ type Order struct {
 	LimitPrice float64 // 0 for a market order
 }
 
-// Book is what the risk check knows when an order is decided, in the order's currency. The caller
-// builds it from the ledger, the broker and the saved halt state; the check reads nothing else.
+// valid reports whether o is an order at all: a known side, a market with its currency, whole shares,
+// and a limit price exactly when it is a limit order.
+func (o Order) valid() bool {
+	return (o.Side == SideBuy || o.Side == SideSell) && o.Symbol != "" &&
+		(o.Market == "KR" && o.Currency == "KRW" || o.Market == "US" && o.Currency == "USD") &&
+		o.Quantity >= 1 && o.Quantity == math.Trunc(o.Quantity) &&
+		(o.OrderType == OrderLimit && o.LimitPrice > 0 || o.OrderType == OrderMarket && o.LimitPrice == 0)
+}
+
+// Book is what the risk check knows when an order is decided, for the account or one sleeve. Amounts
+// are in won: the capital is one won amount, and a dollar order is changed into won at FX (the
+// virtual exchange of the paper mode). The caller builds it from the ledger, the broker and the saved
+// halt state; the check reads nothing else.
 type Book struct {
 	Now  time.Time
 	Halt Halt
-	// LastPrice is the latest trade price the decision used and QuoteAt when it was taken.
+	// LastPrice is the latest trade price the decision used, in the order's currency, and QuoteAt when
+	// it traded. FX is the won per unit of the order's currency: 1 for KRW, the USD/KRW rate for USD.
 	LastPrice float64
 	QuoteAt   time.Time
+	FX        float64
 	// Universe holds the symbols the owner lets the bot trade.
 	Universe map[string]bool
 	// Suspended: the symbol does not trade (krxTradingSuspended, nxtTradingSuspended). BuyWarning: the
@@ -38,7 +51,8 @@ type Book struct {
 	// equity peak (positive).
 	DayPnL   float64
 	Drawdown float64
-	// OrdersToday counts today's intents; LastOrderAt is this symbol's latest intent (zero for none).
+	// OrdersToday counts the trading day's intents that passed; LastOrderAt is this symbol's latest
+	// (zero for none).
 	OrdersToday int
 	LastOrderAt time.Time
 }
@@ -74,9 +88,9 @@ type RiskResult struct {
 
 // CheckOrder checks o against lim and b (docs/trading.md 5) and records every check it makes. Any
 // failed check rejects except the cooldown, which waits. An unset limit fails its check, so with no
-// limits set nothing passes. A buy over the capital or the position weight cap is trimmed to the whole
-// shares that fit, and rejected when none do. A daily loss, the daily order count and a stale quote
-// call for REDUCING, a drawdown for HALTED.
+// limits set nothing passes. Amounts are in won (b.FX). A buy over the capital or the position weight
+// cap is trimmed to the whole shares that fit, and rejected when none do. A daily loss, the daily order
+// count and a stale quote call for REDUCING, a drawdown for HALTED.
 func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 	r := RiskResult{Outcome: RiskPass, Quantity: o.Quantity}
 	// record keeps a check and, when it failed, moves the outcome to onFail (reject outranks wait).
@@ -100,18 +114,17 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 	}
 	buy := o.Side == SideBuy
 
-	valid := (o.Side == SideBuy || o.Side == SideSell) && o.Symbol != "" &&
-		(o.Market == "KR" && o.Currency == "KRW" || o.Market == "US" && o.Currency == "USD") &&
-		o.Quantity >= 1 && o.Quantity == math.Trunc(o.Quantity) && b.LastPrice > 0 && !b.QuoteAt.IsZero() &&
-		(o.OrderType == OrderLimit && o.LimitPrice > 0 || o.OrderType == OrderMarket && o.LimitPrice == 0)
+	valid := o.valid() && b.LastPrice > 0 && !b.QuoteAt.IsZero() &&
+		(o.Currency == "KRW" && b.FX == 1 || o.Currency == "USD" && b.FX > 0)
 	record("order", o.Quantity, nil, valid, RiskReject)
 	if !valid {
 		r.Quantity = 0
 		return r
 	}
-	price := o.LimitPrice
+	// price is one share in won.
+	price := o.LimitPrice * b.FX
 	if o.OrderType == OrderMarket {
-		price = b.LastPrice
+		price = b.LastPrice * b.FX
 	}
 	amount := o.Quantity * price
 
@@ -140,7 +153,7 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 		escalate(TriggerStaleQuotes)
 	}
 
-	v, l = limit(orderAmountKey(o.Currency))
+	v, l = limit(LimitOrderAmountKRW)
 	record("order_amount", amount, l, l != nil && amount <= v, RiskReject)
 
 	orders := float64(b.OrdersToday + 1)
@@ -161,7 +174,7 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 		record("cooldown", since, l, b.LastOrderAt.IsZero() || since >= v, RiskWait)
 	}
 
-	capital, capLimit := limit(capitalKey(o.Currency))
+	capital, capLimit := limit(LimitCapitalKRW)
 	if capLimit == nil || capital <= 0 {
 		record("capital", b.Invested+amount, capLimit, false, RiskReject)
 		r.Quantity = 0
@@ -200,4 +213,33 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 		r.Quantity = 0
 	}
 	return r
+}
+
+// RiskVerdict is the risk check of a sleeve's order (docs/trading.md 5), kept with its intent
+// (trade_intents.risk): the order against the sleeve's limits and the sleeve's book, and against the
+// account's. It passes only when both pass, with the smaller quantity; a rejection outranks a wait.
+// Only the account's check moves the halt state (Escalate, Trigger): a sleeve at its own limits has
+// its orders refused and leaves the other sleeves trading.
+type RiskVerdict struct {
+	Outcome  Outcome     `json:"outcome"`
+	Quantity float64     `json:"quantity"`
+	Escalate Halt        `json:"escalate,omitempty"`
+	Trigger  HaltTrigger `json:"trigger,omitempty"`
+	Sleeve   RiskResult  `json:"sleeve"`
+	Account  RiskResult  `json:"account"`
+}
+
+// CheckSleeveOrder checks o with CheckOrder twice, for the sleeve and for the account, and combines
+// the two results.
+func CheckSleeveOrder(o Order, sleeve Book, sleeveLim Limits, account Book, accountLim Limits) RiskVerdict {
+	s, a := CheckOrder(o, sleeve, sleeveLim), CheckOrder(o, account, accountLim)
+	v := RiskVerdict{Outcome: RiskPass, Quantity: math.Min(s.Quantity, a.Quantity), Escalate: a.Escalate, Trigger: a.Trigger,
+		Sleeve: s, Account: a}
+	switch {
+	case s.Outcome == RiskReject || a.Outcome == RiskReject:
+		v.Outcome, v.Quantity = RiskReject, 0
+	case s.Outcome == RiskWait || a.Outcome == RiskWait:
+		v.Outcome, v.Quantity = RiskWait, 0
+	}
+	return v
 }

@@ -1,6 +1,6 @@
 # 자동투자 방침과 설계
 
-이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **주문 코드는 아직 없다.** 들어온 것은 원장 표와 그 읽기·쓰기(`internal/trading`, 8절), 위험 검사(5절)·긴급 정지 상태 머신(6절)·주문용 장 시간 판정(7절)의 순수 함수뿐이고, 지금 서버는 증권사에서 시세만 조회하고 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래는 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
+이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **증권사 주문 코드는 아직 없다.** 들어온 것은 원장 표와 그 읽기·쓰기(8절), 위험 검사(5절)·긴급 정지 상태 머신(6절)·주문용 장 시간 판정(7절), 그리고 엔진·실행기·서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`, 4·5·7절)다(`internal/trading`). 전략은 아직 하나도 없고(9절), 서버는 증권사에서 시세만 조회하며 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래 중 구현되지 않은 부분은 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
 
 값이 "미정"인 것은 소유자가 아직 정하지 않은 것이다(9절). 정해지면 이 문서에 적는다.
 
@@ -60,7 +60,7 @@ cmd/server ─┬─> internal/stocks  ──┐
 - 권한은 객체로 나눈다(같은 토큰, 다른 허용 목록):
   - `toss.Client.Market()`: 지금의 시세 경로 허용 목록, GET만. `internal/stocks`는 이것만 받는다.
   - `toss.Client.Trader(accountSeq)`: 주문 허용 목록(메서드와 경로), 계좌 헤더를 붙이는 유일한 곳. `cmd/server`가 모드가 `off`가 아닐 때만 만들어 `internal/trading`에 넘긴다.
-- `internal/trading`은 `internal/stocks`를 import하지 않는다. 시세·일봉·캘린더는 `cmd/server`가 함수 값으로 넘긴다(디스코드 `post`, 알림 `quotes`를 넘기는 지금 방식).
+- `internal/trading`은 `internal/stocks`를 import하지 않는다. 시세·일봉·캘린더는 `cmd/server`가 함수 값으로 넘긴다(디스코드 `post`, 알림 `quotes`를 넘기는 지금 방식). 페이퍼 엔진의 시세는 `cmd/server`가 `internal/stocks`에 준 것과 같은 토스 클라이언트의 `Market()`으로 읽는다: `trading.TossQuotes`(`/api/v1/prices`의 마지막 체결과 시각, `/api/v1/stocks`의 상장 상태·KRX 거래 정지·정리매매)와 `trading.TossUSDKRW`(`/api/v1/exchange-rate`의 원/달러 중간값, 화면의 환율과 같은 값). 주문 권한 객체는 만들지 않는다.
 - 라우트는 `/api/trading/*`이다. 예전에 거둬들인 `/api/stocks/portfolio`·`trades`·`accounts`·`rules`와 겹치지 않는다(`TestWithdrawnStockRoutesAreGone`는 그대로 둔다). 모두 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 세션 필요 목록에 넣는다.
 
 ### 허용 목록
@@ -77,28 +77,34 @@ cmd/server ─┬─> internal/stocks  ──┐
 
 ## 4. 증권사 어댑터
 
+실행기는 증권사 계좌 하나(또는 페이퍼 브로커)를 `internal/trading`의 `Adapter`(`broker.go`)로만 본다.
+
 ```go
-// Broker is one account at one broker (or the paper simulator). It never retries an order on its
+// Adapter is one account at one broker, or the paper simulator. It never retries an order on its
 // own: the executor decides from the ledger.
-type Broker interface {
-	Name() string // "toss", "kis-mock", "paper"
-	// Submit sends one order. clientOrderID is the ledger's key; brokers without idempotency
-	// ignore it. An answer that does not settle the outcome is ErrOutcomeUnknown.
-	Submit(ctx context.Context, o Order, clientOrderID string) (BrokerOrderID, error)
-	Cancel(ctx context.Context, id BrokerOrderID) error
-	Order(ctx context.Context, id BrokerOrderID) (OrderStatus, error)
+type Adapter interface {
+	Broker() Broker // the ledger's name: "paper", "kis-mock", "toss"
+	// Submit sends one order. clientOrderID is the ledger's key: sent again with the same order, it
+	// answers the first order instead of placing a second.
+	Submit(ctx context.Context, o Order, clientOrderID string) (string, error)
+	Cancel(ctx context.Context, id string) error
+	Order(ctx context.Context, id string) (OrderStatus, error) // ErrNoOrder when unknown
 	OpenOrders(ctx context.Context) ([]OrderStatus, error)
-	Positions(ctx context.Context) ([]Position, error)
-	BuyingPower(ctx context.Context, currency string) (Money, error)
-	// Events streams order updates when the broker has them (Toss personal:order); nil otherwise.
-	Events() <-chan OrderEvent
+	Holdings(ctx context.Context) ([]Holding, error)
 }
 ```
 
-- 지원하지 않는 주문 종류·옵션은 근사하지 않고 `ErrNotSupported`로 거절한다.
-- 오류는 두 가지로만 돌려준다: **확정 거절**(잔고 부족, 장 시간 아님, 가격 범위 밖, 거래 제한 같은 토스 4xx 코드)과 **결과 모름**(타임아웃, 5xx, 연결 끊김). 실행기는 이 둘만 본다.
-- 토스 어댑터는 고액 주문 확인 값(`confirmHighValueOrder`)을 보내지 않는다. 1억 원 이상 주문은 증권사가 거절하는 바깥 안전망으로 남긴다.
-- 페이퍼 브로커는 토스 실시간 체결가로 체결을 흉내 낸다(지정가는 체결가가 가격을 넘으면 체결, 시장가는 다음 체결가와 슬리피지). 수수료는 토스 수수료 API 값, 세금은 설정값이다.
+- 오류는 두 가지로만 본다: **확정 거절**(`*Rejection`, 코드는 토스 `error.code` 같은 증권사 오류 코드. 잔고 부족, 장 시간 아님, 가격 범위 밖, 거래 제한, 지원하지 않는 주문)과 그 밖의 모든 오류인 **결과 모름**(타임아웃, 5xx, 연결 끊김). 지원하지 않는 주문 종류·옵션은 근사하지 않고 확정 거절한다.
+- 토스 어댑터는 고액 주문 확인 값(`confirmHighValueOrder`)을 보내지 않는다. 1억 원 이상 주문은 증권사가 거절하는 바깥 안전망으로 남긴다. 매수 가능 금액과 증권사 주문 이벤트(`personal:order`)는 토스 어댑터 단계에서 인터페이스에 더한다.
+
+### 페이퍼 브로커
+
+`PaperBroker`(`paper.go`)는 서버 안의 가상 계좌다. 주문을 원장과 따로 `paper_orders`(8절)에 적어서, 재시작 때 실제 증권사와 똑같이 원장과 대사한다.
+
+- 주문: 위험 검사의 주문 형식(1주 단위, 시장에 맞는 통화, 지정가면 가격)이 아니면 확정 거절한다. 같은 키로 같은 주문을 다시 보내면 처음 주문을 돌려주고, 같은 키로 다른 주문을 보내면 확정 거절(`paper-key-conflict`)이다. 매도는 보유에서 열린 매도를 뺀 수량까지만 받는다(`paper-insufficient-holding`).
+- 체결(`Match`, 엔진이 1분마다 그때의 시세로 부른다): 주문을 낸 뒤의 체결이 그 주문을 낸 연속 매매 구간(7절 `OrderSession`) 안에 있어야 맞춘다. 지정가 매수는 체결가가 지정가보다 **낮을 때**, 매도는 **높을 때** 지정가에 통째로 체결한다(지정가와 같은 체결은 대기열 순서를 몰라 체결로 보지 않는다). 시장가는 그 체결가에서 0.1% 불리하게 체결한다. 부분 체결은 없다.
+- 만료: 그 연속 매매 구간이 끝날 때까지 체결되지 않은 주문은 취소된다(당일 주문).
+- 현금은 두지 않는다. 매수는 위험 검사의 운용 자금 한도가 막는다. 수수료와 세금은 아직 0으로 본다(토스 수수료 API는 주문 어댑터 단계).
 
 ## 5. 모드와 게이트
 
@@ -111,36 +117,48 @@ type Broker interface {
 
 - **이중 잠금**: `live`는 `STOCKS_TRADING_MODE=live`(환경변수, 재시작 필요)와 웹의 '실주문 허용'(DB, 최근 로그인 세션과 CSRF)이 둘 다 켜져 있어야 한다.
 - 환경변수의 모드는 **상한**이다. 웹은 `live → paper → off`로 내리기만 하고 올리지 못한다.
+- 지금 서버가 받는 값은 `STOCKS_TRADING_MODE`의 `off`(빈 값과 같다, 기본)와 `paper`뿐이다. 그 밖의 값(`mock`, `live` 포함)이면 변수 이름만 로그에 남기고 꺼진 채 뜬다. `paper`는 토스 키가 있어야 돈다(시세). 개발 빌드의 예시 데이터 모드에서는 돌지 않는다.
+- 엔진은 저장된 모드(`trading_state.mode`)가 자기 모드보다 낮으면(웹이 내린 것) 아무것도 하지 않는다. 저장된 상태가 없으면(처음 뜸) 그 모드와 `HALTED`를 저장한다(`auto`, 감사 `mode`): 소유자가 재개해야 움직인다.
+
+### 자금과 묶음
+
+- **운용 자금은 원화 하나**다(`capital_krw`). 달러 자금은 따로 두지 않는다. 미국 종목(ETF 등)은 그 원화 자금 안에서 사며, 페이퍼 모드는 주문을 원화로 바꿔 보고 체결 때의 원/달러(`trading.TossUSDKRW`, 화면의 환율과 같은 값)로 가상 환전한다. 체결마다 그 환율을 원장 이벤트(`fx`)에 남겨, 원가·실현·평가 손익을 모두 원화로 적는다(환율 손익이 손익에 들어간다). 달러 종목이 있는데 환율을 못 읽으면 그 확인에서는 체결을 적지도, 새로 주문하지도 않는다.
+- **묶음**(`Sleeve`)은 자금의 한 부분이다: ID(소문자 이름), 배정 비중(0~1, 합 1 이하), 전략 하나(없으면 현금으로 둔다), 자체 한도. 묶음 자금은 운용 자금 × 비중이고, 묶음의 비중 목표(`weight`)는 묶음 자금 대비다. 첫 조합(정기 적립 55%, 현금 25%, 듀얼 모멘텀 15%, 실적 발표 뒤 드리프트 5%)은 다음 PR에서 넣는다. 묶음 설정은 엔진의 `Config.Sleeves`이고, 지금 서버에는 묶음이 없다.
+- 묶음의 신호·의도·이벤트·일일 보유·일일 손익에는 묶음 ID가 남는다(8절). 보유와 손익은 묶음마다 따로 계산하고, 계좌 전체는 그 합이다.
+- **같은 종목에 두 묶음이 반대(또는 같은) 주문을 원하면 상쇄하지 않고 차례로 낸다.** 증권사·종목마다 진행 중인 의도는 묶음과 관계없이 하나이고(7절), 그 종목을 더 오래 기다린 묶음이 먼저, 같으면 설정 순서가 앞선 묶음이 먼저다. 기다린 순서는 메모리에만 있어서 재시작하면 설정 순서로 돌아간다. 같은 종목 재주문 쿨다운은 계좌 전체 기준이라 뒤 묶음은 앞 주문 뒤 쿨다운만큼 기다린다.
 
 ### 위험 한도
 
-값은 모두 미정이다. 한도의 최대값은 환경변수(`STOCKS_TRADING_MAX_*`)에 두고, 웹은 그 안에서 조이기만 한다. 웹 세션만으로는 한도를 풀 수 없다. 검사 결과(통과·거절, 그때의 값과 한도)는 의도마다 원장에 남긴다.
+한도의 최대값은 환경변수(`STOCKS_TRADING_MAX_` 뒤에 키를 대문자로, 예: `STOCKS_TRADING_MAX_DAILY_LOSS`)에 두고, 웹은 그 안에서 조이기만 한다. 웹 세션만으로는 상한을 풀 수 없다. 페이퍼 모드에서는 상한이 없는 키에 아래 표의 기본값(조사 보고서의 제안값, 소유자 결정 2026-12-20)을 쓰고, 그 키의 `trading_limits` 행은 기본값을 어느 쪽으로든 바꾼다. 검사 결과(통과·거절, 그때의 값과 한도)는 의도마다 원장에 남긴다.
 
 검사는 `internal/trading`의 순수 함수다(`limits.go`, `risk.go`).
 
-- `ResolveLimits`: 환경변수 상한과 `trading_limits` 행으로 지금 쓰는 한도를 만든다. 상한이 없는 키는 행이 있어도 **없는 한도**이고, 행은 상한보다 조일 때만 쓴다. 값이 클수록 조이는 키(쿨다운, 주문 창 여유)는 환경변수 값이 하한이다.
-- `CheckLimit`: 웹이 한도를 저장하기 전에 부른다. 모르는 키, 상한 없는 키, 상한보다 느슨한 값은 `ErrLimit`.
-- `CheckOrder(주문, 장부, 한도)`: 한 주문의 결과(`pass`·`reject`·`wait`), 보낼 수량, 요구하는 정지 상태와 그 이유, 검사마다 값·한도·통과를 돌려준다. 이 결과를 JSON으로 `trade_intents.risk`에 넣는다(없는 한도는 `null`). 장부(`Book`)는 실행기가 원장과 증권사에서 만들어 넘긴다: 지금 시각, 정지 상태, 판단에 쓴 체결가와 그 시각, 대상 종목, 거래 정지·매수 유의 여부, 그 통화의 투입액, 그 종목 보유, 오늘 손익, 고점 대비 손실, 오늘 주문 수, 그 종목 마지막 의도 시각.
-- **없는 한도는 막는다.** 한도가 필요한 검사는 한도가 없으면 실패하므로, 소유자가 상한을 정하기 전에는 어떤 주문도 통과하지 않는다. 없는 한도로는 정지 상태를 올리지 않는다.
-- 금액은 키가 정한 통화이고 비율은 주문 통화의 운용 자금(`capital_krw`·`capital_usd`) 대비다. 수량은 1주 단위다.
+- `ResolveLimits(상한, 기본값, 행)`: 계좌의 지금 한도. 상한이 있는 키는 계좌 행이 상한보다 조일 때만 행을 쓴다. 상한이 없는 키는 계좌 행, 없으면 기본값(페이퍼 모드의 `PaperDefaults`, 그 밖의 모드는 없음)을 쓴다. 상한도 기본값도 없는 키는 행이 있어도 **없는 한도**다. 값이 클수록 조이는 키(쿨다운, 주문 창 여유)는 상한이 하한이다.
+- `SleeveLimits(계좌 한도, 묶음, 비중, 행)`: 묶음의 한도. 계좌 한도를 물려받되 운용 자금은 비중만큼으로 줄이고, 그 묶음의 행은 물려받은 값보다 조일 때만 쓴다. 계좌에 없는 한도는 묶음에도 없다.
+- `CheckLimit`: 웹이 계좌 한도를 저장하기 전에 부른다. 모르는 키, 상한도 기본값도 없는 키, 음수, 상한보다 느슨한 값은 `ErrLimit`.
+- `CheckOrder(주문, 장부, 한도)`: 한 주문의 결과(`pass`·`reject`·`wait`), 보낼 수량, 요구하는 정지 상태와 그 이유, 검사마다 값·한도·통과를 돌려준다(없는 한도는 `null`). 장부(`Book`)는 실행기가 원장과 증권사에서 만들어 넘긴다: 지금 시각, 정지 상태, 판단에 쓴 체결가와 그 시각, 원/달러(원화 주문은 1), 대상 종목, 거래 정지·매수 유의 여부, 투입액, 그 종목 보유, 그 거래일 손익, 고점 대비 손실, 그 거래일 주문 수, 그 종목 마지막 의도 시각.
+- `CheckSleeveOrder`: 묶음의 주문을 **묶음 장부와 묶음 한도로 한 번, 계좌 장부와 계좌 한도로 한 번** 검사한다. 둘 다 통과해야 통과이고 수량은 둘 중 작은 쪽, 거절이 대기보다 앞선다. 정지 상태는 계좌 검사만 바꾼다: 묶음이 자기 손실 한도에 닿으면 그 묶음의 주문만 거절되고 다른 묶음은 계속한다. 이 결과(`RiskVerdict`, 두 검사를 모두 담는다)를 JSON으로 `trade_intents.risk`에 넣는다.
+- **없는 한도는 막는다.** 한도가 필요한 검사는 한도가 없으면 실패하므로, 상한도 기본값도 없으면 어떤 주문도 통과하지 않는다. 엔진은 주문 창이 없으면 판단하지 않고, 다른 한도가 없으면 거절된 의도를 남긴다. 없는 한도로는 정지 상태를 올리지 않는다.
+- 금액은 원화이고(달러 주문은 그때의 원/달러로 바꾼다) 비율은 그 장부의 운용 자금(계좌 또는 묶음) 대비다. 수량은 1주 단위다.
 
-| 한도 | `trading_limits.key` | 값 | 넘으면 |
+| 한도 | `trading_limits.key` | 페이퍼 기본값 | 넘으면 |
 |---|---|---|---|
-| 운용 자금 상한(총 투입) | `capital_krw`, `capital_usd` | 미정 | 매수를 들어가는 주 수로 줄이고, 1주도 안 들어가면 거절. 없으면 모든 주문 거절 |
-| 주문 1건 금액 상한 | `order_amount_krw`, `order_amount_usd` | 미정 | 거절(매수·매도 모두) |
-| 종목 비중 상한 | `position_weight`(0~1) | 미정 | 매수를 들어가는 주 수로 줄이고, 1주도 안 들어가면 거절 |
-| 가격 범위(직전 체결가 대비 지정가) | `price_band`(비율) | 미정 | 거절 |
-| 일 손실 한도(실현+평가) | `daily_loss`(비율) | 미정 | 닿으면 매수 거절, 매도는 통과, `REDUCING` 요구 |
-| 기간 손실 한도(고점 대비) | `drawdown`(비율) | 미정 | 닿으면 모두 거절, `HALTED` 요구 |
-| 일 주문 수 상한 | `daily_orders` | 미정 | 넘으면 거절, `REDUCING` 요구(짧은 시간 반복 주문은 증권사 매매 제한 사유) |
-| 같은 종목 재주문 쿨다운 | `cooldown_min`(분) | 미정 | 대기(`wait`). 다른 검사가 실패하면 거절 |
-| 데이터 신선도(판단에 쓴 시세의 나이) | `quote_age_sec`(초) | 미정 | 거절, `REDUCING` 요구. 미래 시각의 시세도 나이로 본다 |
-| 주문 종류 | `market_orders`(1 허용, 0 금지) | 미정(시장가 허용 여부) | 시장가 거절. 지정가만이면 0 |
-| 주문 창 | `window_open_min`, `window_close_min`(분) | 미정 | 창 밖이면 거절(7절 '장 시간과 휴장일') |
-| 대상 종목 | (한도 아님, 장부의 목록) | 미정(소유자가 고른 목록만) | 거절(매수·매도 모두) |
-| 거래 정지·매수 유의 | (한도 아님, 토스 종목 정보) | — | 거래 정지는 모두 거절, 매수 유의는 매수 거절 |
+| 운용 자금 상한(총 투입) | `capital_krw` | 5,000,000원(소유자 결정) | 매수를 들어가는 주 수로 줄이고, 1주도 안 들어가면 거절. 없으면 모든 주문 거절 |
+| 주문 1건 금액 상한 | `order_amount_krw` | 500,000원(자금의 10%) | 거절(매수·매도 모두) |
+| 종목 비중 상한 | `position_weight`(0~1) | 0.2 | 매수를 들어가는 주 수로 줄이고, 1주도 안 들어가면 거절 |
+| 가격 범위(직전 체결가 대비 지정가) | `price_band`(비율) | 0.02 | 거절 |
+| 일 손실 한도(실현+평가) | `daily_loss`(비율) | 0.02 | 닿으면 매수 거절, 매도는 통과, `REDUCING` 요구 |
+| 기간 손실 한도(고점 대비) | `drawdown`(비율) | 0.08 | 닿으면 모두 거절, `HALTED` 요구 |
+| 일 주문 수 상한 | `daily_orders` | 20 | 넘으면 거절, `REDUCING` 요구(짧은 시간 반복 주문은 증권사 매매 제한 사유) |
+| 같은 종목 재주문 쿨다운 | `cooldown_min`(분) | 30 | 대기(`wait`). 다른 검사가 실패하면 거절 |
+| 데이터 신선도(판단에 쓴 체결의 나이) | `quote_age_sec`(초) | 10 | 거절, `REDUCING` 요구. 미래 시각의 체결도 나이로 본다 |
+| 주문 종류 | `market_orders`(1 허용, 0 금지) | 0 | 시장가 거절 |
+| 주문 창 | `window_open_min`, `window_close_min`(분) | 5, 15 | 창 밖이면 거절(7절 '장 시간과 휴장일'). 한 값이 두 시장에 쓰이므로 마감 쪽은 제안값 중 큰 15분이다(국내 15:05, 미국 15:45에 닫힘) |
+| 대상 종목 | (한도 아님, `STOCKS_TRADING_SYMBOLS`) | 없음 | 거절(매수·매도 모두) |
+| 거래 정지·매수 유의 | (한도 아님, 토스 종목 정보) | — | 거래 정지(상장 아님, KRX 거래 정지)는 모두 거절, 매수 유의(정리매매)는 매수 거절. 토스 매수 유의사항 API는 주문 어댑터 단계 |
 
-- 요구한 정지 상태는 주문의 결과와 따로 돌려준다(매도는 통과하면서 `REDUCING`을 요구할 수 있다). 호출자가 6절의 `ApplyHalt`로 건다.
+- 데이터 신선도는 토스가 준 **마지막 체결의 시각**으로 잰다. 거래가 뜸한 종목은 이 한도에 걸려 `REDUCING`이 될 수 있다.
+- 요구한 정지 상태는 주문의 결과와 따로 돌려준다(매도는 통과하면서 `REDUCING`을 요구할 수 있다). 엔진이 6절의 `ApplyHalt`로 건다(`auto`).
 
 ## 6. 긴급 정지
 
@@ -165,6 +183,8 @@ type Broker interface {
 - 같은 상태로의 요청은 아무것도 쓰지 않는다(같은 자동 사유가 되풀이돼도 감사 행이 쌓이지 않는다). 허용되지 않는 요청은 `ErrHalt`.
 - 자동 사유(`HaltTrigger`)와 요구 상태: 일 손실(`daily_loss`), 일 주문 수(`daily_orders`), 시세 오래됨(`stale_quotes`)은 `REDUCING`; 기간 손실(`drawdown`), 대사 불일치(`reconcile_mismatch`), 결과 모르는 주문(`unknown_order`), 증권사 오류 연속(`broker_errors`), 토큰 폐기 반복(`token_revoked`), 시계 어긋남(`clock_skew`)은 `HALTED`. 자동 사유의 이름이 `reason`에 남는다.
 - `StartupHalt(저장된 상태, 대사 통과)`: 서버가 뜬 뒤 쓰는 상태. 대사가 통과하기 전에는 `HALTED`, 통과하면 저장된 상태. DB에는 쓰지 않는다.
+- 엔진(`engine.go`)은 뜬 뒤 대사가 통과하기 전에는 아무 주문도 내지 않는다. `Engine.ApplyHalt`는 `Ledger.ApplyHalt`에 엔진의 대사 결과를 넣어 부르므로, 그 전에는 재개가 `ErrHalt`다(화면 API가 이것을 부른다, 9절 6단계). 대사가 어긋나면 `reconcile_mismatch`로 `HALTED`를 저장하고 1분마다 다시 대사한다. 맞으면 저장된 상태로 돌고, 정지였으면 소유자가 재개할 때까지 정지다.
+- 저장된 상태가 `HALTED`면 엔진은 진행 중인 접수된 주문의 취소를 1분마다 요청한다(뜬 직후의 대사 전 `HALTED`는 취소하지 않는다).
 - `Halt.Allows(방향)`: `ACTIVE`는 매수·매도, `REDUCING`은 매도만, `HALTED`는 없음. 취소는 늘 된다.
 - 서버에 들어갈 수 없을 때를 위해 증권사 쪽에서 끄는 법을 `owner-checklist.md`에 한 줄로 둔다(실주문 단계에서).
 
@@ -172,17 +192,36 @@ type Broker interface {
 
 ### 중복 방지
 
-1. **의도를 먼저 기록한다.** 실행기는 `trade_intents`에 `state=submitting`과 고유 `client_order_id`로 행을 넣고 커밋한 뒤에만 보낸다.
-2. **종목당 진행 중 의도는 하나다.** `(broker, symbol)`에 진행 중 상태로 부분 고유 인덱스를 건다. 토스의 `409 opposite-pending-order-exists`도 이것으로 피한다.
-3. **결과를 모를 때**: 토스는 같은 `clientOrderId`와 같은 본문을 10분 안에 다시 보내면 처음 결과를 돌려준다(`409 request-in-progress`면 잠시 뒤 다시). 10분이 지나면 같은 값도 새 주문이 되고 주문 조회 응답에 `clientOrderId`가 없어 맞춰 볼 수 없으므로, 그 종목을 `stuck`으로 막고 알린다. 소유자가 주문 내역을 확인하고 풀 때까지 그 종목은 주문하지 않는다. 한투는 재전송하지 않고 당일 주문 체결 조회로 맞춰 보며, 하나로 정해지지 않으면 같은 방식으로 막는다.
+1. **의도를 먼저 기록한다.** 실행기는 `trade_intents`에 `state=submitting`과 고유 `client_order_id`(UUID 36자)로 행을 넣고 커밋한 뒤에만 보낸다. 보낼 때마다 `sent`를, 답에 따라 `accepted`(증권사 주문 ID)·`rejected`(오류 코드)·`unknown`을 더한다.
+2. **종목당 진행 중 의도는 하나다.** `(broker, symbol)`에 진행 중 상태로 부분 고유 인덱스를 건다. 묶음이 달라도 같다(5절 '자금과 묶음'). 토스의 `409 opposite-pending-order-exists`도 이것으로 피한다.
+3. **결과를 모를 때**: 토스는 같은 `clientOrderId`와 같은 본문을 10분 안에 다시 보내면 처음 결과를 돌려준다(`409 request-in-progress`면 잠시 뒤 다시). 엔진은 `submitting`·`unknown` 의도를 1분마다 같은 키로 다시 보내고, 10분이 지나면 그 의도를 `stuck`으로 두고 `unknown_order`로 `HALTED`를 건다(주문 조회 응답에 `clientOrderId`가 없어 맞춰 볼 수 없으므로). 소유자가 주문 내역을 확인하고 풀 때까지 그 종목은 주문하지 않는다. 한투는 재전송하지 않고 당일 주문 체결 조회로 맞춰 보며, 하나로 정해지지 않으면 같은 방식으로 막는다.
 4. 프로세스는 하나다(컨테이너 하나, SQLite 하나). 토스 토큰도 이 서버 하나만 받는다.
+
+### 엔진
+
+`Engine.Run`은 가격 알림 루프처럼 1분마다 한 번 확인한다. 한 번의 확인은 이 순서다.
+
+1. 저장된 상태를 읽는다(처음이면 저장, 5절). 모드가 내려가 있으면 끝.
+2. 묶음 전략의 종목, 보유 종목, 진행 중 의도의 종목 시세를 읽고, 달러 종목이 있으면 원/달러도 읽는다. 못 읽으면 진행 중 주문만 따라가고 끝.
+3. 페이퍼 브로커가 그 시세로 체결·만료를 처리한다(4절).
+4. 뜬 뒤 대사 전이면 대사한다(8절 '재시작 때 복구'). 그 뒤로는 진행 중 의도마다 증권사의 주문 상태를 읽어 바뀐 것(부분 체결·체결·취소·거절)을 이벤트로 더한다. 증권사가 모르는 주문이나 원장이 따를 수 없는 상태면 대사 불일치로 `HALTED`.
+5. 끝난 거래일의 스냅샷을 쓴다(8절).
+6. `HALTED`면 취소만 요청하고 끝. 아니면 묶음마다 전략을 돌린다.
+
+전략(`Strategy`, `strategy.go`)은 스냅샷(시각, 그 전략 종목의 시세, 그 묶음의 보유)을 받아 종목별 목표(주식 수 또는 묶음 자금 대비 비중과 판단 근거)를 내는 순수 함수다. 목표가 없는 종목은 그대로 둔다. 실행기는 목표와 그 묶음 보유의 차이를 주문으로 바꾼다.
+
+- 판단하는 목표: 그 종목의 체결 시세가 있고(달러 종목은 원/달러도), 그 시장의 주문 창이 열려 있고, 정지 상태가 그 방향을 허용하고, 그 묶음의 같은 종목이 30분 안에 위험 검사에서 거절되지 않았을 때. 거절이 서 있어도 의도는 30분에 한 번만 남는다.
+- 주문은 판단에 쓴 체결가의 지정가다. 한 종목은 한 번의 확인에 한 주문만 판단하고, 차례는 5절 '자금과 묶음'을 따른다.
+- 위험 검사는 `CheckSleeveOrder`(5절)이고, 계좌 검사가 요구한 정지 상태를 건 뒤 신호와 의도를 쓰고, 통과면 보낸다. 대기(`wait`)는 아무것도 쓰지 않는다.
+- 페이퍼 모드의 증권사 주문은 서버 안의 페이퍼 브로커뿐이다. 주문 권한이 있는 토스 클라이언트(`Trader`)는 만들지 않는다.
 
 ### 장 시간과 휴장일
 
 - **모르면 닫는다.** 휴장일 표(`internal/shared/calendar.go`)에 그해가 없으면 주문하지 않는다. 조회용 판정(`internal/stocks/market_calendar.go`)은 표에 없는 해의 평일을 모두 거래일로 치므로, 주문용 판정(`internal/trading/session.go`)은 따로 둔다. 두 판정은 같은 표를 쓴다.
 - `OrderSession(시장, 시각)`: 그 시장 날짜의 연속 매매 구간. 국내 09:00~15:20(15:20~15:30 종가 단일가는 뺀다, 시가 단일가는 09:00 전), 미국 09:30~16:00(뉴욕). 주말, 휴장일, 표에 없는 해, 모르는 시장은 닫힘이다.
 - 시간이 바뀌는 날은 같은 파일의 표(`KRXSpecialHours`, `NYSESpecialHours`)에 적는다: 국내 그해 첫 거래일(10:00 개장), 수능일(10:00~16:30), 미국 조기 폐장일(13:00). 수능일은 거래소가 발표하면 더한다(2027년 수능일은 아직 없다).
-- 주문 창(`OrderWindow`)은 `OrderSession`을 `window_open_min`(개장 뒤)과 `window_close_min`(마감 전)만큼 줄인 것이다. 둘 중 하나라도 없으면 닫힘이다. 두 시장이 같은 값을 쓴다. 조사 보고서 제안은 국내 09:05~15:15, 미국 09:35~15:45(개장 뒤 5분, 마감 전 국내 5분·미국 15분)이라 한 값으로는 마감 전 15분이면 국내가 15:05에 닫힌다.
+- 주문 창(`OrderWindow`)은 `OrderSession`을 `window_open_min`(개장 뒤)과 `window_close_min`(마감 전)만큼 줄인 것이다. 둘 중 하나라도 없으면 닫힘이다. 두 시장이 같은 값을 쓴다. 조사 보고서 제안은 국내 09:05~15:15, 미국 09:35~15:45(개장 뒤 5분, 마감 전 국내 5분·미국 15분)이라 한 값으로는 마감 전 15분이면 국내가 15:05에 닫힌다. 페이퍼 기본값은 5분과 15분이다.
+- **거래일**은 서울 07:00부터 다음 날 07:00까지이고 서울 날짜로 부른다. 그날의 KRX 장과 같은 뉴욕 날짜의 NYSE 장(서울로는 밤부터 새벽)이 한 거래일이다. 일 손실과 일 주문 수, 일일 스냅샷은 이 거래일로 센다.
 - 저장소의 KRX·NYSE 표와 토스 장 운영 캘린더가 둘 다 열려 있다고 해야 연다. 어긋나거나 캘린더를 못 받으면 그날은 주문하지 않고 알린다(토스 캘린더 교차 확인은 주문 어댑터 단계, 9절 8단계).
 - 정규장 외 거래(국내 NXT 프리·애프터, 미국 프리·애프터·주간거래): 미정. 정하기 전에는 정규장만.
 - 거래 정지 종목(토스 종목 정보의 `krxTradingSuspended`·`nxtTradingSuspended`, 매수 유의사항)은 주문하지 않는다.
@@ -192,27 +231,30 @@ type Broker interface {
 
 ### 원장 표
 
-표는 `internal/store/schema.sql`에 있고 열과 규칙은 `data-model.md` 2절이 기준이다. 읽기·쓰기는 `internal/trading`의 `Ledger`(`ledger.go`)가 한다. 아직 부르는 곳은 없고, 웹 타입은 화면 API(9절 6단계)와 함께 만든다. 계좌번호와 잔고 원문은 넣지 않는다.
+표는 `internal/store/schema.sql`에 있고 열과 규칙은 `data-model.md` 2절이 기준이다. 읽기·쓰기는 `internal/trading`의 `Ledger`(`ledger.go`)가 하고 엔진이 부른다. 웹 타입은 화면 API(9절 6단계)와 함께 만든다. 계좌번호와 잔고 원문은 넣지 않는다.
 
 | 표 | 내용 |
 |---|---|
 | `trading_state` | 한 행: 모드, 정지 상태, 이유, 바꾼 시각과 주체 |
-| `trading_limits` | 한도 키와 값(환경변수 최대값 이하만), 바꾼 시각 |
-| `trade_signals` | 전략 이름·버전, 기준 시각, 종목, 목표, 판단 근거(JSON: 쓴 지표 값) |
-| `trade_intents` | `client_order_id`(고유), 신호, 브로커, 모드, 종목·시장·방향·주문 종류·수량·지정가·예상 금액, 상태(`submitting`·`accepted`·`partially_filled`·`filled`·`canceled`·`rejected`·`unknown`·`stuck`), 증권사 주문 ID, 위험 검사 결과 |
-| `trade_order_events` | 추가만(UPDATE·DELETE를 트리거로 거부, `stock_theses`와 같은 방식): 시각, 의도, 종류(보냄·접수·부분체결·체결·거절·취소·결과 모름·`stuck`·대사), 누적 체결 수량·평균가, 증권사 주문 ID·`requestId`, 오류 코드. 이벤트를 더하면 같은 트랜잭션에서 의도의 상태가 바뀐다 |
-| `trade_positions_daily` | 거래일 마감 스냅샷: 종목별 수량·평균단가·종가·출처(증권사·페이퍼) |
-| `trade_pnl_daily` | 실현·평가 손익, 수수료, 세금, 운용 자금 대비 비율 |
+| `trading_limits` | 계좌 또는 묶음의 한도 키와 값, 바꾼 시각 |
+| `trade_signals` | 묶음, 전략 이름·버전, 기준 시각, 종목, 목표, 판단 근거(JSON: 쓴 지표 값) |
+| `trade_intents` | `client_order_id`(고유), 묶음, 신호, 브로커, 모드, 종목·시장·방향·주문 종류·수량·지정가·예상 금액, 상태(`submitting`·`accepted`·`partially_filled`·`filled`·`canceled`·`rejected`·`unknown`·`stuck`), 증권사 주문 ID, 위험 검사 결과(묶음과 계좌) |
+| `trade_order_events` | 추가만(UPDATE·DELETE를 트리거로 거부, `stock_theses`와 같은 방식): 시각, 의도와 그 묶음, 종류(보냄·접수·부분체결·체결·거절·취소·결과 모름·`stuck`·대사), 누적 체결 수량·평균가와 원화 환율, 증권사 주문 ID·`requestId`, 오류 코드. 이벤트를 더하면 같은 트랜잭션에서 의도의 상태가 바뀐다 |
+| `trade_positions_daily` | 거래일이 끝날 때 묶음별 스냅샷: 종목별 수량·평균단가·원화 원가·마지막 체결가·환율 |
+| `trade_pnl_daily` | 거래일·묶음별 원화 실현·평가 손익, 수수료, 세금, 묶음 자금 |
+| `paper_orders` | 페이퍼 브로커의 가상 계좌(4절): 키, 주문 조건, 상태, 체결가와 체결 시각 |
 | `trading_audit` | 추가만: 모드·한도·정지·재개·`stuck` 풀기, 주체(웹·디스코드·자동), 웹이면 계정과 세션 ID 해시 |
 
 - 신호·의도·이벤트·감사는 지우지 않는다(트리거). 의도는 상태와 증권사 주문 ID만 바뀌고, 끝 상태(`filled`·`canceled`·`rejected`)는 더 바뀌지 않는다.
+- 보유와 손익은 원장의 체결 이벤트를 묶음마다 순서대로 다시 계산한다(평균 원가, 원화). 거래일 손익은 그날 실현 손익 + 지금 평가 손익 − 그 전 거래일 스냅샷의 평가 손익이고, 고점 대비 손실은 거래일 끝 스냅샷들의 자산(그때까지의 실현 + 그때 평가) 중 가장 높은 값(없으면 0)에서 지금 자산까지다. 스냅샷은 거래일이 끝난 뒤 첫 확인 때 그때의 마지막 체결가·환율로 쓰고(KRX나 NYSE 장이 있던 날만), 서버가 꺼져 있던 날은 늦게 쓰거나 빠진다. 계좌 전체는 묶음의 합이다.
 - 원장은 지금의 일일 백업(`VACUUM INTO`)에 같이 들어간다. 세금·분쟁용 원본은 증권사 거래 기록이고 우리 원장은 운영용이다. 장기 보관용 내보내기는 미정이다.
-- 되돌리기: 원장 표는 다른 표를 참조하거나 바꾸지 않는 새 표뿐이다. 원장을 넣은 커밋을 되돌리면 새 DB에는 생기지 않고, 이미 만든 DB에는 빈 표로 남는다. 지우려면 서비스를 멈추고 `DROP TABLE`을 `trade_order_events`, `trade_intents`, `trade_signals`, `trading_audit`, `trading_state`, `trading_limits`, `trade_positions_daily`, `trade_pnl_daily` 순서로 한다(트리거·인덱스는 함께 지워진다).
+- 묶음·원화 열은 원장 표가 운영에 빈 채로 배포된 뒤에 더했다. `store.Open`은 시작할 때 묶음 열이 없는 원장 표(`trade_order_events`, `trade_intents`, `trade_signals`, `trading_limits`, `trade_positions_daily`, `trade_pnl_daily`)를 지우고 지금 스키마로 다시 만든다. 그런 표에 행이 있으면 아무것도 지우지 않고 시작을 멈춘다(손으로 옮겨야 한다). 열이 있으면 아무것도 하지 않으므로 몇 번을 시작해도 같다.
+- 되돌리기: 원장 표는 다른 표를 참조하거나 바꾸지 않는 새 표뿐이다. 이 PR을 되돌린 바이너리는 묶음 열이 있는 표를 그대로 두며(`CREATE TABLE IF NOT EXISTS`), 그 표에 쓰려 하면 실패한다(엔진이 없으므로 부르는 곳도 없다). 지우려면 서비스를 멈추고 `DROP TABLE`을 `trade_order_events`, `trade_intents`, `trade_signals`, `trading_audit`, `trading_state`, `trading_limits`, `trade_positions_daily`, `trade_pnl_daily`, `paper_orders` 순서로 한다(트리거·인덱스는 함께 지워진다).
 - 로그(stdout)에는 의도 ID, 상태, 토스 `error.code`·한투 `msg_cd`만 남긴다. 금액·수량·계좌 헤더 값은 로그에 쓰지 않는다.
 
 ### 키와 계좌 정보
 
-- 서버 환경변수로만 읽는다(`architecture.md` 4절, 운영 환경 파일). 새 이름(예정): `STOCKS_TRADING_MODE`, `STOCKS_TRADING_MAX_*`, `TOSS_ACCOUNT_SEQ`, `STOCKS_DISCORD_TRADE_CHANNEL_ID`. 선택 기능을 쓸 때만: `KIS_MOCK_APP_KEY`·`KIS_MOCK_APP_SECRET`·`KIS_MOCK_ACCOUNT_NO`(한투 모의), `STOCKS_DISCORD_PUBLIC_KEY`(디스코드 정지). `deploy/server.env.example`에는 이름과 빈 값만 둔다.
+- 서버 환경변수로만 읽는다(`architecture.md` 4절, 운영 환경 파일). 지금 읽는 것: `STOCKS_TRADING_MODE`, `STOCKS_TRADING_MAX_*`, `STOCKS_TRADING_SYMBOLS`. 앞으로(예정): `TOSS_ACCOUNT_SEQ`, `STOCKS_DISCORD_TRADE_CHANNEL_ID`. 선택 기능을 쓸 때만: `KIS_MOCK_APP_KEY`·`KIS_MOCK_APP_SECRET`·`KIS_MOCK_ACCOUNT_NO`(한투 모의), `STOCKS_DISCORD_PUBLIC_KEY`(디스코드 정지). `deploy/server.env.example`에는 이름과 빈 값만 둔다.
 - 토스에는 조회 전용 키가 없다. 서버의 토스 키는 지금도 주문할 수 있는 키이고, 자동투자 코드는 키의 권한을 늘리지 않고 주문하는 코드 경로를 더한다. 허용 목록·모드 게이트·위험 검사는 **버그를 막는 장치**이며 서버 장악은 막지 못한다. 그때는 6절의 증권사 쪽 정지를 쓴다.
 - 토스 키는 이 서버 전용이다. 같은 키를 다른 도구에서 쓰면 토큰이 서로 폐기되어 주문 중에 끊긴다.
 - 한투 계좌번호는 한투로 주문하지 않으면 넣지 않는다.
@@ -220,12 +262,12 @@ type Broker interface {
 
 ### 재시작 때 복구
 
-서버는 `HALTED`로 뜬 뒤 다음을 차례로 한다.
+서버는 `HALTED`로 뜬 뒤 다음을 차례로 한다. 페이퍼 모드는 1·3·4·6과 미체결 비교를 엔진이 한다(`Engine.reconcile`). 2의 매수 가능 금액과 5는 토스 어댑터 단계다.
 
 1. 원장의 진행 중 의도(`submitting`·`unknown`·`accepted`·`partially_filled`)를 읽는다.
 2. 증권사의 미체결(`GET /orders?status=OPEN`), 보유(`/holdings`), 매수 가능 금액을 받는다.
-3. `submitting`·`unknown`은 10분 안이면 같은 `clientOrderId`로 다시 요청해 결과를 확정하고, 넘었으면 `stuck`으로 둔다.
-4. 원장의 봇 몫 보유와 증권사 보유를 비교한다. 증권사 보유가 봇 몫보다 적으면 불일치로 보고 정지를 유지하고 알린다.
+3. `submitting`·`unknown`은 10분 안이면 같은 `clientOrderId`로 다시 요청해 결과를 확정하고, 넘었으면 `stuck`으로 둔다. 접수된 의도는 증권사의 주문 상태로 따라가고, 바뀐 것이 없으면 `reconciled` 이벤트를 남긴다.
+4. 원장의 봇 몫 보유(모든 묶음의 합)와 증권사 보유를 비교한다. 증권사 보유가 봇 몫보다 적거나, 원장이 모르는 미체결 주문이 증권사에 있으면 불일치로 보고 정지를 유지하고 알린다.
 5. 웹소켓에 `personal:order`를 다시 선언하고, 끊겼던 동안의 변화는 `GET /orders`로 메운다.
 6. 모두 맞으면 저장된 정지 상태로 돌아간다.
 
@@ -254,13 +296,13 @@ PR 하나에 한 단계씩, 돈이 움직이지 않는 것부터 한다.
 | 2 | 증권사 클라이언트를 `internal/brokerapi`로 분리, `Market()` 권한 객체(동작 변화 없음) | 없음 |
 | 3 | 거래 원장 표 | 없음 |
 | 4 | 위험 검사, 긴급 정지 상태 머신, 주문용 장 시간 판정(순수 함수) | 없음 |
-| 5 | 엔진, 실행기, 페이퍼 브로커, `STOCKS_TRADING_MODE=off\|paper`, 첫 전략 | 없음 |
+| 5 | 엔진, 실행기, 페이퍼 브로커, 묶음, `STOCKS_TRADING_MODE=off\|paper`(들어옴). 첫 묶음 조합과 전략(다음 PR) | 없음 |
 | 6 | `/api/trading/*`, 거래 알림, dev 예시 데이터 | 없음 |
 | 7 | 같은 전략으로 저장된 일봉 리플레이(백테스트) | 없음 |
 | 8 | 토스 주문 어댑터(꺼진 채, 가짜 토스 서버 테스트만, `live` 모드 없음) | 없음 |
 | 선택 | 한투 모의 어댑터(`mock`), 디스코드 `/halt` | 없음 |
 | 마지막 | **실주문 켜기**: `live` 모드와 이중 잠금, 소액 한도, 운영 체크리스트. 소유자 승인 후 별도 단계 | 있음 |
 
-정한 것: 증권사는 토스(2026-12-20), 돈이 움직이지 않는 준비 작업 시작(2026-12-20), 이 방침 문구(2026-12-20).
+정한 것: 증권사는 토스(2026-12-20), 돈이 움직이지 않는 준비 작업 시작(2026-12-20), 이 방침 문구(2026-12-20), 장기·단기를 섞은 묶음 구조와 첫 조합(정기 적립 55%, 현금 25%, 듀얼 모멘텀 15%, 실적 발표 뒤 드리프트 5%; 장기는 목표 비중 리밸런싱, 단기는 장중 신호, 2026-12-20), 페이퍼 운용 자금 원화 5,000,000원 하나와 미국 종목의 가상 환전(2026-12-20), 페이퍼 한도는 조사 보고서 제안값(2026-12-20).
 
-미정(소유자가 정한다): 전용 계좌 여부, 대상 시장(국내·미국)과 종목 범위, 전략 방향, 주문 빈도, 완전 자동과 반자동(제안 후 승인), 5절 위험 한도 값, 모드 전환 기준, 시장가 허용, 정규장 외 거래, 미국 주식용 달러 준비(토스 Open API는 자동 환전이 없다), 증권사 쪽 조건주문 손절 사용, 디스코드 정지 허용, 알림의 금액 표시, 한투 모의 사용, 원장 장기 보관.
+미정(소유자가 정한다): 전용 계좌 여부, 종목 범위, 주문 빈도, 완전 자동과 반자동(제안 후 승인), 실전 위험 한도 값, 모드 전환 기준, 시장가 허용, 정규장 외 거래, 실전의 미국 주식용 달러 준비(토스 Open API는 자동 환전이 없다), 증권사 쪽 조건주문 손절 사용, 디스코드 정지 허용, 알림의 금액 표시, 한투 모의 사용, 원장 장기 보관.

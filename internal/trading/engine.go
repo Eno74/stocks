@@ -1,0 +1,874 @@
+package trading
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"regexp"
+	"sort"
+	"sync/atomic"
+	"time"
+
+	"stocks/internal/shared"
+)
+
+const (
+	// tradeEvery is how often the engine checks its orders and its strategies.
+	tradeEvery = time.Minute
+	// resubmitWindow is how long an intent whose sending did not settle is sent again with its client
+	// order id; Toss answers a repeated clientOrderId with its first result for 10 minutes. After it the
+	// intent is stuck.
+	resubmitWindow = 10 * time.Minute
+	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
+	// before it is decided again, so a standing rejection is written once in a while, not every tick.
+	retryRejected = 30 * time.Minute
+)
+
+// Sleeve is one part of the trading capital (docs/trading.md 5): Weight of the capital (0..1) run by
+// one strategy under the sleeve's own limits as well as the account's. A sleeve without a strategy
+// keeps its part in cash.
+type Sleeve struct {
+	ID       string
+	Weight   float64
+	Strategy Strategy
+}
+
+var sleeveIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// checkSleeves refuses sleeves whose ids are not unique lower-case names or whose weights are not
+// 0..1 adding up to at most 1.
+func checkSleeves(sleeves []Sleeve) error {
+	seen := map[string]bool{}
+	sum := 0.0
+	for _, s := range sleeves {
+		if !sleeveIDRe.MatchString(s.ID) || seen[s.ID] {
+			return fmt.Errorf("trading: sleeve id %q is not a unique lower-case name", s.ID)
+		}
+		if !(s.Weight >= 0 && s.Weight <= 1) {
+			return fmt.Errorf("trading: sleeve %s weight %v is not 0 to 1", s.ID, s.Weight)
+		}
+		seen[s.ID] = true
+		sum += s.Weight
+	}
+	if sum > 1+1e-9 {
+		return fmt.Errorf("trading: sleeve weights add up to %v, over 1", sum)
+	}
+	return nil
+}
+
+// Config is what an engine trades with: quotes and the USD/KRW rate, the sleeves (none: the engine
+// only follows its orders), the STOCKS_TRADING_MAX_* caps by limit key and the symbols the owner lets
+// it trade.
+type Config struct {
+	Quotes   QuoteFunc
+	USDKRW   func(context.Context) (float64, error)
+	Sleeves  []Sleeve
+	Caps     map[string]float64
+	Universe map[string]bool
+}
+
+// Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
+// orders in flight with its broker, and turns each sleeve's targets into orders behind the risk check
+// (the sleeve's and the account's) and the halt state, writing each intent to the ledger before the
+// order is sent.
+//
+// It starts halted: until the broker reconciles with the ledger after the start, it places no order
+// and nothing resumes it. Then it runs under the saved halt state.
+type Engine struct {
+	ledger *Ledger
+	broker Adapter
+	// match lets a simulated broker fill against the tick's quotes; nil for a real broker.
+	match    func(context.Context, map[string]Quote) error
+	mode     Mode
+	defaults map[string]float64
+	cfg      Config
+	now      func() time.Time
+	newID    func() string
+
+	reconciled atomic.Bool
+	mismatch   bool                       // the latest reconciliation failed, logged once
+	closed     map[string]bool            // trading days whose snapshot is written
+	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
+}
+
+// NewPaperEngine is the engine of the paper mode on db: its broker is the paper broker and the limits
+// without a cap are PaperDefaults.
+func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
+	if err := checkSleeves(cfg.Sleeves); err != nil {
+		return nil, err
+	}
+	paper := NewPaperBroker(db)
+	e := newEngine(db, paper, paper.Match, cfg)
+	e.defaults = PaperDefaults
+	paper.now = func() time.Time { return e.now() }
+	return e, nil
+}
+
+func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
+	return &Engine{ledger: NewLedger(db), broker: broker, match: match, mode: ModePaper, cfg: cfg, now: time.Now,
+		newID: newClientOrderID, closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{}}
+}
+
+// newClientOrderID is a random UUID, the 36 characters a Toss clientOrderId takes.
+func newClientOrderID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// Run checks every tradeEvery until ctx ends.
+func (e *Engine) Run(ctx context.Context) {
+	ticker := time.NewTicker(tradeEvery)
+	defer ticker.Stop()
+	for {
+		if err := e.tick(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("trading: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// ApplyHalt changes the saved halt state as Ledger.ApplyHalt does, with the engine's reconciliation as
+// the gate of a resume: nothing resumes before the broker reconciled with the ledger since the start.
+func (e *Engine) ApplyHalt(ctx context.Context, r HaltRequest, at time.Time) (State, bool, error) {
+	r.Reconciled = e.reconciled.Load()
+	return e.ledger.ApplyHalt(ctx, r, at)
+}
+
+// rank orders the modes by how far orders go: off, paper, mock, live.
+func (m Mode) rank() int {
+	switch m {
+	case ModePaper:
+		return 1
+	case ModeMock:
+		return 2
+	case ModeLive:
+		return 3
+	}
+	return 0
+}
+
+// market is what a tick read: the quotes and the USD/KRW rate (0 when no dollar symbol needed it).
+type market struct {
+	quotes map[string]Quote
+	usdkrw float64
+}
+
+// tick is one check at e.now(): quotes, the paper fills, the intents in flight (reconciled with the
+// broker first after a start), the day's snapshot, then either the cancels of a halt or the sleeves'
+// strategies.
+func (e *Engine) tick(ctx context.Context) error {
+	now := e.now()
+	st, err := e.state(ctx, now)
+	if err != nil {
+		return err
+	}
+	// The saved mode is below the engine's when the owner lowered it; the environment is the cap.
+	if st.Mode.rank() < e.mode.rank() {
+		return nil
+	}
+	open, err := e.openIntents(ctx)
+	if err != nil {
+		return err
+	}
+	books, err := e.books(ctx)
+	if err != nil {
+		return err
+	}
+	mkt, err := e.read(ctx, open, books)
+	quoted := err == nil
+	if !quoted {
+		// Orders are still followed; nothing is filled, decided or snapshot without quotes.
+		log.Printf("trading: quotes: %v", err)
+	} else if e.match != nil {
+		if err := e.match(ctx, mkt.quotes); err != nil {
+			return err
+		}
+	}
+	if !e.reconciled.Load() {
+		if ok, err := e.reconcile(ctx, now, open, mkt.usdkrw); err != nil || !ok {
+			return err
+		}
+	} else if agree, err := e.follow(ctx, now, open, mkt.usdkrw, false); err != nil {
+		return err
+	} else if !agree {
+		e.reconciled.Store(false)
+		return e.autoHalt(ctx, now, TriggerMismatch)
+	}
+	if !quoted {
+		return nil
+	}
+	if st, err = e.ledger.State(ctx); err != nil {
+		return err
+	}
+	if open, err = e.openIntents(ctx); err != nil {
+		return err
+	}
+	if books, err = e.books(ctx); err != nil {
+		return err
+	}
+	saved, err := e.ledger.Limits(ctx)
+	if err != nil {
+		return err
+	}
+	account := ResolveLimits(e.cfg.Caps, e.defaults, saved)
+	if err := e.snapshot(ctx, now, books, mkt, account, saved); err != nil {
+		return err
+	}
+	if st.Halt == HaltHalted {
+		return e.cancelOpen(ctx, open)
+	}
+	return e.decide(ctx, now, st.Halt, open, books, mkt, account, saved)
+}
+
+// state reads the saved trading state. The first start of the engine (nothing saved yet) saves its
+// mode, halted: the owner resumes it.
+func (e *Engine) state(ctx context.Context, now time.Time) (State, error) {
+	st, err := e.ledger.State(ctx)
+	if err != nil || !st.ChangedAt.IsZero() {
+		return st, err
+	}
+	st = State{Mode: e.mode, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE"}
+	return st, e.ledger.SetState(ctx, st, Actor{Kind: ActorAuto}, AuditMode, now)
+}
+
+// openIntents are the engine's broker's intents in flight.
+func (e *Engine) openIntents(ctx context.Context) ([]Intent, error) {
+	all, err := e.ledger.OpenIntents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Intent
+	for _, in := range all {
+		if in.Broker == e.broker.Broker() {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// books are each sleeve's holdings and profit as the ledger's fills say, by sleeve.
+func (e *Engine) books(ctx context.Context) (map[string]*positions, error) {
+	fills, err := e.ledger.fills(ctx, e.broker.Broker())
+	if err != nil {
+		return nil, err
+	}
+	return replay(fills), nil
+}
+
+// read reads the quotes of the sleeves' symbols, the holdings and the intents in flight, and the
+// USD/KRW rate when one of them is in dollars. Nothing is read when there are no symbols.
+func (e *Engine) read(ctx context.Context, open []Intent, books map[string]*positions) (market, error) {
+	set := map[string]bool{}
+	dollars := false
+	for _, s := range e.cfg.Sleeves {
+		if s.Strategy != nil {
+			for _, symbol := range s.Strategy.Symbols() {
+				set[symbol] = true
+			}
+		}
+	}
+	for _, p := range books {
+		for symbol, l := range p.lots {
+			if l.qty != 0 {
+				set[symbol] = true
+				dollars = dollars || l.currency == "USD"
+			}
+		}
+	}
+	for _, in := range open {
+		set[in.Symbol] = true
+		dollars = dollars || in.Currency == "USD"
+	}
+	m := market{quotes: map[string]Quote{}}
+	if len(set) == 0 {
+		return m, nil
+	}
+	symbols := make([]string, 0, len(set))
+	for s := range set {
+		symbols = append(symbols, s)
+	}
+	sort.Strings(symbols)
+	var err error
+	if m.quotes, err = e.cfg.Quotes(ctx, symbols); err != nil {
+		return market{}, err
+	}
+	for _, q := range m.quotes {
+		dollars = dollars || q.Currency == "USD"
+	}
+	if dollars {
+		if m.usdkrw, err = e.cfg.USDKRW(ctx); err != nil {
+			return market{}, err
+		}
+	}
+	return m, nil
+}
+
+// autoHalt tightens the saved halt state to what t calls for. A state already as tight stays.
+func (e *Engine) autoHalt(ctx context.Context, now time.Time, t HaltTrigger) error {
+	_, changed, err := e.ledger.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorAuto}, To: t.Halt(), Reason: string(t)}, now)
+	if errors.Is(err, ErrHalt) {
+		// Only a loosening is refused to the server: the saved state is tighter already.
+		return nil
+	}
+	if changed {
+		log.Printf("trading: %s (%s)", t.Halt(), t)
+	}
+	return err
+}
+
+// reconcile is the check after a start (docs/trading.md 8, 재시작 때 복구): it settles the intents in
+// flight with the broker, then compares holdings and open orders. On a match the engine runs under the
+// saved halt state from now on; on a mismatch it halts (reconcile_mismatch) and checks again next tick.
+func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, usdkrw float64) (bool, error) {
+	agree, err := e.follow(ctx, now, open, usdkrw, true)
+	if err != nil {
+		return false, err
+	}
+	if agree {
+		if agree, err = e.compare(ctx); err != nil {
+			return false, err
+		}
+	}
+	if !agree {
+		if !e.mismatch {
+			log.Printf("trading: the %s broker does not match the ledger; halted until it does and the owner resumes", e.broker.Broker())
+			e.mismatch = true
+		}
+		return false, e.autoHalt(ctx, now, TriggerMismatch)
+	}
+	e.mismatch = false
+	e.reconciled.Store(true)
+	log.Printf("trading: reconciled with the %s broker", e.broker.Broker())
+	return true, nil
+}
+
+// compare reports whether the broker holds at least the shares the ledger's fills give all sleeves
+// together, and has no open order other than the ledger's intents in flight.
+func (e *Engine) compare(ctx context.Context) (bool, error) {
+	open, err := e.openIntents(ctx)
+	if err != nil {
+		return false, err
+	}
+	books, err := e.books(ctx)
+	if err != nil {
+		return false, err
+	}
+	holdings, err := e.broker.Holdings(ctx)
+	if err != nil {
+		return false, err
+	}
+	orders, err := e.broker.OpenOrders(ctx)
+	if err != nil {
+		return false, err
+	}
+	need := map[string]float64{}
+	for _, p := range books {
+		for symbol, l := range p.lots {
+			need[symbol] += l.qty
+		}
+	}
+	for _, h := range holdings {
+		need[h.Symbol] -= h.Quantity
+	}
+	for _, short := range need {
+		if short > 0 {
+			return false, nil
+		}
+	}
+	known := map[string]bool{}
+	for _, in := range open {
+		known[in.BrokerOrderID] = in.BrokerOrderID != ""
+	}
+	for _, o := range orders {
+		if !known[o.ID] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// follow settles each intent in flight with the broker (docs/trading.md 7): one whose sending did not
+// settle is sent again with its client order id within resubmitWindow and is stuck after it (which
+// halts: unknown_order); an accepted one gets what the broker reports since, its fills booked at the
+// won rate of usdkrw (a dollar fill waits for a rate). It reports false when the broker does not know an
+// order the ledger has or reports one the ledger cannot follow. With checked (after a start) an intent
+// the broker confirms unchanged gets a reconciled event.
+func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkrw float64, checked bool) (bool, error) {
+	agree := true
+	for _, in := range open {
+		switch in.State {
+		case StateSubmitting, StateUnknown:
+			if now.Sub(in.CreatedAt) <= resubmitWindow {
+				if err := e.send(ctx, now, in); err != nil {
+					return false, err
+				}
+				continue
+			}
+			if err := e.event(ctx, in, OrderEvent{Kind: EventStuck}, now); err != nil {
+				return false, err
+			}
+			if err := e.autoHalt(ctx, now, TriggerUnknownOrder); err != nil {
+				return false, err
+			}
+		case StateAccepted, StatePartiallyFilled:
+			st, err := e.broker.Order(ctx, in.BrokerOrderID)
+			if errors.Is(err, ErrNoOrder) {
+				log.Printf("trading: intent %d: the broker has no such order", in.ID)
+				agree = false
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			changed, ok, err := e.settle(ctx, now, in, st, wonPer(in.Currency, usdkrw))
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				log.Printf("trading: intent %d: the broker reports an order the ledger cannot follow", in.ID)
+				agree = false
+			} else if !changed && checked {
+				if err := e.event(ctx, in, OrderEvent{Kind: EventReconciled}, now); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	return agree, nil
+}
+
+// settle appends the event that takes in to the broker's status st, its fills booked at fx won per
+// unit. It reports whether it appended one, and ok false when st contradicts the intent: another
+// symbol, side or quantity, or fills the ledger refuses. Fills without a rate (fx 0) wait.
+func (e *Engine) settle(ctx context.Context, now time.Time, in Intent, st OrderStatus, fx float64) (changed, ok bool, err error) {
+	if st.Symbol != in.Symbol || st.Side != in.Side || st.Quantity != in.Quantity {
+		return false, false, nil
+	}
+	ev := OrderEvent{FilledQuantity: st.FilledQuantity, BrokerOrderID: st.ID}
+	if st.FilledQuantity > 0 {
+		if fx <= 0 {
+			return false, true, nil
+		}
+		ev.AvgPrice, ev.FX = st.AvgPrice, fx
+	}
+	switch st.State {
+	case OrderFilled:
+		ev.Kind = EventFilled
+	case OrderCanceled:
+		ev.Kind = EventCanceled
+	case OrderRejected:
+		ev.Kind = EventRejected
+	case OrderOpen:
+		filled, err := e.ledger.filledOf(ctx, in.ID)
+		if err != nil || st.FilledQuantity <= filled {
+			return false, err == nil, err
+		}
+		ev.Kind = EventPartiallyFilled
+	default:
+		return false, false, nil
+	}
+	err = e.event(ctx, in, ev, now)
+	if errors.Is(err, ErrEvent) || errors.Is(err, ErrTransition) {
+		return false, false, nil
+	}
+	return err == nil, err == nil, err
+}
+
+// event appends ev to in at now and logs the intent's id and the event's kind (and error code).
+func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.Time) error {
+	ev.IntentID, ev.At = in.ID, now
+	if _, err := e.ledger.AppendEvent(ctx, ev); err != nil {
+		return err
+	}
+	switch {
+	case ev.ErrorCode != "":
+		log.Printf("trading: intent %d %s (%s)", in.ID, ev.Kind, ev.ErrorCode)
+	case ev.Kind != EventSent && ev.Kind != EventReconciled:
+		log.Printf("trading: intent %d %s", in.ID, ev.Kind)
+	}
+	return nil
+}
+
+// send sends in's order with its client order id and appends the answer: accepted with the broker's
+// order id, rejected with its code, or unknown (once).
+func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
+	if err := e.event(ctx, in, OrderEvent{Kind: EventSent}, now); err != nil {
+		return err
+	}
+	id, err := e.broker.Submit(ctx, Order{Symbol: in.Symbol, Market: in.Market, Currency: in.Currency, Side: in.Side,
+		OrderType: in.OrderType, Quantity: in.Quantity, LimitPrice: in.LimitPrice}, in.ClientOrderID)
+	var rejection *Rejection
+	switch {
+	case err == nil:
+		return e.event(ctx, in, OrderEvent{Kind: EventAccepted, BrokerOrderID: id}, now)
+	case errors.As(err, &rejection):
+		return e.event(ctx, in, OrderEvent{Kind: EventRejected, ErrorCode: rejection.Code}, now)
+	}
+	log.Printf("trading: intent %d: sending did not settle: %v", in.ID, err)
+	if in.State == StateUnknown {
+		return nil
+	}
+	return e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now)
+}
+
+// cancelOpen asks the broker to cancel every accepted order in flight: a halt stops all orders
+// (docs/trading.md 6). The next tick records what the broker did.
+func (e *Engine) cancelOpen(ctx context.Context, open []Intent) error {
+	for _, in := range open {
+		if in.State != StateAccepted && in.State != StatePartiallyFilled {
+			continue
+		}
+		var rejection *Rejection
+		if err := e.broker.Cancel(ctx, in.BrokerOrderID); err != nil && !errors.As(err, &rejection) && !errors.Is(err, ErrNoOrder) {
+			return err
+		}
+	}
+	return nil
+}
+
+// snapshot writes, once the trading day before now has ended and when either market had a session in
+// it, each sleeve's holdings at the latest quotes and its profit of that day (docs/trading.md 8): the
+// unrealized at the end of a day is what the next day's profit is measured from. A sleeve without
+// capital (no weight, or no capital limit) gets no profit row. A holding without a quote or a dollar
+// holding without a rate waits for the next tick.
+func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*positions, mkt market,
+	account Limits, saved []Limit) error {
+	broker := e.broker.Broker()
+	day := tradingDay(dayStart(now).Add(-time.Hour))
+	if e.closed[day] {
+		return nil
+	}
+	date, _ := time.ParseInLocation(shared.DateLayout, day, shared.Seoul)
+	_, kr := OrderSession("KR", date.Add(12*time.Hour))
+	_, us := OrderSession("US", time.Date(date.Year(), date.Month(), date.Day(), 12, 0, 0, 0, shared.NewYork))
+	rows, err := e.ledger.PnL(ctx, broker, day, day)
+	if err != nil {
+		return err
+	}
+	if !kr && !us || len(rows) > 0 {
+		e.closed[day] = true
+		return nil
+	}
+	weights := map[string]float64{}
+	sleeves := allSleeves(books)
+	for _, s := range e.cfg.Sleeves {
+		weights[s.ID] = s.Weight
+		if books[s.ID] == nil {
+			sleeves = append(sleeves, s.ID)
+		}
+	}
+	type sleeveDay struct {
+		ps         []Position
+		unrealized float64
+	}
+	days := map[string]sleeveDay{}
+	for _, sleeve := range sleeves {
+		var d sleeveDay
+		if p := books[sleeve]; p != nil {
+			for symbol, l := range p.lots {
+				if l.qty == 0 {
+					continue
+				}
+				q, ok := mkt.quotes[symbol]
+				fx := wonPer(l.currency, mkt.usdkrw)
+				if !ok || q.Price <= 0 || fx <= 0 {
+					return nil
+				}
+				d.ps = append(d.ps, Position{Date: day, Broker: broker, Sleeve: sleeve, Symbol: symbol, Currency: l.currency,
+					Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost, Close: q.Price, FX: fx})
+				d.unrealized += l.qty*q.Price*fx - l.cost
+			}
+		}
+		days[sleeve] = d
+	}
+	for _, sleeve := range sleeves {
+		if err := e.ledger.RecordPositions(ctx, day, broker, sleeve, days[sleeve].ps); err != nil {
+			return err
+		}
+		capital := SleeveLimits(account, sleeve, weights[sleeve], saved)[LimitCapitalKRW]
+		if capital <= 0 {
+			continue
+		}
+		realized := 0.0
+		if p := books[sleeve]; p != nil {
+			realized = p.realized[day]
+		}
+		if err := e.ledger.RecordPnL(ctx, DailyPnL{Date: day, Broker: broker, Sleeve: sleeve, Realized: realized,
+			Unrealized: days[sleeve].unrealized, Capital: capital}); err != nil {
+			return err
+		}
+	}
+	e.closed[day] = true
+	return nil
+}
+
+// candidate is an order a sleeve's target asks for, waiting since since.
+type candidate struct {
+	index  int // the sleeve's place in the configuration
+	sleeve Sleeve
+	limits Limits
+	target Target
+	quote  Quote
+	order  Order
+	since  time.Time
+}
+
+// decide runs each sleeve's strategy and turns the targets that move a holding into intents
+// (docs/trading.md 5, 7). A target counts only with a quote of a trade (and the USD/KRW rate for a
+// dollar symbol), no rejection of the sleeve's symbol within retryRejected, its market's order window
+// open and the halt state allowing the side; the order is a limit order at the quote's price. Sleeves
+// never net their orders: one order of a symbol is in flight at a time, and the sleeve that has wanted
+// the symbol longest (then the earlier in the configuration) goes first. The risk check of the sleeve
+// and of the account decides, a halt the account's check calls for is applied, and the intent is
+// written before the order is sent.
+func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
+	mkt market, account Limits, saved []Limit) error {
+	broker := e.broker.Broker()
+	last, err := e.ledger.lastIntents(ctx, broker)
+	if err != nil {
+		return err
+	}
+	var queue []candidate
+	seen, queued := map[sleeveSymbol]bool{}, map[sleeveSymbol]bool{}
+	for i, s := range e.cfg.Sleeves {
+		if s.Strategy == nil {
+			continue
+		}
+		p := books[s.ID]
+		snap := Snapshot{Now: now, Quotes: map[string]Quote{}, Holdings: map[string]float64{}}
+		for _, symbol := range s.Strategy.Symbols() {
+			if q, ok := mkt.quotes[symbol]; ok {
+				snap.Quotes[symbol] = q
+			}
+		}
+		if p != nil {
+			for symbol, l := range p.lots {
+				if l.qty != 0 {
+					snap.Holdings[symbol] = l.qty
+				}
+			}
+		}
+		limits := SleeveLimits(account, s.ID, s.Weight, saved)
+		for _, t := range s.Strategy.Targets(snap) {
+			key := sleeveSymbol{s.ID, t.Symbol}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			q, ok := mkt.quotes[t.Symbol]
+			fx := wonPer(q.Currency, mkt.usdkrw)
+			if !ok || q.At.IsZero() || q.Price <= 0 || fx <= 0 ||
+				!last[key].rejected.IsZero() && now.Sub(last[key].rejected) < retryRejected {
+				continue
+			}
+			if w, ok := OrderWindow(q.Market, now, account); !ok || !w.Contains(now) {
+				continue
+			}
+			want, ok := targetShares(t, q, limits, fx)
+			if !ok {
+				continue
+			}
+			o := Order{Symbol: t.Symbol, Market: q.Market, Currency: q.Currency, Side: SideBuy, OrderType: OrderLimit,
+				Quantity: want - p.held(t.Symbol), LimitPrice: q.Price}
+			if o.Quantity < 0 {
+				o.Side, o.Quantity = SideSell, -o.Quantity
+			}
+			if o.Quantity == 0 || !halt.Allows(o.Side) {
+				continue
+			}
+			since, ok := e.waiting[key]
+			if !ok {
+				since = now
+				e.waiting[key] = now
+			}
+			queued[key] = true
+			queue = append(queue, candidate{index: i, sleeve: s, limits: limits, target: t, quote: q, order: o, since: since})
+		}
+	}
+	// A sleeve's place in a symbol's line lasts while it keeps wanting the symbol.
+	for key := range e.waiting {
+		if !queued[key] {
+			delete(e.waiting, key)
+		}
+	}
+	if len(queue) == 0 {
+		return nil
+	}
+	sort.SliceStable(queue, func(i, j int) bool {
+		a, b := queue[i], queue[j]
+		if a.target.Symbol != b.target.Symbol {
+			return a.target.Symbol < b.target.Symbol
+		}
+		if !a.since.Equal(b.since) {
+			return a.since.Before(b.since)
+		}
+		return a.index < b.index
+	})
+	busy := map[string]bool{}
+	for _, in := range open {
+		busy[in.Symbol] = true
+	}
+	rows, err := e.ledger.PnL(ctx, broker, "", tradingDay(now))
+	if err != nil {
+		return err
+	}
+	counts, err := e.ledger.passedSince(ctx, broker, dayStart(now))
+	if err != nil {
+		return err
+	}
+	for _, c := range queue {
+		// The first in line of a symbol is decided; the others wait for it to settle.
+		if busy[c.target.Symbol] {
+			continue
+		}
+		busy[c.target.Symbol] = true
+		v, ok := e.check(now, halt, c, open, books, mkt, account, rows, counts, last)
+		if !ok {
+			continue
+		}
+		if v.Escalate != "" {
+			if err := e.autoHalt(ctx, now, v.Trigger); err != nil {
+				return err
+			}
+		}
+		if v.Outcome != RiskWait {
+			in, err := e.record(ctx, now, c, v)
+			if err != nil {
+				return err
+			}
+			delete(e.waiting, sleeveSymbol{c.sleeve.ID, c.target.Symbol})
+			if in.RiskPassed {
+				counts[c.sleeve.ID]++
+				open = append(open, in)
+				if err := e.send(ctx, now, in); err != nil {
+					return err
+				}
+			} else {
+				log.Printf("trading: intent %d rejected by the risk check", in.ID)
+			}
+		}
+		if v.Escalate != "" {
+			st, err := e.ledger.State(ctx)
+			if err != nil {
+				return err
+			}
+			if halt = st.Halt; halt == HaltHalted {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// check is the risk check of c's order against its sleeve's book and limits and the account's. ok is
+// false while a book's profit cannot be measured (a holding without a quote or rate).
+func (e *Engine) check(now time.Time, halt Halt, c candidate, open []Intent, books map[string]*positions, mkt market,
+	account Limits, rows []DailyPnL, counts map[string]int, last map[sleeveSymbol]lastIntent) (RiskVerdict, bool) {
+	id, symbol, q := c.sleeve.ID, c.target.Symbol, c.quote
+	fx := wonPer(q.Currency, mkt.usdkrw)
+	all := allSleeves(books)
+	var sleeveRows []DailyPnL
+	var sleeveOpen []Intent
+	for _, r := range rows {
+		if r.Sleeve == id {
+			sleeveRows = append(sleeveRows, r)
+		}
+	}
+	for _, in := range open {
+		if in.Sleeve == id {
+			sleeveOpen = append(sleeveOpen, in)
+		}
+	}
+	sleeveDay, sleeveDrawdown, ok := pnl(sleevesOf(books, id), now, mkt.quotes, mkt.usdkrw, sleeveRows)
+	accountDay, accountDrawdown, accountOK := pnl(sleevesOf(books, all...), now, mkt.quotes, mkt.usdkrw, rows)
+	if !ok || !accountOK {
+		return RiskVerdict{}, false
+	}
+	held, orders := 0.0, 0
+	var lastPassed time.Time
+	for _, s := range all {
+		held += books[s].held(symbol)
+		if t := last[sleeveSymbol{s, symbol}].passed; t.After(lastPassed) {
+			lastPassed = t
+		}
+	}
+	for _, n := range counts {
+		orders += n
+	}
+	base := Book{Now: now, Halt: halt, LastPrice: q.Price, QuoteAt: q.At, FX: fx, Universe: e.cfg.Universe,
+		Suspended: q.Suspended, BuyWarning: q.BuyWarning}
+	sleeve, whole := base, base
+	sleeve.Invested, sleeve.Holding = invested(sleevesOf(books, id), sleeveOpen, mkt.usdkrw), books[id].held(symbol)*q.Price*fx
+	sleeve.DayPnL, sleeve.Drawdown = sleeveDay, sleeveDrawdown
+	sleeve.OrdersToday, sleeve.LastOrderAt = counts[id], last[sleeveSymbol{id, symbol}].passed
+	whole.Invested, whole.Holding = invested(sleevesOf(books, all...), open, mkt.usdkrw), held*q.Price*fx
+	whole.DayPnL, whole.Drawdown = accountDay, accountDrawdown
+	whole.OrdersToday, whole.LastOrderAt = orders, lastPassed
+	return CheckSleeveOrder(c.order, sleeve, c.limits, whole, account), true
+}
+
+// targetShares is the whole shares t asks for at q's price: its Value in shares, or its weight of the
+// capital in lim (the sleeve's) changed into q's currency at fx won per unit (not ok while that capital
+// is unset).
+func targetShares(t Target, q Quote, lim Limits, fx float64) (float64, bool) {
+	if !(t.Value >= 0) || math.IsInf(t.Value, 0) {
+		return 0, false
+	}
+	switch t.Kind {
+	case TargetQuantity:
+		return math.Floor(t.Value), true
+	case TargetWeight:
+		capital, ok := lim[LimitCapitalKRW]
+		if !ok || capital <= 0 || t.Value > 1 {
+			return 0, false
+		}
+		return math.Floor(t.Value * capital / (q.Price * fx)), true
+	}
+	return 0, false
+}
+
+// record writes the signal behind c and its intent with the verdict v: submitting when v passed, with
+// the quantity v allows; rejected otherwise, with the quantity asked.
+func (e *Engine) record(ctx context.Context, now time.Time, c candidate, v RiskVerdict) (Intent, error) {
+	evidence := []byte("{}")
+	if len(c.target.Evidence) > 0 {
+		var err error
+		if evidence, err = json.Marshal(c.target.Evidence); err != nil {
+			return Intent{}, err
+		}
+	}
+	s := c.sleeve.Strategy
+	signal, err := e.ledger.RecordSignal(ctx, Signal{Sleeve: c.sleeve.ID, Strategy: s.Name(), Version: s.Version(), Mode: e.mode,
+		AsOf: c.quote.At, Symbol: c.target.Symbol, TargetKind: c.target.Kind, Target: c.target.Value, Evidence: evidence,
+		CreatedAt: now})
+	if err != nil {
+		return Intent{}, err
+	}
+	risk, err := json.Marshal(v)
+	if err != nil {
+		return Intent{}, err
+	}
+	o := c.order
+	in := Intent{ClientOrderID: e.newID(), Sleeve: c.sleeve.ID, SignalID: signal, Broker: e.broker.Broker(), Mode: e.mode,
+		Symbol: o.Symbol, Market: o.Market, Currency: o.Currency, Side: o.Side, OrderType: o.OrderType,
+		Quantity: o.Quantity, LimitPrice: o.LimitPrice, RiskPassed: v.Outcome == RiskPass, Risk: risk,
+		State: StateRejected, CreatedAt: now}
+	if in.RiskPassed {
+		in.Quantity, in.State = v.Quantity, StateSubmitting
+	}
+	in.ExpectedAmount = in.Quantity * o.LimitPrice
+	in.ID, err = e.ledger.RecordIntent(ctx, in)
+	return in, err
+}
