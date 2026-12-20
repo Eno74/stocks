@@ -151,6 +151,8 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	}
 	mux.HandleFunc("GET /api/stocks/watchlist", stocksAuthed(s.getStockWatchlist))
 	mux.HandleFunc("PUT /api/stocks/watchlist", stocksAuthed(s.putStockWatchlist))
+	mux.HandleFunc("GET /api/stocks/watchlist/figures", stocksAuthed(s.getWatchlistFigures))
+	mux.HandleFunc("GET /api/stocks/recent-filings", stocksAuthed(s.getRecentFilings))
 	mux.HandleFunc("GET /api/stocks/search", stocksAuthed(s.searchStocks))
 	mux.HandleFunc("GET /api/stocks/quotes", stocksAuthed(s.getStockQuotes))
 	mux.HandleFunc("GET /api/stocks/candles", stocksAuthed(s.getStockCandles))

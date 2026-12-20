@@ -80,6 +80,7 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `stocks:cache:stocksEvents` | `Cached<StockEventList>` | 관심 종목의 실적 발표·배당 기준일·보호예수 해제 일정과 출처 상태. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksWeather` | `Cached<MarketWeather>` | 시장 날씨(FRED 네 지표, 신호 수, 날씨, 수집 상태). 홈의 시장 날씨 카드와 미국 10년물 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksGrades` | `Cached<StockGradeList>` | 세션 계정 추적 종목의 최신 등급. 관심 종목 순위·분포 막대, 종목 탭의 등급 배지·종합 등급 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
+| `stocks:cache:stocksFigures` | `Cached<WatchlistFigures>` | 관심 종목의 시가총액과 1개월 종가. 홈 히트맵의 칸 크기와 관심 종목 레일의 1개월 선이 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:economy` | `Cached<EconomyIndicator[]>` | ECOS 100대 통계지표 전체. 홈 탭은 이름에 `기준금리`·`원/달러`·`소비자물가지수`·`국고채`가 들어간 첫 지표를 고른다. |
 
 `Cached<T> = { data: T | null, fetchedAt: number | null, error: CacheError | null }`, `CacheError = { message: string, at: number }`.
@@ -198,3 +199,7 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `PriceAlert` | `id: number`, `symbol: string`, `name: string`, `currency: StockCurrency`, `direction: PriceAlertDirection`, `price: number`, `createdAt: string`, `armed: boolean`, `firedAt: string \| null`, `firedPrice: number \| null` | 가격 알림 하나(`stock_price_alerts`). `armed`가 false면 알린 뒤(`firedAt` RFC 3339 UTC, `firedPrice` 그때 시세) 시세가 1% 넘게 되돌아가기를 기다리는 중이다. |
 | `StockAlerts` | `delivery: boolean`, `thesisNear: number`, `alerts: PriceAlert[]` | `GET /api/stocks/alerts`. `delivery`는 이 서버가 알림을 보내는지(디스코드 봇·채널과 토스 키가 있는지), `thesisNear`는 가설 근접 거리(퍼센트, 0이면 끔), `alerts`는 심볼·가격 순이다. |
 | `MorningSummaryStatus` | `on: boolean`, `time: string \| null`, `sentAt: string \| null` | `GET /api/stocks/morning-summary`. `on`은 이 서버가 디스코드 아침 요약을 보내는지, `time`은 그 서울 시각(`HH:MM`, 꺼져 있으면 null), `sentAt`은 `discord_summaries`의 가장 최근 `sent_at`(RFC 3339 UTC, 보낸 적 없으면 null). |
+| `WatchFigures` | `symbol: string`, `currency: StockCurrency`, `marketCap: number \| null`, `capDate: string \| null`, `closes: MarketPoint[]` | 관심 종목 한 종목의 저장된 수치. `marketCap`은 최신 `stock_fundamentals` 스냅샷의 가격×주식 수(그 종목 통화, 없으면 null), `capDate`는 그 스냅샷 날짜, `closes`는 마지막 저장 종가 한 달 전부터의 일봉 종가(오래된 것부터). 저장하지 않고 요청마다 읽는다. |
+| `WatchlistFigures` | `configured: boolean`, `items: WatchFigures[]` | `GET /api/stocks/watchlist/figures`. 세션 계정 관심 종목 순서. `configured`는 시가총액을 주는 한투 키가 서버에 있는지. |
+| `RecentFiling` | `symbol: string`, `name: string`, `date: string`, `filing: StockDisclosure \| null`, `report: ConsensusChange \| null`, `changes: number` | 관심 종목의 새 자료 한 건. 공시면 `filing`(그 시장 날짜, `changes` 0), 아니면 한 종목의 한 서울 날짜에 나온 증권사별 투자의견·목표주가 변화를 묶은 것으로 `report`는 증권사 이름순 첫 변화, `changes`는 그날 변화 수다. |
+| `RecentFilings` | `dart: boolean`, `consensus: boolean`, `items: RecentFiling[]` | `GET /api/stocks/recent-filings`. 지난 7일 것을 최신순 8건까지. `dart`는 국내 공시를 읽는지(DART 키), `consensus`는 리포트를 모으는지(한투 키). 저장된 공시 타임라인과 컨센서스 변화만 읽는다. |

@@ -9,19 +9,27 @@ export const SIGNAL_LABEL: Readonly<Record<MarketSignalId, string>> = {
   us10y: '미국 10년물',
 };
 
-/** Names on the weather card's chips. */
+/** Names in the weather card's signal list. */
 export const SIGNAL_SHORT: Readonly<Record<MarketSignalId, string>> = {
-  curve: '금리차',
-  highYield: '하이일드',
+  curve: '장단기 금리차',
+  highYield: '하이일드 스프레드',
   vix: 'VIX',
-  us10y: '10년물',
+  us10y: '미국 10년물',
 };
 
-export const WEATHER_TEXT: Readonly<Record<MarketWeatherKind, { label: string; icon: string }>> = {
-  clear: { label: '맑음', icon: '☀️' },
-  'partly-cloudy': { label: '구름 조금', icon: '⛅' },
-  rain: { label: '비', icon: '🌧️' },
+export const WEATHER_TEXT: Readonly<Record<MarketWeatherKind, string>> = {
+  clear: '맑음',
+  'partly-cloudy': '구름 조금',
+  rain: '비',
 };
+
+/**
+ * The figure a signal is judged on, as the list shows it: the curve and spread levels, VIX, and the
+ * 10-year yield's one-month change ("1개월 +0.52%p"); "—" without a value.
+ */
+export function signalFigure(signal: MarketWeatherSignal): string {
+  return signal.id === 'us10y' ? `1개월 ${formatSignalChange('us10y', signal.change)}` : formatSignalValue(signal.id, signal.value);
+}
 
 const TWO = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 

@@ -3,46 +3,26 @@ import { getUsdKrwHistory } from '../lib/api.ts';
 import { caches } from '../lib/cache.ts';
 import type { RatePoint } from '../lib/model.ts';
 import { useCached } from '../lib/useCached.ts';
-import { CacheStatus, formatTime } from '../ui/CacheStatus.tsx';
+import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card } from '../ui/Card.tsx';
 import { getStockFx } from './api.ts';
-import { marketSession, marketSessionText, regularSessionOpen } from './marketSchedule.ts';
+import { marketSession, marketSessionText } from './marketSchedule.ts';
 import {
-  formatSignalChange,
   formatSignalDate,
-  formatSignalValue,
   SIGNAL_LABEL,
   SIGNAL_SHORT,
+  signalFigure,
   signalOf,
   signalRule,
   WEATHER_TEXT,
   weatherNote,
 } from './marketWeather.ts';
-import type { MarketIndexCode, MarketPoint, MarketSignalId, MarketWeather, MarketWeatherSignal } from './model.ts';
-import { SignedChange } from './SignedChange.tsx';
-import { formatIndex, formatRate, sparklinePoints, toneOf } from './stocks.ts';
+import type { MarketPoint, MarketSignalId, MarketWeather, MarketWeatherKind } from './model.ts';
+import { sparklinePoints, toneOf } from './stocks.ts';
 
-/** Every risk signal the verdict counts, the 10-year yield included. */
-const HOME_SIGNALS: readonly MarketSignalId[] = ['curve', 'highYield', 'vix', 'us10y'];
-const EMPTY = '아직 자료를 가져오지 않았습니다.';
-
-const INDEX_ORDER: readonly { code: MarketIndexCode; label: string }[] = [
-  { code: 'KOSPI', label: '코스피' },
-  { code: 'KOSDAQ', label: '코스닥' },
-  { code: 'SPX', label: 'S&P 500' },
-  { code: 'COMP', label: '나스닥' },
-  { code: 'DJI', label: '다우존스' },
-];
-
-/** The indices of the weather list; the Dow waits in the details. */
-const STRIP_INDICES: readonly MarketIndexCode[] = ['KOSPI', 'KOSDAQ', 'SPX', 'COMP'];
-
-const INDEX_ERROR = {
-  'not-configured': '증권사 Open API가 설정되지 않았습니다.',
-  upstream: '가져오지 못했습니다.',
-} as const;
-
-const RATE_KRW = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Every risk signal the verdict counts, the 10-year yield included, in list order. */
+const HOME_SIGNALS: readonly MarketSignalId[] = ['us10y', 'curve', 'highYield', 'vix'];
+const VERDICT_RULE = '위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)';
 
 /** A line over the points, coloured by the change over the span. */
 export function Sparkline({ points, what }: { points: readonly MarketPoint[]; what: string }) {
@@ -54,32 +34,6 @@ export function Sparkline({ points, what }: { points: readonly MarketPoint[]; wh
       preserveAspectRatio="none" role="img" aria-label={`${first.date}부터 ${last.date}까지 ${what} 추이`}>
       <polyline points={sparklinePoints(points.map((p) => p.value), 100, 32)} vectorEffect="non-scaling-stroke" />
     </svg>
-  );
-}
-
-function RiskChip({ risk }: { risk: boolean | null }) {
-  if (risk === null) return null;
-  return <span className={`stocks-weather-chip${risk ? ' is-risk' : ''}`}>{risk ? '위험' : '정상'}</span>;
-}
-
-function SignalCard({ id, signal }: { id: MarketSignalId; signal: MarketWeatherSignal | undefined }) {
-  return (
-    <li className={signal?.risk ? 'is-risk' : undefined}>
-      <span className="stocks-weather-name">
-        {SIGNAL_LABEL[id]}
-        {signal !== undefined && <RiskChip risk={signal.risk} />}
-      </span>
-      {signal === undefined || signal.value === null || signal.date === null ? (
-        <span className="card-note">자료 없음</span>
-      ) : (
-        <>
-          <strong className="stocks-weather-value">{formatSignalValue(id, signal.value)}</strong>
-          <span className="stocks-sub">1개월 {formatSignalChange(id, signal.change)} · {formatSignalDate(signal.date)} 기준</span>
-          <Sparkline points={signal.history} what={SIGNAL_LABEL[id]} />
-        </>
-      )}
-      {signal !== undefined && <span className="stocks-sub">{signalRule(signal)}</span>}
-    </li>
   );
 }
 
@@ -146,32 +100,30 @@ export function vixOf(weather: MarketWeather | null): { value: number; changeRat
   return { value: signal.value, changeRate, history: signal.history };
 }
 
-/** One line of the weather list: name, three-month line, value and change. */
-function WeatherRow({ label, value, changeRate, points, note }: {
-  label: string;
-  value: string;
-  changeRate: number | null;
-  points: readonly MarketPoint[];
-  note?: string;
-}) {
+/** The verdict's sky, drawn in the page's ink with amber for the sun and blue for rain. */
+function SkyIcon({ kind }: { kind: MarketWeatherKind }) {
+  const sun = <circle cx="9" cy="8" r="5" fill="none" stroke="var(--note)" strokeWidth="1.6" />;
+  const cloud = <path d="M10 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11.3 1.5A3.4 3.4 0 0 0 10 18z" fill="var(--paper)" stroke="var(--ink2)" strokeWidth="1.6" />;
   return (
-    <li className="stocks-weather-row">
-      <span className="stocks-weather-name">{label}</span>
-      <Sparkline points={points} what={label} />
-      <span className="stocks-weather-figure">
-        <strong className="stocks-weather-number">{value}</strong>
-        {note !== undefined ? <span className="stocks-sub">{note}</span> : <SignedChange change={null} rate={changeRate} />}
-      </span>
-    </li>
+    <svg className="weather-sky-icon" viewBox="0 0 28 24" aria-hidden="true">
+      {kind === 'clear' && (
+        <>
+          <circle cx="14" cy="11" r="5" fill="none" stroke="var(--note)" strokeWidth="1.6" />
+          <path d="M14 1.5v3M14 17.5v3M4.5 11h3M20.5 11h3M7.3 4.3l2 2M18.7 15.7l2 2M7.3 17.7l2-2M18.7 6.3l2-2" stroke="var(--note)" strokeWidth="1.4" />
+        </>
+      )}
+      {kind === 'partly-cloudy' && <>{sun}{cloud}</>}
+      {kind === 'rain' && (
+        <>
+          {cloud}
+          <path d="M12 20.5l-1 2.5M16.5 20.5l-1 2.5M21 20.5l-1 2.5" stroke="var(--dn)" strokeWidth="1.4" />
+        </>
+      )}
+    </svg>
   );
 }
 
-const SESSIONS: readonly { market: 'KR' | 'US'; label: string }[] = [
-  { market: 'KR', label: '국내 정규장' },
-  { market: 'US', label: '미국 정규장' },
-];
-
-/** The two regular sessions in Seoul time, re-read every minute. */
+/** Both regular sessions in one line of Seoul time, re-read every minute. */
 function Sessions() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -179,114 +131,69 @@ function Sessions() {
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <dl className="stocks-sessions" aria-label="장 일정">
-      {SESSIONS.map(({ market, label }) => {
-        const session = marketSession(market, now);
-        return (
-          <div key={market}>
-            <dt>{label}</dt>
-            <dd className={session.open ? 'is-open' : undefined}>{marketSessionText(session, now)}</dd>
-          </div>
-        );
-      })}
-    </dl>
+    <p className="weather-sessions">
+      국내 {marketSessionText(marketSession('KR', now), now)}, 미국 {marketSessionText(marketSession('US', now), now)}
+    </p>
   );
 }
 
 /**
- * 시장 날씨 for the home's right column: the major indices, the won-dollar rate and VIX one per line with
- * their three-month lines, the verdict and one chip per risk signal, and both regular sessions. 자세히 adds
- * the Dow and the US 10-year yield and the signal cards with their rules.
+ * 시장 날씨 beside the morning summary: the verdict with its sky, how many of the four risk signals are on,
+ * and one line per signal with the figure it is judged on and 위험 (amber) or 정상. 기준 adds each signal's
+ * rule and date. The indices live in the market strip above.
  */
 export function MarketWeatherPanel() {
   const cached = useCached(caches.stocksWeather);
-  const indices = useCached(caches.stocksIndices);
-  const fx = useUsdKrw();
   const [details, setDetails] = useState(false);
   const weather = cached.data;
   const kind = weather?.weather ?? null;
   const note = weather === null ? null : weatherNote(weather);
-  const byCode = new Map((indices.data ?? []).map((index) => [index.code, index] as const));
-  const vix = vixOf(weather);
-  const kospi = byCode.get('KOSPI');
-  const asOf = indices.fetchedAt === null ? null : formatTime(indices.fetchedAt);
-  const indexRow = (code: MarketIndexCode) => {
-    const index = byCode.get(code);
-    const label = INDEX_ORDER.find((i) => i.code === code)?.label ?? code;
-    const failed = index?.error != null ? INDEX_ERROR[index.error] : undefined;
-    return (
-      <WeatherRow key={code} label={label} value={index?.value == null ? '—' : formatIndex(index.value)}
-        changeRate={index?.changeRate ?? null} points={(index?.history ?? []).map(({ date, close }) => ({ date, value: close }))}
-        note={failed} />
-    );
-  };
-  const us10y = signalOf(weather, 'us10y');
+  const signals = HOME_SIGNALS.map((id) => ({ id, signal: signalOf(weather, id) }));
+  const stored = signals.some(({ signal }) => signal?.value != null);
+  const dates = signals.flatMap(({ signal }) => (signal?.date == null ? [] : [signal.date])).sort();
+  const asOf = dates.at(-1);
 
   return (
     <Card
       title="시장 날씨"
       className="stocks-weather"
-      bodyClassName="stocks-weather-body"
-      meta={
-        <span className="stocks-sub">
-          {regularSessionOpen(new Date()) ? '정규장' : '장 마감'}
-          {asOf !== null && ` · ${asOf} 기준`}
-        </span>
-      }
-      summary={[
-        kind === null ? null : WEATHER_TEXT[kind].label,
-        kospi?.changeRate == null ? null : `코스피 ${formatRate(kospi.changeRate)}`,
-      ].filter((part) => part !== null).join(' · ') || undefined}
+      bodyClassName="weather-body"
+      meta={asOf === undefined ? undefined : <span className="stocks-sub">FRED {formatSignalDate(asOf)} 기준</span>}
+      summary={weather === null || kind === null ? undefined : `${WEATHER_TEXT[kind]} · 위험 ${weather.risks}/${weather.signals.length}`}
     >
-      <ul className="stocks-weather-list" aria-label="주요 지수·환율·VIX">
-        {STRIP_INDICES.map(indexRow)}
-        <WeatherRow label="원/달러" value={fx.rate === null ? '—' : RATE_KRW.format(fx.rate)} changeRate={fx.changeRate} points={fx.points}
-          note={fx.rate !== null && !fx.live ? 'ECOS 종가' : undefined} />
-        <WeatherRow label="VIX" value={vix === null ? '—' : formatSignalValue('vix', vix.value)} changeRate={vix?.changeRate ?? null}
-          points={vix?.history ?? []} />
-        {details && indexRow('DJI')}
-        {details && (
-          <WeatherRow label="미국 10년물" value={us10y?.value == null ? '—' : formatSignalValue('us10y', us10y.value)} changeRate={null}
-            points={us10y?.history ?? []} note={us10y?.value == null ? undefined : `1개월 ${formatSignalChange('us10y', us10y.change)}`} />
-        )}
-      </ul>
-      <div className="stocks-weather-chips">
-        {weather !== null && kind !== null && (
-          <span className={`stocks-weather-verdict is-${kind}`} title="위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)">
-            <span aria-hidden="true">{WEATHER_TEXT[kind].icon}</span> {WEATHER_TEXT[kind].label}
-            <span className="stocks-sub">위험 {weather.risks}/{weather.signals.length}</span>
-          </span>
-        )}
-        {HOME_SIGNALS.map((id) => {
-          const signal = signalOf(weather, id);
-          if (signal === undefined || signal.risk === null) return null;
-          return (
-            <span key={id} className={`stocks-weather-chip${signal.risk ? ' is-risk' : ''}`} title={signalRule(signal)}>
-              {SIGNAL_SHORT[id]} {signal.risk ? '주의' : '정상'}
-            </span>
-          );
-        })}
-        <button type="button" className="stocks-weather-more" aria-expanded={details} onClick={() => setDetails((now) => !now)}>
-          {details ? '접기' : '자세히'}
-        </button>
-      </div>
-      <Sessions />
-      {weather === null && cached.error === null && <p className="card-note">{EMPTY}</p>}
-      {note !== null && <p className="card-note">{note}</p>}
-      {fx.failed && fx.rate === null && <p className="card-note">환율을 가져오지 못했습니다.</p>}
-      <CacheStatus cached={cached} label="시장 날씨" />
-      <CacheStatus cached={indices} label="지수" />
-      {details && (
-        <>
-          <ul className="stocks-weather-cards">
-            {HOME_SIGNALS.map((id) => <SignalCard key={id} id={id} signal={signalOf(weather, id)} />)}
-          </ul>
-          <span className="stocks-sub">
-            위험 신호 0개 맑음 · 1개 구름 조금 · 2개 이상 비 (미국 10년물 포함)
-            {weather?.updatedAt != null && ` · FRED ${formatTime(Date.parse(weather.updatedAt))} 수집`}
-          </span>
-        </>
+      {weather !== null && kind !== null && (
+        <div className="weather-verdict" title={VERDICT_RULE}>
+          <p className="weather-sky"><SkyIcon kind={kind} />{WEATHER_TEXT[kind]}</p>
+          <p className="weather-why">위험 신호 {weather.signals.length}개 중 {weather.risks === 0 ? '켜진 것이 없습니다' : `${weather.risks}개가 켜졌습니다`}.</p>
+        </div>
       )}
+      {weather === null && cached.error === null && <p className="card-note">아직 자료를 가져오지 않았습니다.</p>}
+      {stored && (
+        <ul className="weather-signals" aria-label="위험 신호">
+          {signals.map(({ id, signal }) => (
+            <li key={id} className={signal?.risk ? 'weather-signal is-risk' : 'weather-signal'} title={signal === undefined ? undefined : `${SIGNAL_LABEL[id]} · ${signalRule(signal)}`}>
+              <span className="weather-signal-name">
+                {SIGNAL_SHORT[id]} <span className="num">{signal === undefined ? '—' : signalFigure(signal)}</span>
+              </span>
+              <span className="weather-signal-state">{signal?.risk == null ? '—' : signal.risk ? '위험' : '정상'}</span>
+              {details && signal !== undefined && (
+                <span className="weather-signal-rule">
+                  {signalRule(signal)}{signal.date !== null && ` · ${formatSignalDate(signal.date)} 기준`}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {note !== null && <p className="card-note">{note}</p>}
+      <CacheStatus cached={cached} label="시장 날씨" />
+      <Sessions />
+      {stored && (
+        <button type="button" className="weather-more" aria-expanded={details} onClick={() => setDetails((now) => !now)}>
+          {details ? '기준 닫기' : '판단 기준'}
+        </button>
+      )}
+      {details && <p className="weather-sessions">{VERDICT_RULE}</p>}
     </Card>
   );
 }

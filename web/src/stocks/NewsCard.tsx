@@ -17,12 +17,23 @@ function newsTime(at: string): string {
   return d.toDateString() === new Date().toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
+/** The feed's time column: "07:42" today, "어제", or "12/19" before. */
+function feedTime(at: string): string {
+  const d = new Date(at);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  return d.toDateString() === yesterday.toDateString() ? '어제' : `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 /**
  * KIS headlines: of one symbol (stock tab) or of every tracked symbol (home). Titles, press and time
  * only: KIS gives no article link. The server fetches in the background when its copy is older than
- * 30 minutes, so the card reads again on every market refresh tick.
+ * 30 minutes, so the card reads again on every market refresh tick. `feed` (home) sets the time in a
+ * column of its own before each title.
  */
-export function NewsCard({ symbol, title, limit }: { symbol?: string; title: string; limit?: number }) {
+export function NewsCard({ symbol, title, limit, feed = false }: { symbol?: string; title: string; limit?: number; feed?: boolean }) {
   const [state, setState] = useState<State | null>(null);
   const tick = useCached(caches.stocksIndices).fetchedAt;
   const key = symbol ?? '';
@@ -63,8 +74,18 @@ export function NewsCard({ symbol, title, limit }: { symbol?: string; title: str
         </CardState>
       ) : (
         <>
-          <ul className="stocks-news-list">
-            {own.data.items.slice(0, limit).map((item) => (
+          <ul className={feed ? 'news-feed' : 'stocks-news-list'}>
+            {own.data.items.slice(0, limit).map((item) => feed ? (
+              <li key={`${item.symbol}|${item.id}`} className="news-item">
+                <time className="news-feed-time" dateTime={item.at}>{feedTime(item.at)}</time>
+                <span>
+                  <a className="news-feed-title" href={`https://www.google.com/search?tbm=nws&q=${encodeURIComponent(item.title)}`} target="_blank" rel="noopener noreferrer">
+                    {item.title}
+                  </a>
+                  <span className="news-feed-source">{item.press}, {item.name}</span>
+                </span>
+              </li>
+            ) : (
               <li key={`${item.symbol}|${item.id}`}>
                 {/* KIS gives no article URL, so the title searches Google News for it. */}
                 <a

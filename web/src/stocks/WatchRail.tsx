@@ -1,19 +1,19 @@
-// The left rail of the home and stock tabs: the watchlist with its search, KR/US groups, live prices and
-// half-hour lines. A row opens the symbol in the main column; 편집 swaps the rows for the watchlist editor.
+// The rail of the home and stock tabs: the watchlist with its search, KR/US groups, live prices and
+// one-month lines. A row opens the symbol in the main column; 편집 swaps the rows for the watchlist editor.
 import { useEffect, useState } from 'react';
 import { caches } from '../lib/cache.ts';
 import { formatKrw, formatUsd } from '../lib/format.ts';
 import { isRecord } from '../lib/guards.ts';
+import { requestRefresh } from '../lib/refresh.ts';
 import { defineStore } from '../lib/store.ts';
 import { useCached, useStore } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
 import { SaveMessage, Toast } from '../ui/SaveStatus.tsx';
 import { useLive, useLiveSymbols, withLiveTick } from './live.ts';
 import { marketSession } from './marketSchedule.ts';
-import type { LiveTick } from './model.ts';
+import type { MarketPoint } from './model.ts';
 import { FlashPrice } from './StockChange.tsx';
 import { StockSearch } from './StockSearch.tsx';
-import { loadStockCandles } from './stockCandles.ts';
 import { formatRate, marketOf, sparklinePoints, toneOf } from './stocks.ts';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
 import { WatchlistPanel } from './WatchlistPanel.tsx';
@@ -42,60 +42,18 @@ const railView = defineStore<RailView>('stocks:rail', { market: 'all', sort: 'li
     ? { market: raw.market as MarketFilter, sort: raw.sort }
     : undefined);
 
-/** Minute closes a row's line draws: the last half hour of the newest session. */
-const SPARK_MINUTES = 30;
-/** The lines are read again this often; live ticks extend them in between. */
-const SPARK_REUSE_MS = 5 * 60_000;
-
-const sparks = new Map<string, { closes: readonly number[]; at: number }>();
-
 /**
- * The last SPARK_MINUTES one-minute closes of each symbol, read on mount and every SPARK_REUSE_MS; kept in
- * memory across the tabs so switching back does not ask again. A symbol whose candles fail has no line.
+ * A row's line: the stored daily closes of the last month, with the price now as one more point while
+ * it differs from the newest close (the session's close is stored after it ends).
  */
-function useSparks(accountId: number, symbols: readonly string[]): ReadonlyMap<string, readonly number[]> {
-  const key = symbols.join(',');
-  const [, setVersion] = useState(0);
-  useEffect(() => {
-    if (key === '') return;
-    let current = true;
-    const load = () => {
-      const now = Date.now();
-      for (const symbol of key.split(',')) {
-        const id = `${accountId}|${symbol}`;
-        const hit = sparks.get(id);
-        if (hit !== undefined && now - hit.at < SPARK_REUSE_MS) continue;
-        loadStockCandles(accountId, symbol, '1m', 1).then(
-          (candles) => {
-            sparks.set(id, { closes: candles.slice(-SPARK_MINUTES).map((c) => c.close), at: Date.now() });
-            if (current) setVersion((n) => n + 1);
-          },
-          () => {},
-        );
-      }
-    };
-    load();
-    const timer = window.setInterval(load, SPARK_REUSE_MS);
-    return () => {
-      current = false;
-      window.clearInterval(timer);
-    };
-  }, [accountId, key]);
-  return new Map(symbols.flatMap((symbol) => {
-    const hit = sparks.get(`${accountId}|${symbol}`);
-    return hit === undefined ? [] : [[symbol, hit.closes] as const];
-  }));
-}
-
-/** The line's closes with a newer live price as the last point. */
-function withLivePoint(closes: readonly number[] | undefined, tick: LiveTick | undefined): readonly number[] {
+function monthLine(closes: readonly MarketPoint[] | undefined, price: number | undefined): readonly number[] {
   if (closes === undefined) return [];
-  return tick === undefined || closes[closes.length - 1] === tick.price ? closes : [...closes.slice(1), tick.price];
+  const values = closes.map((c) => c.value);
+  return price === undefined || values.length === 0 || values[values.length - 1] === price ? values : [...values, price];
 }
 
 /** Watchlist rail; `selected` is outlined (none on home), `onOpen` shows a symbol in the main column. */
-export function WatchRail({ accountId, selected, note, onOpen }: {
-  accountId: number;
+export function WatchRail({ selected, note, onOpen }: {
   selected: string | null;
   /** What pressing a row does, at the foot of the rail. */
   note: string;
@@ -108,7 +66,16 @@ export function WatchRail({ accountId, selected, note, onOpen }: {
   const { symbols } = editor;
   useLiveSymbols(symbols);
   const live = useLive();
-  const lines = useSparks(accountId, symbols);
+  const figures = useCached(caches.stocksFigures).data;
+  const closesOf = new Map((figures?.items ?? []).map((f) => [f.symbol, f.closes] as const));
+  const key = symbols.join(',');
+  // A symbol added since the figures were read has no line until they are read again.
+  useEffect(() => {
+    const known = caches.stocksFigures.get().data;
+    if (known !== null && key !== '' && key.split(',').some((s) => !known.items.some((f) => f.symbol === s))) {
+      void requestRefresh('stocksFigures');
+    }
+  }, [key]);
   const now = new Date();
   const quoteOf = new Map((quotes.data ?? []).map((q) => [q.symbol, q] as const));
 
@@ -184,7 +151,7 @@ export function WatchRail({ accountId, selected, note, onOpen }: {
                   </h3>
                   <ul className="stocks-rail-rows">
                     {group.rows.map(({ symbol, quote }) => {
-                      const points = withLivePoint(lines.get(symbol), live.ticks.get(symbol));
+                      const points = monthLine(closesOf.get(symbol), quote?.price);
                       const tone = toneOf(quote?.changeRate ?? null);
                       return (
                         <li key={symbol}>

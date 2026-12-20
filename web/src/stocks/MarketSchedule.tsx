@@ -8,6 +8,7 @@ import {
   type MarketEventCategory,
   marketEvents,
   SCHEDULE_COVERAGE_END,
+  weekdaysOf,
 } from './marketSchedule.ts';
 import { attributionOf, sourceNotes, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
@@ -56,6 +57,55 @@ export function ScheduleList({ events, today, label }: { events: readonly Market
         );
       })}
     </ul>
+  );
+}
+
+const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+
+/**
+ * The home's week strip: Monday to Friday of this week (of the next on a weekend), one column per day with
+ * the market and watchlist events, today shaded and past days faint. A watchlist event has a heavy rule.
+ * Narrow screens scroll the columns sideways.
+ */
+export function WeekSchedule() {
+  const stockEvents = useCached(caches.stocksEvents);
+  const today = kstToday(new Date());
+  const days = weekdaysOf(today);
+  const first = days[0] as string;
+  const last = days[4] as string;
+  const events = [...marketEvents(first, last), ...stockScheduleEvents(stockEvents.data?.events ?? [], first, last)]
+    .sort((a, b) => (a.time ?? '').localeCompare(b.time ?? '') || a.id.localeCompare(b.id));
+  const notes = sourceNotes(stockEvents.data?.sources ?? []);
+  return (
+    <div className="week-wrap">
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the strip scrolls sideways on narrow screens, so it takes focus for the arrow keys */}
+      <ol className="week" aria-label={first > today ? '다음 주 일정' : '이번 주 일정'} tabIndex={0}>
+        {days.map((day) => {
+          const own = events.filter((e) => e.date === day);
+          return (
+            <li key={day} className={day === today ? 'week-col is-today' : day < today ? 'week-col is-past' : 'week-col'}>
+              <p className="week-day">
+                <b>{Number(day.slice(8, 10))}일 {WEEKDAY_NAMES[new Date(`${day}T00:00:00Z`).getUTCDay()]}</b>
+                {day === today && <span>오늘</span>}
+              </p>
+              {own.length > 0 && (
+                <ul className="week-events">
+                  {own.map((e) => (
+                    <li key={e.id} className={`week-ev is-${e.category}`} title={`${e.title}\n${CATEGORY_LABEL[e.category]} · ${e.detail}`}>
+                      {e.title}
+                      <small>{e.time ?? e.detail}</small>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      <CacheStatus cached={stockEvents} label="종목 일정" />
+      {stockEvents.data === null && stockEvents.error === null && <p className="card-note">아직 종목 일정을 가져오지 않았습니다.</p>}
+      {notes.map((note) => <p key={note} className="stocks-sub">{note}</p>)}
+    </div>
   );
 }
 
