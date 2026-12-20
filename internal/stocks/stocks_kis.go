@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -17,7 +18,8 @@ import (
 // Korea Investment & Securities Open API, market data only: US index quotes and daily candles, and
 // domestic broker opinions and estimates (stock_consensus_kis.go). The server key is not tied to any
 // dashboard user's account, so no account, balance, fill or order endpoint is called and no account
-// number is read.
+// number is read: callPage, the only request path besides the token, GETs nothing but the
+// kisQuotationPaths.
 
 const (
 	kisIndexPath = "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
@@ -50,6 +52,28 @@ type kisClient struct {
 	paceMu   sync.Mutex
 	nextCall time.Time // earliest start of the next quotation call
 }
+
+// kisQuotationPaths are the quotation reads callPage may reach. Anything else, such as an account,
+// balance or order endpoint, is refused before a token is issued or a request is sent.
+var kisQuotationPaths = map[string]bool{
+	kisIndexPath:          true,
+	kisIndexPricePath:     true,
+	kisOptionListPath:     true,
+	kisOptionBoardPath:    true,
+	kisOptionPricePath:    true,
+	kisOpinionPath:        true,
+	kisEstimatePath:       true,
+	kisInvestorFlowPath:   true,
+	kisShortSalePath:      true,
+	kisLendingPath:        true,
+	kisDomesticPricePath:  true,
+	kisOverseasDetailPath: true,
+	kisRightsPath:         true,
+	kisNewsPath:           true,
+	kisOverseasNewsPath:   true,
+}
+
+var errKisPathNotAllowed = errors.New("kis path is not a quotation read")
 
 func newKisClient(key, secret, base string) *kisClient {
 	return &kisClient{base: base, key: key, secret: secret, gap: kisCallGap, throttleWait: kisThrottleWait}
@@ -130,10 +154,14 @@ func (c *kisClient) call(ctx context.Context, path, trID string, q url.Values) (
 	return data, err
 }
 
-// callPage GETs one page of a KIS quotation. next asks for the page after the one named by the
-// continuation keys in q (request tr_cont N); more reports that KIS has another page (response tr_cont
-// F or M).
+// callPage GETs one page of a kisQuotationPaths path. next asks for the page after the one named by
+// the continuation keys in q (request tr_cont N); more reports that KIS has another page (response
+// tr_cont F or M). A path outside kisQuotationPaths is errKisPathNotAllowed.
 func (c *kisClient) callPage(ctx context.Context, path, trID string, q url.Values, next bool) ([]byte, bool, error) {
+	if !kisQuotationPaths[path] {
+		log.Printf("kis %s: refused, not a quotation read", path)
+		return nil, false, errKisPathNotAllowed
+	}
 	refreshed, throttled := false, 0
 	for {
 		token, err := c.accessToken(ctx)
