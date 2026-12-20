@@ -1,6 +1,6 @@
 # 자동투자 방침과 설계
 
-이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **아직 코드는 없다.** 지금 서버는 증권사에서 시세만 조회하고 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래는 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
+이 문서는 자동투자(전략이 주문을 내는 기능)의 방침과 설계를 적는다. **주문 코드는 아직 없다.** 들어온 것은 원장 표와 그 읽기·쓰기(`internal/trading`, 8절)뿐이고, 지금 서버는 증권사에서 시세만 조회하고 주문·계좌·잔고 경로를 부르지 않는다(`architecture.md` 2절·5절). 아래는 앞으로 단계별 PR이 따를 기준이며, 구현이 들어오면 그 PR이 해당 절을 실제 동작으로 고친다.
 
 값이 "미정"인 것은 소유자가 아직 정하지 않은 것이다(9절). 정해지면 이 문서에 적는다.
 
@@ -167,9 +167,9 @@ type Broker interface {
 
 ## 8. 원장, 키, 복구, 알림
 
-### 원장 표 (스케치)
+### 원장 표
 
-실제 표를 만드는 PR은 `data-model.md`, `internal/store/schema.sql`, 웹 타입(`web/src/stocks/model.ts` 또는 새 `web/src/trading/model.ts`)을 같이 고친다. 계좌번호와 잔고 원문은 넣지 않는다.
+표는 `internal/store/schema.sql`에 있고 열과 규칙은 `data-model.md` 2절이 기준이다. 읽기·쓰기는 `internal/trading`의 `Ledger`(`ledger.go`)가 한다. 아직 부르는 곳은 없고, 웹 타입은 화면 API(9절 6단계)와 함께 만든다. 계좌번호와 잔고 원문은 넣지 않는다.
 
 | 표 | 내용 |
 |---|---|
@@ -177,12 +177,14 @@ type Broker interface {
 | `trading_limits` | 한도 키와 값(환경변수 최대값 이하만), 바꾼 시각 |
 | `trade_signals` | 전략 이름·버전, 기준 시각, 종목, 목표, 판단 근거(JSON: 쓴 지표 값) |
 | `trade_intents` | `client_order_id`(고유), 신호, 브로커, 모드, 종목·시장·방향·주문 종류·수량·지정가·예상 금액, 상태(`submitting`·`accepted`·`partially_filled`·`filled`·`canceled`·`rejected`·`unknown`·`stuck`), 증권사 주문 ID, 위험 검사 결과 |
-| `trade_order_events` | 추가만(UPDATE·DELETE를 트리거로 거부, `stock_theses`와 같은 방식): 시각, 의도, 종류(보냄·접수·체결·부분체결·거절·취소·대사), 체결 수량·평균가, 증권사 `requestId`, 오류 코드 |
+| `trade_order_events` | 추가만(UPDATE·DELETE를 트리거로 거부, `stock_theses`와 같은 방식): 시각, 의도, 종류(보냄·접수·부분체결·체결·거절·취소·결과 모름·`stuck`·대사), 누적 체결 수량·평균가, 증권사 주문 ID·`requestId`, 오류 코드. 이벤트를 더하면 같은 트랜잭션에서 의도의 상태가 바뀐다 |
 | `trade_positions_daily` | 거래일 마감 스냅샷: 종목별 수량·평균단가·종가·출처(증권사·페이퍼) |
 | `trade_pnl_daily` | 실현·평가 손익, 수수료, 세금, 운용 자금 대비 비율 |
-| `trading_audit` | 사람이 한 일(모드·한도·정지·재개), 주체(웹·디스코드·자동), 세션 ID 해시 |
+| `trading_audit` | 추가만: 모드·한도·정지·재개·`stuck` 풀기, 주체(웹·디스코드·자동), 웹이면 계정과 세션 ID 해시 |
 
+- 신호·의도·이벤트·감사는 지우지 않는다(트리거). 의도는 상태와 증권사 주문 ID만 바뀌고, 끝 상태(`filled`·`canceled`·`rejected`)는 더 바뀌지 않는다.
 - 원장은 지금의 일일 백업(`VACUUM INTO`)에 같이 들어간다. 세금·분쟁용 원본은 증권사 거래 기록이고 우리 원장은 운영용이다. 장기 보관용 내보내기는 미정이다.
+- 되돌리기: 원장 표는 다른 표를 참조하거나 바꾸지 않는 새 표뿐이다. 원장을 넣은 커밋을 되돌리면 새 DB에는 생기지 않고, 이미 만든 DB에는 빈 표로 남는다. 지우려면 서비스를 멈추고 `DROP TABLE`을 `trade_order_events`, `trade_intents`, `trade_signals`, `trading_audit`, `trading_state`, `trading_limits`, `trade_positions_daily`, `trade_pnl_daily` 순서로 한다(트리거·인덱스는 함께 지워진다).
 - 로그(stdout)에는 의도 ID, 상태, 토스 `error.code`·한투 `msg_cd`만 남긴다. 금액·수량·계좌 헤더 값은 로그에 쓰지 않는다.
 
 ### 키와 계좌 정보
