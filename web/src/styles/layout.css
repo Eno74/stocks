@@ -45,18 +45,157 @@
   }
 }
 
-/* ---- Page shell ---- */
+/* ---- Page shell (layout/PageShell.tsx) ----
+   The top bar and the strip run from edge to edge; the content below keeps its width. */
+.page-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+}
 .page {
   position: relative;
   isolation: isolate;
   box-sizing: border-box;
-  min-height: 100svh;
+  flex: 1 0 auto;
+  width: 100%;
   max-width: var(--page-max);
   margin: 0 auto;
   padding: var(--page-pad);
   display: flex;
   flex-direction: column;
   gap: var(--grid-gap);
+}
+/* Focused only by the skip link, which lands the next Tab in the content. */
+.page:focus { outline: none; }
+.skip-link {
+  position: absolute;
+  top: var(--space-8);
+  left: var(--space-8);
+  z-index: 20;
+  padding: var(--space-6) var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--ink);
+  color: var(--paper);
+  font-size: var(--size-table);
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+.skip-link:focus { transform: none; }
+
+/* Top bar: the mark, the menu, the search, then theme, 긴급 정지 and sign-out at the end. The rule
+   under it is an inset shadow, so the current item's underline covers it. */
+.top-bar {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--space-28);
+  min-height: 52px;
+  padding: 0 var(--space-24);
+  background: var(--paper);
+  box-shadow: inset 0 -1px 0 var(--rule);
+}
+.top-mark { flex: none; margin: 0; font-size: 17px; font-weight: var(--weight-bold); letter-spacing: -0.02em; }
+.top-mark a { display: flex; align-items: center; gap: var(--space-8); text-decoration: none; }
+.top-bar svg { flex: none; width: 14px; height: 14px; }
+.top-mark svg { display: block; width: 18px; height: 20px; color: var(--ink); }
+/* The menu scrolls sideways on its own; the current item is ink and underlined, the rest grey. */
+.top-menu {
+  display: flex;
+  align-self: stretch;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.top-menu a {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 var(--space-10);
+  border-bottom: 2px solid transparent;
+  color: var(--ink2);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  text-decoration: none;
+}
+.top-menu a:hover { color: var(--ink); }
+.top-menu a[aria-current='page'] { border-bottom-color: var(--ink); color: var(--ink); font-weight: var(--weight-semibold); }
+/* Inside the scrolling menu an outer ring would be cut off. */
+.top-menu a:focus-visible { outline-offset: -2px; }
+.top-tools { display: flex; flex: none; align-items: center; gap: var(--space-4); }
+.top-icon { min-width: 32px; padding: 0; }
+
+/* Strip under the top bar: market figures, then what arrives in 2027 at the far end. Like the menu
+   it scrolls sideways on its own. */
+.strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-16);
+  min-height: 34px;
+  padding: 0 var(--space-24);
+  overflow: auto hidden;
+  border-bottom: 1px solid var(--rule);
+  background: var(--well);
+  font-size: var(--size-aux);
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.strip:focus-visible { outline-offset: -2px; }
+.strip-quotes { display: flex; flex: none; gap: var(--space-16); margin: 0; padding: 0; list-style: none; }
+.strip-quotes li { display: flex; align-items: baseline; gap: var(--space-6); }
+.strip-name { color: var(--ink2); font-weight: var(--weight-medium); }
+.strip-quotes .num { font-weight: var(--weight-medium); }
+.strip-later { display: flex; flex: none; align-items: center; gap: var(--space-12); margin-inline-start: auto; color: var(--ink3); }
+.strip-later ul { display: flex; gap: var(--space-12); margin: 0; padding: 0; list-style: none; }
+.strip-later li { text-decoration: line-through; text-decoration-color: var(--ink3); text-decoration-thickness: 1px; }
+.strip-later-year {
+  padding: 0 var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-tag);
+  color: var(--ink2);
+  font-size: 11px;
+}
+
+/* The menu and the strip hide their scrollbars, so an edge with more to scroll to fades out. Where
+   scroll timelines are missing the edges stay sharp. */
+@property --fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes edge-fade {
+  from { --fade-start: 0px; --fade-end: 32px; }
+  8% { --fade-start: 32px; }
+  92% { --fade-end: 32px; }
+  to { --fade-start: 32px; --fade-end: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  .top-menu, .strip {
+    mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    animation: edge-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+
+/* Narrower: closer spacing, and the bar's buttons keep only their icons (the label stays for screen readers). */
+@media (max-width: 899.98px) {
+  .top-bar { gap: var(--space-14); padding: 0 var(--space-14); }
+  .strip { padding: 0 var(--space-14); }
+  .top-tools .pill:not(.top-icon) { min-width: 32px; padding: 0; }
+  .top-tools .pill-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* Phones: the mark and the buttons on the first line, the menu on its own line under them. */
+@media (max-width: 640px) {
+  .top-bar { flex-wrap: wrap; gap: 0 var(--space-8); padding: var(--space-6) var(--space-12) 0; }
+  .top-tools { margin-inline-start: auto; }
+  .top-menu { order: 1; flex: 1 0 100%; min-height: 40px; margin-inline: calc(-1 * var(--space-10)); }
+  .strip { padding: 0 var(--space-12); }
 }
 
 /* ---- Workspace (layout/Workspace.tsx) ----
@@ -378,20 +517,7 @@
 .layout-sheet-toggle { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; color: var(--card-muted); white-space: nowrap; }
 .layout-sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-16); }
 
-/* Top bar: tabs, search, then the account control at the end. */
-.page-bar {
-  position: relative;
-  z-index: 5;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  user-select: none;
-}
-.page-bar h1 { margin: 0; font-size: 1.1rem; }
-.page-bar-end { flex: none; margin-inline-start: auto; }
-/* Tabs of a page bar (layout/PageTabs.tsx); each tab is its own hash. */
+/* Tabs (layout/PageTabs.tsx); each tab is its own hash. */
 .page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
 /* Tabs read as a menu: grey until chosen, the chosen one ink and underlined. */
 .page-tab {
@@ -411,7 +537,6 @@
 .page-tab[aria-selected='true'] { border-bottom-color: var(--ink); color: var(--ink); font-weight: var(--weight-semibold); }
 .page-tabpanel { min-width: 0; }
 @media (max-width: 640px) {
-  .page-bar { padding: 8px 10px; }
   .page-tabs { min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
 }
 

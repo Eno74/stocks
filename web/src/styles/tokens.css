@@ -3,7 +3,7 @@
  * (collections Color with Light and Dark modes, Spacing, Radius, Typography). A Figma name
  * a/b is --b here (bg/paper is --paper, space/12 is --space-12, size/body is --size-body).
  * Colour is for data: red up, blue down, amber for what needs a look; the chrome stays in
- * ink and grey. The page follows the system's light or dark setting.
+ * ink and grey. The page follows the system's light or dark setting unless the owner picks one.
  */
 
 /* IBM Plex Sans KR cut down to the app's glyphs and renamed (OFL Reserved Font Name);
@@ -90,4 +90,14 @@
   --weight-medium: 500;
   --weight-semibold: 600;
   --weight-bold: 700;
+}
+
+/* A theme picked on this device (lib/theme.ts) instead of the system's. An attribute rule rather
+   than an inline style, so the build's light-dark() fallback (variables switched by color-scheme
+   rules) follows it too. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }

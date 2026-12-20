@@ -350,21 +350,7 @@
 .stocks-corr-pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .stocks-corr-pairs h3 { margin: 0; font-weight: 500; }
 .stocks-corr-pairs ol { margin: 4px 0 0; padding-left: 1.2em; }
-/* The page bar sits on the page background, not in a card: title, tabs, search, then the quote
-   time and sign-out at the end. */
-.stocks > .page-bar { padding: 4px 0; background: none; border: 0; box-shadow: none; }
-.stocks > .page-bar::before { display: none; }
-.stocks > .page-bar .page-tabs { margin-right: 0; }
-.stocks-bar-title { margin: 0 6px 0 0; font-size: 1.2rem; font-weight: 700; }
-.stocks-bar-sections { display: none; gap: 6px; }
-.stocks-bar-sections .pill { padding: .2rem .8rem; font-size: .8rem; }
-.stocks-bar-search-toggle { display: none; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0; }
-/* Below 900px: opens the watchlist drawer (StocksPage renders it only there). */
-.stocks-bar-menu { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0; }
-.stocks-bar-time { margin-left: auto; padding: .15rem .6rem; font-size: .75rem; }
-.stocks-bar-time + .page-bar-end { margin-inline-start: 0; }
-
-/* Tabs panel: the stock header over its cards, the home sections one under the other. */
+/* The stock header over its sub-tab panel. */
 .stocks .page-tabpanel { display: flex; flex-direction: column; gap: var(--grid-gap); }
 .stocks-section { display: flex; flex-direction: column; gap: var(--grid-gap); scroll-margin-top: 12px; }
 .stocks-section-head { display: flex; align-items: center; gap: 12px; padding: 8px 2px 0; }
@@ -374,9 +360,11 @@
 .stocks-section-head .layout-status { order: 2; }
 .stocks-section-short { display: none; }
 
-.stocks-bar-search { position: relative; flex: 0 1 300px; min-width: 0; user-select: text; }
-.stocks-bar-search .stocks-search input { width: 100%; min-height: 32px; border-radius: var(--radius-control); background: var(--paper); border-color: var(--rule); }
-.stocks-bar-search .stocks-search-out {
+/* The top bar's search (StocksPage): a box with its icon and the "/" key; results float under it. */
+.top-search { position: relative; flex: 0 1 240px; min-width: 0; margin-inline-start: auto; }
+.top-search .stocks-search input { width: 100%; min-height: 32px; padding-left: 30px; background: var(--paper); }
+.top-search-icon { position: absolute; top: 9px; left: 10px; width: 14px; height: 14px; color: var(--ink3); pointer-events: none; }
+.top-search .stocks-search-out {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
@@ -390,6 +378,21 @@
   background: var(--paper);
   box-shadow: var(--stocks-popup-shadow);
 }
+.top-search-toggle { display: none; }
+@media (max-width: 899.98px) {
+  .top-search { flex: 1 1 160px; }
+}
+/* Phones: the search button on the first line opens the box on a line of its own under the menu. */
+@media (max-width: 640px) {
+  .top-search { display: none; order: 2; flex: 1 0 100%; margin: 0; padding: 4px 0 8px; }
+  .top-search.is-open { display: block; }
+  .top-search-icon { top: 13px; }
+  .top-search .stocks-search-key { display: none; }
+  .top-search-toggle { display: inline-flex; }
+}
+/* The newest quote time in the market strip (MarketStrip). */
+.strip-time { flex: none; color: var(--ink2); }
+.strip-time.stock-live { font-size: inherit; font-weight: var(--weight-medium); }
 
 /* Grades (board 4: teal favorable, orange unfavorable, grey neutral; never the price colours) */
 .stocks-grade {
@@ -910,21 +913,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .stocks-alert-head .pill { min-height: 26px; margin-left: auto; padding: 0 10px; font-size: 12px; }
 .stocks-alert.is-fired strong { color: var(--thesis-achieved); }
 
-/* Phones: card order comes from layoutConfig.ts. The bar keeps the drawer button, the title, the tabs
-   and a search button on its first line; on home the second holds the section jumps and the quote time,
-   and the search button opens the search with the sign-out under them. */
+/* Phones: card order comes from layoutConfig.ts. */
 @media (max-width: 640px) {
-  .stocks .page-bar { row-gap: 6px; }
-  .stocks-bar-title { font-size: 1.05rem; }
-  .stocks-bar-search-toggle { display: inline-flex; margin-left: auto; }
-  .stocks-bar-sections { display: flex; order: 4; flex: 1 0 60%; }
-  .stocks-bar-time { display: none; order: 5; margin-left: auto; }
-  .stocks-bar-sections ~ .stocks-bar-time { display: inline-flex; }
-  .stocks-bar-time-label { display: none; }
-  .stocks-bar-search { display: none; flex: 1 1 100%; order: 6; margin-right: 0; }
-  .stocks-bar-search.is-open { display: block; }
-  .stocks .page-bar-end { display: none; order: 7; }
-  .stocks .page-bar-end.is-open { display: inline-flex; }
   .stocks-chart-toggles { margin-left: 0; }
   .stocks-chart-more { display: inline-flex; }
   .stocks-chart-card:not(.is-more) .is-extra:not([aria-pressed='true']) { display: none; }
@@ -961,33 +951,6 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 
 /* ---- Workspace columns (WatchRail, MarketWeather, StockAside) ---- */
 
-/* The bar's index strip; the rail's search stands in for the bar's on wide screens. */
-.stocks-bar-ticker {
-  display: flex;
-  flex: 0 1 auto;
-  gap: 18px;
-  min-width: 0;
-  margin: 0 0 0 8px;
-  padding: 0;
-  overflow: hidden;
-  list-style: none;
-  font-size: 13px;
-  white-space: nowrap;
-}
-.stocks-bar-ticker li { display: inline-flex; align-items: baseline; gap: 6px; }
-.stocks-bar-ticker .stocks-sub { font-size: 12px; }
-.stocks-bar-ticker-value { font-weight: 600; color: var(--ink); }
-.stocks-bar-ticker .stock-up, .stocks-bar-ticker .stock-down, .stocks-bar-ticker .stock-flat { font-size: 12px; }
-@media (max-width: 899.98px) {
-  .stocks-bar-ticker { display: none; }
-}
-@media (min-width: 900px) {
-  .stocks-bar-search.is-railed { display: none; }
-  /* One line: the index strip gives way before anything wraps. */
-  .stocks > .page-bar { flex-wrap: nowrap; }
-  .stocks > .page-bar > :not(.stocks-bar-ticker) { flex-shrink: 0; }
-}
-
 /* Search box with the key that focuses it. */
 .stocks-search { position: relative; }
 .stocks-search-key {
@@ -996,9 +959,9 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   right: 10px;
   min-width: 18px;
   padding: 0 5px;
-  border: 1px solid var(--ink3);
-  border-radius: var(--radius-control);
-  color: var(--card-muted);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-tag);
+  color: var(--ink2);
   font: inherit;
   font-size: 11px;
   line-height: 18px;
@@ -1011,7 +974,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .stocks-rail { flex: 1 1 auto; min-height: 0; padding-inline: var(--space-12); }
 .stocks-rail > .card-head { padding-inline: var(--space-8); }
 .stocks-rail-body { flex: 1 1 auto; min-height: 0; gap: var(--space-12); }
-.stocks-rail-search .stocks-search input { width: 100%; min-height: 32px; padding-right: 34px; border-radius: var(--radius-control); }
+.stocks-rail-search .stocks-search input { width: 100%; min-height: 32px; border-radius: var(--radius-control); }
 .stocks-rail-search .stocks-search-out {
   position: absolute;
   top: calc(100% + 6px);
