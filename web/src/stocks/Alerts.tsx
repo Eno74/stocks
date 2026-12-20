@@ -1,11 +1,14 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import {
   ALERT_DIRECTION_LABELS, ALERT_RULES, alertConditionText, alertDirectionFor, alertStateText, MAX_PRICE_ALERTS, MAX_THESIS_NEAR,
-  sortAlerts, validThesisNear,
+  seoulTimeText, sortAlerts, validThesisNear,
 } from './alerts.ts';
 import { createPriceAlert, deletePriceAlert, getStockAlerts, setThesisNear } from './api.ts';
 import type { PriceAlert, StockAlerts, StockCurrency } from './model.ts';
-import { formatPrice } from './stocks.ts';
+import { formatPrice, toneOf } from './stocks.ts';
+import { caches } from '../lib/cache.ts';
+import { formatFixed } from '../lib/format.ts';
+import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 
 type AlertsState = { key: string; data: StockAlerts } | { key: string; error: string };
@@ -196,20 +199,46 @@ function AlertItem({ alert: a, onDeleted, onOpen }: { alert: PriceAlert; onDelet
   );
 }
 
-/** 디스코드 알림 card of the stocks home: the thesis distance and every price alert. */
+/** A fired alert counts as just rung for this long. */
+const RUNG_MS = 24 * 3_600_000;
+
+/**
+ * 알림 card of the stocks home: every price alert on one line, those that rang in the last day first
+ * with an amber dot and the price now, the waiting ones after with how far the price still has to go.
+ * 알림 설정 opens the thesis distance and the delete buttons in place.
+ */
 export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) {
   const { state, update } = useAlerts(null);
+  const quotes = useCached(caches.stocksQuotes).data;
+  const [setting, setSetting] = useState(false);
+  const now = Date.now();
+  const rang = (a: PriceAlert) => a.firedAt !== null && now - Date.parse(a.firedAt) < RUNG_MS;
+  const alerts = state === null || 'error' in state ? [] : state.data.alerts;
+  const rung = alerts.filter(rang).sort((a, b) => Date.parse(b.firedAt ?? '') - Date.parse(a.firedAt ?? ''));
+  const waiting = alerts.filter((a) => !rang(a));
+  const priceOf = new Map((quotes ?? []).map((q) => [q.symbol, q] as const));
+  const loaded = state !== null && 'data' in state;
+  const counts = loaded ? `울린 것 ${rung.length}, 대기 ${alerts.filter((a) => a.armed).length}` : undefined;
   return (
     <Card
-      title="디스코드 알림"
-      meta={<span className="stocks-sub">가격·가설 근접 · 정규장 중</span>}
-      summary={state === null || 'error' in state ? undefined : `대기 ${state.data.alerts.filter((a) => a.armed).length}건`}
+      title="알림"
+      meta={
+        <>
+          <span className="stocks-sub">{counts ?? '정규장에 디스코드로'}</span>
+          {loaded && (
+            <button type="button" className="card-meta-link" aria-expanded={setting} onClick={() => setSetting((on) => !on)}>
+              {setting ? '설정 닫기' : '알림 설정'}
+            </button>
+          )}
+        </>
+      }
+      summary={counts}
     >
       {state === null ? (
-        <CardState kind="loading">알림 설정을 불러오는 중입니다…</CardState>
+        <CardState kind="loading">알림을 불러오는 중입니다…</CardState>
       ) : 'error' in state ? (
         <CardState kind="error">{state.error}</CardState>
-      ) : (
+      ) : setting ? (
         <div className="stocks-alert-settings">
           <DeliveryNote delivery={state.data.delivery} />
           <ThesisNearForm
@@ -217,11 +246,9 @@ export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) 
             saved={state.data.thesisNear}
             onSaved={(thesisNear) => update((d) => ({ ...d, thesisNear }))}
           />
-          {state.data.alerts.length === 0 ? (
-            <CardState kind="empty">가격 알림이 없습니다. 종목 탭의 가격 알림 카드에서 추가합니다.</CardState>
-          ) : (
+          {alerts.length > 0 && (
             <ul className="stocks-alerts">
-              {state.data.alerts.map((a) => (
+              {alerts.map((a) => (
                 <AlertItem
                   key={a.id}
                   alert={a}
@@ -233,6 +260,35 @@ export function AlertSettingsCard({ onOpen }: { onOpen(symbol: string): void }) 
           )}
           <p className="stocks-sub">{ALERT_RULES}</p>
         </div>
+      ) : (
+        <>
+          <DeliveryNote delivery={state.data.delivery} />
+          {alerts.length === 0 ? (
+            <CardState kind="empty">가격 알림이 없습니다. 종목 화면의 가설·알림에서 추가합니다.</CardState>
+          ) : (
+            <ul className="alert-list">
+              {[...rung, ...waiting].map((a) => {
+                const quote = priceOf.get(a.symbol);
+                const isRung = rang(a);
+                const left = quote === undefined || quote.price <= 0 ? null : Math.abs(a.price - quote.price) / quote.price * 100;
+                return (
+                  <li key={a.id} className={isRung ? 'alert-item is-rung' : a.armed ? 'alert-item' : 'alert-item is-off'}>
+                    <span className="alert-dot" aria-hidden="true" />
+                    <span className="alert-what">
+                      <button type="button" className="alert-name" onClick={() => onOpen(a.symbol)}>{a.name}</button> {alertConditionText(a)}
+                      <small>{isRung && a.firedAt !== null ? `${seoulTimeText(a.firedAt)}에 울림` : alertStateText(a)}</small>
+                    </span>
+                    <span className="alert-figure num">
+                      {isRung
+                        ? quote === undefined ? '—' : <span className={`stock-${toneOf(quote.changeRate)}`}>{formatPrice(quote.price, quote.currency)}</span>
+                        : left === null || !a.armed ? '—' : `${formatFixed(left, 1)}% 남음`}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
       )}
     </Card>
   );

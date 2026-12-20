@@ -53,7 +53,7 @@ export interface GridPage<K extends string> {
  */
 export const PAGE_CARDS = {
   stocksHomeLead: ['morning', 'weather'],
-  stocksHomeRail: ['watchlist'],
+  stocksHomeRail: ['watchlist', 'filings'],
   stocksToday: ['heatmap', 'near', 'upcoming', 'news', 'alerts'],
   stocksAnalysis: ['scorecard', 'institutions', 'correlation', 'returns', 'backtest', 'sentiment', 'theses', 'ranking', 'economy'],
   stockChart: ['chart'],
@@ -75,12 +75,14 @@ export const GRID_PAGES: { readonly [P in GridPageId]: GridPage<CardKey<P>> } = 
   stocksHomeLead: {
     rows: [[{ card: 'morning', size: 'L' }, { card: 'weather', size: 'S' }]],
   },
-  // The right column: the watchlist rail. Below 900px it is the drawer the top bar's list button opens.
-  stocksHomeRail: { rows: [[{ card: 'watchlist', size: 'F' }]] },
+  // The right column: the watchlist rail over the week's new filings and reports. Below 900px the rail is
+  // the drawer the top bar's list button opens and the filings follow 오늘 in the main column.
+  stocksHomeRail: { rows: [[{ card: 'watchlist', size: 'F' }], [{ card: 'filings', size: 'F' }]] },
+  // The treemap beside the theses near target, the week strip across, then news beside the alerts.
   stocksToday: {
     rows: [
-      [{ card: 'heatmap', size: 'F' }],
-      [{ card: 'near', size: 'M' }, { card: 'upcoming', size: 'M' }],
+      [{ card: 'heatmap', size: 'L' }, { card: 'near', size: 'S' }],
+      [{ card: 'upcoming', size: 'F' }],
       [{ card: 'news', size: 'M' }, { card: 'alerts', size: 'M' }],
     ],
     foldOnPhone: ['upcoming', 'news'],

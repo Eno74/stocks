@@ -307,33 +307,6 @@
 }
 .stocks-sort:hover { color: var(--ink); }
 .stocks-returns-table th[aria-sort='ascending'], .stocks-returns-table th[aria-sort='descending'] { color: var(--ink); }
-.stocks-heatmap { display: grid; gap: 10px; }
-.stocks-heatmap > p, .stocks-heatmap h3 { margin: 0; }
-.stocks-heatmap h3 { font-weight: 500; margin-bottom: 4px; }
-.stocks-heatmap-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.stocks-heatmap-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
-.stocks-heatmap-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  min-height: 4.2rem;
-  padding: 8px 10px;
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-control);
-  background: var(--well);
-  color: var(--ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.stocks-heatmap-tile:hover { border-color: var(--ink3); }
-.stocks-heatmap-tile[aria-pressed='true'] { border-color: var(--ink); }
-.stocks-heatmap-tile strong { font-size: 1.05rem; }
-.stocks-heatmap-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stocks-heatmap-legend { display: flex; max-width: 22rem; font-size: .75rem; color: var(--ink2); }
-.stocks-heatmap-legend > span { flex: 1; padding: 2px 0; text-align: center; }
 .stocks-corr-body { display: grid; gap: 10px; }
 .stocks-corr-body > p { margin: 0; }
 .stocks-corr-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
@@ -489,71 +462,10 @@
 .stocks-grade.is-m1 { background: var(--grade-m1-bg); color: var(--grade-m1-fg); }
 .stocks-grade.is-m2 { background: var(--grade-m2-bg); color: var(--grade-m2-fg); }
 
-/* Home: the market weather's signal cards (자세히). */
-.stocks-weather-cards {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: 10px;
-}
-.stocks-weather-cards li {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: var(--radius-control);
-  background: var(--well);
-  border: 1px solid var(--hair);
-  color: var(--ink2);
-  font-size: 13px;
-}
-.stocks-weather-cards li.is-risk { border-color: var(--stocks-warning-border); background: var(--stocks-warning-bg); }
-.stocks-weather-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.stocks-weather-value { font-size: 20px; font-weight: 700; color: var(--ink); }
-.stocks-weather-chip {
-  padding: 1px 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-tag);
-  color: var(--ink2);
-  font-size: .75rem;
-}
-.stocks-weather-chip.is-risk { border-color: var(--stocks-warning); color: var(--stocks-warning); font-weight: 600; }
-/* Verdict colours: green clear, warning yellow partly cloudy, red rain. */
-.stocks-weather-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; font-size: 1.4rem; }
-.stocks-weather-verdict.is-clear { color: var(--stocks-cloud); }
-.stocks-weather-verdict.is-partly-cloudy { color: var(--stocks-warning); }
-.stocks-weather-verdict.is-rain { color: var(--stocks-up); }
-.stocks-weather-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.stocks-weather-chips .stocks-weather-chip { padding: 3px 10px; font-size: 12px; }
-.stocks-weather-chips .stocks-weather-chip.is-risk { background: var(--stocks-warning-bg); }
-.stocks-weather-chips .stocks-weather-verdict { font-size: 13px; font-weight: 700; gap: 4px 6px; }
-.stocks-weather-more {
-  padding: 3px 10px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--card-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.stocks-weather-more:hover { background: var(--well); color: var(--ink); }
-
-/* Three-month lines of the market weather and the option and ownership cards. */
+/* Three-month lines of the option and ownership cards. */
 .stocks-index-spark { display: block; width: 100%; height: 32px; overflow: visible; }
 .stocks-index-spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 
-/* Home: 가설 근접 rows with how far the price came from the start toward the target, and 아침 요약 lines. */
-.stocks-near-list { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
-.stocks-near-list li { display: flex; flex-direction: column; gap: 6px; }
-.stocks-near-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; }
-.stocks-near-left { margin-left: auto; font-size: 12px; color: var(--widget-accent); font-variant-numeric: tabular-nums; }
-.stocks-near-bar { display: block; height: 4px; border-radius: 2px; background: var(--sunk); overflow: hidden; }
-.stocks-near-bar > span { display: block; height: 100%; border-radius: 2px; background: var(--widget-accent); }
-.stocks-briefing { display: flex; flex-direction: column; gap: 8px; margin: 0; padding-left: 1.1em; font-size: 13px; color: var(--ink); }
 .stocks-financials-table td:last-child { font-weight: 500; }
 
 /* Stock tab: the header bar (name, quote, grade, figures) over the chart and the sub-tabs. */
@@ -1051,34 +963,241 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .stocks-rail-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 2px 0; border-top: 1px solid var(--hair); }
 .stocks-rail-note { font-size: 11px; }
 
-/* Home: 시장 날씨 in the right column, one line per index with its three-month line, then the sessions. */
-.stocks-weather-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.stocks-weather-row {
-  display: grid;
-  grid-template-columns: minmax(4.5rem, 1fr) minmax(48px, 72px) auto;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 2px 0;
+/* ---- Home (design D) ----
+   The lead: the morning summary's headline as the page's biggest type, labelled lines under it, and the
+   market weather behind a rule. Then 오늘: the treemap, the theses near target, the week strip, the news
+   feed and the alerts. Colour stays with the data: red up, blue down, amber for what needs a look. */
+.brief:not(.is-collapsed) .card-title { font-size: var(--size-table); }
+.brief:not(.is-collapsed) .card-meta { gap: 0 var(--space-14); }
+/* A quiet link or toggle after a section's meta: 장기 일정 보기, 알림 설정. */
+.card-meta-link {
+  margin-inline-start: var(--space-8);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink2);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
-.stocks-weather-list .stocks-weather-name { color: var(--ink2); font-size: 13px; }
-.stocks-weather-list .stocks-index-spark { height: 22px; }
-.stocks-weather-figure { display: flex; flex-direction: column; align-items: flex-end; font-size: 11px; font-variant-numeric: tabular-nums; }
-.stocks-weather-number { font-size: 14px; color: var(--ink); }
-.stocks-sessions {
+.card-meta-link:hover { color: var(--ink); text-decoration-color: currentColor; }
+.brief-headline {
+  max-width: 30em;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--size-summary);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.025em;
+  line-height: 1.34;
+  text-wrap: pretty;
+}
+.brief-lines { display: grid; gap: 7px; max-width: 68ch; margin: 4px 0 0; }
+.brief-lines > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; font-size: var(--size-body); line-height: 1.5; }
+.brief-lines dt { color: var(--ink3); font-size: var(--size-table); }
+.brief-lines dd { margin: 0; color: var(--ink); }
+@media (max-width: 640px) {
+  .brief-headline { font-size: 21px; }
+  .brief-lines > div { grid-template-columns: 56px minmax(0, 1fr); gap: var(--space-10); }
+}
+
+@media (min-width: 900px) {
+  @container layout (min-width: 600px) {
+    .stocks-weather:not(.is-collapsed) { padding-inline-start: var(--space-24); border-inline-start: 1px solid var(--rule); }
+  }
+}
+.weather-body { gap: var(--space-10); }
+.weather-verdict { display: flex; flex-direction: column; gap: 2px; }
+.weather-sky { display: flex; align-items: center; gap: var(--space-10); margin: 0; font-size: 19px; font-weight: var(--weight-semibold); }
+.weather-sky-icon { flex: none; width: 28px; height: 24px; }
+.weather-why { margin: 0; color: var(--ink2); font-size: 12.5px; }
+.weather-signals { margin: 0; padding: 0; list-style: none; font-size: var(--size-table); }
+.weather-signal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--space-8);
+  padding: 5px 0;
+  border-top: 1px solid var(--hair);
+}
+.weather-signal-state { color: var(--ink3); }
+.weather-signal.is-risk .weather-signal-state { color: var(--note); font-weight: var(--weight-semibold); }
+.weather-signal-rule { grid-column: 1 / -1; color: var(--ink3); font-size: 11.5px; }
+.weather-sessions { margin: 0; color: var(--ink2); font-size: var(--size-aux); line-height: 1.5; }
+.weather-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink2);
+  font: inherit;
+  font-size: var(--size-aux);
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.weather-more:hover { color: var(--ink); text-decoration-color: currentColor; }
+
+/* 관심 종목 히트맵: a treemap whose box keeps its shape; in a column narrower than 480px the tiles turn into
+   two columns of rows, biggest first. */
+.heat { container: heat / inline-size; display: flex; flex-direction: column; gap: var(--space-8); }
+.heat-box { position: relative; aspect-ratio: 8 / 3; }
+.heat-tile {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  width: var(--w);
+  height: var(--h);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-control);
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  overflow: hidden;
+  border: 1px solid var(--paper);
+  border-radius: 0;
   background: var(--well);
-  font-size: 12px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
 }
-.stocks-sessions > div { display: flex; justify-content: space-between; gap: 8px; }
-.stocks-sessions dt { color: var(--ink2); }
-.stocks-sessions dd { margin: 0; color: var(--card-muted); text-align: right; }
-.stocks-sessions dd.is-open { color: var(--stocks-cloud); }
+.heat-tile:hover { box-shadow: inset 0 0 0 1px var(--ink); }
+.heat-tile[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--ink); }
+.heat-tile:focus-visible { outline-offset: -3px; }
+.heat-tile.is-strong { color: #fff; }
+.heat-name { max-width: 100%; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.heat-rate { flex: none; font-weight: var(--weight-semibold); }
+.heat-tile.is-big .heat-name { font-size: var(--size-card); }
+.heat-tile.is-big .heat-rate { font-size: 20px; }
+.heat-tile.is-small { padding: 4px 6px; font-size: 11.5px; }
+.heat-tile.is-tiny { justify-content: flex-end; padding: 3px 4px; font-size: 10.5px; }
+.heat-tile.is-tiny .heat-name, .heat-tile.is-sliver > span { display: none; }
+@container heat (max-width: 480px) {
+  .heat-box { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; aspect-ratio: auto; }
+  .heat-tile, .heat-tile.is-small, .heat-tile.is-tiny {
+    position: static;
+    width: auto;
+    height: auto;
+    min-height: 52px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: 6px 10px;
+    border: 0;
+    font-size: var(--size-table);
+  }
+  .heat-tile.is-big .heat-name { font-size: var(--size-table); }
+  .heat-tile.is-big .heat-rate { font-size: var(--size-body); }
+  .heat-tile.is-tiny .heat-name, .heat-tile.is-sliver > span { display: block; }
+}
+.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-16); color: var(--ink3); font-size: 11.5px; }
+.heat-scale { display: inline-flex; align-items: center; gap: var(--space-6); }
+.heat-scale i { display: inline-block; width: 22px; height: 8px; }
+.heat-scale i.is-down { background: linear-gradient(90deg, var(--dn), var(--paper)); }
+.heat-scale i.is-up { background: linear-gradient(90deg, var(--paper), var(--up)); }
+
+/* 가설 근접: name and what is left, the progress bar from the start price, then the target and note. */
+.near-list { margin: 0; padding: 0; list-style: none; }
+.near-item { display: flex; flex-direction: column; padding: 9px 0; border-top: 1px solid var(--hair); }
+.near-item:first-child { padding-top: 2px; border-top: 0; }
+.near-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-12); font-size: 13.5px; }
+.near-name, .alert-name {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  cursor: pointer;
+}
+.near-name:hover, .alert-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.near-left { flex: none; font-weight: var(--weight-semibold); }
+.is-reached .near-left { color: var(--note); }
+.near-bar { display: block; height: 4px; margin-top: 7px; overflow: hidden; border-radius: 2px; background: var(--sunk); }
+.near-fill { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
+.is-reached .near-fill { background: var(--note); }
+.near-note { display: block; margin-top: 4px; overflow: hidden; color: var(--ink3); font-size: var(--size-aux); text-overflow: ellipsis; white-space: nowrap; }
+
+/* 다가오는 일정: one column per weekday, today shaded; a heavy rule marks a watchlist event. */
+.week-wrap { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; }
+.week {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+  border-left: 1px solid var(--hair);
+}
+.week:focus-visible { outline-offset: 2px; }
+.week-col { min-width: 0; min-height: 118px; padding: 8px 10px 12px; border-right: 1px solid var(--hair); border-bottom: 1px solid var(--hair); font-size: 12.5px; }
+.week-col.is-today { background: var(--well); }
+.week-day { display: flex; justify-content: space-between; gap: var(--space-8); margin: 0 0 var(--space-8); color: var(--ink2); font-size: var(--size-aux); }
+.week-day b { color: var(--ink); font-weight: var(--weight-semibold); }
+.is-past .week-day b { color: var(--ink3); }
+.week-events { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.week-ev { padding-left: var(--space-8); border-left: 2px solid var(--rule); line-height: 1.4; overflow-wrap: anywhere; }
+.week-ev.is-mine { border-left-color: var(--ink); }
+.is-past .week-ev { border-left-color: var(--hair); color: var(--ink3); }
+.week-ev small { display: block; overflow: hidden; color: var(--ink3); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+@container layout (max-width: 640px) {
+  .week { grid-template-columns: repeat(5, minmax(116px, 1fr)); overflow-x: auto; scrollbar-width: thin; }
+}
+
+/* 내 종목 뉴스: the time in a column of its own, the title, then press and symbol. */
+.news-feed { margin: 0; padding: 0; list-style: none; }
+.news-item { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: var(--space-10); padding: 8px 0; border-top: 1px solid var(--hair); font-size: 13.5px; }
+.news-item:first-child { padding-top: 0; border-top: 0; }
+.news-feed-time { color: var(--ink3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.news-feed-title { color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; text-decoration: none; }
+.news-feed-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.news-feed-source { display: block; color: var(--ink3); font-size: var(--size-aux); }
+
+/* 알림: an amber dot for what rang in the last day, grey for what waits. */
+.alert-list { margin: 0; padding: 0; list-style: none; }
+.alert-item {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-10);
+  padding: 8px 0;
+  border-top: 1px solid var(--hair);
+  font-size: 13.5px;
+}
+.alert-item:first-child { padding-top: 0; border-top: 0; }
+.alert-dot { align-self: start; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--rule); }
+.is-rung > .alert-dot { background: var(--note); }
+.alert-what small { display: block; color: var(--ink3); font-size: var(--size-aux); }
+.is-off > .alert-what { color: var(--ink2); }
+.alert-figure { color: var(--ink3); white-space: nowrap; }
+.is-rung > .alert-figure { color: var(--ink); }
+
+/* 새 공시·리포트 under the watchlist rail (after 오늘 on narrow screens). */
+.recent-list { margin: 0; padding: 0; list-style: none; }
+.recent-item { padding: 7px 0; border-top: 1px solid var(--rule); font-size: var(--size-table); line-height: 1.4; }
+.recent-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.recent-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.recent-source { display: block; color: var(--ink3); font-size: 11.5px; }
 
 /* Stock tab's right column */
 .stocks-table.stocks-trades-table { font-size: 13px; }

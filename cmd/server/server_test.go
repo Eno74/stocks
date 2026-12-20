@@ -123,6 +123,7 @@ func expect(t *testing.T, rec *httptest.ResponseRecorder, status int) {
 var sessionRoutes = []struct{ method, path string }{
 	{"GET", "/api/auth/me"},
 	{"GET", "/api/stocks/watchlist"}, {"PUT", "/api/stocks/watchlist"}, {"GET", "/api/stocks/search?q=a"},
+	{"GET", "/api/stocks/watchlist/figures"}, {"GET", "/api/stocks/recent-filings"},
 	{"GET", "/api/stocks/quotes?symbols=005930"}, {"GET", "/api/stocks/candles?symbol=005930"},
 	{"GET", "/api/stocks/live?symbols=005930"}, {"GET", "/api/stocks/indices"}, {"GET", "/api/stocks/fx"},
 	{"GET", "/api/stocks/events"}, {"GET", "/api/stocks/consensus?symbol=005930"}, {"GET", "/api/stocks/grades"},

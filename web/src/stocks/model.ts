@@ -240,6 +240,46 @@ export interface StockNewsList {
   items: StockNewsItem[];
 }
 
+/**
+ * One watchlist symbol's stored figures (GET /api/stocks/watchlist/figures). `marketCap` is the newest
+ * fundamentals snapshot's price × shares in `currency` as of `capDate` (both null without one); `closes`
+ * are the stored daily closes from one month before the newest one, oldest first.
+ */
+export interface WatchFigures {
+  symbol: string;
+  currency: StockCurrency;
+  marketCap: number | null;
+  capDate: string | null;
+  closes: MarketPoint[];
+}
+
+/** GET /api/stocks/watchlist/figures in watchlist order; `configured`: the server has the KIS key the caps come from. */
+export interface WatchlistFigures {
+  configured: boolean;
+  items: WatchFigures[];
+}
+
+/**
+ * One new item of a watchlist symbol: a filing (`filing`), or the broker opinion and target price changes
+ * of one Seoul date (`report` the first by broker, `changes` how many). `date` is the filing's
+ * market-local date or the changes' date.
+ */
+export type RecentFiling = { symbol: string; name: string; date: string } & (
+  | { filing: StockDisclosure; report: null; changes: 0 }
+  | { filing: null; report: ConsensusChange; changes: number }
+);
+
+/**
+ * GET /api/stocks/recent-filings: the watchlist's filings and days of broker report changes of the last
+ * 7 days, newest first, at most 8. `dart`: domestic filings are read (DART key set); `consensus`: the
+ * server collects broker reports (KIS key).
+ */
+export interface RecentFilings {
+  dart: boolean;
+  consensus: boolean;
+  items: RecentFiling[];
+}
+
 /** Timeline group of a filing: results releases, periodic reports, other current reports, ownership, the rest. */
 export type StockDisclosureKind = 'earnings' | 'periodic' | 'current' | 'ownership' | 'other';
 

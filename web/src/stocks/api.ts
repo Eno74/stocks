@@ -44,6 +44,8 @@ import type {
   PriceAlert,
   ReactionMove,
   ReactionStat,
+  RecentFiling,
+  RecentFilings,
   SentimentIndicator,
   SentimentIndicatorId,
   SentimentSource,
@@ -99,6 +101,8 @@ import type {
   ValuationMetricId,
   ValuationPoint,
   ValuationStatement,
+  WatchFigures,
+  WatchlistFigures,
 } from './model.ts';
 import { isMinuteInterval } from './stocks.ts';
 
@@ -389,6 +393,48 @@ export async function getStockDisclosures(symbol: string): Promise<StockDisclosu
     items: body.items.map(({ id, date, at, kind, title, form, url, estimated, timing, source, important }) =>
       ({ id, date, at, kind, title, form, url, estimated, timing, source, important })),
   };
+}
+
+function isWatchFigures(v: unknown): v is WatchFigures {
+  return isRecord(v) && typeof v.symbol === 'string' && isCurrency(v.currency) && isNumOrNull(v.marketCap) &&
+    isStrOrNull(v.capDate) && Array.isArray(v.closes) && v.closes.every(isMarketPoint);
+}
+
+export function isWatchlistFigures(v: unknown): v is WatchlistFigures {
+  return isRecord(v) && typeof v.configured === 'boolean' && Array.isArray(v.items) && v.items.every(isWatchFigures);
+}
+
+/** GET /api/stocks/watchlist/figures: each watchlist symbol's stored market cap and last month of closes. */
+export async function getWatchlistFigures(): Promise<WatchlistFigures> {
+  const body = await readStocks('/watchlist/figures');
+  if (!isWatchlistFigures(body)) throw new Error(BAD_SHAPE);
+  return {
+    configured: body.configured,
+    items: body.items.map(({ symbol, currency, marketCap, capDate, closes }) =>
+      ({ symbol, currency, marketCap, capDate, closes: closes.map(({ date, value }) => ({ date, value })) })),
+  };
+}
+
+function toRecentFiling(v: unknown): RecentFiling | null {
+  if (!isRecord(v) || typeof v.symbol !== 'string' || typeof v.name !== 'string' || typeof v.date !== 'string') return null;
+  const { symbol, name, date } = v;
+  if (v.report === null && v.changes === 0 && isStockDisclosure(v.filing)) {
+    const { id, at, kind, title, form, url, estimated, timing, source, important } = v.filing;
+    return { symbol, name, date, report: null, changes: 0, filing: { id, date: v.filing.date, at, kind, title, form, url, estimated, timing, source, important } };
+  }
+  const report = v.filing === null && isNum(v.changes) && v.changes > 0 ? toConsensusChange(v.report) : null;
+  return report === null ? null : { symbol, name, date, filing: null, report, changes: v.changes as number };
+}
+
+/** GET /api/stocks/recent-filings: the watchlist's stored filings and broker report changes of the last week. */
+export async function getRecentFilings(): Promise<RecentFilings> {
+  const body = await readStocks('/recent-filings');
+  if (!isRecord(body) || typeof body.dart !== 'boolean' || typeof body.consensus !== 'boolean' || !Array.isArray(body.items)) {
+    throw new Error(BAD_SHAPE);
+  }
+  const items = body.items.map(toRecentFiling);
+  if (items.includes(null)) throw new Error(BAD_SHAPE);
+  return { dart: body.dart, consensus: body.consensus, items: items as RecentFiling[] };
 }
 
 function isDigestFiling(v: unknown): v is DigestFiling {

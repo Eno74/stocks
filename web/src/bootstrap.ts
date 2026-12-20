@@ -20,9 +20,10 @@ import {
   getStockGrades,
   getStockQuotes,
   getStockWatchlist,
+  getWatchlistFigures,
 } from './stocks/api.ts';
 
-/** Events, weather, grades and ECOS figures change a few times a day at most. */
+/** Events, weather, grades, watchlist figures and ECOS figures change a few times a day at most. */
 const SLOW_PERIOD_MS = 15 * 60_000;
 // The timer checks once a minute, so this leaves 5 seconds of slack.
 const MARKET_PERIOD_MS = 55_000;
@@ -43,7 +44,7 @@ async function refreshStocksMarket(): Promise<boolean> {
   return quotes && indices;
 }
 
-const SLOW_TARGETS: readonly RefreshTarget[] = ['stocksEvents', 'stocksWeather', 'stocksGrades', 'economy'];
+const SLOW_TARGETS: readonly RefreshTarget[] = ['stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures', 'economy'];
 
 /** Registers the refreshers and starts the periodic refresh. Returns a function that stops everything. */
 export function startApp(): () => void {
@@ -56,6 +57,7 @@ export function startApp(): () => void {
     stocksEvents: guarded(() => refreshCache(caches.stocksEvents, getStockEvents)),
     stocksWeather: guarded(() => refreshCache(caches.stocksWeather, getMarketWeather)),
     stocksGrades: guarded(() => refreshCache(caches.stocksGrades, getStockGrades)),
+    stocksFigures: guarded(() => refreshCache(caches.stocksFigures, getWatchlistFigures)),
     economy: guarded(() => refreshCache(caches.economy, getEconomyIndicators)),
   });
 

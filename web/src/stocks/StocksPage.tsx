@@ -37,7 +37,7 @@ const MENU: readonly { id: StocksMenu; label: string }[] = [
 ];
 
 const TARGETS: readonly RefreshTarget[] = [
-  'stocksMarket', 'stocksEvents', 'stocksWeather', 'stocksGrades',
+  'stocksMarket', 'stocksEvents', 'stocksWeather', 'stocksGrades', 'stocksFigures',
 ];
 
 /** Keeps the stocks data fresh while a stocks view is on screen. */
@@ -130,7 +130,6 @@ export function StocksPage() {
     : railColumn ? '행을 누르면 종목 화면으로' : '행을 누르면 서랍이 닫히고 종목 화면으로';
   const rail = hasRail ? (
     <WatchRail
-      accountId={account.id}
       selected={tab === 'stock' ? symbol : null}
       note={railNote}
       // Another symbol keeps the stock tab's sub-tab on screen.

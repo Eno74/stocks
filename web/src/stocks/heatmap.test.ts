@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { heatGroups, heatShade, heatSummary, heatTiles, type HeatTile } from './heatmap.ts';
-import type { StockQuote, StockReturnPeriod, StockReturns } from './model.ts';
+import { heatShade, heatSummary, heatTiles, type HeatTile, heatWeights, treemap } from './heatmap.ts';
+import type { StockQuote, StockReturnPeriod, StockReturns, WatchFigures } from './model.ts';
 
 function quote(symbol: string, changeRate: number | null): StockQuote {
   return {
@@ -52,34 +52,72 @@ describe('heatTiles', () => {
   });
 });
 
-describe('heatGroups', () => {
-  it('splits 국내 from 미국, highest first, unknown last, ties in watchlist order', () => {
-    const groups = heatGroups([tile('AAA', 1), tile('005930', null), tile('BBB', null), tile('000660', -2), tile('CCC', 3), tile('DDD', 1)]);
-    expect(groups.map((g) => [g.label, g.tiles.map((t) => t.symbol)])).toEqual([
-      ['국내', ['000660', '005930']],
-      ['미국', ['CCC', 'AAA', 'DDD', 'BBB']],
-    ]);
-  });
-
-  it('leaves out a market without symbols', () => {
-    expect(heatGroups([tile('AAA', 1)]).map((g) => g.market)).toEqual(['US']);
-  });
-});
-
 describe('heatShade', () => {
   it('has no color for an unknown or 0.00% move', () => {
-    expect(heatShade(null, '1d')).toBeUndefined();
-    expect(heatShade(0.004, '1d')).toBeUndefined();
+    expect(heatShade(null, '1d')).toBeNull();
+    expect(heatShade(0.004, '1d')).toBeNull();
   });
 
   it('colors up red and down blue, full at the period scale and beyond', () => {
-    expect(heatShade(3, '1d')).toBe('color-mix(in srgb, var(--stocks-up) 70%, transparent)');
-    expect(heatShade(-9, '1d')).toBe('color-mix(in srgb, var(--stocks-down) 70%, transparent)');
-    expect(heatShade(3, '1m')).toBe('color-mix(in srgb, var(--stocks-up) 18%, transparent)');
+    expect(heatShade(3, '1d')).toEqual({ background: 'color-mix(in srgb, var(--up) 80%, var(--paper))', strength: 80 });
+    expect(heatShade(-9, '1d')?.background).toBe('color-mix(in srgb, var(--dn) 80%, var(--paper))');
+    expect(heatShade(3, '1m')?.strength).toBe(20);
   });
 
   it('keeps a small move visible', () => {
-    expect(heatShade(0.01, '1d')).toBe('color-mix(in srgb, var(--stocks-up) 8%, transparent)');
+    expect(heatShade(0.01, '1d')?.strength).toBe(10);
+  });
+});
+
+describe('heatWeights', () => {
+  const figures = (symbol: string, currency: 'KRW' | 'USD', marketCap: number | null): WatchFigures =>
+    ({ symbol, currency, marketCap, capDate: marketCap === null ? null : '2026-12-18', closes: [] });
+
+  it('sizes by the market cap in won, a missing cap at the median of the others', () => {
+    const tiles = [tile('005930', 1), tile('AAA', 1), tile('BBB', 1), tile('CCC', 1)];
+    const got = heatWeights(tiles, [figures('005930', 'KRW', 4e12), figures('AAA', 'USD', 1e9), figures('BBB', 'USD', null)], 1400);
+    expect(got).toEqual({ weights: [4e12, 1.4e12, 2.7e12, 2.7e12], sized: 2 });
+  });
+
+  it('gives a dollar cap no size without the rate, and every tile the same size without any cap', () => {
+    expect(heatWeights([tile('AAA', 1), tile('005930', 1)], [figures('AAA', 'USD', 1e9), figures('005930', 'KRW', 5e12)], null))
+      .toEqual({ weights: [5e12, 5e12], sized: 1 });
+    expect(heatWeights([tile('AAA', 1), tile('BBB', 1)], [], 1400)).toEqual({ weights: [1, 1], sized: 0 });
+  });
+});
+
+describe('treemap', () => {
+  const area = (r: { w: number; h: number }) => r.w * r.h;
+
+  it('gives every weight its share of the box, inside the box and without overlap', () => {
+    const weights = [6, 6, 4, 3, 2, 2, 1];
+    const rects = treemap(weights, 2.5);
+    const total = weights.reduce((a, b) => a + b, 0);
+    rects.forEach((r, i) => {
+      expect(area(r)).toBeCloseTo((weights[i] as number) / total, 9);
+      expect(r.x).toBeGreaterThanOrEqual(-1e-9);
+      expect(r.y).toBeGreaterThanOrEqual(-1e-9);
+      expect(r.x + r.w).toBeLessThanOrEqual(1 + 1e-9);
+      expect(r.y + r.h).toBeLessThanOrEqual(1 + 1e-9);
+    });
+    for (const [i, a] of rects.entries()) {
+      for (const b of rects.slice(i + 1)) {
+        const overlap = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        expect(overlap).toBeLessThan(1e-9);
+      }
+    }
+  });
+
+  it('puts the biggest weight at the top left and returns the rectangles in input order', () => {
+    const rects = treemap([1, 8, 1], 2);
+    expect(rects[1]).toMatchObject({ x: 0, y: 0 });
+    expect(rects[1]?.h).toBeCloseTo(1);
+    expect(area(rects[0] as { w: number; h: number })).toBeCloseTo(0.1);
+  });
+
+  it('keeps tiles near square in a wide box', () => {
+    const rects = treemap([1, 1, 1, 1], 4);
+    for (const r of rects) expect((r.w * 4) / r.h).toBeCloseTo(1);
   });
 });
 

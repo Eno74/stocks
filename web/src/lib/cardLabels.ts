@@ -9,10 +9,11 @@ export const CARD_LABELS: { readonly [P in GridPageId]: Readonly<Record<CardKey<
   },
   stocksHomeRail: {
     watchlist: '관심 종목',
+    filings: '새 공시·리포트',
   },
   stocksToday: {
     heatmap: '관심 종목 히트맵',
-    alerts: '디스코드 알림',
+    alerts: '알림',
     near: '가설 근접',
     upcoming: '다가오는 일정',
     news: '내 종목 뉴스',

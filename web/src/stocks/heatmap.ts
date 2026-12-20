@@ -1,8 +1,8 @@
 // Watchlist heatmap (#33): one tile per watchlist symbol colored by its move over 1 day, 1 week or
-// 1 month. The day comes from the cached quotes, the week and month from the stored-close returns.
+// 1 month, sized by its market cap in a squarified treemap. The day comes from the cached quotes, the
+// week and month from the stored-close returns, the caps from the stored fundamentals.
 import { RETURN_PERIOD_LABELS } from './returns.ts';
-import type { StockQuote, StockReturnPeriod, StockReturns } from './model.ts';
-import { marketOf } from './stocks.ts';
+import type { StockQuote, StockReturnPeriod, StockReturns, WatchFigures } from './model.ts';
 
 export type HeatmapPeriod = Extract<StockReturnPeriod, '1d' | '1w' | '1m'>;
 
@@ -24,12 +24,6 @@ export interface HeatTile {
   change: number | null;
   /** What the change is measured against, or why it is missing. */
   basis: string;
-}
-
-export interface HeatGroup {
-  market: 'KR' | 'US';
-  label: string;
-  tiles: HeatTile[];
 }
 
 /**
@@ -60,30 +54,121 @@ export function heatTiles(
   });
 }
 
-/** Tiles by market (국내 first), each highest move first; unknown moves last, ties in watchlist order. */
-export function heatGroups(tiles: readonly HeatTile[]): HeatGroup[] {
-  const groups: HeatGroup[] = [
-    { market: 'KR', label: '국내', tiles: [] },
-    { market: 'US', label: '미국', tiles: [] },
-  ];
-  for (const tile of tiles) groups[marketOf(tile.symbol) === 'KR' ? 0 : 1]?.tiles.push(tile);
-  for (const group of groups) {
-    group.tiles.sort((a, b) => {
-      if (a.change === null || b.change === null) return a.change === b.change ? 0 : a.change === null ? 1 : -1;
-      return b.change - a.change;
-    });
-  }
-  return groups.filter((g) => g.tiles.length > 0);
+/** A tile's fill is at least this strong, so a small move still shows its direction. */
+const HEAT_MIN = 10;
+/** The fill at HEAT_FULL and beyond. */
+const HEAT_MAX = 80;
+/** From this fill on, the tile's text turns white. */
+export const HEAT_STRONG = 55;
+
+/**
+ * A tile's fill: the price-direction hue (up red, down blue) mixed into the page, stronger with the move
+ * up to `HEAT_FULL`; `strength` is the percent of hue. Null when unknown or 0.00%.
+ */
+export function heatShade(change: number | null, period: HeatmapPeriod): { background: string; strength: number } | null {
+  if (change === null || Math.abs(change) < 0.005) return null;
+  const strength = Math.max(HEAT_MIN, Math.round(Math.min(1, Math.abs(change) / HEAT_FULL[period]) * HEAT_MAX));
+  return { background: `color-mix(in srgb, var(${change > 0 ? '--up' : '--dn'}) ${strength}%, var(--paper))`, strength };
+}
+
+/** Tile weights of the treemap and what they rest on. */
+export interface HeatWeights {
+  /** One positive weight per tile, in tile order. */
+  weights: number[];
+  /** Tiles sized by their own market cap; the rest take the median of those. */
+  sized: number;
 }
 
 /**
- * A tile's background: the price-direction hue (up red, down blue), stronger with the move up to
- * `HEAT_FULL`; none when unknown or 0.00%.
+ * Each tile's weight: its market cap in won (a dollar cap times `usdKrw`). A tile without a cap (or a
+ * dollar cap without the rate) takes the median of the others, so it shows at a middle size; without
+ * any cap every tile has the same size.
  */
-export function heatShade(change: number | null, period: HeatmapPeriod): string | undefined {
-  if (change === null || Math.abs(change) < 0.005) return undefined;
-  const strength = Math.max(8, Math.round(Math.min(1, Math.abs(change) / HEAT_FULL[period]) * 70));
-  return `color-mix(in srgb, var(${change > 0 ? '--stocks-up' : '--stocks-down'}) ${strength}%, transparent)`;
+export function heatWeights(tiles: readonly HeatTile[], figures: readonly WatchFigures[], usdKrw: number | null): HeatWeights {
+  const capOf = new Map(figures.map((f) => [f.symbol, f] as const));
+  const caps = tiles.map((tile) => {
+    const f = capOf.get(tile.symbol);
+    if (f === undefined || f.marketCap === null || f.marketCap <= 0) return null;
+    if (f.currency === 'KRW') return f.marketCap;
+    return usdKrw === null ? null : f.marketCap * usdKrw;
+  });
+  const known = caps.filter((c) => c !== null).sort((a, b) => a - b);
+  const lo = known[Math.floor((known.length - 1) / 2)];
+  const hi = known[Math.ceil((known.length - 1) / 2)];
+  const mid = lo === undefined || hi === undefined ? 1 : (lo + hi) / 2;
+  return { weights: caps.map((c) => c ?? mid), sized: known.length };
+}
+
+/** A tile's place in the treemap as fractions of the box: left, top, width and height. */
+export interface TreeRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The worst aspect ratio of a row of `areas` laid along a side of length `side`. */
+function worstRatio(areas: readonly number[], side: number): number {
+  const sum = areas.reduce((a, b) => a + b, 0);
+  const max = Math.max(...areas);
+  const min = Math.min(...areas);
+  return Math.max((side * side * max) / (sum * sum), (sum * sum) / (side * side * min));
+}
+
+/**
+ * Squarified treemap (Bruls, Huizing and van Wijk): the box `aspect` times as wide as tall is split into
+ * one rectangle per weight, each with an area in proportion to its weight and as close to square as
+ * the row allows. The biggest weights go first, from the top left. Rectangles come back in input order.
+ */
+export function treemap(weights: readonly number[], aspect: number): TreeRect[] {
+  const total = weights.reduce((a, b) => a + b, 0);
+  const out: TreeRect[] = weights.map(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+  if (total <= 0) return out;
+  const order = weights.map((_, i) => i).sort((a, b) => (weights[b] as number) - (weights[a] as number) || a - b);
+  const area = (i: number) => ((weights[i] as number) / total) * aspect;
+  let x = 0;
+  let y = 0;
+  let w = aspect;
+  let h = 1;
+  const place = (row: readonly number[]) => {
+    const sum = row.reduce((s, i) => s + area(i), 0);
+    if (w >= h) {
+      // A column at the left, its items stacked top to bottom.
+      const t = sum / h;
+      let at = y;
+      for (const i of row) {
+        const size = area(i) / t;
+        out[i] = { x: x / aspect, y: at, w: t / aspect, h: size };
+        at += size;
+      }
+      x += t;
+      w -= t;
+    } else {
+      // A row at the top, its items left to right.
+      const t = sum / w;
+      let at = x;
+      for (const i of row) {
+        const size = area(i) / t;
+        out[i] = { x: at / aspect, y, w: size / aspect, h: t };
+        at += size;
+      }
+      y += t;
+      h -= t;
+    }
+  };
+  let row: number[] = [];
+  for (const i of order) {
+    const side = Math.min(w, h);
+    const areas = row.map(area);
+    if (row.length === 0 || worstRatio([...areas, area(i)], side) <= worstRatio(areas, side)) {
+      row.push(i);
+      continue;
+    }
+    place(row);
+    row = [i];
+  }
+  if (row.length > 0) place(row);
+  return out;
 }
 
 export interface HeatSummary {
