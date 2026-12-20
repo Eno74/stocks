@@ -1,0 +1,221 @@
+package trading
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// alertQueue bounds the alerts waiting to be sent; an alert past it is dropped and logged. Sending
+// never holds up the engine or a request, and a failed alert stops no order (docs/trading.md 8).
+const alertQueue = 64
+
+// Alerts sends the trading alerts (docs/trading.md 8) to the Discord trading channel through post, one
+// at a time in the background (Run): fills, rejections (the broker's and the risk check's), orders
+// whose outcome could not be settled, halt state changes and reconciliation mismatches. Messages name
+// symbols, sleeves, sides, shares and prices; never an account or a won total. A nil *Alerts sends
+// nothing.
+type Alerts struct {
+	post  func(context.Context, []byte) error
+	link  string
+	queue chan alert
+	// haltFailures counts the halt state alerts that failed in a row; the status shows it.
+	haltFailures atomic.Int64
+}
+
+type alert struct {
+	body []byte
+	halt bool
+}
+
+// NewAlerts sends through post, the Discord client's Send of the trading channel; link (the public
+// URL, may be empty) heads each message.
+func NewAlerts(post func(context.Context, []byte) error, link string) *Alerts {
+	return &Alerts{post: post, link: link, queue: make(chan alert, alertQueue)}
+}
+
+// Run sends the queued alerts until ctx ends.
+func (a *Alerts) Run(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case m := <-a.queue:
+			err := a.post(ctx, m.body)
+			if m.halt {
+				if err != nil {
+					a.haltFailures.Add(1)
+				} else {
+					a.haltFailures.Store(0)
+				}
+			}
+			if err != nil && ctx.Err() == nil {
+				log.Printf("trading: alert: %v", err)
+			}
+		}
+	}
+}
+
+// HaltFailures is how many halt state alerts in a row failed to send; 0 without alerts.
+func (a *Alerts) HaltFailures() int {
+	if a == nil {
+		return 0
+	}
+	return int(a.haltFailures.Load())
+}
+
+// alertMessage is Discord's create-message request: one embed, and no mention pings anyone.
+type alertMessage struct {
+	Embeds          []alertEmbed `json:"embeds"`
+	AllowedMentions struct {
+		Parse []string `json:"parse"`
+	} `json:"allowed_mentions"`
+}
+
+type alertEmbed struct {
+	Title       string `json:"title"`
+	URL         string `json:"url,omitempty"`
+	Description string `json:"description"`
+	Color       int    `json:"color"`
+	Timestamp   string `json:"timestamp"`
+}
+
+const (
+	colorFill   = 0x10b981
+	colorReject = 0xf59e0b
+	colorHalt   = 0xef4444
+	colorResume = 0x3b82f6
+)
+
+// send queues one message; halt marks a halt state alert.
+func (a *Alerts) send(title, description string, color int, now time.Time, halt bool) {
+	if a == nil {
+		return
+	}
+	m := alertMessage{Embeds: []alertEmbed{{Title: title, URL: a.link, Description: description, Color: color,
+		Timestamp: now.UTC().Format(time.RFC3339)}}}
+	m.AllowedMentions.Parse = []string{}
+	body, err := json.Marshal(m)
+	if err != nil {
+		log.Printf("trading: alert: %v", err)
+		return
+	}
+	select {
+	case a.queue <- alert{body: body, halt: halt}:
+	default:
+		log.Print("trading: alert dropped: the queue is full")
+		if halt {
+			a.haltFailures.Add(1)
+		}
+	}
+}
+
+var sideText = map[string]string{SideBuy: "매수", SideSell: "매도"}
+
+var haltText = map[Halt]string{HaltActive: "정상(ACTIVE)", HaltReducing: "신규 매수 정지(REDUCING)", HaltHalted: "정지(HALTED)"}
+
+var actorText = map[ActorKind]string{ActorWeb: "웹", ActorAuto: "자동", ActorDiscord: "디스코드"}
+
+var triggerText = map[string]string{
+	string(TriggerDailyLoss): "일 손실 한도", string(TriggerDailyOrders): "일 주문 수 상한", string(TriggerStaleQuotes): "시세 오래됨",
+	string(TriggerDrawdown): "기간 손실 한도", string(TriggerMismatch): "대사 불일치", string(TriggerUnknownOrder): "결과 모르는 주문",
+	string(TriggerBrokerErrors): "증권사 오류 연속", string(TriggerTokenRevoked): "토큰 폐기 반복", string(TriggerClockSkew): "시계 어긋남",
+}
+
+// priceText is a price in its currency: whole won with separators, or dollars and cents.
+func priceText(v float64, currency string) string {
+	if currency == "USD" {
+		return "$" + strconv.FormatFloat(v, 'f', 2, 64)
+	}
+	s := strconv.FormatInt(int64(math.Round(v)), 10)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s + "원"
+}
+
+// orderLine is "**symbol** buy 3주 · 묶음 dca".
+func orderLine(in Intent, shares float64) string {
+	return fmt.Sprintf("**%s** %s %s주 · 묶음 %s", in.Symbol, sideText[in.Side], strconv.FormatFloat(shares, 'f', -1, 64), in.Sleeve)
+}
+
+// fill alerts a fill of in: ev holds its cumulative fills.
+func (a *Alerts) fill(in Intent, ev OrderEvent, now time.Time) {
+	title := "체결"
+	line := orderLine(in, ev.FilledQuantity) + " @ " + priceText(ev.AvgPrice, in.Currency)
+	if ev.Kind == EventPartiallyFilled {
+		title = "부분 체결"
+		line += fmt.Sprintf(" (주문 %s주 중)", strconv.FormatFloat(in.Quantity, 'f', -1, 64))
+	}
+	a.send(title, line, colorFill, now, false)
+}
+
+// brokerRejected alerts the broker's refusal of in with its error code.
+func (a *Alerts) brokerRejected(in Intent, code string, now time.Time) {
+	a.send("주문 거절(증권사)", orderLine(in, in.Quantity)+" — "+code, colorReject, now, false)
+}
+
+// riskRejected alerts the risk check's rejection of in; failed names the checks that failed.
+func (a *Alerts) riskRejected(in Intent, failed string, now time.Time) {
+	a.send("주문 거절(위험 검사)", orderLine(in, in.Quantity)+"\n걸린 검사: "+failed, colorReject, now, false)
+}
+
+// stuck alerts an intent whose sending did not settle within the resend window.
+func (a *Alerts) stuck(in Intent, now time.Time) {
+	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n10분 안에 결과를 확정하지 못해 이 종목의 주문을 막았습니다. 주문 내역을 확인하세요.",
+		colorHalt, now, false)
+}
+
+// haltChanged alerts a change of the halt state to st by actor through action.
+func (a *Alerts) haltChanged(st State, actor ActorKind, action AuditAction, now time.Time) {
+	title, color := "정지 상태: "+haltText[st.Halt], colorHalt
+	if action == AuditResume {
+		title, color = "재개: "+haltText[st.Halt], colorResume
+	}
+	reason := st.Reason
+	if t, ok := triggerText[reason]; ok && actor == ActorAuto {
+		reason = t
+	}
+	line := "주체: " + actorText[actor]
+	if reason != "" {
+		line += " · 이유: " + reason
+	}
+	a.send(title, line, color, now, true)
+}
+
+// mismatch alerts a reconciliation with broker that failed: the engine halts until it passes.
+func (a *Alerts) mismatch(broker Broker, now time.Time) {
+	a.send("대사 불일치", fmt.Sprintf("%s 브로커의 주문·보유가 원장과 맞지 않아 정지했습니다. 원인을 확인한 뒤 웹에서 재개하세요.", broker),
+		colorHalt, now, false)
+}
+
+// failedChecks names the checks of v that failed, the sleeve's and then the account's.
+func failedChecks(v RiskVerdict) string {
+	var parts []string
+	for _, r := range []struct {
+		label string
+		res   RiskResult
+	}{{"묶음", v.Sleeve}, {"계좌", v.Account}} {
+		var names []string
+		for _, c := range r.res.Checks {
+			if !c.OK {
+				names = append(names, c.Check)
+			}
+		}
+		if len(names) > 0 {
+			parts = append(parts, r.label+" "+strings.Join(names, ", "))
+		}
+	}
+	return strings.Join(parts, " · ")
+}

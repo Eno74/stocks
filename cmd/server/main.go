@@ -1,6 +1,7 @@
 // Command server is the stocks service: sign-in, /api/stocks/* with its market data collectors,
-// and the built page. `server backtest ...` runs the grade backtest over a database file instead,
-// and `server import ...` copies the stock data of a dashboard backup into a stocks database.
+// /api/trading/* with the paper trading engine, and the built page. `server backtest ...` runs the
+// grade backtest over a database file instead, and `server import ...` copies the stock data of a
+// dashboard backup into a stocks database.
 package main
 
 import (
@@ -21,14 +22,16 @@ import (
 	"stocks/internal/ratelimit"
 	"stocks/internal/stocks"
 	"stocks/internal/store"
+	"stocks/internal/trading"
 )
 
 // server holds what the routes need.
 type server struct {
 	webDir string // built page directory; empty serves no page
 
-	auth   *auth.Server   // /api/auth/* and the session check of every other route
-	stocks *stocks.Server // /api/stocks/* and the market data collectors
+	auth    *auth.Server   // /api/auth/* and the session check of every other route
+	stocks  *stocks.Server // /api/stocks/* and the market data collectors
+	trading *trading.API   // /api/trading/*
 }
 
 func (s *server) routes() http.Handler {
@@ -44,6 +47,8 @@ func (s *server) routes() http.Handler {
 
 	// Watchlists are per account; the only account that signs in is the owner.
 	s.stocks.Register(mux, authed)
+	// Auto-trading: its state, the owner's halt and resume, its ledger and limits.
+	s.trading.Register(mux, authed)
 	// Bank of Korea ECOS figures of the home tab.
 	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))
 	mux.HandleFunc("GET /api/economy/usdkrw", authed(economy.GetUsdKrwHistory))
@@ -123,7 +128,7 @@ func run() error {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
-	tradingLoop := tradingJob(db, clients.toss, market)
+	engine, alerts, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -132,11 +137,15 @@ func run() error {
 	for _, loop := range discordLoops {
 		go loop(ctx)
 	}
-	if tradingLoop != nil {
-		go tradingLoop(ctx)
+	if alerts != nil {
+		go alerts.Run(ctx)
+	}
+	if runEngine {
+		go engine.Run(ctx)
 	}
 
-	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market}
+	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market,
+		trading: trading.NewAPI(db, engine, alerts, webSession)}
 	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,
 	// a first disclosure fetch; the live price stream sets its own deadline per event.
 	srv := &http.Server{

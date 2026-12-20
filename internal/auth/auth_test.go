@@ -471,6 +471,36 @@ func TestSessionRenewsInItsSecondHalfUpToTheMaximumAge(t *testing.T) {
 	}
 }
 
+// A route behind Authed finds its session, recent only within RecentLogin of signing in; a renewal
+// does not make it recent again.
+func TestAuthedHandsTheRouteItsSession(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	var got Session
+	var found bool
+	h := s.Guard(s.Authed(func(_ http.ResponseWriter, r *http.Request, _ int64) { got, found = SessionOf(r) }))
+	token := signInForTest(t, s, "sub-a", "a@example.com")
+	expect(t, do(h, request{method: "GET", target: "/x", session: token}), http.StatusOK)
+	hash := sha256.Sum256([]byte(token))
+	if !found || got.UserID == 0 || string(got.TokenHash) != string(hash[:]) || !got.Recent(time.Now()) {
+		t.Fatalf("fresh session = %+v (found %v)", got, found)
+	}
+	if got.Recent(got.SignedIn.Add(RecentLogin + time.Second)) {
+		t.Fatal("a session past RecentLogin is recent")
+	}
+	// Signed in 20 minutes ago and renewed since: not recent.
+	old := shared.NowMillis() - (20 * time.Minute).Milliseconds()
+	if _, err := s.db.Exec(`UPDATE sessions SET created_at = ?, expires_at = ?`, old, shared.NowMillis()+time.Hour.Milliseconds()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, do(h, request{method: "GET", target: "/x", session: token}), http.StatusOK)
+	if got.Recent(time.Now()) || got.SignedIn.UnixMilli() != old {
+		t.Fatalf("old session = %+v", got)
+	}
+	if _, ok := SessionOf(httptest.NewRequest("GET", "/x", nil)); ok {
+		t.Fatal("a request outside Authed has a session")
+	}
+}
+
 func TestWritesNeedTheSessionsCSRFToken(t *testing.T) {
 	s, h, _ := newTestServer(t)
 	token := signInForTest(t, s, "sub-a", "a@example.com")

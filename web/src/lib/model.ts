@@ -23,3 +23,257 @@ export interface RatePoint {
   date: string;
   value: number;
 }
+
+// ---- Auto-trading (/api/trading/*, docs/trading.md). Amounts are won unless a field says otherwise;
+// times are RFC 3339 strings.
+
+export type TradingMode = 'off' | 'paper' | 'mock' | 'live';
+/** active: orders flow; reducing: no new buys, sells and cancels only; halted: no orders. */
+export type TradingHalt = 'active' | 'reducing' | 'halted';
+export type TradingActor = 'web' | 'discord' | 'auto';
+
+/** The saved trading state. `reason` is the owner's words, or the trigger of an automatic change. */
+export interface TradingState {
+  mode: TradingMode;
+  halt: TradingHalt;
+  reason: string;
+  /** Null before the engine first saved a state. */
+  changedAt: string | null;
+  /** '' before the engine first saved a state. */
+  changedBy: TradingActor | '';
+}
+
+/** The money of a sleeve or the whole account. */
+export interface TradingBook {
+  /** Null when the capital limit is unset. */
+  capital: number | null;
+  /** Cost of the holdings plus the unfilled part of open buys. */
+  invested: number;
+  /** Market value, unrealized profit, today's profit and the loss from the peak (positive): null
+   * while a holding has no quote. */
+  value: number | null;
+  realized: number;
+  unrealized: number | null;
+  dayPnl: number | null;
+  drawdown: number | null;
+  /** Orders that passed the risk check this trading day. */
+  ordersToday: number;
+}
+
+export interface TradingHolding {
+  symbol: string;
+  currency: 'KRW' | 'USD';
+  quantity: number;
+  /** In the symbol's currency. */
+  avgPrice: number;
+  /** Won. */
+  cost: number;
+  /** The engine's latest trade price in the symbol's currency; null without a quote. */
+  price: number | null;
+  value: number | null;
+  unrealized: number | null;
+}
+
+export interface TradingSleeve extends TradingBook {
+  id: string;
+  /** The strategy's name; '' for a sleeve kept in cash. */
+  strategy: string;
+  /** Share of the capital; null for a sleeve no longer configured that still has fills. */
+  weight: number | null;
+  holdings: TradingHolding[];
+}
+
+export type TradingIntentState =
+  | 'submitting'
+  | 'accepted'
+  | 'partially_filled'
+  | 'filled'
+  | 'canceled'
+  | 'rejected'
+  | 'unknown'
+  | 'stuck';
+
+export type TradingEventKind =
+  | 'sent'
+  | 'accepted'
+  | 'partially_filled'
+  | 'filled'
+  | 'rejected'
+  | 'canceled'
+  | 'unknown'
+  | 'stuck'
+  | 'reconciled';
+
+/** One thing that happened to an order. Fills are cumulative; fx is won per unit of the currency. */
+export interface TradingOrderEvent {
+  id: number;
+  at: string;
+  kind: TradingEventKind;
+  filledQuantity: number | null;
+  avgPrice: number | null;
+  fx: number | null;
+  brokerOrderId: string | null;
+  errorCode: string | null;
+}
+
+/** One check of the risk check: the value measured, its limit (null: unset, which fails) and the outcome. */
+export interface TradingRiskCheck {
+  check: string;
+  value: number;
+  limit: number | null;
+  ok: boolean;
+}
+
+export interface TradingRiskResult {
+  outcome: 'pass' | 'reject' | 'wait';
+  quantity: number;
+  escalate?: TradingHalt;
+  trigger?: string;
+  checks: TradingRiskCheck[];
+}
+
+/** The risk check of an order, against its sleeve and against the account. */
+export interface TradingRiskVerdict {
+  outcome: 'pass' | 'reject' | 'wait';
+  quantity: number;
+  escalate?: TradingHalt;
+  trigger?: string;
+  sleeve: TradingRiskResult;
+  account: TradingRiskResult;
+}
+
+/** One order intent of a sleeve. `events` is present in the log (GET /api/trading/intents) only. */
+export interface TradingIntent {
+  id: number;
+  clientOrderId: string;
+  sleeve: string;
+  signalId: number | null;
+  broker: 'paper' | 'kis-mock' | 'toss';
+  mode: TradingMode;
+  symbol: string;
+  market: 'KR' | 'US';
+  currency: 'KRW' | 'USD';
+  side: 'buy' | 'sell';
+  orderType: 'limit' | 'market';
+  quantity: number;
+  /** In the order's currency; null for a market order. */
+  limitPrice: number | null;
+  expectedAmount: number;
+  filledQuantity: number;
+  riskPassed: boolean;
+  risk: TradingRiskVerdict | null;
+  state: TradingIntentState;
+  brokerOrderId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  events?: TradingOrderEvent[];
+}
+
+/** GET /api/trading/status */
+export interface TradingStatus extends TradingState {
+  /** The engine runs in this server. */
+  running: boolean;
+  /** Its broker matched the ledger since the start: a resume needs it. */
+  reconciled: boolean;
+  /** YYYY-MM-DD, Seoul 07:00 to 07:00. */
+  tradingDay: string;
+  /** When the engine last read quotes; null before. */
+  quotesAt: string | null;
+  usdKrw: number | null;
+  account: TradingBook;
+  sleeves: TradingSleeve[];
+  /** The newest 20 intents, newest first. */
+  recentIntents: TradingIntent[];
+  /** on: alerts go to the Discord trading channel; haltFailures: halt alerts that failed in a row. */
+  alerts: { on: boolean; haltFailures: number };
+}
+
+/** The answer of POST /api/trading/halt and POST /api/trading/resume. */
+export interface TradingHaltResult {
+  changed: boolean;
+  state: TradingState;
+}
+
+/** GET /api/trading/intents?date= */
+export interface TradingIntentLog {
+  date: string;
+  intents: TradingIntent[];
+}
+
+export interface TradingSignal {
+  id: number;
+  sleeve: string;
+  strategy: string;
+  version: number;
+  mode: TradingMode;
+  asOf: string;
+  symbol: string;
+  targetKind: 'quantity' | 'weight';
+  target: number;
+  /** The indicator values the strategy used. */
+  evidence: Record<string, number> | null;
+  createdAt: string;
+}
+
+/** GET /api/trading/signals?date= */
+export interface TradingSignalLog {
+  date: string;
+  signals: TradingSignal[];
+}
+
+export interface TradingDailyPnl {
+  date: string;
+  sleeve: string;
+  realized: number;
+  unrealized: number;
+  fees: number;
+  taxes: number;
+  capital: number;
+}
+
+/** GET /api/trading/pnl?from=&to= */
+export interface TradingPnl {
+  from: string;
+  to: string;
+  rows: TradingDailyPnl[];
+}
+
+export interface TradingAuditEntry {
+  id: number;
+  at: string;
+  actor: TradingActor;
+  action: 'mode' | 'limit' | 'halt' | 'reduce' | 'resume' | 'release';
+  /** mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }. */
+  detail: unknown;
+}
+
+/** GET /api/trading/audit?limit= */
+export interface TradingAudit {
+  entries: TradingAuditEntry[];
+}
+
+export interface TradingLimitKey {
+  key: string;
+  /** Which way a value tightens the limit. */
+  tighter: 'lower' | 'higher';
+  /** STOCKS_TRADING_MAX_* value; null without one. */
+  cap: number | null;
+  default: number | null;
+  /** The account's saved row; null without one. */
+  saved: number | null;
+  /** In force; null when unset (every order needing it is refused). */
+  value: number | null;
+}
+
+export interface TradingSleeveLimits {
+  id: string;
+  weight: number;
+  saved: Record<string, number>;
+  values: Record<string, number>;
+}
+
+/** GET and PUT /api/trading/limits. PUT takes { sleeve?, key, value } and only tightens. */
+export interface TradingLimits {
+  keys: TradingLimitKey[];
+  sleeves: TradingSleeveLimits[];
+}

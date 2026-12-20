@@ -8,7 +8,9 @@ import (
 	"errors"
 
 	"stocks/internal/auth"
+	"stocks/internal/brokerapi/toss"
 	"stocks/internal/stocks"
+	"stocks/internal/trading"
 )
 
 // prepareBuild has nothing to prepare in a production build.
@@ -20,6 +22,13 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 	clients := newBrokerClients()
 	market := stocks.New(db, clients.market())
 	return market, market.Start, clients, nil
+}
+
+// newTrading is the auto-trading engine of STOCKS_TRADING_MODE (tradingEngine) and its alerts, and
+// whether the engine runs: it does whenever there is one.
+func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts, bool) {
+	engine, alerts := tradingEngine(db, tc, market, publicURL)
+	return engine, alerts, engine != nil
 }
 
 // checkBuild refuses to start a production build that could not sign anyone in.

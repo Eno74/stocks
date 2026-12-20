@@ -41,6 +41,10 @@ const (
 	// CSRFHeader carries the session's CSRF token on every state-changing request.
 	CSRFHeader = "X-CSRF-Token"
 
+	// RecentLogin is how long after signing in a session counts as a recent login, which resuming
+	// auto-trading asks for (docs/trading.md 6). A renewal does not make a session recent again.
+	RecentLogin = 15 * time.Minute
+
 	// maxUpstreamBody bounds a token or userinfo response.
 	maxUpstreamBody = 64 << 10
 
@@ -307,6 +311,27 @@ func csrfToken(session string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// Session is the signed-in session of a request that passed Authed.
+type Session struct {
+	UserID    int64
+	TokenHash []byte    // the session's sessions.token_hash
+	SignedIn  time.Time // when its account signed in (sessions.created_at); renewals keep it
+}
+
+// Recent reports whether the session signed in at most RecentLogin before now.
+func (s Session) Recent(now time.Time) bool {
+	d := now.Sub(s.SignedIn)
+	return d >= 0 && d <= RecentLogin
+}
+
+type sessionKey struct{}
+
+// SessionOf is the session Authed resolved for r; false for a request that did not pass Authed.
+func SessionOf(r *http.Request) (Session, bool) {
+	s, ok := r.Context().Value(sessionKey{}).(Session)
+	return s, ok
+}
+
 func (s *Server) endSession(ctx context.Context, w http.ResponseWriter, token string) {
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 	setCookie(w, SessionCookie, "", -1)
@@ -315,6 +340,7 @@ func (s *Server) endSession(ctx context.Context, w http.ResponseWriter, token st
 // Authed resolves the session cookie and calls h with its account, or answers 401. It re-checks
 // the allowlist on every request, demands the session's CSRF token on a state-changing one, marks
 // every response no-store, and renews a session in its second half up to sessionMaxAge after sign-in.
+// h finds the session in its request (SessionOf).
 func (s *Server) Authed(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -356,7 +382,8 @@ func (s *Server) Authed(h func(http.ResponseWriter, *http.Request, int64)) http.
 			}
 			setCookie(w, SessionCookie, cookie.Value, int((renewed-now)/1000))
 		}
-		h(w, r, uid)
+		session := Session{UserID: uid, TokenHash: hashToken(cookie.Value), SignedIn: time.UnixMilli(created)}
+		h(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)), uid)
 	}
 }
 

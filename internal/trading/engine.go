@@ -80,7 +80,8 @@ func checkSleeves(sleeves []Sleeve) error {
 
 // Config is what an engine trades with: quotes and the USD/KRW rate, the strategies' daily closes and
 // earnings (nil: none), the sleeves (none: the engine only follows its orders), the
-// STOCKS_TRADING_MAX_* caps by limit key and the symbols the owner lets it trade.
+// STOCKS_TRADING_MAX_* caps by limit key, the symbols the owner lets it trade, and where its alerts go
+// (nil: nowhere).
 type Config struct {
 	Quotes   QuoteFunc
 	USDKRW   func(context.Context) (float64, error)
@@ -89,6 +90,7 @@ type Config struct {
 	Sleeves  []Sleeve
 	Caps     map[string]float64
 	Universe map[string]bool
+	Alerts   *Alerts
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -109,8 +111,15 @@ type Engine struct {
 	now      func() time.Time
 	newID    func() string
 
+	// busy is held through a tick and through a halt state change of the API, so once a halt returns
+	// no tick that read the state before it is still deciding.
+	busy chan struct{}
+	// seen is what the latest tick that read quotes saw, for the API.
+	seen atomic.Pointer[seenMarket]
+
 	reconciled atomic.Bool
-	mismatch   bool                       // the latest reconciliation failed, logged once
+	mismatch   bool                       // the latest reconciliation failed, logged and alerted once
+	rejected   map[sleeveSymbol]string    // the failed checks of the latest alerted risk rejection
 	closed     map[string]bool            // trading days whose snapshot is written
 	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
 
@@ -136,8 +145,18 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 
 func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
 	return &Engine{ledger: NewLedger(db), broker: broker, match: match, mode: ModePaper, cfg: cfg, now: time.Now,
-		newID: newClientOrderID, closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{}, rests: map[string]string{}}
+		newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{}, waiting: map[sleeveSymbol]time.Time{},
+		rests: map[string]string{}, rejected: map[sleeveSymbol]string{}}
 }
+
+// seenMarket is a tick's market and when it was read.
+type seenMarket struct {
+	at  time.Time
+	mkt market
+}
+
+// Mode is the engine's mode: the cap of the saved one.
+func (e *Engine) Mode() Mode { return e.mode }
 
 // newClientOrderID is a random UUID, the 36 characters a Toss clientOrderId takes.
 func newClientOrderID() string {
@@ -153,7 +172,7 @@ func (e *Engine) Run(ctx context.Context) {
 	ticker := time.NewTicker(tradeEvery)
 	defer ticker.Stop()
 	for {
-		if err := e.tick(ctx); err != nil && ctx.Err() == nil {
+		if err := e.step(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("trading: %v", err)
 		}
 		select {
@@ -164,11 +183,58 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
+// step is one tick under busy.
+func (e *Engine) step(ctx context.Context) error {
+	if err := e.hold(ctx); err != nil {
+		return err
+	}
+	defer func() { <-e.busy }()
+	return e.tick(ctx)
+}
+
+// hold takes busy, waiting for a tick in progress to end.
+func (e *Engine) hold(ctx context.Context) error {
+	select {
+	case e.busy <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // ApplyHalt changes the saved halt state as Ledger.ApplyHalt does, with the engine's reconciliation as
 // the gate of a resume: nothing resumes before the broker reconciled with the ledger since the start.
+// It waits for a tick in progress, so no order follows a halt it applied, and alerts a change.
 func (e *Engine) ApplyHalt(ctx context.Context, r HaltRequest, at time.Time) (State, bool, error) {
+	st, action, err := e.applyHalt(ctx, r, at, eitherWay)
+	return st, action != "", err
+}
+
+func (e *Engine) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
+	if err := e.hold(ctx); err != nil {
+		return State{}, "", err
+	}
+	defer func() { <-e.busy }()
 	r.Reconciled = e.reconciled.Load()
-	return e.ledger.ApplyHalt(ctx, r, at)
+	st, action, err := e.ledger.applyHalt(ctx, r, at, way)
+	if action != "" {
+		e.cfg.Alerts.haltChanged(st, r.Actor.Kind, action, at)
+	}
+	return st, action, err
+}
+
+// Reconciled reports whether the broker reconciled with the ledger since the start and has matched
+// it since: what a resume needs.
+func (e *Engine) Reconciled() bool { return e.reconciled.Load() }
+
+// Seen is the latest tick's quotes by symbol and USD/KRW rate (0 when no dollar symbol needed one) and
+// when they were read; zero time before any tick read quotes.
+func (e *Engine) Seen() (map[string]Quote, float64, time.Time) {
+	s := e.seen.Load()
+	if s == nil {
+		return nil, 0, time.Time{}
+	}
+	return s.mkt.quotes, s.mkt.usdkrw, s.at
 }
 
 // rank orders the modes by how far orders go: off, paper, mock, live.
@@ -216,9 +282,12 @@ func (e *Engine) tick(ctx context.Context) error {
 	if !quoted {
 		// Orders are still followed; nothing is filled, decided or snapshot without quotes.
 		log.Printf("trading: quotes: %v", err)
-	} else if e.match != nil {
-		if err := e.match(ctx, mkt.quotes); err != nil {
-			return err
+	} else {
+		e.seen.Store(&seenMarket{at: now, mkt: mkt})
+		if e.match != nil {
+			if err := e.match(ctx, mkt.quotes); err != nil {
+				return err
+			}
 		}
 	}
 	if !e.reconciled.Load() {
@@ -229,6 +298,7 @@ func (e *Engine) tick(ctx context.Context) error {
 		return err
 	} else if !agree {
 		e.reconciled.Store(false)
+		e.mismatched(now)
 		return e.autoHalt(ctx, now, TriggerMismatch)
 	}
 	if !quoted {
@@ -381,15 +451,27 @@ func (e *Engine) read(ctx context.Context, open []Intent, books map[string]*posi
 
 // autoHalt tightens the saved halt state to what t calls for. A state already as tight stays.
 func (e *Engine) autoHalt(ctx context.Context, now time.Time, t HaltTrigger) error {
-	_, changed, err := e.ledger.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorAuto}, To: t.Halt(), Reason: string(t)}, now)
+	st, action, err := e.ledger.applyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorAuto}, To: t.Halt(), Reason: string(t)}, now, eitherWay)
 	if errors.Is(err, ErrHalt) {
 		// Only a loosening is refused to the server: the saved state is tighter already.
 		return nil
 	}
-	if changed {
+	if action != "" {
 		log.Printf("trading: %s (%s)", t.Halt(), t)
+		e.cfg.Alerts.haltChanged(st, ActorAuto, action, now)
 	}
 	return err
+}
+
+// mismatched logs and alerts, once until a reconciliation passes, that the broker does not match the
+// ledger.
+func (e *Engine) mismatched(now time.Time) {
+	if e.mismatch {
+		return
+	}
+	e.mismatch = true
+	log.Printf("trading: the %s broker does not match the ledger; halted until it does and the owner resumes", e.broker.Broker())
+	e.cfg.Alerts.mismatch(e.broker.Broker(), now)
 }
 
 // reconcile is the check after a start (docs/trading.md 8, 재시작 때 복구): it settles the intents in
@@ -406,10 +488,7 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 		}
 	}
 	if !agree {
-		if !e.mismatch {
-			log.Printf("trading: the %s broker does not match the ledger; halted until it does and the owner resumes", e.broker.Broker())
-			e.mismatch = true
-		}
+		e.mismatched(now)
 		return false, e.autoHalt(ctx, now, TriggerMismatch)
 	}
 	e.mismatch = false
@@ -561,6 +640,14 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 		log.Printf("trading: intent %d %s (%s)", in.ID, ev.Kind, ev.ErrorCode)
 	case ev.Kind != EventSent && ev.Kind != EventReconciled:
 		log.Printf("trading: intent %d %s", in.ID, ev.Kind)
+	}
+	switch ev.Kind {
+	case EventFilled, EventPartiallyFilled:
+		e.cfg.Alerts.fill(in, ev, now)
+	case EventRejected:
+		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, now)
+	case EventStuck:
+		e.cfg.Alerts.stuck(in, now)
 	}
 	return nil
 }
@@ -873,8 +960,10 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 			if err != nil {
 				return err
 			}
-			delete(e.waiting, sleeveSymbol{c.sleeve.ID, c.target.Symbol})
+			key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
+			delete(e.waiting, key)
 			if in.RiskPassed {
+				delete(e.rejected, key)
 				counts[c.sleeve.ID]++
 				open = append(open, in)
 				if err := e.send(ctx, now, in); err != nil {
@@ -882,6 +971,11 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 				}
 			} else {
 				log.Printf("trading: intent %d rejected by the risk check", in.ID)
+				// A standing rejection is written every retryRejected; it is alerted when its checks change.
+				if failed := failedChecks(v); e.rejected[key] != failed {
+					e.rejected[key] = failed
+					e.cfg.Alerts.riskRejected(in, failed, now)
+				}
 			}
 		}
 		if v.Escalate != "" {

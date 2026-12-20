@@ -9,12 +9,12 @@
 | 경로 | 맡은 일 |
 |---|---|
 | `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약과 알림 켜기(`discord.go`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
-| `internal/auth` | Google 로그인(`/api/auth/*`), 서버 세션, 요청마다의 허용 목록 확인(`Authed`), 교차 출처 쓰기 차단과 응답 보안 헤더(`Guard`), 세션에 묶인 CSRF 토큰. `dev.go`는 `-tags dev` 빌드의 테스트 로그인 |
+| `internal/auth` | Google 로그인(`/api/auth/*`), 서버 세션, 요청마다의 허용 목록 확인(`Authed`), 교차 출처 쓰기 차단과 응답 보안 헤더(`Guard`), 세션에 묶인 CSRF 토큰, 경로가 읽는 세션과 최근 로그인 판정(`SessionOf`, `RecentLogin` 15분). `dev.go`는 `-tags dev` 빌드의 테스트 로그인 |
 | `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), 공시 AI 요약(`filing_digest.go`, DeepSeek 클라이언트 `filing_digest_deepseek.go`), KRX·NYSE 거래일과 정규장 판정(`market_calendar.go`, 휴장일 표는 `internal/shared/calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도). 보내기만 한다(`discord-summary.md`) |
 | `internal/economy` | 한국은행 ECOS 조회(`/api/economy/indicators`, `/api/economy/usdkrw`) |
 | `internal/store` | SQLite(`modernc.org/sqlite`) 열기와 embed한 스키마 `schema.sql` 적용 |
-| `internal/trading` | 자동투자(`trading.md`). 원장 읽기·쓰기(`Ledger`, `ledger.go`): 거래 상태·한도·신호·주문 의도와 이벤트·일일 보유와 손익·감사. 위험 검사(`risk.go`, `limits.go`), 긴급 정지 상태 머신(`halt.go`), 주문용 장 시간 판정(`session.go`)의 순수 함수. 엔진과 실행기(`engine.go`), 묶음별 보유·손익 계산(`book.go`), 전략 인터페이스(`strategy.go`)와 첫 묶음 조합의 전략 네 개(`strategies.go`: 정기 적립·현금·듀얼 모멘텀·실적 드리프트), 증권사 어댑터 인터페이스(`broker.go`)와 서버 안의 페이퍼 브로커(`paper.go`), 토스 시세 권한 객체로 읽는 시세·원/달러(`quotes.go`), 환경변수(`config.go`). `STOCKS_TRADING_MODE=paper`일 때만 `cmd/server`가 엔진을 돌리고, 증권사에는 시세 조회만 한다 |
+| `internal/trading` | 자동투자(`trading.md`). 원장 읽기·쓰기(`Ledger`, `ledger.go`): 거래 상태·한도·신호·주문 의도와 이벤트·일일 보유와 손익·감사. 위험 검사(`risk.go`, `limits.go`), 긴급 정지 상태 머신(`halt.go`), 주문용 장 시간 판정(`session.go`)의 순수 함수. 엔진과 실행기(`engine.go`), 묶음별 보유·손익 계산(`book.go`), 전략 인터페이스(`strategy.go`)와 첫 묶음 조합의 전략 네 개(`strategies.go`: 정기 적립·현금·듀얼 모멘텀·실적 드리프트), 증권사 어댑터 인터페이스(`broker.go`)와 서버 안의 페이퍼 브로커(`paper.go`), 토스 시세 권한 객체로 읽는 시세·원/달러(`quotes.go`), 환경변수(`config.go`), `/api/trading/*`(`API`, `api.go`), 디스코드 거래 알림(`Alerts`, `alerts.go`). `demo_dev.go`는 `-tags dev` 빌드의 예시 데이터. `STOCKS_TRADING_MODE=paper`일 때만 `cmd/server`가 엔진을 돌리고, 증권사에는 시세 조회만 한다 |
 | `internal/shared` | 공용 도우미(`WriteJSON`, `InternalError`, `EnvOr`, `Seoul`, `DateLayout`, `NowMillis`), KRX·NYSE 휴장일과 장 시간 표(`calendar.go`, `NewYork`) |
 | `internal/ratelimit` | 클라이언트별 요청 수 제한(로그인 경로) |
 | `internal/testutil` | 기능 패키지 테스트의 요청 도우미. 테스트만 import한다 |
@@ -242,6 +242,15 @@
 | GET | `/api/stocks/morning-summary` | 없음 | 200 `MorningSummaryStatus { on, time, sentAt }`. 이 서버가 디스코드 아침 요약을 보내는지(`on`, 서버가 요약 루프를 시작했을 때만 참)와 그 시각(`time`, 서울 `HH:MM`, 꺼져 있으면 `null`), 마지막으로 보낸 시각(`sentAt`, `discord_summaries`의 가장 최근 행, RFC 3339, 없으면 `null`). 홈 '아침 요약' 카드의 머리줄이다. 메시지 내용은 저장하지 않으므로 돌려주지 않는다 |
 | GET | `/api/economy/indicators` | 없음 | 200 `EconomyIndicator[]` ECOS 100대 통계지표 순서대로. 서버가 1시간(실패 2분) 캐시한다. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과 포함) 502 |
 | GET | `/api/economy/usdkrw` | 없음 | 200 `RatePoint[]` ECOS 731Y001(주요국 통화의 대원화환율, 일별) 원/미국달러 매매기준율의 최근 92일, 오래된 것부터. 값이 빈 날은 뺀다. 서버가 1시간(실패 2분) 캐시한다. 주식 홈 '시장 날씨' 카드 '자세히'의 원/달러 추이 선. `ECOS_API_KEY` 미설정 503, 상위 실패(잘못된 키·한도 초과·형식 오류 포함) 502 |
+| GET | `/api/trading/status` | 없음 | 200 `TradingStatus`. 저장된 모드·정지 상태(`halt`, `reason`, `changedAt`, `changedBy`), 이 서버에서 엔진이 도는지(`running`)와 뜬 뒤 대사를 통과했는지(`reconciled`), 거래일(서울 07:00 기준), 엔진이 마지막으로 읽은 시세 시각과 원/달러, 계좌와 묶음별 자금·투입액·평가액·실현·평가 손익·오늘 손익·고점 대비 손실·오늘 주문 수(묶음은 보유 종목도), 최근 주문 의도 20개(최신순), 거래 알림 상태. 시세가 없는 보유가 있으면 평가 값은 `null`. 원장과 엔진의 마지막 시세만 읽는다 |
+| POST | `/api/trading/halt` | `{ to?, reason? }`만, `to`는 `halted`(기본)·`reducing`, `reason` 200자 | 200 `TradingHaltResult { changed, state }`. 조이기만 한다. 엔진이 돌면 진행 중인 확인이 끝난 뒤 저장한다. 형식 오류 400, 지금 상태보다 느슨한 `to` 409 |
+| POST | `/api/trading/resume` | `{ to?, reason? }`만, `to`는 `active`(기본)·`reducing`, `reason` 200자 | 200 `TradingHaltResult`. 풀기만 한다. 형식 오류 400, 로그인한 지 15분이 지난 세션 403, 엔진이 돌지 않으면 503, 뜬 뒤 대사를 통과하지 않았거나 지금 상태보다 조이는 `to`면 409 |
+| GET | `/api/trading/intents?date=` | `date` `YYYY-MM-DD`(기본 오늘 거래일) | 200 `TradingIntentLog { date, intents }`. 그 거래일(서울 07:00부터 24시간)에 만든 주문 의도와 각 이벤트, 오래된 것부터. 형식 오류 400 |
+| GET | `/api/trading/signals?date=` | `date` `YYYY-MM-DD`(기본 오늘 거래일) | 200 `TradingSignalLog { date, signals }`. 그 거래일의 전략 신호와 판단 근거, 오래된 것부터. 형식 오류 400 |
+| GET | `/api/trading/pnl?from=&to=` | 거래일 `YYYY-MM-DD`(기본 오늘까지 90일) | 200 `TradingPnl { from, to, rows }`. 묶음별 일일 손익 행, 오래된 것부터. 형식 오류·`from > to` 400 |
+| GET | `/api/trading/audit?limit=` | `limit` 1~200(기본 50) | 200 `TradingAudit { entries }`. 모드·한도·정지·재개 감사, 최신순. 계정과 세션은 빼고 주체(`web`·`discord`·`auto`)만. 범위 오류 400 |
+| GET | `/api/trading/limits` | 없음 | 200 `TradingLimits { keys, sleeves }`. 한도 키마다 조이는 방향·상한(`STOCKS_TRADING_MAX_*`)·기본값·계좌 행·지금 값, 묶음마다 행과 지금 값 |
+| PUT | `/api/trading/limits` | `{ sleeve?, key, value }`만 | 200 `TradingLimits`. 계좌(`sleeve` 없음) 또는 설정된 묶음의 한도 하나를 저장한다. 상한 안이고 지금 값보다 같거나 조이는 값만(`market_orders`는 0·1). 그 밖은 400 |
 | GET | `/api/summary` | `Authorization: Bearer <STOCKS_SUMMARY_TOKEN>`. 세션 쿠키·CSRF와 무관하고 인자가 없다 | 200 `Summary { asOf, weather, items }`(`design.md` 7절). 소유자 관심 종목 순서대로 최대 20개의 `symbol`·`name`·`currency`·`price`·`changeRate`(퍼센트)·`grade`. 토스 키가 있으면 현재가, 없거나 실패하면 저장된 마지막 종가이며 모르는 값은 `null`. 저장된 행만 읽고 쓰지 않는다. 토큰 없음·불일치 401, 클라이언트별 분당 60회 초과 429, `STOCKS_SUMMARY_TOKEN`이 없거나 32자 미만이면 503(꺼짐), 소유자 미설정 503. 이 토큰은 다른 경로에서 아무 권한이 없다 |
 
 `-tags dev` 빌드에만 `GET /dev`(테스트 로그인 버튼)와 `POST /api/dev/login`이 있다. 같은 기계의 브라우저가 서버에 직접 붙은 요청에만 답하고, 배포 빌드에는 코드가 들어가지 않는다(CI가 실행 파일에서 확인한다).
@@ -258,6 +267,7 @@
 | `STOCKS_MEMBER_EMAILS` | 읽지 않는다. 구성원 계정을 없앤 뒤(5절) 남은 이름이다. 값이 있으면 서버는 그대로 시작하고 경고 한 줄을 남기며, 그 계정들은 로그인하지 못한다. 환경 파일에서 지워도 된다 |
 | `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다(`deploy/switch-over.sh`가 양쪽에 넣는다). 서버는 SHA-256만 메모리에 둔다 |
 | `STOCKS_DISCORD_BOT_TOKEN`, `STOCKS_DISCORD_CHANNEL_ID` | 선택. 디스코드 아침 요약과 가격·가설 알림, 중요 공시 알림(`discord-summary.md`)의 봇 토큰과 받을 채널 ID(숫자). 둘 다 있어야 켜지고, 둘 다 비면 꺼진 채로 나머지는 그대로 돈다. 하나만 있거나 채널 ID가 숫자가 아니면 꺼지고 변수 이름만 로그에 남긴다. 가격·가설 알림은 토스 키(`TOSS_CLIENT_ID`·`TOSS_CLIENT_SECRET`)도 있어야 돌고, 국내 공시 알림은 `DART_API_KEY`가 있어야 한다. 애플리케이션 ID·퍼블릭 키는 쓰지 않는다(슬래시 명령 없음) |
+| `STOCKS_DISCORD_TRADE_CHANNEL_ID` | 선택. 자동투자 거래 알림(체결·거절·정지·대사 불일치, `trading.md` 8절)을 받을 채널 ID(숫자). 봇은 `STOCKS_DISCORD_BOT_TOKEN` 그대로다. 페이퍼 엔진이 돌 때만 읽고, 비우면 거래 알림만 꺼진다. 봇 토큰이 없거나 채널 ID가 숫자가 아니면 꺼지고 변수 이름만 로그에 남긴다 |
 | `STOCKS_DISCORD_SUMMARY_TIME` | 선택. 아침 요약을 보내는 서울 시각 `HH:MM`, 기본 `08:30`. 형식이 틀리면 요약만 꺼지고 알림은 그대로 돈다 |
 | `STOCKS_DEEPSEEK_API_KEY` | 선택. 공시 AI 요약(2절)의 DeepSeek API 키. 이 기능 전용으로 따로 만든다. 비우면 요약이 꺼지고(저장된 요약은 그대로 보인다) 나머지는 그대로 돈다 |
 | `STOCKS_DEEPSEEK_MODEL` | 선택. 요약에 쓸 DeepSeek 모델 이름, 기본 `deepseek-flash`. 생각 모드는 늘 끈다 |

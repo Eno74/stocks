@@ -4,30 +4,34 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"net/http"
+	"time"
 
+	"stocks/internal/auth"
 	"stocks/internal/brokerapi/toss"
 	"stocks/internal/stocks"
 	"stocks/internal/trading"
 )
 
-// tradingJob is the auto-trading engine loop when STOCKS_TRADING_MODE is paper (docs/trading.md 5), nil
-// when it is off or cannot run; why is logged by variable name only. Its quotes and USD/KRW rate come
-// through the market-data capability of tc, the Toss client stocks uses, so both share its one token;
-// its strategies' daily closes and earnings come from market's store, and the symbols they read join
+// tradingEngine is the auto-trading engine when STOCKS_TRADING_MODE is paper (docs/trading.md 5) and
+// the alerts it sends to the Discord trading channel (nil without one); a nil engine when trading is
+// off or cannot run, why logged by variable name only. Its quotes and USD/KRW rate come through the
+// market-data capability of tc, the Toss client stocks uses, so both share its one token; its
+// strategies' daily closes and earnings come from market's store, and the symbols they read join
 // market's daily collections (so call it before the collectors start). No order capability is built:
 // the paper broker is in the server.
-func tradingJob(db *sql.DB, tc *toss.Client, market *stocks.Server) func(context.Context) {
+func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts) {
 	mode, err := trading.ModeFromEnv()
 	if err != nil {
 		log.Printf("%v: auto-trading is off", err)
-		return nil
+		return nil, nil
 	}
 	if mode == trading.ModeOff {
-		return nil
+		return nil, nil
 	}
 	if tc == nil {
 		log.Print("TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: paper trading is off")
-		return nil
+		return nil, nil
 	}
 	cfg, problems := trading.ConfigFromEnv()
 	for _, p := range problems {
@@ -35,14 +39,22 @@ func tradingJob(db *sql.DB, tc *toss.Client, market *stocks.Server) func(context
 	}
 	cfg.Quotes, cfg.USDKRW = trading.TossQuotes(tc.Market()), trading.TossUSDKRW(tc.Market())
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
+	cfg.Alerts = tradingAlerts(publicURL)
 	engine, err := trading.NewPaperEngine(db, cfg)
 	if err != nil {
 		log.Printf("%v: paper trading is off", err)
-		return nil
+		return nil, nil
 	}
 	market.CollectAlso(trading.SleeveSymbols(cfg.Sleeves))
 	log.Printf("paper trading: %d sleeves; halted until the paper broker reconciles, then under the saved halt state", len(cfg.Sleeves))
-	return engine.Run
+	return engine, cfg.Alerts
+}
+
+// webSession is what the trading API reads of a request's session: its audit reference and whether
+// it signed in recently (auth.RecentLogin).
+func webSession(r *http.Request) trading.WebSession {
+	s, _ := auth.SessionOf(r)
+	return trading.WebSession{Ref: trading.SessionRef(s.TokenHash), Recent: s.Recent(time.Now())}
 }
 
 // tradingDaily reads the strategies' total-return closes from market's Yahoo history.

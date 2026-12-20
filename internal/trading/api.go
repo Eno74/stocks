@@ -1,0 +1,773 @@
+package trading
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"stocks/internal/shared"
+)
+
+const (
+	maxReason        = 200 // runes of the owner's reason for a halt or a resume
+	maxAPIBody       = 4 << 10
+	recentIntents    = 20 // intents the status lists
+	defaultAuditRows = 50
+	maxAuditRows     = 200
+	defaultPnLDays   = 90
+)
+
+// limitOrder lists the limit keys in the order of docs/trading.md 5.
+var limitOrder = []string{LimitCapitalKRW, LimitOrderAmountKRW, LimitPositionWeight, LimitPriceBand, LimitDailyLoss,
+	LimitDrawdown, LimitDailyOrders, LimitCooldownMin, LimitQuoteAgeSec, LimitMarketOrders, LimitWindowOpenMin,
+	LimitWindowCloseMin}
+
+// WebSession is what the API knows of the signed-in session of a request: its reference in the audit
+// (SessionRef of its token hash) and whether it signed in recently, which a resume needs.
+type WebSession struct {
+	Ref    []byte
+	Recent bool
+}
+
+// API is /api/trading/* (docs/architecture.md 3): the trading state with each sleeve's capital,
+// holdings and profit, the owner's halt and resume, the ledger's log and the risk limits, which the
+// owner may only tighten. It reads the ledger and the engine's latest quotes; nothing it serves calls a
+// broker.
+type API struct {
+	ledger  *Ledger
+	engine  *Engine // nil while trading is off in this process
+	alerts  *Alerts // nil without the trading channel
+	session func(*http.Request) WebSession
+	now     func() time.Time
+}
+
+// NewAPI serves the ledger of db and engine (nil when trading is off). session reads the session of a
+// request that passed the session check.
+func NewAPI(db *sql.DB, engine *Engine, alerts *Alerts, session func(*http.Request) WebSession) *API {
+	return &API{ledger: NewLedger(db), engine: engine, alerts: alerts, session: session, now: time.Now}
+}
+
+// Register adds /api/trading/*, each route behind authed.
+func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/trading/status", authed(a.getStatus))
+	mux.HandleFunc("POST /api/trading/halt", authed(a.postHalt))
+	mux.HandleFunc("POST /api/trading/resume", authed(a.postResume))
+	mux.HandleFunc("GET /api/trading/intents", authed(a.getIntents))
+	mux.HandleFunc("GET /api/trading/signals", authed(a.getSignals))
+	mux.HandleFunc("GET /api/trading/pnl", authed(a.getPnL))
+	mux.HandleFunc("GET /api/trading/audit", authed(a.getAudit))
+	mux.HandleFunc("GET /api/trading/limits", authed(a.getLimits))
+	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
+}
+
+// broker is the broker whose ledger the API shows: the engine's, else the paper broker (the only one).
+func (a *API) broker() Broker {
+	if a.engine != nil {
+		return a.engine.broker.Broker()
+	}
+	return BrokerPaper
+}
+
+// config is the engine's sleeves, caps and defaults; none while trading is off.
+func (a *API) config() ([]Sleeve, map[string]float64, map[string]float64) {
+	if a.engine == nil {
+		return nil, nil, nil
+	}
+	return a.engine.cfg.Sleeves, a.engine.cfg.Caps, a.engine.defaults
+}
+
+// ---- JSON ----
+
+// stamp is t in RFC 3339 UTC, nil for zero.
+func stamp(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	return new(t.UTC().Format(time.RFC3339))
+}
+
+// rawJSON is b, nil (null) for none: an empty raw message does not marshal.
+func rawJSON(b []byte) json.RawMessage {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+// optional is s, nil (null) for "".
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return new(s)
+}
+
+type stateJSON struct {
+	Mode      Mode      `json:"mode"`
+	Halt      Halt      `json:"halt"`
+	Reason    string    `json:"reason"`
+	ChangedAt *string   `json:"changedAt"`
+	ChangedBy ActorKind `json:"changedBy"`
+}
+
+func stateOut(st State) stateJSON {
+	return stateJSON{Mode: st.Mode, Halt: st.Halt, Reason: st.Reason, ChangedAt: stamp(st.ChangedAt), ChangedBy: st.ChangedBy}
+}
+
+// bookJSON is the money of a sleeve or the account, in won. Value, Unrealized, DayPnL and Drawdown are
+// null while a holding has no quote (or a dollar holding no rate).
+type bookJSON struct {
+	Capital     *float64 `json:"capital"`
+	Invested    float64  `json:"invested"`
+	Value       *float64 `json:"value"`
+	Realized    float64  `json:"realized"`
+	Unrealized  *float64 `json:"unrealized"`
+	DayPnL      *float64 `json:"dayPnl"`
+	Drawdown    *float64 `json:"drawdown"`
+	OrdersToday int      `json:"ordersToday"`
+}
+
+type holdingJSON struct {
+	Symbol     string   `json:"symbol"`
+	Currency   string   `json:"currency"`
+	Quantity   float64  `json:"quantity"`
+	AvgPrice   float64  `json:"avgPrice"`
+	Cost       float64  `json:"cost"`
+	Price      *float64 `json:"price"`
+	Value      *float64 `json:"value"`
+	Unrealized *float64 `json:"unrealized"`
+}
+
+type sleeveJSON struct {
+	ID       string   `json:"id"`
+	Strategy string   `json:"strategy"`
+	Weight   *float64 `json:"weight"`
+	bookJSON
+	Holdings []holdingJSON `json:"holdings"`
+}
+
+type eventJSON struct {
+	ID             int64     `json:"id"`
+	At             string    `json:"at"`
+	Kind           EventKind `json:"kind"`
+	FilledQuantity *float64  `json:"filledQuantity"`
+	AvgPrice       *float64  `json:"avgPrice"`
+	FX             *float64  `json:"fx"`
+	BrokerOrderID  *string   `json:"brokerOrderId"`
+	ErrorCode      *string   `json:"errorCode"`
+}
+
+type intentJSON struct {
+	ID             int64           `json:"id"`
+	ClientOrderID  string          `json:"clientOrderId"`
+	Sleeve         string          `json:"sleeve"`
+	SignalID       *int64          `json:"signalId"`
+	Broker         Broker          `json:"broker"`
+	Mode           Mode            `json:"mode"`
+	Symbol         string          `json:"symbol"`
+	Market         string          `json:"market"`
+	Currency       string          `json:"currency"`
+	Side           string          `json:"side"`
+	OrderType      string          `json:"orderType"`
+	Quantity       float64         `json:"quantity"`
+	LimitPrice     *float64        `json:"limitPrice"`
+	ExpectedAmount float64         `json:"expectedAmount"`
+	FilledQuantity float64         `json:"filledQuantity"`
+	RiskPassed     bool            `json:"riskPassed"`
+	Risk           json.RawMessage `json:"risk"`
+	State          IntentState     `json:"state"`
+	BrokerOrderID  *string         `json:"brokerOrderId"`
+	CreatedAt      string          `json:"createdAt"`
+	UpdatedAt      string          `json:"updatedAt"`
+	Events         []eventJSON     `json:"events,omitempty"`
+}
+
+func intentOut(in Intent, filled float64) intentJSON {
+	out := intentJSON{ID: in.ID, ClientOrderID: in.ClientOrderID, Sleeve: in.Sleeve, Broker: in.Broker, Mode: in.Mode,
+		Symbol: in.Symbol, Market: in.Market, Currency: in.Currency, Side: in.Side, OrderType: in.OrderType,
+		Quantity: in.Quantity, ExpectedAmount: in.ExpectedAmount, FilledQuantity: filled, RiskPassed: in.RiskPassed,
+		Risk: rawJSON(in.Risk), State: in.State, BrokerOrderID: optional(in.BrokerOrderID), CreatedAt: *stamp(in.CreatedAt),
+		UpdatedAt: *stamp(in.UpdatedAt)}
+	if in.SignalID != 0 {
+		out.SignalID = new(in.SignalID)
+	}
+	if in.LimitPrice != 0 {
+		out.LimitPrice = new(in.LimitPrice)
+	}
+	return out
+}
+
+func eventOut(e OrderEvent) eventJSON {
+	out := eventJSON{ID: e.ID, At: *stamp(e.At), Kind: e.Kind, BrokerOrderID: optional(e.BrokerOrderID), ErrorCode: optional(e.ErrorCode)}
+	if e.FilledQuantity != 0 {
+		out.FilledQuantity, out.AvgPrice, out.FX = new(e.FilledQuantity), new(e.AvgPrice), new(e.FX)
+	}
+	return out
+}
+
+// ---- status ----
+
+type statusJSON struct {
+	stateJSON
+	// Running: the engine runs in this process. Reconciled: its broker matched the ledger since the
+	// start, which a resume needs.
+	Running    bool         `json:"running"`
+	Reconciled bool         `json:"reconciled"`
+	TradingDay string       `json:"tradingDay"`
+	QuotesAt   *string      `json:"quotesAt"`
+	USDKRW     *float64     `json:"usdKrw"`
+	Account    bookJSON     `json:"account"`
+	Sleeves    []sleeveJSON `json:"sleeves"`
+	Recent     []intentJSON `json:"recentIntents"`
+	Alerts     struct {
+		On           bool `json:"on"`
+		HaltFailures int  `json:"haltFailures"`
+	} `json:"alerts"`
+}
+
+// measure is the money of the sleeves ps (with open, their intents in flight, and rows, their daily
+// rows) at the quotes, and their holdings when listed.
+func measure(ps []*positions, open []Intent, rows []DailyPnL, quotes map[string]Quote, usdkrw float64, now time.Time) (bookJSON, []holdingJSON) {
+	b := bookJSON{Invested: invested(ps, open, usdkrw)}
+	holdings := []holdingJSON{}
+	value, unrealized, priced := 0.0, 0.0, true
+	for _, p := range ps {
+		for _, v := range p.realized {
+			b.Realized += v
+		}
+		for symbol, l := range p.lots {
+			if l.qty == 0 {
+				continue
+			}
+			h := holdingJSON{Symbol: symbol, Currency: l.currency, Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost}
+			q, ok := quotes[symbol]
+			if fx := wonPer(l.currency, usdkrw); ok && q.Price > 0 && fx > 0 {
+				v := l.qty * q.Price * fx
+				h.Price, h.Value, h.Unrealized = new(q.Price), new(v), new(v-l.cost)
+				value += v
+				unrealized += v - l.cost
+			} else {
+				priced = false
+			}
+			holdings = append(holdings, h)
+		}
+	}
+	sort.Slice(holdings, func(i, j int) bool { return holdings[i].Symbol < holdings[j].Symbol })
+	if priced {
+		b.Value, b.Unrealized = new(value), new(unrealized)
+	}
+	if day, drawdown, ok := pnl(ps, now, quotes, usdkrw, rows); ok {
+		b.DayPnL, b.Drawdown = new(day), new(drawdown)
+	}
+	return b, holdings
+}
+
+func (a *API) getStatus(w http.ResponseWriter, r *http.Request, _ int64) {
+	ctx, now, broker := r.Context(), a.now(), a.broker()
+	st, err := a.ledger.State(ctx)
+	if err != nil {
+		shared.InternalError(w, "read trading state", err)
+		return
+	}
+	saved, err := a.ledger.Limits(ctx)
+	if err != nil {
+		shared.InternalError(w, "read trading limits", err)
+		return
+	}
+	fills, err := a.ledger.fills(ctx, broker)
+	if err != nil {
+		shared.InternalError(w, "read trading fills", err)
+		return
+	}
+	inFlight, err := a.ledger.OpenIntents(ctx)
+	if err != nil {
+		shared.InternalError(w, "read open intents", err)
+		return
+	}
+	rows, err := a.ledger.PnL(ctx, broker, "", tradingDay(now))
+	if err != nil {
+		shared.InternalError(w, "read daily profit", err)
+		return
+	}
+	counts, err := a.ledger.passedSince(ctx, broker, dayStart(now))
+	if err != nil {
+		shared.InternalError(w, "count orders", err)
+		return
+	}
+	recent, err := a.ledger.RecentIntents(ctx, recentIntents)
+	if err != nil {
+		shared.InternalError(w, "read recent intents", err)
+		return
+	}
+	books := replay(fills)
+	var open []Intent
+	for _, in := range inFlight {
+		if in.Broker == broker {
+			open = append(open, in)
+		}
+	}
+	var quotes map[string]Quote
+	var usdkrw float64
+	var seenAt time.Time
+	if a.engine != nil {
+		quotes, usdkrw, seenAt = a.engine.Seen()
+	}
+	sleeves, caps, defaults := a.config()
+	account := ResolveLimits(caps, defaults, saved)
+
+	out := statusJSON{stateJSON: stateOut(st), Running: a.engine != nil, Reconciled: a.engine != nil && a.engine.Reconciled(),
+		TradingDay: tradingDay(now), QuotesAt: stamp(seenAt), Sleeves: []sleeveJSON{}, Recent: []intentJSON{}}
+	if usdkrw > 0 {
+		out.USDKRW = new(usdkrw)
+	}
+	out.Alerts.On, out.Alerts.HaltFailures = a.alerts != nil, a.alerts.HaltFailures()
+
+	ids := allSleeves(books)
+	configured := map[string]Sleeve{}
+	for _, s := range sleeves {
+		configured[s.ID] = s
+	}
+	order := make([]string, 0, len(sleeves)+len(ids))
+	for _, s := range sleeves {
+		order = append(order, s.ID)
+	}
+	for _, id := range ids {
+		if _, ok := configured[id]; !ok {
+			order = append(order, id)
+		}
+	}
+	for _, id := range order {
+		var sleeveOpen []Intent
+		var sleeveRows []DailyPnL
+		for _, in := range open {
+			if in.Sleeve == id {
+				sleeveOpen = append(sleeveOpen, in)
+			}
+		}
+		for _, row := range rows {
+			if row.Sleeve == id {
+				sleeveRows = append(sleeveRows, row)
+			}
+		}
+		b, holdings := measure(sleevesOf(books, id), sleeveOpen, sleeveRows, quotes, usdkrw, now)
+		b.OrdersToday = counts[id]
+		s := sleeveJSON{ID: id, Holdings: holdings}
+		if c, ok := configured[id]; ok {
+			s.Weight = new(c.Weight)
+			if c.Strategy != nil {
+				s.Strategy = c.Strategy.Name()
+			}
+			if capital, ok := SleeveLimits(account, id, c.Weight, c.PositionWeight, saved)[LimitCapitalKRW]; ok {
+				b.Capital = new(capital)
+			}
+		}
+		s.bookJSON = b
+		out.Sleeves = append(out.Sleeves, s)
+	}
+	out.Account, _ = measure(sleevesOf(books, ids...), open, rows, quotes, usdkrw, now)
+	for _, n := range counts {
+		out.Account.OrdersToday += n
+	}
+	if capital, ok := account[LimitCapitalKRW]; ok {
+		out.Account.Capital = new(capital)
+	}
+	for _, in := range recent {
+		out.Recent = append(out.Recent, intentOut(in, books[in.Sleeve].filledShares(in.ID)))
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// ---- halt and resume ----
+
+// decodeBody decodes one JSON object into v, refusing unknown fields and trailing data. An empty body
+// leaves v as it is.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAPIBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); errors.Is(err, io.EOF) {
+		return true
+	} else if err != nil {
+		return false
+	}
+	var extra json.RawMessage
+	return dec.Decode(&extra) == io.EOF
+}
+
+type haltBody struct {
+	To     Halt   `json:"to"`
+	Reason string `json:"reason"`
+}
+
+func (a *API) actor(r *http.Request, uid int64) Actor {
+	return Actor{Kind: ActorWeb, UserID: uid, Session: a.session(r).Ref}
+}
+
+// changeHalt applies req the way way allows, through the engine when it runs (which waits for its tick
+// and gates a resume on its reconciliation).
+func (a *API) changeHalt(ctx context.Context, req HaltRequest, way haltWay) (State, AuditAction, error) {
+	now := a.now()
+	if a.engine != nil {
+		return a.engine.applyHalt(ctx, req, now, way)
+	}
+	st, action, err := a.ledger.applyHalt(ctx, req, now, way)
+	if action != "" {
+		a.alerts.haltChanged(st, req.Actor.Kind, action, now)
+	}
+	return st, action, err
+}
+
+func writeHalt(w http.ResponseWriter, st State, action AuditAction, err error) {
+	switch {
+	case errors.Is(err, errHaltWay):
+		http.Error(w, "the halt state goes the other way", http.StatusConflict)
+	case errors.Is(err, ErrHalt):
+		http.Error(w, "resume needs a passed reconciliation with the broker", http.StatusConflict)
+	case err != nil:
+		shared.InternalError(w, "change halt state", err)
+	default:
+		shared.WriteJSON(w, http.StatusOK, struct {
+			Changed bool      `json:"changed"`
+			State   stateJSON `json:"state"`
+		}{action != "", stateOut(st)})
+	}
+}
+
+// postHalt tightens the halt state: to halted (the default) or reducing.
+func (a *API) postHalt(w http.ResponseWriter, r *http.Request, uid int64) {
+	in := haltBody{To: HaltHalted}
+	if !decodeBody(w, r, &in) || in.To != HaltHalted && in.To != HaltReducing || utf8.RuneCountInString(in.Reason) > maxReason {
+		http.Error(w, "bad halt request", http.StatusBadRequest)
+		return
+	}
+	st, action, err := a.changeHalt(r.Context(), HaltRequest{Actor: a.actor(r, uid), To: in.To, Reason: in.Reason}, tightenOnly)
+	writeHalt(w, st, action, err)
+}
+
+// postResume loosens the halt state: to active (the default) or reducing. It needs a session that
+// signed in recently and an engine whose broker reconciled with the ledger since the start.
+func (a *API) postResume(w http.ResponseWriter, r *http.Request, uid int64) {
+	in := haltBody{To: HaltActive}
+	if !decodeBody(w, r, &in) || in.To != HaltActive && in.To != HaltReducing || utf8.RuneCountInString(in.Reason) > maxReason {
+		http.Error(w, "bad resume request", http.StatusBadRequest)
+		return
+	}
+	if !a.session(r).Recent {
+		http.Error(w, "resume needs a recent sign-in", http.StatusForbidden)
+		return
+	}
+	if a.engine == nil {
+		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
+		return
+	}
+	req := HaltRequest{Actor: a.actor(r, uid), To: in.To, Reason: in.Reason, RecentLogin: true}
+	st, action, err := a.changeHalt(r.Context(), req, loosenOnly)
+	writeHalt(w, st, action, err)
+}
+
+// ---- the log ----
+
+// dayParam is the trading day of the query's date (YYYY-MM-DD), today's by default, and when it starts.
+func (a *API) dayParam(r *http.Request) (string, time.Time, bool) {
+	day := r.URL.Query().Get("date")
+	if day == "" {
+		day = tradingDay(a.now())
+	}
+	d, err := time.ParseInLocation(shared.DateLayout, day, shared.Seoul)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return day, d.Add(dayStartHour * time.Hour), true
+}
+
+// getIntents is the intents of one trading day, oldest first, each with its events.
+func (a *API) getIntents(w http.ResponseWriter, r *http.Request, _ int64) {
+	day, from, ok := a.dayParam(r)
+	if !ok {
+		http.Error(w, "bad date", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	intents, err := a.ledger.Intents(ctx, from, from.AddDate(0, 0, 1))
+	if err != nil {
+		shared.InternalError(w, "read intents", err)
+		return
+	}
+	out := struct {
+		Date    string       `json:"date"`
+		Intents []intentJSON `json:"intents"`
+	}{day, []intentJSON{}}
+	for _, in := range intents {
+		events, err := a.ledger.Events(ctx, in.ID)
+		if err != nil {
+			shared.InternalError(w, "read intent events", err)
+			return
+		}
+		filled := 0.0
+		list := make([]eventJSON, 0, len(events))
+		for _, e := range events {
+			filled = max(filled, e.FilledQuantity)
+			list = append(list, eventOut(e))
+		}
+		j := intentOut(in, filled)
+		j.Events = list
+		out.Intents = append(out.Intents, j)
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+type signalJSON struct {
+	ID         int64           `json:"id"`
+	Sleeve     string          `json:"sleeve"`
+	Strategy   string          `json:"strategy"`
+	Version    int             `json:"version"`
+	Mode       Mode            `json:"mode"`
+	AsOf       string          `json:"asOf"`
+	Symbol     string          `json:"symbol"`
+	TargetKind TargetKind      `json:"targetKind"`
+	Target     float64         `json:"target"`
+	Evidence   json.RawMessage `json:"evidence"`
+	CreatedAt  string          `json:"createdAt"`
+}
+
+// getSignals is the strategy signals of one trading day, oldest first.
+func (a *API) getSignals(w http.ResponseWriter, r *http.Request, _ int64) {
+	day, from, ok := a.dayParam(r)
+	if !ok {
+		http.Error(w, "bad date", http.StatusBadRequest)
+		return
+	}
+	signals, err := a.ledger.Signals(r.Context(), from, from.AddDate(0, 0, 1))
+	if err != nil {
+		shared.InternalError(w, "read signals", err)
+		return
+	}
+	out := struct {
+		Date    string       `json:"date"`
+		Signals []signalJSON `json:"signals"`
+	}{day, []signalJSON{}}
+	for _, s := range signals {
+		out.Signals = append(out.Signals, signalJSON{ID: s.ID, Sleeve: s.Sleeve, Strategy: s.Strategy, Version: s.Version, Mode: s.Mode,
+			AsOf: *stamp(s.AsOf), Symbol: s.Symbol, TargetKind: s.TargetKind, Target: s.Target, Evidence: rawJSON(s.Evidence),
+			CreatedAt: *stamp(s.CreatedAt)})
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+type pnlJSON struct {
+	Date       string  `json:"date"`
+	Sleeve     string  `json:"sleeve"`
+	Realized   float64 `json:"realized"`
+	Unrealized float64 `json:"unrealized"`
+	Fees       float64 `json:"fees"`
+	Taxes      float64 `json:"taxes"`
+	Capital    float64 `json:"capital"`
+}
+
+// getPnL is each sleeve's daily profit rows from from to to (trading days, inclusive), oldest first;
+// by default the last defaultPnLDays days to today.
+func (a *API) getPnL(w http.ResponseWriter, r *http.Request, _ int64) {
+	q := r.URL.Query()
+	to := q.Get("to")
+	if to == "" {
+		to = tradingDay(a.now())
+	}
+	end, err := time.ParseInLocation(shared.DateLayout, to, shared.Seoul)
+	if err != nil {
+		http.Error(w, "bad date", http.StatusBadRequest)
+		return
+	}
+	from := q.Get("from")
+	if from == "" {
+		from = end.AddDate(0, 0, 1-defaultPnLDays).Format(shared.DateLayout)
+	}
+	if _, err := time.ParseInLocation(shared.DateLayout, from, shared.Seoul); err != nil || from > to {
+		http.Error(w, "bad date", http.StatusBadRequest)
+		return
+	}
+	rows, err := a.ledger.PnL(r.Context(), a.broker(), from, to)
+	if err != nil {
+		shared.InternalError(w, "read daily profit", err)
+		return
+	}
+	out := struct {
+		From string    `json:"from"`
+		To   string    `json:"to"`
+		Rows []pnlJSON `json:"rows"`
+	}{from, to, []pnlJSON{}}
+	for _, p := range rows {
+		out.Rows = append(out.Rows, pnlJSON{Date: p.Date, Sleeve: p.Sleeve, Realized: p.Realized, Unrealized: p.Unrealized,
+			Fees: p.Fees, Taxes: p.Taxes, Capital: p.Capital})
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+type auditJSON struct {
+	ID     int64           `json:"id"`
+	At     string          `json:"at"`
+	Actor  ActorKind       `json:"actor"`
+	Action AuditAction     `json:"action"`
+	Detail json.RawMessage `json:"detail"`
+}
+
+// getAudit is the newest audit rows (limit, default defaultAuditRows), newest first. Who signed in
+// and the session are not shown.
+func (a *API) getAudit(w http.ResponseWriter, r *http.Request, _ int64) {
+	n := defaultAuditRows
+	if v := r.URL.Query().Get("limit"); v != "" {
+		var err error
+		if n, err = strconv.Atoi(v); err != nil || n < 1 || n > maxAuditRows {
+			http.Error(w, "bad limit", http.StatusBadRequest)
+			return
+		}
+	}
+	entries, err := a.ledger.Audit(r.Context(), n)
+	if err != nil {
+		shared.InternalError(w, "read trading audit", err)
+		return
+	}
+	out := struct {
+		Entries []auditJSON `json:"entries"`
+	}{[]auditJSON{}}
+	for _, e := range entries {
+		out.Entries = append(out.Entries, auditJSON{ID: e.ID, At: *stamp(e.At), Actor: e.Actor.Kind, Action: e.Action, Detail: rawJSON(e.Detail)})
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// ---- limits ----
+
+type limitKeyJSON struct {
+	Key string `json:"key"`
+	// Tighter is the way a value tightens the limit: "lower" or "higher" (waits and window margins).
+	Tighter string   `json:"tighter"`
+	Cap     *float64 `json:"cap"`
+	Default *float64 `json:"default"`
+	Saved   *float64 `json:"saved"`
+	Value   *float64 `json:"value"`
+}
+
+type sleeveLimitsJSON struct {
+	ID     string             `json:"id"`
+	Weight float64            `json:"weight"`
+	Saved  map[string]float64 `json:"saved"`
+	Values map[string]float64 `json:"values"`
+}
+
+type limitsJSON struct {
+	Keys    []limitKeyJSON     `json:"keys"`
+	Sleeves []sleeveLimitsJSON `json:"sleeves"`
+}
+
+// limitsView is every limit key of the account with its cap, default, saved row and value in force,
+// and each configured sleeve's saved rows and limits in force.
+func (a *API) limitsView(ctx context.Context) (limitsJSON, error) {
+	saved, err := a.ledger.Limits(ctx)
+	if err != nil {
+		return limitsJSON{}, err
+	}
+	sleeves, caps, defaults := a.config()
+	account := ResolveLimits(caps, defaults, saved)
+	out := limitsJSON{Keys: []limitKeyJSON{}, Sleeves: []sleeveLimitsJSON{}}
+	pick := func(m map[string]float64, key string) *float64 {
+		if v, ok := m[key]; ok {
+			return new(v)
+		}
+		return nil
+	}
+	rows := map[string]map[string]float64{}
+	for _, l := range saved {
+		if rows[l.Sleeve] == nil {
+			rows[l.Sleeve] = map[string]float64{}
+		}
+		rows[l.Sleeve][l.Key] = l.Value
+	}
+	for _, key := range limitOrder {
+		k := limitKeyJSON{Key: key, Tighter: "lower", Cap: pick(caps, key), Default: pick(defaults, key), Saved: pick(rows[""], key),
+			Value: pick(account, key)}
+		if limitKeys[key] {
+			k.Tighter = "higher"
+		}
+		out.Keys = append(out.Keys, k)
+	}
+	for _, s := range sleeves {
+		own := rows[s.ID]
+		if own == nil {
+			own = map[string]float64{}
+		}
+		out.Sleeves = append(out.Sleeves, sleeveLimitsJSON{ID: s.ID, Weight: s.Weight, Saved: own,
+			Values: SleeveLimits(account, s.ID, s.Weight, s.PositionWeight, saved)})
+	}
+	return out, nil
+}
+
+func (a *API) getLimits(w http.ResponseWriter, r *http.Request, _ int64) {
+	out, err := a.limitsView(r.Context())
+	if err != nil {
+		shared.InternalError(w, "read trading limits", err)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// putLimit saves one limit of the account (sleeve "") or a configured sleeve, only no looser than the
+// limit in force: under its cap (CheckLimit) and the value the engine uses now.
+func (a *API) putLimit(w http.ResponseWriter, r *http.Request, uid int64) {
+	var in struct {
+		Sleeve string   `json:"sleeve"`
+		Key    string   `json:"key"`
+		Value  *float64 `json:"value"`
+	}
+	if !decodeBody(w, r, &in) || in.Value == nil {
+		http.Error(w, "bad limit request", http.StatusBadRequest)
+		return
+	}
+	v := *in.Value
+	sleeves, caps, defaults := a.config()
+	if CheckLimit(in.Key, v, caps, defaults) != nil || in.Key == LimitMarketOrders && v != 0 && v != 1 {
+		http.Error(w, "unknown key, unset limit, or a value that is negative or over its cap", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	saved, err := a.ledger.Limits(ctx)
+	if err != nil {
+		shared.InternalError(w, "read trading limits", err)
+		return
+	}
+	limits := ResolveLimits(caps, defaults, saved)
+	if in.Sleeve != "" {
+		i := -1
+		for j, s := range sleeves {
+			if s.ID == in.Sleeve {
+				i = j
+			}
+		}
+		if i < 0 {
+			http.Error(w, "unknown sleeve", http.StatusBadRequest)
+			return
+		}
+		s := sleeves[i]
+		limits = SleeveLimits(limits, s.ID, s.Weight, s.PositionWeight, saved)
+	}
+	current, ok := limits[in.Key]
+	if !ok || tighter(in.Key, current, v) {
+		http.Error(w, "limits only tighten", http.StatusBadRequest)
+		return
+	}
+	if err := a.ledger.SetLimit(ctx, in.Sleeve, in.Key, v, a.actor(r, uid), a.now()); err != nil {
+		shared.InternalError(w, "save trading limit", err)
+		return
+	}
+	out, err := a.limitsView(ctx)
+	if err != nil {
+		shared.InternalError(w, "read trading limits", err)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
