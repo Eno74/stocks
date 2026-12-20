@@ -71,7 +71,7 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	t.Setenv("TOSS_CLIENT_SECRET", "test-secret")
 	const dartKey = "test-dart-key.not-real"
 	t.Setenv("DART_API_KEY", dartKey)
-	market := stocks.New(db)
+	market := stocks.New(db, marketBrokers())
 	logged.Reset()
 	if jobs := discordJobs(market, testOrigin); len(jobs) != 3 {
 		t.Fatalf("%d jobs with Toss, want 3: %q", len(jobs), logged.String())
@@ -86,7 +86,7 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	t.Setenv("KIS_APP_KEY", kisKey)
 	t.Setenv("KIS_APP_SECRET", "test-kis-secret")
 	logged.Reset()
-	if jobs := discordJobs(stocks.New(db), testOrigin); len(jobs) != 4 {
+	if jobs := discordJobs(stocks.New(db, marketBrokers()), testOrigin); len(jobs) != 4 {
 		t.Fatalf("%d jobs with KIS, want 4: %q", len(jobs), logged.String())
 	}
 	if out := logged.String(); !strings.Contains(out, "Discord alerts of breaking watchlist news from KIS headlines") || strings.Contains(out, kisKey) {

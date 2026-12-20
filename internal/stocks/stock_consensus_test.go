@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -259,7 +260,7 @@ func TestKisConsensusCollect(t *testing.T) {
 	kisCalls := func() int {
 		kis.mu.Lock()
 		defer kis.mu.Unlock()
-		return kis.calls[kisOpinionPath] + kis.calls[kisEstimatePath]
+		return kis.calls[kisapi.OpinionPath] + kis.calls[kisapi.EstimatePath]
 	}
 	calls := kisCalls()
 	// Rerun in the slot: only the failed symbol is asked again (opinion and estimate).

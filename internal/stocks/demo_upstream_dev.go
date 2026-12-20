@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 )
 
@@ -191,7 +192,7 @@ func startDemoUpstream() (*demoUpstream, error) {
 	mux.HandleFunc("POST /kis/oauth2/tokenP", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"access_token":"demo","token_type":"Bearer","expires_in":86400}`)
 	})
-	mux.HandleFunc("GET /kis"+kisIndexPath, u.kisIndexChart)
+	mux.HandleFunc("GET /kis"+kisapi.IndexChartPath, u.kisIndexChart)
 	// Every other KIS quotation is not emulated: the tables it would fill are seeded instead.
 	mux.HandleFunc("/kis/", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"DEMO","msg1":"not emulated"}`)

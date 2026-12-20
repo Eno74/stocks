@@ -244,7 +244,7 @@ func (c *optionCollector) chain(ctx context.Context, ysym string, expiry int64) 
 // session gets a cookie and its crumb.
 func (c *optionCollector) session(ctx context.Context) error {
 	c.cookie, c.crumb = "", ""
-	if err := sleepCtx(ctx, time.Until(c.last.Add(c.gap))); err != nil {
+	if err := shared.Sleep(ctx, time.Until(c.last.Add(c.gap))); err != nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cookieURL, nil)
@@ -285,7 +285,7 @@ func (c *optionCollector) session(ctx context.Context) error {
 // get sends a GET with the session cookie, spaced by the collector's gap. It asks for no content type:
 // the crumb is plain text and Yahoo answers 406 to an Accept it cannot meet. Errors carry no URL.
 func (c *optionCollector) get(ctx context.Context, target string) ([]byte, int, error) {
-	if err := sleepCtx(ctx, time.Until(c.last.Add(c.gap))); err != nil {
+	if err := shared.Sleep(ctx, time.Until(c.last.Add(c.gap))); err != nil {
 		return nil, 0, err
 	}
 	defer func() { c.last = time.Now() }()

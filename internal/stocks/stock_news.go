@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 )
 
@@ -28,11 +29,9 @@ import (
 // symbols no account tracks any more are deleted after each run.
 
 const (
-	kisNewsPath         = "/uapi/domestic-stock/v1/quotations/news-title"
-	kisNewsTR           = "FHKST01011800"
-	kisOverseasNewsPath = "/uapi/overseas-price/v1/quotations/news-title"
-	kisOverseasNewsTR   = "HHPSTH60100C1"
-	newsTTL             = 30 * time.Minute
+	kisNewsTR         = "FHKST01011800"
+	kisOverseasNewsTR = "HHPSTH60100C1"
+	newsTTL           = 30 * time.Minute
 	// newsKickGap spaces the background runs requests start.
 	newsKickGap  = 5 * time.Minute
 	newsKeepDays = 14
@@ -253,7 +252,7 @@ func (c *kisClient) domesticNews(ctx context.Context, code string) ([]StockNewsI
 		"FID_NEWS_OFER_ENTP_CODE": {""}, "FID_COND_MRKT_CLS_CODE": {""}, "FID_INPUT_ISCD": {code}, "FID_TITL_CNTT": {""},
 		"FID_INPUT_DATE_1": {""}, "FID_INPUT_HOUR_1": {""}, "FID_RANK_SORT_CLS_CODE": {""}, "FID_INPUT_SRNO": {""},
 	}
-	data, err := c.call(ctx, kisNewsPath, kisNewsTR, q)
+	data, err := c.call(ctx, kisapi.NewsPath, kisNewsTR, q)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +260,7 @@ func (c *kisClient) domesticNews(ctx context.Context, code string) ([]StockNewsI
 		Output []map[string]string `json:"output"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return nil, badKis(kisNewsPath)
+		return nil, badKis(kisapi.NewsPath)
 	}
 	var out []StockNewsItem
 	for _, r := range body.Output {
@@ -275,7 +274,7 @@ func (c *kisClient) domesticNews(ctx context.Context, code string) ([]StockNewsI
 		at, ok := kisNewsAt(r["data_dt"], r["data_tm"])
 		id, title := strings.TrimSpace(r["cntt_usiq_srno"]), strings.TrimSpace(r["hts_pbnt_titl_cntt"])
 		if !ok || id == "" || title == "" {
-			return nil, badKis(kisNewsPath)
+			return nil, badKis(kisapi.NewsPath)
 		}
 		out = append(out, StockNewsItem{ID: id, Symbol: code, Title: title, Press: strings.TrimSpace(r["dorg"]), At: at})
 	}
@@ -289,7 +288,7 @@ func (c *kisClient) overseasNews(ctx context.Context, symbol, exchange string) (
 		"INFO_GB": {""}, "CLASS_CD": {""}, "NATION_CD": {"US"}, "EXCHANGE_CD": {exchange}, "SYMB": {kisSym},
 		"DATA_DT": {""}, "DATA_TM": {""}, "CTS": {""},
 	}
-	data, err := c.call(ctx, kisOverseasNewsPath, kisOverseasNewsTR, q)
+	data, err := c.call(ctx, kisapi.OverseasNewsPath, kisOverseasNewsTR, q)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +303,7 @@ func (c *kisClient) overseasNews(ctx context.Context, symbol, exchange string) (
 		} `json:"outblock1"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return nil, badKis(kisOverseasNewsPath)
+		return nil, badKis(kisapi.OverseasNewsPath)
 	}
 	var out []StockNewsItem
 	for _, r := range body.Output {
@@ -314,7 +313,7 @@ func (c *kisClient) overseasNews(ctx context.Context, symbol, exchange string) (
 		at, ok := kisNewsAt(r.Date, r.Time)
 		id, title := strings.TrimSpace(r.Key), strings.TrimSpace(r.Title)
 		if !ok || id == "" || title == "" {
-			return nil, badKis(kisOverseasNewsPath)
+			return nil, badKis(kisapi.OverseasNewsPath)
 		}
 		out = append(out, StockNewsItem{ID: id, Symbol: symbol, Title: title, Press: strings.TrimSpace(r.Source), At: at})
 	}

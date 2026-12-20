@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	kisapi "stocks/internal/brokerapi/kis"
 )
 
 // KIS quotations behind the fundamentals (stock_fundamentals.go), market data only:
@@ -20,12 +22,9 @@ import (
 //     body's ctx_area_nk50/ctx_area_fk50.
 
 const (
-	kisDomesticPricePath  = "/uapi/domestic-stock/v1/quotations/inquire-price"
-	kisDomesticPriceTR    = "FHKST01010100"
-	kisOverseasDetailPath = "/uapi/overseas-price/v1/quotations/price-detail"
-	kisOverseasDetailTR   = "HHDFS76200200"
-	kisRightsPath         = "/uapi/overseas-price/v1/quotations/period-rights"
-	kisRightsTR           = "CTRGT011R"
+	kisDomesticPriceTR  = "FHKST01010100"
+	kisOverseasDetailTR = "HHDFS76200200"
+	kisRightsTR         = "CTRGT011R"
 	// kisCashDividend is the rights type code of a cash dividend.
 	kisCashDividend = "03"
 	// kisRightsMaxPages caps the pages of one rights query; a year of dividends fits in one.
@@ -71,7 +70,7 @@ func kisNonZero(s string) (*float64, error) {
 
 // domesticFundamentals is the KIS quote of a domestic stock; ok false: KIS quotes no price for it.
 func (c *kisClient) domesticFundamentals(ctx context.Context, symbol string) (fundamentalsQuote, bool, error) {
-	data, err := c.call(ctx, kisDomesticPricePath, kisDomesticPriceTR,
+	data, err := c.call(ctx, kisapi.DomesticPricePath, kisDomesticPriceTR,
 		url.Values{"FID_COND_MRKT_DIV_CODE": {"J"}, "FID_INPUT_ISCD": {symbol}})
 	if err != nil {
 		return fundamentalsQuote{}, false, err
@@ -84,14 +83,14 @@ func (c *kisClient) domesticFundamentals(ctx context.Context, symbol string) (fu
 		} `json:"output"`
 	}
 	if json.Unmarshal(data, &body) != nil || body.Output == nil {
-		return fundamentalsQuote{}, false, badKis(kisDomesticPricePath)
+		return fundamentalsQuote{}, false, badKis(kisapi.DomesticPricePath)
 	}
 	o := body.Output
 	price, err1 := kisPositive(o.Price)
 	shares, err2 := kisPositive(o.Shares)
 	held, err3 := kisNumber(o.Foreign)
 	if err1 != nil || err2 != nil || err3 != nil || held != nil && *held < 0 {
-		return fundamentalsQuote{}, false, badKis(kisDomesticPricePath)
+		return fundamentalsQuote{}, false, badKis(kisapi.DomesticPricePath)
 	}
 	if price == nil {
 		return fundamentalsQuote{}, false, nil
@@ -101,7 +100,7 @@ func (c *kisClient) domesticFundamentals(ctx context.Context, symbol string) (fu
 
 // overseasFundamentals is the KIS quote of a US stock on exchange; ok false: not quoted there.
 func (c *kisClient) overseasFundamentals(ctx context.Context, symbol, exchange string) (fundamentalsQuote, bool, error) {
-	data, err := c.call(ctx, kisOverseasDetailPath, kisOverseasDetailTR,
+	data, err := c.call(ctx, kisapi.OverseasDetailPath, kisOverseasDetailTR,
 		url.Values{"AUTH": {""}, "EXCD": {exchange}, "SYMB": {kisOverseasSymbol(symbol)}})
 	if err != nil {
 		return fundamentalsQuote{}, false, err
@@ -115,7 +114,7 @@ func (c *kisClient) overseasFundamentals(ctx context.Context, symbol, exchange s
 		} `json:"output"`
 	}
 	if json.Unmarshal(data, &body) != nil || body.Output == nil {
-		return fundamentalsQuote{}, false, badKis(kisOverseasDetailPath)
+		return fundamentalsQuote{}, false, badKis(kisapi.OverseasDetailPath)
 	}
 	o := body.Output
 	price, err1 := kisPositive(o.Last)
@@ -123,7 +122,7 @@ func (c *kisClient) overseasFundamentals(ctx context.Context, symbol, exchange s
 	eps, err3 := kisNonZero(o.EPS)
 	bps, err4 := kisNonZero(o.BPS)
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
-		return fundamentalsQuote{}, false, badKis(kisOverseasDetailPath)
+		return fundamentalsQuote{}, false, badKis(kisapi.OverseasDetailPath)
 	}
 	if price == nil {
 		return fundamentalsQuote{}, false, nil
@@ -152,7 +151,7 @@ func (c *kisClient) trailingDividends(ctx context.Context, symbol, exchange stri
 	}
 	total := 0.0
 	for page := range kisRightsMaxPages {
-		data, more, err := c.callPage(ctx, kisRightsPath, kisRightsTR, q, page > 0)
+		data, more, err := c.callPage(ctx, kisapi.RightsPath, kisRightsTR, q, page > 0)
 		if err != nil {
 			return 0, err
 		}
@@ -167,7 +166,7 @@ func (c *kisClient) trailingDividends(ctx context.Context, symbol, exchange stri
 			NextFKey string `json:"ctx_area_fk50"`
 		}
 		if json.Unmarshal(data, &body) != nil {
-			return 0, badKis(kisRightsPath)
+			return 0, badKis(kisapi.RightsPath)
 		}
 		for _, r := range body.Output {
 			if r.Type != kisCashDividend || r.Currency != "USD" || r.Confirmed != "Y" {
@@ -175,7 +174,7 @@ func (c *kisClient) trailingDividends(ctx context.Context, symbol, exchange stri
 			}
 			v, err := strconv.ParseFloat(strings.TrimSpace(r.Amount), 64)
 			if err != nil || v < 0 || !finiteOrNil(&v) {
-				return 0, badKis(kisRightsPath)
+				return 0, badKis(kisapi.RightsPath)
 			}
 			total += v
 		}
@@ -186,5 +185,5 @@ func (c *kisClient) trailingDividends(ctx context.Context, symbol, exchange stri
 		q.Set("CTX_AREA_FK50", body.NextFKey)
 	}
 	// More pages than a year of dividends can fill: a partial sum would understate the yield.
-	return 0, badKis(kisRightsPath)
+	return 0, badKis(kisapi.RightsPath)
 }

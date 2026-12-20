@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
+	tossapi "stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 )
 
@@ -34,9 +36,8 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	}
 	// Keys only switch the sources on; the demo upstream checks none of them.
 	for key, value := range map[string]string{
-		"STOCKS_OWNER_EMAIL": DemoAccount, "TOSS_CLIENT_ID": "demo", "TOSS_CLIENT_SECRET": "demo", "TOSS_BASE_URL": up.url + "/toss",
-		"KIS_APP_KEY": "demo", "KIS_APP_SECRET": "demo", "KIS_BASE_URL": up.url + "/kis",
-		"ECOS_API_KEY": "demo", "ECOS_BASE_URL": up.url + "/ecos",
+		"STOCKS_OWNER_EMAIL": DemoAccount,
+		"ECOS_API_KEY":       "demo", "ECOS_BASE_URL": up.url + "/ecos",
 		"FRED_API_KEY": "demo", "FRED_BASE_URL": up.url + "/none",
 		"DART_API_KEY": "demo", "DART_BASE_URL": up.url + "/none",
 		"DATA_GO_KR_API_KEY": "demo", "DATA_GO_KR_BASE_URL": up.url + "/none",
@@ -50,9 +51,10 @@ func NewDemo(db *sql.DB) (*Server, error) {
 			return nil, err
 		}
 	}
-	s := New(db)
 	// The demo upstream is in this process: no pacing, and nothing reaches out on its own.
-	s.stocks.kis.gap, s.stocks.kis.throttleWait = 0, 0
+	kis := kisapi.New("demo", "demo", up.url+"/kis")
+	kis.Gap, kis.ThrottleWait = 0, 0
+	s := New(db, Brokers{Toss: tossapi.New("demo", "demo", up.url+"/toss").Market(), KIS: kis.Market()})
 	s.stocks.toss.universeGap = 0
 	// Set here rather than through TOSS_WS_URL, which takes only an HTTPS URL and would fall back to Toss.
 	s.stocks.live.wsURL = up.url + "/toss/ws"

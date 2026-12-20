@@ -18,6 +18,7 @@ import (
 	_ "time/tzdata" // America/New_York and Asia/Seoul even where the OS has no zone database
 	"unicode/utf8"
 
+	"stocks/internal/brokerapi"
 	"stocks/internal/shared"
 )
 
@@ -41,8 +42,8 @@ const (
 
 var newYork, _ = time.LoadLocation("America/New_York")
 
-// stockClient never follows redirects: KIS keys travel in plain headers and token bodies carry secrets,
-// which Go would forward to the redirect target. A 3xx is treated as an upstream failure.
+// stockClient never follows redirects, so a request's cookies and keys never reach another host. A
+// 3xx is treated as an upstream failure.
 var stockClient = &http.Client{
 	Timeout:       10 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -53,6 +54,17 @@ var (
 	errStockNotFound      = errors.New("stock not found")
 	errStockNotConfigured = errors.New("stock quotes not configured")
 )
+
+// brokerErr turns the broker clients' errors into the stock errors; ctx and refused-path errors pass.
+func brokerErr(err error) error {
+	switch {
+	case errors.Is(err, brokerapi.ErrUpstream):
+		return errStockUpstream
+	case errors.Is(err, brokerapi.ErrNotFound):
+		return errStockNotFound
+	}
+	return err
+}
 
 // StockQuote is a last price with the change against the previous daily close.
 type StockQuote struct {
@@ -145,9 +157,9 @@ type universeEntry struct {
 // Cached slices are shared between responses and never modified after they are stored.
 type stocksService struct {
 	owner     string                    // lowercase owner email
-	toss      *tossClient               // nil: TOSS_CLIENT_ID or TOSS_CLIENT_SECRET missing
+	toss      *tossClient               // nil: no Toss market capability (keys missing)
 	live      *liveHub                  // Toss trade stream relay (stock_live.go); set with toss
-	kis       *kisClient                // nil: KIS_APP_KEY or KIS_APP_SECRET missing
+	kis       *kisClient                // nil: no KIS market capability (keys missing)
 	consensus consensusProvider         // kisConsensus when kis is set; nil: no consensus source
 	dart      *dartSource               // OpenDART for events and fundamentals; unconfigured without DART_API_KEY
 	marketMu  sync.Mutex                // one market-data fetch at a time (quotes, candles, indices, search, FX)
@@ -164,7 +176,7 @@ type stocksService struct {
 }
 
 // newStocksService returns nil when STOCKS_OWNER_EMAIL is empty, which disables /api/stocks.
-func newStocksService() *stocksService {
+func newStocksService(brokers Brokers) *stocksService {
 	// Member accounts are gone: the owner's market data is for the owner alone (docs/architecture.md 5).
 	// An environment file that still sets the old key starts the server with a warning.
 	if os.Getenv("STOCKS_MEMBER_EMAILS") != "" {
@@ -184,14 +196,14 @@ func newStocksService() *stocksService {
 		universe: map[string]universeEntry{},
 		dart:     newDartSource(),
 	}
-	if id, secret := os.Getenv("TOSS_CLIENT_ID"), os.Getenv("TOSS_CLIENT_SECRET"); id != "" && secret != "" {
-		st.toss = newTossClient(id, secret, shared.EnvOr("TOSS_BASE_URL", "https://openapi.tossinvest.com"))
+	if brokers.Toss != nil {
+		st.toss = newTossClient(brokers.Toss)
 		st.live = newLiveHub(st.toss, shared.EnvOr("TOSS_WS_URL", "wss://openapi-ws.tossinvest.com/ws/v1"))
 	} else {
 		log.Print("stocks: toss disabled")
 	}
-	if key, secret := os.Getenv("KIS_APP_KEY"), os.Getenv("KIS_APP_SECRET"); key != "" && secret != "" {
-		st.kis = newKisClient(key, secret, shared.EnvOr("KIS_BASE_URL", "https://openapi.koreainvestment.com:9443"))
+	if brokers.KIS != nil {
+		st.kis = &kisClient{market: brokers.KIS}
 		// Broker consensus: Toss has no opinion, target price or estimate endpoint.
 		st.consensus = kisConsensus{st.kis}
 	} else {

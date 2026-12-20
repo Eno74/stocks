@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -26,7 +27,7 @@ func newsTestServer(t *testing.T) (*Server, http.Handler, *newsCollector, map[st
 		case "/oauth2/tokenP":
 			fmt.Fprint(w, `{"access_token":"tok","expires_in":86400}`)
 			return
-		case kisNewsPath:
+		case kisapi.NewsPath:
 			if r.Header.Get("tr_id") != kisNewsTR {
 				t.Errorf("news tr_id %q", r.Header.Get("tr_id"))
 			}
@@ -38,7 +39,7 @@ func newsTestServer(t *testing.T) (*Server, http.Handler, *newsCollector, map[st
 				`{"cntt_usiq_srno":"2026112315144381488","data_dt":"20261123","data_tm":"151400","dorg":"뉴스핌","hts_pbnt_titl_cntt":"다른 종목 기사","iscd1":"000660"},`+
 				`{"cntt_usiq_srno":"2026110109000000001","data_dt":"20261101","data_tm":"090000","dorg":"연합뉴스","hts_pbnt_titl_cntt":"오래된 기사","iscd1":"005930"}]}`)
 			return
-		case kisOverseasNewsPath:
+		case kisapi.OverseasNewsPath:
 			if r.Header.Get("tr_id") != kisOverseasNewsTR || q.Get("NATION_CD") != "US" {
 				t.Errorf("overseas news %q %v", r.Header.Get("tr_id"), q)
 			}
@@ -62,8 +63,7 @@ func newsTestServer(t *testing.T) (*Server, http.Handler, *newsCollector, map[st
 	t.Cleanup(srv.Close)
 	s, h := newTestServer(t, t.TempDir()+"/d.db")
 	enableStocks(t, s)
-	s.stocks.kis = newKisClient("k", "s", srv.URL)
-	s.stocks.kis.gap = 0
+	s.stocks.kis = newTestKis(srv.URL)
 	s.news = newNewsCollector(s)
 	s.news.autoKick = false
 	return s, h, s.news, calls

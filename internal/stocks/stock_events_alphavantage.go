@@ -52,7 +52,7 @@ var errAlphaVantageLimit = fmt.Errorf("%w: rejected or rate limited", errStockEv
 var errAlphaVantageSymbol = fmt.Errorf("%w: unknown symbol", errStockEventUpstream)
 
 func (a *alphaVantageSource) query(ctx context.Context, q url.Values) ([]byte, error) {
-	if err := sleepCtx(ctx, a.gap); err != nil {
+	if err := shared.Sleep(ctx, a.gap); err != nil {
 		return nil, err
 	}
 	q.Set("apikey", a.key)

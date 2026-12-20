@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 )
 
@@ -25,12 +26,9 @@ import (
 //     about a day.
 
 const (
-	kisInvestorFlowPath = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
-	kisInvestorFlowTR   = "FHPTJ04160001"
-	kisShortSalePath    = "/uapi/domestic-stock/v1/quotations/daily-short-sale"
-	kisShortSaleTR      = "FHPST04830000"
-	kisLendingPath      = "/uapi/domestic-stock/v1/quotations/daily-loan-trans"
-	kisLendingTR        = "HHPST074500C0"
+	kisInvestorFlowTR = "FHPTJ04160001"
+	kisShortSaleTR    = "FHPST04830000"
+	kisLendingTR      = "HHPST074500C0"
 	// kisInvestorFlowPage and kisFlowRangePage are the most rows one call answers.
 	kisInvestorFlowPage = 30
 	kisFlowRangePage    = 100
@@ -58,7 +56,7 @@ func scaled(v *float64, by float64) *float64 {
 // days ending at the Seoul date end (YYYY-MM-DD), newest first. Rows without a traded value (a code
 // KIS does not list) are dropped.
 func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]flowRow, error) {
-	data, err := c.call(ctx, kisInvestorFlowPath, kisInvestorFlowTR, url.Values{
+	data, err := c.call(ctx, kisapi.InvestorFlowPath, kisInvestorFlowTR, url.Values{
 		"FID_COND_MRKT_DIV_CODE": {"J"}, "FID_INPUT_ISCD": {symbol}, "FID_INPUT_DATE_1": {strings.ReplaceAll(end, "-", "")},
 		"FID_ORG_ADJ_PRC": {""}, "FID_ETC_CLS_CODE": {""},
 	})
@@ -76,7 +74,7 @@ func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]fl
 		} `json:"output2"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return nil, badKis(kisInvestorFlowPath)
+		return nil, badKis(kisapi.InvestorFlowPath)
 	}
 	out := make([]flowRow, 0, len(body.Output))
 	for _, o := range body.Output {
@@ -89,7 +87,7 @@ func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]fl
 		frgn, err3 := kisNumber(o.Foreign)
 		inst, err4 := kisNumber(o.Institution)
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || *traded < 0 || ind == nil || frgn == nil || inst == nil {
-			return nil, badKis(kisInvestorFlowPath)
+			return nil, badKis(kisapi.InvestorFlowPath)
 		}
 		out = append(out, flowRow{date: date, traded: traded,
 			individual: scaled(ind, kisMillion), foreign: scaled(frgn, kisMillion), institution: scaled(inst, kisMillion)})
@@ -100,7 +98,7 @@ func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]fl
 // shortSales is the daily short selling of symbol between the Seoul dates from and to, newest first,
 // at most kisFlowRangePage days.
 func (c *kisClient) shortSales(ctx context.Context, symbol, from, to string) ([]flowRow, error) {
-	data, err := c.call(ctx, kisShortSalePath, kisShortSaleTR, url.Values{
+	data, err := c.call(ctx, kisapi.ShortSalePath, kisShortSaleTR, url.Values{
 		"FID_COND_MRKT_DIV_CODE": {"J"}, "FID_INPUT_ISCD": {symbol},
 		"FID_INPUT_DATE_1": {strings.ReplaceAll(from, "-", "")}, "FID_INPUT_DATE_2": {strings.ReplaceAll(to, "-", "")},
 	})
@@ -115,7 +113,7 @@ func (c *kisClient) shortSales(ctx context.Context, symbol, from, to string) ([]
 		} `json:"output2"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return nil, badKis(kisShortSalePath)
+		return nil, badKis(kisapi.ShortSalePath)
 	}
 	out := make([]flowRow, 0, len(body.Output))
 	for _, o := range body.Output {
@@ -126,7 +124,7 @@ func (c *kisClient) shortSales(ctx context.Context, symbol, from, to string) ([]
 		vol, err1 := kisNumber(o.Volume)
 		short, err2 := kisNumber(o.Short)
 		if err1 != nil || err2 != nil || vol == nil || short == nil || *vol < 0 || *short < 0 {
-			return nil, badKis(kisShortSalePath)
+			return nil, badKis(kisapi.ShortSalePath)
 		}
 		out = append(out, flowRow{date: date, volume: vol, short: short})
 	}
@@ -136,7 +134,7 @@ func (c *kisClient) shortSales(ctx context.Context, symbol, from, to string) ([]
 // lendingBalances is the daily lending balance of symbol between the Seoul dates from and to, newest
 // first, at most kisFlowRangePage days.
 func (c *kisClient) lendingBalances(ctx context.Context, symbol, from, to string) ([]flowRow, error) {
-	data, err := c.call(ctx, kisLendingPath, kisLendingTR, url.Values{
+	data, err := c.call(ctx, kisapi.LendingPath, kisLendingTR, url.Values{
 		"MRKT_DIV_CLS_CODE": {"3"}, "MKSC_SHRN_ISCD": {symbol}, // 3: one stock
 		"START_DATE": {strings.ReplaceAll(from, "-", "")}, "END_DATE": {strings.ReplaceAll(to, "-", "")}, "CTS": {""},
 	})
@@ -151,7 +149,7 @@ func (c *kisClient) lendingBalances(ctx context.Context, symbol, from, to string
 		} `json:"output1"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return nil, badKis(kisLendingPath)
+		return nil, badKis(kisapi.LendingPath)
 	}
 	out := make([]flowRow, 0, len(body.Output))
 	for _, o := range body.Output {
@@ -162,7 +160,7 @@ func (c *kisClient) lendingBalances(ctx context.Context, symbol, from, to string
 		bal, err1 := kisNumber(o.Balance)
 		amt, err2 := kisNumber(o.Amount)
 		if err1 != nil || err2 != nil || bal == nil || *bal < 0 || amt != nil && *amt < 0 {
-			return nil, badKis(kisLendingPath)
+			return nil, badKis(kisapi.LendingPath)
 		}
 		out = append(out, flowRow{date: date, lending: bal, lendingValue: scaled(amt, kisMillion)})
 	}

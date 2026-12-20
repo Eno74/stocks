@@ -70,7 +70,7 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), error) {
 		return market, market.StartDemo, nil
 	}
 	auth.DevAccount = strings.TrimSpace(os.Getenv("STOCKS_OWNER_EMAIL"))
-	market := stocks.New(db)
+	market := stocks.New(db, marketBrokers())
 	return market, market.Start, nil
 }
 

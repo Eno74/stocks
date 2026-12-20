@@ -16,7 +16,7 @@ func prepareBuild(string) error { return nil }
 
 // newMarket is the stocks server on the real providers and the function that starts its collectors.
 func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), error) {
-	market := stocks.New(db)
+	market := stocks.New(db, marketBrokers())
 	return market, market.Start, nil
 }
 

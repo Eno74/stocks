@@ -63,7 +63,7 @@ func (e *edgarSource) get(ctx context.Context, target string, out any) error {
 // body fetches target once secSpacer allows, with the User-Agent SEC asks for.
 func (e *edgarSource) body(ctx context.Context, target string) ([]byte, error) {
 	secSpacer.mu.Lock()
-	err := sleepCtx(ctx, time.Until(secSpacer.last.Add(e.gap)))
+	err := shared.Sleep(ctx, time.Until(secSpacer.last.Add(e.gap)))
 	secSpacer.last = time.Now()
 	secSpacer.mu.Unlock()
 	if err != nil {

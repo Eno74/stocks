@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 	"stocks/internal/testutil"
 )
@@ -67,7 +68,7 @@ func fakeKisFlows(t *testing.T, r *http.Request) string {
 	}
 	var rows []string
 	switch r.URL.Path {
-	case kisInvestorFlowPath:
+	case kisapi.InvestorFlowPath:
 		to := day("FID_INPUT_DATE_1")
 		if q.Get("FID_COND_MRKT_DIV_CODE") != "J" || to >= today {
 			return `{"rt_cd":"1","msg_cd":"OPSQ2001","msg1":"no data today"}`
@@ -83,7 +84,7 @@ func fakeKisFlows(t *testing.T, r *http.Request) string {
 				d, f.traded, f.individual, f.foreign, f.institution))
 		}
 		return ok + `"output1":{"stck_prpr":"70000"},"output2":[` + strings.Join(rows, ",") + `]}`
-	case kisShortSalePath:
+	case kisapi.ShortSalePath:
 		from, to := day("FID_INPUT_DATE_1"), day("FID_INPUT_DATE_2")
 		if q.Get("FID_COND_MRKT_DIV_CODE") != "J" || to >= today {
 			t.Errorf("kis short sales %v", q)
@@ -215,7 +216,7 @@ func TestFlowsCollectAndAPI(t *testing.T) {
 	// A rerun asks each part of each domestic symbol once (the stored days are within one page) and
 	// writes the same rows again. Rows past flowKeepDays go.
 	calls := func() [3]int {
-		return [3]int{kis.callCount(kisInvestorFlowPath), kis.callCount(kisShortSalePath), kis.callCount(kisLendingPath)}
+		return [3]int{kis.callCount(kisapi.InvestorFlowPath), kis.callCount(kisapi.ShortSalePath), kis.callCount(kisapi.LendingPath)}
 	}
 	before := calls()
 	old := shiftDate(keepFrom, -1)
@@ -249,7 +250,7 @@ func TestFlowsPartFailure(t *testing.T) {
 	s, h, _, kis := stocksTestServer(t, false, true)
 	c := newFlowCollector(s)
 	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["005930"]`), http.StatusNoContent)
-	kis.failPath(kisShortSalePath)
+	kis.failPath(kisapi.ShortSalePath)
 	now := time.Now()
 	if failed := c.collect(context.Background(), now); failed != 1 {
 		t.Fatalf("%d failed, want 1", failed)

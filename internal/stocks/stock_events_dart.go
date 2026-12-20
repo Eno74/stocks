@@ -92,7 +92,7 @@ func (d *dartSource) get(ctx context.Context, path string, q url.Values) ([]byte
 		return nil, ctx.Err()
 	}
 	defer func() { <-d.slot }()
-	if err := sleepCtx(ctx, time.Until(d.lastCall.Add(d.gap))); err != nil {
+	if err := shared.Sleep(ctx, time.Until(d.lastCall.Add(d.gap))); err != nil {
 		return nil, err
 	}
 	q.Set("crtfc_key", d.key)

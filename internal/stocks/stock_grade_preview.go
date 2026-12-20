@@ -250,7 +250,7 @@ func (s *Server) previewCandles(ctx context.Context, symbol string, now time.Tim
 	before := ""
 	for page := range candleMaxPages {
 		if page > 0 {
-			if err := sleepCtx(ctx, candleStockGap); err != nil {
+			if err := shared.Sleep(ctx, candleStockGap); err != nil {
 				return nil, err
 			}
 		}

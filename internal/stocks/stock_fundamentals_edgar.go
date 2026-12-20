@@ -115,7 +115,7 @@ func edgarSnapshot(facts edgarFacts, day string, price *float64) *FundamentalsSn
 
 // edgarConcept reads one us-gaap concept of cik in unit; nil without one (404).
 func (e *edgarSource) edgarConcept(ctx context.Context, cik int, name, unit string) ([]edgarFact, error) {
-	if err := sleepCtx(ctx, e.gap); err != nil {
+	if err := shared.Sleep(ctx, e.gap); err != nil {
 		return nil, err
 	}
 	data, status, err := fetchStockEventResponse(ctx, stockEventsClient,

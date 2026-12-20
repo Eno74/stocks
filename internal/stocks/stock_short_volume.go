@@ -158,7 +158,7 @@ func (c *shortVolumeCollector) sync(ctx context.Context, now time.Time) (int, er
 			break
 		}
 		if files > 0 {
-			if err := sleepCtx(ctx, c.gap); err != nil {
+			if err := shared.Sleep(ctx, c.gap); err != nil {
 				return written, err
 			}
 		}

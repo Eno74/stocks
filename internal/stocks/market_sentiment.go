@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/economy"
 	"stocks/internal/shared"
 )
@@ -66,14 +67,10 @@ const (
 	// kisFrontMinDays: a month expiring sooner is skipped for the next one.
 	kisFrontMinDays = 7
 
-	kisIndexPricePath  = "/uapi/domestic-stock/v1/quotations/inquire-index-price"
-	kisIndexPriceTR    = "FHPUP02100000"
-	kisOptionListPath  = "/uapi/domestic-futureoption/v1/quotations/display-board-option-list"
-	kisOptionListTR    = "FHPIO056104C0"
-	kisOptionBoardPath = "/uapi/domestic-futureoption/v1/quotations/display-board-callput"
-	kisOptionBoardTR   = "FHPIF05030100"
-	kisOptionPricePath = "/uapi/domestic-futureoption/v1/quotations/inquire-price"
-	kisOptionPriceTR   = "FHMIF10000000"
+	kisIndexPriceTR  = "FHPUP02100000"
+	kisOptionListTR  = "FHPIO056104C0"
+	kisOptionBoardTR = "FHPIF05030100"
+	kisOptionPriceTR = "FHMIF10000000"
 
 	dataGoKrOptionsPath = "GetDerivativeProductInfoService_V2/getOptionsPriceInfo_V2"
 	dataGoKrIndexPath   = "GetMarketIndexInfoService_V2/getDerivationProductMarketIndex_V2"
@@ -571,12 +568,12 @@ func (c *sentimentCollector) fetchATMIV(ctx context.Context, now time.Time) ([]s
 		}
 		return []sentimentPoint{{seriesATMIV, local.Format(shared.DateLayout), iv}}, nil
 	}
-	return nil, badKis(kisOptionListPath)
+	return nil, badKis(kisapi.OptionListPath)
 }
 
 // kospi200 is the current KOSPI200 value.
 func (c *sentimentCollector) kospi200(ctx context.Context) (float64, error) {
-	data, err := c.kis.call(ctx, kisIndexPricePath, kisIndexPriceTR, url.Values{"FID_COND_MRKT_DIV_CODE": {"U"}, "FID_INPUT_ISCD": {"2001"}})
+	data, err := c.kis.call(ctx, kisapi.IndexPricePath, kisIndexPriceTR, url.Values{"FID_COND_MRKT_DIV_CODE": {"U"}, "FID_INPUT_ISCD": {"2001"}})
 	if err != nil {
 		return 0, err
 	}
@@ -586,18 +583,18 @@ func (c *sentimentCollector) kospi200(ctx context.Context) (float64, error) {
 		} `json:"output"`
 	}
 	if json.Unmarshal(data, &body) != nil {
-		return 0, badKis(kisIndexPricePath)
+		return 0, badKis(kisapi.IndexPricePath)
 	}
 	v, err := sentimentNumber(body.Output.Value)
 	if err != nil || v <= 0 {
-		return 0, badKis(kisIndexPricePath)
+		return 0, badKis(kisapi.IndexPricePath)
 	}
 	return v, nil
 }
 
 // optionMonths lists the KOSPI200 option months (YYYYMM), nearest first.
 func (c *kisClient) optionMonths(ctx context.Context) ([]string, error) {
-	data, err := c.call(ctx, kisOptionListPath, kisOptionListTR, url.Values{
+	data, err := c.call(ctx, kisapi.OptionListPath, kisOptionListTR, url.Values{
 		"FID_COND_MRKT_DIV_CODE": {""}, "FID_COND_SCR_DIV_CODE": {"509"}, "FID_COND_MRKT_CLS_CODE": {""}, "FID_COND_MRKT_CLS_CODE1": {""},
 	})
 	if err != nil {
@@ -609,12 +606,12 @@ func (c *kisClient) optionMonths(ctx context.Context) ([]string, error) {
 		} `json:"output"`
 	}
 	if json.Unmarshal(data, &body) != nil || len(body.Output) == 0 {
-		return nil, badKis(kisOptionListPath)
+		return nil, badKis(kisapi.OptionListPath)
 	}
 	var out []string
 	for _, r := range body.Output {
 		if _, err := time.Parse("200601", r.Month); err != nil {
-			return nil, badKis(kisOptionListPath)
+			return nil, badKis(kisapi.OptionListPath)
 		}
 		out = append(out, r.Month)
 	}
@@ -626,7 +623,7 @@ func (c *kisClient) optionMonths(ctx context.Context) ([]string, error) {
 // and the days left. The board gives the month's call and put code prefixes (the first six characters of
 // optn_shrn_iscd, "B01612" and "C01612"); a quote naming another strike or right is a format change.
 func (c *kisClient) atmIV(ctx context.Context, month string, strike float64) (float64, int, error) {
-	data, err := c.call(ctx, kisOptionBoardPath, kisOptionBoardTR, url.Values{
+	data, err := c.call(ctx, kisapi.OptionBoardPath, kisOptionBoardTR, url.Values{
 		"FID_COND_MRKT_DIV_CODE": {"O"}, "FID_COND_SCR_DIV_CODE": {"20503"}, "FID_MRKT_CLS_CODE": {"CO"},
 		"FID_MTRT_CNT": {month}, "FID_COND_MRKT_CLS_CODE": {""}, "FID_MRKT_CLS_CODE1": {"PO"},
 	})
@@ -643,29 +640,29 @@ func (c *kisClient) atmIV(ctx context.Context, month string, strike float64) (fl
 	}
 	if json.Unmarshal(data, &board) != nil || len(board.Calls) == 0 || len(board.Puts) == 0 ||
 		len(board.Calls[0].Code) < 9 || len(board.Puts[0].Code) < 9 {
-		return 0, 0, badKis(kisOptionBoardPath)
+		return 0, 0, badKis(kisapi.OptionBoardPath)
 	}
 	code, ok := kisStrikeCode(strike)
 	if !ok {
-		return 0, 0, badKis(kisOptionBoardPath)
+		return 0, 0, badKis(kisapi.OptionBoardPath)
 	}
 	var sum float64
 	remaining := 0
 	for i, prefix := range []string{board.Calls[0].Code[:6], board.Puts[0].Code[:6]} {
-		data, err := c.call(ctx, kisOptionPricePath, kisOptionPriceTR, url.Values{"FID_COND_MRKT_DIV_CODE": {"O"}, "FID_INPUT_ISCD": {prefix + code}})
+		data, err := c.call(ctx, kisapi.OptionPricePath, kisOptionPriceTR, url.Values{"FID_COND_MRKT_DIV_CODE": {"O"}, "FID_INPUT_ISCD": {prefix + code}})
 		if err != nil {
 			return 0, 0, err
 		}
 		var q kisOptionQuote
 		if json.Unmarshal(data, &q) != nil {
-			return 0, 0, badKis(kisOptionPricePath)
+			return 0, 0, badKis(kisapi.OptionPricePath)
 		}
 		right := []string{"C ", "P "}[i]
 		got, err1 := sentimentNumber(q.Output1.Strike)
 		iv, err2 := sentimentNumber(q.Output1.IV)
 		days, err3 := strconv.Atoi(strings.TrimSpace(q.Output1.Remaining))
 		if err1 != nil || err2 != nil || err3 != nil || got != strike || iv <= 0 || !strings.HasPrefix(q.Output1.Name, right) {
-			return 0, 0, badKis(kisOptionPricePath)
+			return 0, 0, badKis(kisapi.OptionPricePath)
 		}
 		sum += iv
 		remaining = days

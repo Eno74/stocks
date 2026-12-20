@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	kisapi "stocks/internal/brokerapi/kis"
 	"stocks/internal/shared"
 )
 
@@ -23,10 +24,8 @@ import (
 // broker member code, so per symbol it adds nothing to invest-opinion and is not called.
 
 const (
-	kisOpinionPath  = "/uapi/domestic-stock/v1/quotations/invest-opinion"
-	kisOpinionTR    = "FHKST663300C0"
-	kisEstimatePath = "/uapi/domestic-stock/v1/quotations/estimate-perform"
-	kisEstimateTR   = "HHKST668300C0"
+	kisOpinionTR  = "FHKST663300C0"
+	kisEstimateTR = "HHKST668300C0"
 	// kisOpinionDays: a broker whose newest report on the stock is older is out of the consensus. 90
 	// days, the usual consensus window: older targets were set against a price that may have moved a
 	// lot since (005930 fell from about 340,000 to 180,900 won between June and November 2026).
@@ -130,7 +129,7 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		"FID_INPUT_DATE_1":       {now.AddDate(0, 0, -kisOpinionDays).Format(kisDay)},
 		"FID_INPUT_DATE_2":       {now.Format(kisDay)},
 	}
-	body, err := c.call(ctx, kisOpinionPath, kisOpinionTR, q)
+	body, err := c.call(ctx, kisapi.OpinionPath, kisOpinionTR, q)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +142,7 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		} `json:"output"`
 	}
 	if json.Unmarshal(body, &res) != nil {
-		return nil, badKis(kisOpinionPath)
+		return nil, badKis(kisapi.OpinionPath)
 	}
 	newest := map[string]string{} // broker → date of the kept report
 	until := now.Format(kisDay)
@@ -152,7 +151,7 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		name := strings.TrimSpace(r.Broker)
 		day, err := time.Parse(kisDay, r.Date)
 		if err != nil || name == "" {
-			return nil, badKis(kisOpinionPath)
+			return nil, badKis(kisapi.OpinionPath)
 		}
 		if r.Date > until {
 			continue // a report after the day asked for (consensusAsOf) must not count
@@ -160,7 +159,7 @@ func (c *kisClient) brokerOpinions(ctx context.Context, symbol string, now time.
 		var p numParser
 		target := p.num(r.Target)
 		if p.err != nil || target < 0 {
-			return nil, badKis(kisOpinionPath)
+			return nil, badKis(kisapi.OpinionPath)
 		}
 		b := BrokerConsensus{Broker: name, Opinion: kisOpinion(r.Opinion), ReportDate: new(day.Format(shared.DateLayout))}
 		if target > 0 {
@@ -198,7 +197,7 @@ func (r kisEstimateRow) values() []string { return []string{r.D1, r.D2, r.D3, r.
 // the next one by the share of the running year still ahead, taken at the estimate date rather than
 // today: the value then moves only when KIS revises its estimate (about monthly), not every day.
 func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time) (*float64, error) {
-	body, err := c.call(ctx, kisEstimatePath, kisEstimateTR, url.Values{"SHT_CD": {symbol}})
+	body, err := c.call(ctx, kisapi.EstimatePath, kisEstimateTR, url.Values{"SHT_CD": {symbol}})
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +212,7 @@ func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time
 		} `json:"output4"`
 	}
 	if json.Unmarshal(body, &res) != nil {
-		return nil, badKis(kisEstimatePath)
+		return nil, badKis(kisapi.EstimatePath)
 	}
 	if strings.TrimSpace(res.Output1.Code) == "" || len(res.Output3) == 0 {
 		return nil, nil
@@ -224,12 +223,12 @@ func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time
 		return nil, nil
 	}
 	if len(res.Output3) != kisEstimateRows || len(res.Output4) == 0 || len(res.Output4) > len(kisEstimateRow{}.values()) {
-		return nil, badKis(kisEstimatePath)
+		return nil, badKis(kisapi.EstimatePath)
 	}
 	at := now
 	if d := strings.TrimSpace(res.Output1.EstDate); d != "" {
 		if at, err = time.ParseInLocation(kisDay, d, shared.Seoul); err != nil {
-			return nil, badKis(kisEstimatePath)
+			return nil, badKis(kisapi.EstimatePath)
 		}
 	}
 	// ends[i] is the first day after fiscal year i ("2026.12E" ends before 2027-01-01).
@@ -237,7 +236,7 @@ func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time
 	for i, col := range res.Output4 {
 		d, err := time.ParseInLocation("2006.01", strings.TrimSuffix(strings.TrimSpace(col.Dt), "E"), shared.Seoul)
 		if err != nil || i > 0 && !d.After(ends[i-1].AddDate(0, -1, 0)) {
-			return nil, badKis(kisEstimatePath)
+			return nil, badKis(kisapi.EstimatePath)
 		}
 		ends[i] = d.AddDate(0, 1, 0)
 	}
@@ -249,7 +248,7 @@ func (c *kisClient) forwardEPS(ctx context.Context, symbol string, now time.Time
 	row := res.Output3[kisEstimateEPS].values()
 	thisYear, nextYear := p.num(row[cur])/kisEstimateScale, p.num(row[cur+1])/kisEstimateScale
 	if p.err != nil {
-		return nil, badKis(kisEstimatePath)
+		return nil, badKis(kisapi.EstimatePath)
 	}
 	// A stale estimate dated before the running year started counts that year whole.
 	ahead := min(1, ends[cur].Sub(at).Hours()/ends[cur].Sub(ends[cur].AddDate(-1, 0, 0)).Hours())

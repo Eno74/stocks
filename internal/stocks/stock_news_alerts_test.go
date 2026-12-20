@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	kisapi "stocks/internal/brokerapi/kis"
 )
 
 func TestBreakingTitle(t *testing.T) {
@@ -111,10 +113,10 @@ func newsAlertTestServer(t *testing.T, symbols ...string) (*Server, *fakeNewsKIS
 		switch r.URL.Path {
 		case "/oauth2/tokenP":
 			fmt.Fprint(w, `{"access_token":"tok","expires_in":86400}`)
-		case kisNewsPath:
+		case kisapi.NewsPath:
 			f.calls[q.Get("FID_INPUT_ISCD")]++
 			fmt.Fprintf(w, `{"rt_cd":"0","output":[%s]}`, strings.Join(f.kr, ","))
-		case kisOverseasNewsPath:
+		case kisapi.OverseasNewsPath:
 			key := q.Get("EXCHANGE_CD") + ":" + q.Get("SYMB")
 			f.calls[key]++
 			list := ""
@@ -129,8 +131,7 @@ func newsAlertTestServer(t *testing.T, symbols ...string) (*Server, *fakeNewsKIS
 	}))
 	t.Cleanup(srv.Close)
 	s, owner := summaryTestServer(t)
-	s.stocks.kis = newKisClient("k", "s", srv.URL)
-	s.stocks.kis.gap = 0
+	s.stocks.kis = newTestKis(srv.URL)
 	s.news = newNewsCollector(s)
 	s.news.autoKick = false
 	setWatchlist(t, s.db, owner, symbols...)

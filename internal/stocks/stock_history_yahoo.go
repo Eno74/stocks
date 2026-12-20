@@ -223,7 +223,7 @@ func samePrice(a, b float64) bool { return math.Abs(a-b) <= 1e-6*math.Max(1, mat
 // fetch asks Yahoo for ysym's daily chart from from to to, spaced by the collector's gap. A 404 is
 // errYahooNotListed; errors carry no URL or body.
 func (c *yahooCollector) fetch(ctx context.Context, ysym string, from, to time.Time, loc *time.Location) (yahooHistory, error) {
-	if err := sleepCtx(ctx, time.Until(c.last.Add(c.gap))); err != nil {
+	if err := shared.Sleep(ctx, time.Until(c.last.Add(c.gap))); err != nil {
 		return yahooHistory{}, err
 	}
 	defer func() { c.last = time.Now() }()

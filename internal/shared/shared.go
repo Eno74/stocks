@@ -3,6 +3,7 @@
 package shared
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net"
@@ -25,6 +26,21 @@ func loadSeoul() *time.Location {
 		return time.UTC
 	}
 	return loc
+}
+
+// Sleep waits d or until ctx ends.
+func Sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // NowMillis is the current time in Unix milliseconds.
