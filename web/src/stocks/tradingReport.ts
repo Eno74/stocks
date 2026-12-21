@@ -4,6 +4,7 @@
 import { formatFixed, formatKrw, formatSigned, formatUsd, MISSING } from '../lib/format.ts';
 import type {
   TradingAuditEntry,
+  TradingBooksPoint,
   TradingComparison,
   TradingCurvePoint,
   TradingDecision,
@@ -159,6 +160,25 @@ export function curveStats(points: readonly TradingCurvePoint[], capital: number
   }
   const last = points.at(-1);
   return { returnRate: points.length < 2 || last === undefined || capital <= 0 ? null : last.equity / capital - 1, maxDrawdown, sharpe };
+}
+
+/** One book on the books' chart: its return at each point and its running peak's, as fractions; below its peak the book is under water. */
+export interface BookLine {
+  values: number[];
+  peaks: number[];
+}
+
+/**
+ * The paper books' chart (docs/trading.md 14 '비교와 판정'): each book's return from its equity just
+ * before the first compared day, a first point where both are 0, then each compared day's close.
+ */
+export function booksLines(curve: readonly TradingBooksPoint[]): { labels: string[]; a: BookLine; b: BookLine } {
+  const line = (equity: (p: TradingBooksPoint) => number): BookLine => {
+    const values = [0, ...curve.map((p) => equity(p) - 1)];
+    let peak = 0;
+    return { values, peaks: values.map((v) => (peak = Math.max(peak, v))) };
+  };
+  return { labels: ['시작', ...curve.map((p) => p.date.slice(5))], a: line((p) => p.a), b: line((p) => p.b) };
 }
 
 /**

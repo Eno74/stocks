@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TradingCurvePoint, TradingIntent, TradingRiskVerdict, TradingStatus } from '../lib/model.ts';
 import {
   auditText,
+  booksLines,
   comparisonVerdict,
   curveStats,
   evidenceText,
@@ -83,6 +84,20 @@ describe('comparisonVerdict', () => {
     const old = comparisonVerdict({ days: 60, minDays: 126, enough: false, verdict, decision: '' });
     expect(old.decision).toBe('판정 없음');
     expect(old.pass).toBe(false);
+  });
+});
+
+describe('booksLines', () => {
+  it('starts both books at 0 and holds each one’s peak through its fall, from no day to a few', () => {
+    expect(booksLines([])).toEqual({ labels: ['시작'], a: { values: [0], peaks: [0] }, b: { values: [0], peaks: [0] } });
+    const one = booksLines([{ date: '2026-12-21', a: 0.99, b: 1.02 }]);
+    expect(one.labels).toEqual(['시작', '12-21']);
+    expect(one.a.peaks).toEqual([0, 0]);
+    expect(one.b.peaks.at(-1)).toBeCloseTo(0.02);
+    const few = booksLines([{ date: '2026-12-21', a: 1.03, b: 1 }, { date: '2026-12-22', a: 1.01, b: 1.01 }, { date: '2026-12-23', a: 1.04, b: 0.98 }]);
+    expect(few.a.peaks.map((v) => Number(v.toFixed(4)))).toEqual([0, 0.03, 0.03, 0.04]);
+    expect(few.a.values[2]).toBeCloseTo(0.01);
+    expect(few.b.peaks.map((v) => Number(v.toFixed(4)))).toEqual([0, 0, 0.01, 0.01]);
   });
 });
 

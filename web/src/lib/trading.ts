@@ -61,7 +61,8 @@ const DECISIONS: readonly string[] = ['adopt', 'keep', 'early'];
 const isComparison = (v: unknown) => isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isNum(v.days) &&
   isNum(v.minDays) && typeof v.enough === 'boolean' && typeof v.trial === 'string' && isBookRecord(v.a, 'A') && isBookRecord(v.b, 'B') &&
   isRecord(v.verdict) && isNum(v.verdict.returnGain) && isNum(v.verdict.sharpeGain) && isNum(v.verdict.drawdownRise) &&
-  isNum(v.verdict.drawdownLimit) && typeof v.verdict.pass === 'boolean' && DECISIONS.includes(v.decision as string);
+  isNum(v.verdict.drawdownLimit) && typeof v.verdict.pass === 'boolean' && DECISIONS.includes(v.decision as string) &&
+  Array.isArray(v.curve) && v.curve.every((p) => isRecord(p) && typeof p.date === 'string' && isNum(p.a) && isNum(p.b));
 
 /** The curves of GET /api/trading/performance; a curve's first point is its start. */
 export function isTradingPerformance(v: unknown): v is TradingPerformance {

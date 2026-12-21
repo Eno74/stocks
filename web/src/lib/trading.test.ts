@@ -66,7 +66,8 @@ describe('trading requests', () => {
       turnover: 0.4, orders: 3 };
     const comparison = { from: '2026-12-21', to: '2026-12-22', days: 2, minDays: 60, enough: false, trial: 'ewma/1',
       a: { ...book, book: 'A' }, b: { ...book, book: 'B' },
-      verdict: { returnGain: 0, sharpeGain: 0, drawdownRise: 0, drawdownLimit: 0.05, pass: false }, decision: 'early' };
+      verdict: { returnGain: 0, sharpeGain: 0, drawdownRise: 0, drawdownLimit: 0.05, pass: false }, decision: 'early',
+      curve: [{ date: '2026-12-21', a: 1.004, b: 0.998 }, { date: '2026-12-22', a: 1.01, b: 1.01 }] };
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [{ ...curve, id: 'dca' }],
       benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison, bar }));
     const read = await getTradingPerformance();

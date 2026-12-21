@@ -146,7 +146,8 @@ func (r BookRecord) Metrics() BarMetrics {
 // Comparison is book A against book B over the trading days From to To (Days of them) both closed since
 // book B started. Enough is whether Days reaches MinDays (STOCKS_TRADING_AB_MIN_DAYS): before that the
 // numbers are a sample too short to judge, Verdict is a reading only and Decision is early. Trial names
-// what book B's adjuster is ("" for none).
+// what book B's adjuster is ("" for none). Curve is the two books' equity at each compared day over
+// their own equity just before From (1 is where each started the comparison).
 type Comparison struct {
 	From     string       `json:"from"`
 	To       string       `json:"to"`
@@ -158,6 +159,15 @@ type Comparison struct {
 	B        BookRecord   `json:"b"`
 	Verdict  BarVerdict   `json:"verdict"`
 	Decision BookDecision `json:"decision"`
+	Curve    []BooksPoint `json:"curve"`
+}
+
+// BooksPoint is the two books' equity at the close of Date over each one's base, as the comparison
+// measures them.
+type BooksPoint struct {
+	Date string  `json:"date"`
+	A    float64 `json:"a"`
+	B    float64 `json:"b"`
 }
 
 // allDays is a trading day after every stored one: equityCurve stops before it.
@@ -261,7 +271,10 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
 	start, end := first.Add(dayStartHour*time.Hour), last.AddDate(0, 0, 1).Add(dayStartHour*time.Hour)
 	bar := a.bar()
-	out := &Comparison{From: days[0], To: days[len(days)-1], Days: len(days), MinDays: bar.MinDays}
+	out := &Comparison{From: days[0], To: days[len(days)-1], Days: len(days), MinDays: bar.MinDays, Curve: make([]BooksPoint, len(days))}
+	for j, d := range days {
+		out.Curve[j].Date = d
+	}
 	out.Enough = out.Days >= out.MinDays
 	if adj, ok := t.engine.cfg.Adjuster.(interface{ Source() string }); ok {
 		out.Trial = adj.Source()
@@ -284,6 +297,11 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 		for j, d := range days {
 			equity[j] = of[d] / base
 			mean += of[d] / float64(len(days))
+			if i == 0 {
+				out.Curve[j].A = equity[j]
+			} else {
+				out.Curve[j].B = equity[j]
+			}
 		}
 		r := BookRecord{Book: s.api.ledger.book, Halt: s.halt, Return: equity[len(equity)-1] - 1}
 		r.CAGR, r.MaxDrawdown, r.Volatility = curve(1, equity, years)
