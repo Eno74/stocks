@@ -136,6 +136,10 @@ type Config struct {
 	// Stop is the stop loss kept at the broker for each holding (stops.go). Only an engine whose
 	// broker keeps stops has any: the live one. Off by default.
 	Stop BrokerStop
+	// Dollars is how the account's dollars are minded (cash.go): read before a dollar buy is sent, and
+	// held against a target the owner is reminded of (off by default). Only an engine whose broker
+	// tells its cash reads any: the live one.
+	Dollars DollarCash
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -238,6 +242,11 @@ type Engine struct {
 	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
 	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
+
+	// The account's dollars (cash.go).
+	cashDown  bool                    // the dollar buying power did not read, logged and alerted once
+	cashShort map[sleeveSymbol]string // the trading day a sleeve's dollar buy was last alerted as not covered
+	remindAt  time.Time               // the dollar target is not checked again before this
 }
 
 // sleeveInputs are one sleeve's part of the inputs the engine read (inputsFor) and, once a record
@@ -276,7 +285,8 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
-		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{}}
+		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{},
+		cashShort: map[sleeveSymbol]string{}}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -564,6 +574,7 @@ func (e *Engine) tick(ctx context.Context) error {
 			go n.Events(ctx, func(got OrderStatus) { e.orderChanged(ctx, got) }, func() { e.resync(ctx) })
 		}
 	}
+	e.remindDollars(ctx, now)
 	open, err := e.openIntents(ctx)
 	if err != nil {
 		return err
@@ -1597,6 +1608,8 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 // without an intent in flight is checked, the others wait for it. The risk check of the sleeve and of
 // the account decides, a halt the account's check calls for is applied, an order that passed is
 // checked against its quote book (Engine.book), and the intent is written before the order is sent.
+// A dollar buy that passed the risk check goes on only when the account's dollars cover it
+// (Engine.funded): one they do not cover waits, and the next in line of its symbol is decided.
 func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []candidate, runs []ran, open []Intent,
 	books map[string]*positions, mkt market, account Limits, last map[sleeveSymbol]lastIntent) error {
 	if len(queue) == 0 {
@@ -1629,6 +1642,7 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 	if err != nil {
 		return err
 	}
+	var usd dollars
 	for qi, c := range queue {
 		tr := &runs[c.run].targets[c.slot]
 		// The first in line of a symbol is decided; the others wait for it to settle.
@@ -1647,6 +1661,15 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		if v.Escalate != "" {
 			if err := e.autoHalt(ctx, now, v.Trigger); err != nil {
 				return err
+			}
+		}
+		cost := 0.0
+		if v.Outcome == RiskPass && c.order.Side == SideBuy && c.order.Currency == "USD" {
+			cost = v.Quantity * c.quote.Price
+			if !e.funded(ctx, now, c, v.Quantity, cost, &usd) {
+				tr.Skip, tr.Check = skipCash, nil
+				busy[c.target.Symbol] = false
+				continue
 			}
 		}
 		if v.Outcome == RiskPass && e.cfg.Orderbook != nil {
@@ -1683,6 +1706,7 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 				if err := e.send(ctx, now, in); err != nil {
 					return err
 				}
+				usd.left -= cost
 			} else {
 				log.Printf("trading: intent %d rejected by the risk check", in.ID)
 				// A standing rejection is written every retryRejected; it is alerted when its checks change.

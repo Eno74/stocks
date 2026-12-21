@@ -128,7 +128,7 @@ func (e *Engine) outlookOf(now time.Time, halt Halt, runs []ran, plans []plan, m
 					} else {
 						p.At = now.Add(tradeEvery)
 					}
-				case tr.Skip == skipBusy:
+				case tr.Skip == skipBusy || tr.Skip == skipCash:
 					p.At = now.Add(tradeEvery)
 				}
 			}

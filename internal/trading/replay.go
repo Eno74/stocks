@@ -358,7 +358,7 @@ func replayRecord(res *ReplayResult, r DecisionRecord, cfg DecisionConfig, quote
 		if tr.Order != nil && tr.Skip == "" {
 			// The line and the books of the check decided as recorded.
 			switch was := recorded[t.Symbol]; {
-			case was.Skip == skipBusy || was.Skip == skipUnmeasured || was.Skip == skipHalted:
+			case was.Skip == skipBusy || was.Skip == skipUnmeasured || was.Skip == skipHalted || was.Skip == skipCash:
 				tr.Skip = was.Skip
 			case was.Check == nil:
 				tr.Skip = skipUnchecked
