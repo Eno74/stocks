@@ -90,10 +90,10 @@ func TestReleaseEstimates(t *testing.T) {
 		if err := av.refresh(ctx, s.events, nil, []string{"MSFT"}, now); err != nil {
 			t.Fatal(err)
 		}
+		s.refreshReleaseReports(ctx, now)
 		if err := s.events.estimates.refreshEstimates(ctx, s.events, []string{"MSFT"}, now); err != nil {
 			t.Fatal(err)
 		}
-		s.refreshReleaseReports(ctx, now)
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(calls[from:])
@@ -145,8 +145,8 @@ func TestReleaseEstimates(t *testing.T) {
 	// New York 2027-01-19 16:30, after the close.
 	first := time.Date(2027, 1, 20, 6, 30, 0, 0, shared.Seoul)
 	got := run(first)
-	want := []string{"EARNINGS_CALENDAR", "DIVIDENDS:MSFT", "EARNINGS_ESTIMATES:ZZZZ", "EARNINGS_ESTIMATES:MSFT",
-		"EARNINGS_ESTIMATES:AAA", "EARNINGS_ESTIMATES:BRK-B", "EARNINGS:ZZZZ"}
+	want := []string{"EARNINGS_CALENDAR", "DIVIDENDS:MSFT", "EARNINGS:ZZZZ", "EARNINGS_ESTIMATES:ZZZZ", "EARNINGS_ESTIMATES:MSFT",
+		"EARNINGS_ESTIMATES:AAA", "EARNINGS_ESTIMATES:BRK-B"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("first run calls %v, want %v", got, want)
 	}
@@ -175,9 +175,10 @@ func TestReleaseEstimates(t *testing.T) {
 		t.Fatalf("second run calls %v", got)
 	}
 
-	// A day later the calendar and the watched symbol's estimates are asked again; the rows add up.
+	// A day later, at the same time, the calendar and the watched symbol's estimates are asked again; the
+	// rows add up.
 	day = 2
-	second := first.Add(24*time.Hour + time.Minute)
+	second := first.Add(24 * time.Hour)
 	if got := run(second); !slices.Equal(got, []string{"EARNINGS_CALENDAR", "EARNINGS_ESTIMATES:ZZZZ"}) {
 		t.Fatalf("next day calls %v", got)
 	}
@@ -208,6 +209,142 @@ func TestReleaseEstimates(t *testing.T) {
 	for _, r := range rows() {
 		if r.symbol == "ZZZZ" && r.fetched > second.Unix() {
 			t.Fatalf("a row fetched after the release day %+v", line(r))
+		}
+	}
+}
+
+// When the weekly estimates of the grade universe would spend the day's calls, the watched symbol's
+// report is still asked (before them), and the next day's run at the same time has the calls back. Every
+// company is made up.
+func TestReleaseReportsBeforeWeeklyEstimates(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		calls = append(calls, strings.Trim(q.Get("function")+":"+q.Get("symbol"), ":"))
+		mu.Unlock()
+		switch q.Get("function") {
+		case "EARNINGS_CALENDAR":
+			fmt.Fprint(w, "symbol,name,reportDate,fiscalDateEnding,estimate,currency,timeOfTheDay\r\n")
+		case "EARNINGS_ESTIMATES":
+			fmt.Fprint(w, `{"estimates":[]}`)
+		case "EARNINGS":
+			fmt.Fprint(w, `{"quarterlyEarnings":[{"fiscalDateEnding":"2026-09-30","reportedDate":"2026-10-27",
+				"reportedEPS":"0.9","estimatedEPS":"0.85","reportTime":"post-market"}]}`)
+		case "DIVIDENDS":
+			fmt.Fprint(w, `{"data":[]}`)
+		default:
+			t.Errorf("unexpected call %v", q)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ALPHAVANTAGE_BASE_URL", srv.URL)
+	t.Setenv("ALPHAVANTAGE_API_KEY", "k")
+	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
+	enableStocks(t, s)
+	s.events.estimates = newAlphaVantageSource()
+	s.events.estimates.gap, s.surprises.av.gap = 0, 0
+	// Only Alpha Vantage: the other sources would reach their real hosts.
+	s.events.sources = slices.DeleteFunc(s.events.sources, func(src stockEventSource) bool {
+		v, ok := src.(*alphaVantageSource)
+		if ok {
+			v.gap = 0
+		}
+		return !ok
+	})
+	// Five tracked symbols ask their dividends; thirty more are the grade universe.
+	tracked := []string{"TA", "TB", "TC", "TD", "TE"}
+	testutil.Expect(t, testutil.Do(h, http.MethodPut, "/api/stocks/watchlist", `["TA","TB","TC","TD","TE"]`), http.StatusNoContent)
+	var universe []string
+	for i := range 30 {
+		universe = append(universe, fmt.Sprintf("U%c%c", 'A'+i/26, 'A'+i%26))
+	}
+	s.universe = map[string][]string{"US": universe}
+	s.WatchReleases([]string{"ZZZZ"})
+	run := func(now time.Time) []string {
+		mu.Lock()
+		from := len(calls)
+		mu.Unlock()
+		s.events.collect(ctx, now)
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls[from:])
+	}
+	count := func(got []string, prefix string) int {
+		n := 0
+		for _, c := range got {
+			if strings.HasPrefix(c, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+
+	first := time.Date(2027, 1, 20, 6, 30, 0, 0, shared.Seoul)
+	got := run(first)
+	// The calendar and five dividends, the report, then the weekly estimates up to the day's twenty calls.
+	if len(got) != alphaVantageDailyCalls || !slices.Contains(got, "EARNINGS:ZZZZ") ||
+		count(got, "EARNINGS_ESTIMATES:") != alphaVantageDailyCalls-1-len(tracked)-1 {
+		t.Fatalf("first run calls %v", got)
+	}
+	reports, err := s.EarningsReports(ctx, []string{"ZZZZ"})
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("reports %+v (%v)", reports, err)
+	}
+	// Within the day nothing is left.
+	if got := run(first.Add(23 * time.Hour)); len(got) != 0 {
+		t.Fatalf("calls within 24 hours %v", got)
+	}
+	// The next day's run at the same time: the calendar again and the estimates' full share.
+	got = run(first.Add(24 * time.Hour))
+	if count(got, "EARNINGS_CALENDAR") != 1 || count(got, "EARNINGS_ESTIMATES:") != alphaVantageEstimateCalls {
+		t.Fatalf("next day calls %v", got)
+	}
+}
+
+// Of one symbol's stored rows, only the newest of the quarter fetched before its release day began in New
+// York counts: a row fetched on or after that day, or of another quarter, is passed over, and the release
+// day is the earlier of the report's and the one announced at the fetch. Figures are made up.
+func TestEstimateBefore(t *testing.T) {
+	at := func(v string) time.Time {
+		tm, err := time.ParseInLocation("2006-01-02 15:04", v, newYork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	row := func(periodEnd, release, fetched string, eps float64) releaseEstimate {
+		return releaseEstimate{symbol: "ZZZZ", periodEnd: periodEnd, releaseDate: release, fetchedAt: at(fetched), eps: eps,
+			source: releaseSourceEstimates}
+	}
+	// Newest fetch first, as releaseEstimatesOf reads them.
+	rows := []releaseEstimate{
+		row("2026-12-31", "2027-01-26", "2027-01-27 08:00", 1.30), // after the release
+		row("2026-12-31", "2027-01-26", "2027-01-26 08:00", 1.20), // on the release day, before the close
+		row("2027-03-31", "2027-01-26", "2027-01-25 18:00", 9.99), // another quarter
+		row("2026-12-31", "2027-01-26", "2027-01-25 17:30", 1.10), // the evening before
+		row("2026-12-31", "2027-01-26", "2027-01-20 17:30", 1.00),
+	}
+	for _, tc := range []struct {
+		name, periodEnd, date string
+		want                  float64 // 0: none
+	}{
+		{name: "the evening before counts, the release day does not", periodEnd: "2026-12-31", date: "2027-01-26", want: 1.10},
+		{name: "a quarter end a few days off is the same quarter", periodEnd: "2026-12-28", date: "2027-01-26", want: 1.10},
+		{name: "a release moved earlier than announced", periodEnd: "2026-12-31", date: "2027-01-22", want: 1.00},
+		{name: "nothing stored before the release", periodEnd: "2026-12-31", date: "2027-01-20", want: 0},
+		{name: "no row of the quarter", periodEnd: "2026-09-30", date: "2026-10-27", want: 0},
+	} {
+		got := estimateBefore(rows, tc.periodEnd, tc.date)
+		switch {
+		case tc.want == 0 && got != nil:
+			t.Errorf("%s: got %+v, want none", tc.name, *got)
+		case tc.want != 0 && (got == nil || got.eps != tc.want):
+			t.Errorf("%s: got %+v, want %g", tc.name, got, tc.want)
+		case got != nil && !got.fetchedAt.Before(at(tc.date+" 00:00")):
+			t.Errorf("%s: a row fetched on or after the release day %+v", tc.name, *got)
 		}
 	}
 }
