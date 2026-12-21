@@ -87,6 +87,49 @@ type WeeklyTrading struct {
 	Held      []WeeklyCount `json:"held"`
 	Rejected  []WeeklyCount `json:"rejected"`
 	Halts     []WeeklyCount `json:"halts"`
+	// AB is paper book A against book B up to the end of the week; nil without a book B or before both
+	// closed a day since it started (and in reviews stored before there was one).
+	AB *WeeklyAB `json:"ab"`
+}
+
+// WeeklyAB is the paper books' comparison (trading.Comparison) over the Days trading days From to To
+// both closed since book B started: Enough whether Days reaches MinDays, the least a judgment needs;
+// DrawdownGain how much smaller book B's maximum drawdown is, ReturnCost how much lower its yearly
+// return, Allowed the cost the owner's bar lets that gain pay for and Pass its verdict. Fractions.
+type WeeklyAB struct {
+	From         string       `json:"from"`
+	To           string       `json:"to"`
+	Days         int          `json:"days"`
+	MinDays      int          `json:"minDays"`
+	Enough       bool         `json:"enough"`
+	A            WeeklyABBook `json:"a"`
+	B            WeeklyABBook `json:"b"`
+	DrawdownGain float64      `json:"drawdownGain"`
+	ReturnCost   float64      `json:"returnCost"`
+	Allowed      float64      `json:"allowed"`
+	Pass         bool         `json:"pass"`
+}
+
+// WeeklyABBook is one paper book over the compared days: its return, that return a year, its deepest
+// fall from a high, its yearly volatility and its yearly turnover.
+type WeeklyABBook struct {
+	Return      float64 `json:"return"`
+	CAGR        float64 `json:"cagr"`
+	MaxDrawdown float64 `json:"maxDrawdown"`
+	Volatility  float64 `json:"volatility"`
+	Turnover    float64 `json:"turnover"`
+}
+
+// abVerdict is the comparison's verdict in the review's words.
+func abVerdict(ab *WeeklyAB) string {
+	verdict := "미통과"
+	if ab.Pass {
+		verdict = "통과"
+	}
+	if !ab.Enough {
+		verdict += fmt.Sprintf(" (표본 부족 %d일/최소 %d일, 참고만)", ab.Days, ab.MinDays)
+	}
+	return verdict
 }
 
 // WeeklyBook is one sleeve's (or the account's, ID "") week: return and worst decline, nil without the
@@ -454,6 +497,16 @@ func weeklyPrompt(rep WeeklyReport) string {
 		fmt.Fprintf(&b, "- 호가 보류: %s\n", countsPlain(t.Held))
 		fmt.Fprintf(&b, "- 거절: %s\n", countsPlain(t.Rejected))
 		fmt.Fprintf(&b, "- 자동 정지: %s\n", countsPlain(t.Halts))
+		if ab := t.AB; ab != nil {
+			for _, s := range []struct {
+				name string
+				book WeeklyABBook
+			}{{"A(현행 규칙)", ab.A}, {"B(시험 설정)", ab.B}} {
+				fmt.Fprintf(&b, "- 페이퍼 장부 %s, 비교 %d거래일: 누적 %+.2f%%, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 회전율 %.2f\n", s.name, ab.Days,
+					s.book.Return*100, s.book.MaxDrawdown*100, s.book.Volatility*100, s.book.Turnover)
+			}
+			fmt.Fprintf(&b, "- 장부 비교 판정(낙폭 1%%p 개선당 연수익 0.5%%p 양보): %s\n", abVerdict(ab))
+		}
 	}
 	th := rep.Theses
 	fmt.Fprintf(&b, "[가설] 이번 주 맞음 %d건, 빗나감 %d건, 취소 %d건; 누적 판정 %d건, 누적 적중률 %s\n",
@@ -668,6 +721,18 @@ func weeklyTradingLines(t *WeeklyTrading) []string {
 		counts []WeeklyCount
 	}{{"주문", t.Orders}, {"호가 보류", t.Held}, {"거절", t.Rejected}, {"자동 정지", t.Halts}} {
 		lines = append(lines, "**"+c.label+"** "+countsText(c.counts))
+	}
+	if ab := t.AB; ab != nil {
+		lines = append(lines, fmt.Sprintf("**장부 A·B** %s ~ %s (%d거래일)", ab.From, ab.To, ab.Days))
+		for _, s := range []struct {
+			name string
+			book WeeklyABBook
+		}{{"A", ab.A}, {"B", ab.B}} {
+			lines = append(lines, fmt.Sprintf("- %s 누적 %+.2f%% · 최대 낙폭 %.2f%% · 변동성 %.2f%% · 회전율 %.2f", s.name, s.book.Return*100,
+				s.book.MaxDrawdown*100, s.book.Volatility*100, s.book.Turnover))
+		}
+		lines = append(lines, fmt.Sprintf("판정 %s · 낙폭 %+.2f%%p 개선, 연수익 %+.2f%%p 양보(허용 %.2f%%p)", abVerdict(ab),
+			ab.DrawdownGain*100, ab.ReturnCost*100, max(0, ab.Allowed)*100))
 	}
 	return lines
 }

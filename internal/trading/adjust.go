@@ -77,6 +77,22 @@ type adjustPin struct {
 	base       float64
 }
 
+// adjustPinned is the shares a buy target of want shares of sleeve's symbol keeps under a, with held
+// shares now: a's multiplier of the shares it adds over the base pinned in pins, which is held when a's
+// key or multiplier is new to the symbol. A target that buys nothing, or an a that does not cut, is want.
+func adjustPinned(pins map[sleeveSymbol]adjustPin, a *AdjustRecord, sleeve, symbol string, want, held float64) float64 {
+	if !a.cuts() || want <= held {
+		return want
+	}
+	key := sleeveSymbol{sleeve, symbol}
+	pin, ok := pins[key]
+	if !ok || pin.key != a.Key || pin.multiplier != a.Multiplier {
+		pin = adjustPin{key: a.Key, multiplier: a.Multiplier, base: held}
+		pins[key] = pin
+	}
+	return adjustShares(want, held, a.Multiplier, pin.base)
+}
+
 // adjustShares is the whole shares a buy target of want shares keeps under multiplier m of the shares
 // it adds over base: never below held (the adjustment sells nothing) and never above want. A target
 // that buys nothing (want at most held) is want.

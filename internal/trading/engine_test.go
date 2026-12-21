@@ -381,7 +381,7 @@ func flakyRig(t *testing.T) (*rig, *flakyBroker) {
 	r := newRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
 	paper := NewPaperBroker(r.db)
 	f := &flakyBroker{PaperBroker: paper, fail: true}
-	e := newEngine(r.db, f, paper.Match, r.cfg)
+	e := newEngine(r.db, BookA, f, paper.Match, r.cfg)
 	e.defaults = PaperDefaults
 	r.use(e)
 	paper.now = e.now

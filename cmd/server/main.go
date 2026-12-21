@@ -164,6 +164,9 @@ func run() error {
 	for _, loop := range discordLoops {
 		go loop(ctx)
 	}
+	// The API takes book B's daily summary before the engine checks.
+	api := trading.NewAPI(db, engine, alerts, webSession)
+	api.MinDays = abMinDays()
 	if alerts != nil {
 		go alerts.Run(ctx)
 	}
@@ -174,7 +177,6 @@ func run() error {
 		go holidays.Run(ctx)
 	}
 
-	api := trading.NewAPI(db, engine, alerts, webSession)
 	if weekly := weeklyReview(market, api, os.Getenv("STOCKS_PUBLIC_URL")); weekly != nil {
 		go weekly(ctx)
 	}

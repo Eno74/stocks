@@ -57,14 +57,23 @@ describe('trading requests', () => {
   });
 
   it('reads the performance before the start and after it', async () => {
-    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null }));
+    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null, comparison: null }));
     expect((await getTradingPerformance()).account).toBeNull();
     const curve = { capital: 5_000_000, points: [{ date: '2026-12-21', kind: 'start', equity: 5_000_000 }] };
+    const book = { halt: 'active', return: 0.01, cagr: 0.3, maxDrawdown: 0.004, volatility: 0.06, turnover: 0.4, orders: 3 };
+    const comparison = { from: '2026-12-21', to: '2026-12-22', days: 2, minDays: 126, enough: false, trial: 'ewma/1',
+      a: { ...book, book: 'A' }, b: { ...book, book: 'B' }, verdict: { drawdownGain: 0, returnCost: 0, allowed: 0, pass: false } };
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [{ ...curve, id: 'dca' }],
-      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points } }));
-    expect((await getTradingPerformance()).benchmark?.symbol).toBe('0DTF01');
+      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison }));
+    const read = await getTradingPerformance();
+    expect(read.benchmark?.symbol).toBe('0DTF01');
+    expect(read.comparison?.b.book).toBe('B');
     server(() => Response.json({ start: '2026-12-21', account: { ...curve, points: [{ date: '2026-12-21', kind: 'later', equity: 1 }] },
-      sleeves: [], benchmark: null }));
+      sleeves: [], benchmark: null, comparison: null }));
+    await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+    // A comparison whose books are swapped is not one.
+    server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [], benchmark: null,
+      comparison: { ...comparison, a: comparison.b } }));
     await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
   });
 

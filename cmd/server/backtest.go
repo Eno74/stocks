@@ -56,6 +56,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	etfs := f.String("etf", "", "KRX symbols free of the transaction tax (default: the symbols of the ETF sleeves)")
 	benchmark := f.String("benchmark", "", "symbol bought with the whole capital and held, to compare (default: the dca sleeve's; - for none)")
 	spreadCSV := f.String("hy-spread", "", "FRED CSV of "+stocks.HighYieldSeries+" (observation_date,value) adding readings older than the stored ones")
+	adjust := f.String("adjust", "", "ewma: run again with the EWMA cut of the momentum sleeve's new buys (ledger in <out>.adjust) and compare")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -65,6 +66,16 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	}
 	if _, err := os.Stat(*ledgerPath); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("-out %s: the ledger must go to a new file", *ledgerPath)
+	}
+	adjustedPath := *ledgerPath + ".adjust"
+	switch *adjust {
+	case "":
+	case "ewma":
+		if _, err := os.Stat(adjustedPath); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("-out %s: the adjusted run's ledger must go to a new file", adjustedPath)
+		}
+	default:
+		return fmt.Errorf("-adjust %q: want ewma", *adjust)
 	}
 	for name, v := range map[string]float64{"fee-kr": *feeKR, "fee-us": *feeUS, "sell-tax": *sellTax, "dividend-tax": *dividendTax} {
 		if !(v >= 0 && v < 1) {
@@ -130,25 +141,55 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "warning: %d candidates of the judgment sleeve have no stored daily bars up to %s and are left out\n", n, *to)
 	}
 
-	db, err := store.Open(*ledgerPath)
+	run := func(path string, cfg trading.BacktestConfig) (trading.BacktestResult, error) {
+		db, err := store.Open(path)
+		if err != nil {
+			return trading.BacktestResult{}, err
+		}
+		defer db.Close()
+		// The ledger file is scratch: a crash loses the run, not data.
+		if _, err := db.Exec(`PRAGMA synchronous = OFF`); err != nil {
+			return trading.BacktestResult{}, err
+		}
+		return trading.Backtest(ctx, trading.NewLedger(db), cfg, data)
+	}
+	res, err := run(*ledgerPath, cfg)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	// The ledger file is scratch: a crash loses the run, not data.
-	if _, err := db.Exec(`PRAGMA synchronous = OFF`); err != nil {
-		return err
-	}
-	res, err := trading.Backtest(ctx, trading.NewLedger(db), cfg, data)
-	if err != nil {
-		return err
+	var adjusted *trading.BacktestResult
+	if *adjust != "" {
+		adjuster, problems := trading.EWMAFromEnv(sleeves)
+		for _, p := range problems {
+			fmt.Fprintln(out, "warning:", p)
+		}
+		if adjuster == nil {
+			return errors.New("-adjust ewma: the run has no momentum sleeve")
+		}
+		with := cfg
+		with.Adjuster = adjuster
+		r, err := run(adjustedPath, with)
+		if err != nil {
+			return err
+		}
+		adjusted = &r
 	}
 	if *asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+		if adjusted == nil {
+			return enc.Encode(res)
+		}
+		return enc.Encode(struct {
+			Base     trading.BacktestResult `json:"base"`
+			Adjusted trading.BacktestResult `json:"adjusted"`
+			Verdict  trading.BarVerdict     `json:"verdict"`
+		}{res, *adjusted, trading.JudgeBar(res.CAGR, res.MaxDrawdown, adjusted.CAGR, adjusted.MaxDrawdown)})
 	}
 	printStrategyBacktest(out, *strategy, *ledgerPath, cfg, res)
+	if adjusted != nil {
+		printAdjusted(out, adjustedPath, res, *adjusted)
+	}
 	if len(judged) > 0 {
 		fmt.Fprintln(out, "\njudgment: ranked by the price-only grade (momentum as of each day, among today's grade universe), not by "+
 			"the stored composite grade; its candidates are today's watchlist (survivorship bias); only filings dated before a day "+
@@ -262,6 +303,42 @@ func mergeReadings(stored, more []trading.Observation) []trading.Observation {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Date < out[j].Date })
 	return out
+}
+
+// printAdjusted prints the run with the adjustment of new buys beside the base run, and the owner's bar
+// (docs/trading.md 11) on the two.
+func printAdjusted(out io.Writer, ledgerPath string, base, adj trading.BacktestResult) {
+	pct := func(v float64) string { return fmt.Sprintf("%+.2f%%", v*100) }
+	fmt.Fprintf(out, "\nadjusted run (%s): ledger in %s\n", adj.Adjust.Source, ledgerPath)
+	cut := 0
+	lowest := 1.0
+	for _, s := range adj.Adjust.Signals {
+		if s.Multiplier < 1 {
+			cut++
+			lowest = math.Min(lowest, s.Multiplier)
+		}
+	}
+	fmt.Fprintf(out, "signals %d, cut %d (lowest multiplier %.2f)\n", len(adj.Adjust.Signals), cut, lowest)
+	for _, s := range adj.Adjust.Signals {
+		if s.Multiplier < 1 {
+			fmt.Fprintf(out, "  %s %s x%.2f\n", s.Key, s.Sleeve, s.Multiplier)
+		}
+	}
+	fmt.Fprintf(out, "\n%-9s %14s %9s %9s %9s %9s %9s %7s\n", "run", "equity", "return", "CAGR", "max DD", "vol", "turnover", "orders")
+	for _, r := range []struct {
+		name string
+		r    trading.BacktestResult
+	}{{"base", base}, {"adjusted", adj}} {
+		fmt.Fprintf(out, "%-9s %14s %9s %9s %8.2f%% %8.2f%% %9.2f %7d\n", r.name, won(r.r.Equity), pct(r.r.Return), pct(r.r.CAGR),
+			r.r.MaxDrawdown*100, r.r.Volatility*100, r.r.Turnover, r.r.Orders)
+	}
+	v := trading.JudgeBar(base.CAGR, base.MaxDrawdown, adj.CAGR, adj.MaxDrawdown)
+	verdict := "FAIL"
+	if v.Pass {
+		verdict = "PASS"
+	}
+	fmt.Fprintf(out, "bar (0.5 points of CAGR for each point of max drawdown cut): drawdown cut %+.2f points, CAGR given up %+.2f "+
+		"points, allowed %.2f: %s\n", v.DrawdownGain*100, v.ReturnCost*100, math.Max(0, v.Allowed)*100, verdict)
 }
 
 // won formats a won amount with thousands separators.

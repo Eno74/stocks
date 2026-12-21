@@ -136,9 +136,17 @@ type Config struct {
 // check that finds the saved mode live, which only the owner's AllowLive saves.
 type Engine struct {
 	ledger *Ledger
-	name   Broker  // the ledger's name of the broker
-	broker Adapter // nil until a live engine is armed
-	arm    func() (Adapter, error)
+	// The paper books (books.go): trial is book B's engine, checked right after each of this one's
+	// checks at the same time on the same readings, and lead book A's engine on book B's. wall is the
+	// clock a pair's checks are timed by, and onClose what book B does once its trading day is snapshot.
+	trial   *Engine
+	lead    *Engine
+	pair    *tickFeed
+	wall    func() time.Time
+	onClose func(ctx context.Context, day string, now time.Time)
+	name    Broker  // the ledger's name of the broker
+	broker  Adapter // nil until a live engine is armed
+	arm     func() (Adapter, error)
 	// match lets a simulated broker fill against the tick's quotes; nil for a real broker.
 	match    func(context.Context, map[string]Quote) error
 	mode     Mode
@@ -210,16 +218,22 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 	if err := checkSleeves(cfg.Sleeves); err != nil {
 		return nil, err
 	}
-	paper := NewPaperBroker(db)
-	e := newEngine(db, paper, paper.Match, cfg)
-	e.defaults = PaperDefaults
-	paper.now = func() time.Time { return e.now() }
-	return e, nil
+	return newPaperEngine(db, BookA, cfg), nil
 }
 
-func newEngine(db *sql.DB, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
+// newPaperEngine is the paper engine of book on db: its orders go to the book's own paper broker and
+// its rows to the book's own ledger.
+func newPaperEngine(db *sql.DB, book BookID, cfg Config) *Engine {
+	paper := NewBookPaperBroker(db, book)
+	e := newEngine(db, book, paper, paper.Match, cfg)
+	e.defaults = PaperDefaults
+	paper.now = func() time.Time { return e.now() }
+	return e
+}
+
+func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
 	cfg.Guard = cfg.Guard.withDefaults()
-	return &Engine{ledger: NewLedger(db), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
+	return &Engine{ledger: NewBookLedger(db, book), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
 		waiting: map[sleeveSymbol]time.Time{}, holds: map[sleeveSymbol]BookHold{}, rests: map[string]string{},
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
@@ -239,7 +253,7 @@ func NewLiveEngine(db *sql.DB, cfg Config, arm func() (Adapter, error)) (*Engine
 	if arm == nil || cfg.Calendar == nil {
 		return nil, errors.New("trading: a live engine needs a broker to arm and the broker's market hours")
 	}
-	e := newEngine(db, liveBroker{}, nil, cfg)
+	e := newEngine(db, BookA, liveBroker{}, nil, cfg)
 	e.mode, e.broker, e.arm = ModeLive, nil, arm
 	return e, nil
 }
@@ -291,7 +305,10 @@ func (e *Engine) step(ctx context.Context) error {
 	}
 	defer func() { <-e.busy }()
 	defer e.publishWatch()
-	return e.tick(ctx)
+	if e.trial == nil {
+		return e.tick(ctx)
+	}
+	return e.tickBooks(ctx)
 }
 
 // hold takes busy, waiting for a tick in progress to end.
@@ -355,6 +372,9 @@ func (e *Engine) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 	st, action, err := e.ledger.applyHalt(ctx, r, at, way)
 	if action != "" {
 		e.cfg.Alerts.haltChanged(st, r.Actor.Kind, action, at)
+	}
+	if err == nil {
+		e.haltTrial(ctx, r, at, way)
 	}
 	return st, action, err
 }
@@ -505,7 +525,13 @@ func (e *Engine) tick(ctx context.Context) error {
 // state. A read that fails keeps what was read before.
 func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 	if e.started.IsZero() {
-		started, err := e.ledger.started(ctx)
+		// Book B's strategies count from book A's start, so a schedule (the accumulation's installments)
+		// is at the same step in both.
+		l := e.ledger
+		if e.lead != nil {
+			l = e.lead.ledger
+		}
+		started, err := l.started(ctx)
 		if err != nil {
 			return err
 		}
@@ -651,6 +677,15 @@ func (e *Engine) state(ctx context.Context, now time.Time) (State, error) {
 		return st, err
 	}
 	st = State{Mode: e.mode, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE"}
+	if e.lead != nil {
+		// Book B starts under book A's halt state: the owner resumed that one, and a resume of an
+		// active book A would not reach it.
+		a, err := e.lead.ledger.State(ctx)
+		if err != nil {
+			return State{}, err
+		}
+		st.Halt, st.Reason = a.Halt, "STOCKS_TRADING_BOOK_B"
+	}
 	return st, e.ledger.SetState(ctx, st, Actor{Kind: ActorAuto}, AuditMode, now)
 }
 
@@ -1051,6 +1086,9 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 		}
 	}
 	e.closed[day] = true
+	if e.onClose != nil {
+		e.onClose(ctx, day, now)
+	}
 	return nil
 }
 
@@ -1193,17 +1231,7 @@ func (e *Engine) plan(ctx context.Context, now time.Time, halt Halt, r *ran, mkt
 		brokerOpen: func(market string) bool { return e.brokerOpen(ctx, market, now) },
 		stopped:    e.stops,
 		adjust: func(symbol string, want, held float64) float64 {
-			a := r.adjust
-			if !a.cuts() || want <= held {
-				return want
-			}
-			key := sleeveSymbol{id, symbol}
-			pin, ok := e.pins[key]
-			if !ok || pin.key != a.Key || pin.multiplier != a.Multiplier {
-				pin = adjustPin{key: a.Key, multiplier: a.Multiplier, base: held}
-				e.pins[key] = pin
-			}
-			return adjustShares(want, held, a.Multiplier, pin.base)
+			return adjustPinned(e.pins, r.adjust, id, symbol, want, held)
 		}}
 }
 

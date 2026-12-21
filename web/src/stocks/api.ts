@@ -1256,10 +1256,21 @@ function isWeeklyCounts(v: unknown): v is WeeklyCount[] {
   return Array.isArray(v) && v.every((c) => isRecord(c) && typeof c.reason === 'string' && isNum(c.count));
 }
 
+function isWeeklyABBook(v: unknown): boolean {
+  return isRecord(v) && isNum(v.return) && isNum(v.cagr) && isNum(v.maxDrawdown) && isNum(v.volatility) && isNum(v.turnover);
+}
+
+function isWeeklyAB(v: unknown): boolean {
+  return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isNum(v.days) && isNum(v.minDays) &&
+    typeof v.enough === 'boolean' && isWeeklyABBook(v.a) && isWeeklyABBook(v.b) && isNum(v.drawdownGain) && isNum(v.returnCost) &&
+    isNum(v.allowed) && typeof v.pass === 'boolean';
+}
+
 function isWeeklyTrading(v: unknown): v is WeeklyTrading {
   return isRecord(v) && typeof v.running === 'boolean' && typeof v.mode === 'string' && Array.isArray(v.sleeves) &&
     v.sleeves.every(isWeeklyBook) && isWeeklyBook(v.account) && isNumOrNull(v.benchmark) && isNumOrNull(v.sp500) &&
-    isWeeklyCounts(v.orders) && isWeeklyCounts(v.held) && isWeeklyCounts(v.rejected) && isWeeklyCounts(v.halts);
+    isWeeklyCounts(v.orders) && isWeeklyCounts(v.held) && isWeeklyCounts(v.rejected) && isWeeklyCounts(v.halts) &&
+    (v.ab === null || isWeeklyAB(v.ab));
 }
 
 function isWeeklyMiss(v: unknown): v is WeeklyMiss {

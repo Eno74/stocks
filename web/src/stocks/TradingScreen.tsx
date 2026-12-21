@@ -5,6 +5,8 @@ import { formatFixed, formatKrw, formatLargeAmount, formatPointChange, formatSig
 import type {
   TradingAuditEntry,
   TradingBenchmark,
+  TradingBookRecord,
+  TradingComparison,
   TradingCurve,
   TradingHolding,
   TradingIntent,
@@ -27,6 +29,7 @@ import { Card, CardState } from '../ui/Card.tsx';
 import {
   accountEquity,
   auditText,
+  comparisonVerdict,
   curveStats,
   filterIntents,
   intentOutcome,
@@ -280,8 +283,64 @@ function StrategyView({ status }: { status: TradingStatus }) {
           </Card>
         ),
       } }],
+      ...(perf === null || perf.comparison === null ? [] : [
+        [{ size: 'F' as const, cards: { books: <BooksCard comparison={perf.comparison} /> } }],
+      ]),
       [{ size: 'F', cards: { weights: <WeightsCard status={status} perf={perf} /> } }],
     ]} />
+  );
+}
+
+const BOOK_LABEL: Record<TradingBookRecord['book'], string> = { A: '장부 A · 현행 규칙', B: '장부 B · 시험 설정' };
+
+/** Paper book A against book B over the days both closed, and the owner's bar on the two. */
+function BooksCard({ comparison }: { comparison: TradingComparison }) {
+  const verdict = comparisonVerdict(comparison);
+  return (
+    <Card title="장부 A·B 비교" meta={`${comparison.from} ~ ${comparison.to} · 거래일 ${comparison.days}일 · 같은 시세·같은 확인 주기`}>
+      <div className="trading-performance">
+        <div className="stocks-table-wrap">
+          <table className="stocks-table trading-table">
+            <thead>
+              <tr>
+                <th scope="col">장부</th>
+                <th scope="col">누적 수익</th>
+                <th scope="col">최대 낙폭</th>
+                <th scope="col">변동성(연)</th>
+                <th scope="col">회전율(연)</th>
+                <th scope="col">체결 주문</th>
+                <th scope="col">상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[comparison.a, comparison.b].map((r) => (
+                <tr key={r.book}>
+                  <th scope="row">{BOOK_LABEL[r.book]}</th>
+                  <td><Rate value={r.return} /></td>
+                  <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
+                  <td>{formatFixed(r.volatility * 100, 2)}%</td>
+                  <td>{formatFixed(r.turnover, 2)}</td>
+                  <td>{r.orders}건</td>
+                  <td><span className={`trading-halt is-${r.halt}`}>{HALT_LABEL[r.halt]}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="trading-memo">
+          {verdict.warning !== null && <p><strong>{verdict.warning}</strong></p>}
+          <p>
+            <strong>판정</strong> {verdict.line}
+            {verdict.warning === null ? '' : '(참고)'}
+          </p>
+          <p className="stocks-sub">
+            두 장부는 같은 시세와 같은 확인 시각으로 돌고 가짜 주문 처리기·현금·보유·손익은 따로입니다. 장부 B가 시작한 뒤 둘 다 끝난 거래일만
+            비교하고, 각 장부는 그 직전 자산에서 잽니다. 기준은 최대 낙폭 1%p 개선당 연수익 0.5%p 양보이며, 낙폭을 줄이지 못하면 통과가 아닙니다.
+            {comparison.trial === '' ? '' : ` 장부 B의 보정: ${comparison.trial}.`}
+          </p>
+        </div>
+      </div>
+    </Card>
   );
 }
 

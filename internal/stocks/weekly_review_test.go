@@ -400,7 +400,7 @@ func TestWeeklyReviewsAPI(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stocks/weekly-reviews", nil))
 		testutil.Expect(t, rec, http.StatusOK)
 		// Every list is a list, empty or not: the page refuses null.
-		nullable := []string{"time", "model", "return", "drawdown", "benchmark", "sp500", "hitRate", "sentAt", "symbol", "date", "close", "trading"}
+		nullable := []string{"time", "model", "return", "drawdown", "benchmark", "sp500", "hitRate", "sentAt", "symbol", "date", "close", "trading", "ab"}
 		for _, m := range regexp.MustCompile(`"(\w+)":null`).FindAllStringSubmatch(rec.Body.String(), -1) {
 			if !slices.Contains(nullable, m[1]) {
 				t.Errorf("%s is null in %s", m[1], rec.Body.String())
@@ -435,5 +435,35 @@ func TestWeeklyReviewsAPI(t *testing.T) {
 	}
 	if out.MonthCostKRW <= 0 {
 		t.Errorf("month cost %v", out.MonthCostKRW)
+	}
+}
+
+// The paper books' comparison goes into the message and the prompt as rates, with the verdict of the
+// owner's bar and the warning of a sample too short to judge.
+func TestWeeklyBooksComparison(t *testing.T) {
+	tr := &WeeklyTrading{Running: true, Mode: "paper", AB: &WeeklyAB{From: "2026-12-07", To: "2026-12-18", Days: 10, MinDays: 126,
+		A:            WeeklyABBook{Return: 0.0112, CAGR: 0.34, MaxDrawdown: 0.0091, Volatility: 0.071, Turnover: 0.42},
+		B:            WeeklyABBook{Return: 0.0098, CAGR: 0.29, MaxDrawdown: 0.0064, Volatility: 0.058, Turnover: 0.38},
+		DrawdownGain: 0.0027, ReturnCost: 0.05, Allowed: 0.00135}}
+	lines := strings.Join(weeklyTradingLines(tr), "\n")
+	for _, want := range []string{"**장부 A·B** 2026-12-07 ~ 2026-12-18 (10거래일)", "- A 누적 +1.12% · 최대 낙폭 0.91% · 변동성 7.10% · 회전율 0.42",
+		"- B 누적 +0.98% · 최대 낙폭 0.64%", "판정 미통과 (표본 부족 10일/최소 126일, 참고만) · 낙폭 +0.27%p 개선, 연수익 +5.00%p 양보(허용 0.14%p)"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the message lacks %q:\n%s", want, lines)
+		}
+	}
+	prompt := weeklyPrompt(WeeklyReport{Week: "2026-12-14", To: "2026-12-20", Trading: tr})
+	for _, want := range []string{"페이퍼 장부 A(현행 규칙), 비교 10거래일: 누적 +1.12%", "페이퍼 장부 B(시험 설정)", "미통과 (표본 부족 10일/최소 126일, 참고만)"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	tr.AB.Enough, tr.AB.Pass = true, true
+	if got := abVerdict(tr.AB); got != "통과" {
+		t.Errorf("verdict with enough days = %q", got)
+	}
+	tr.AB = nil
+	if lines := strings.Join(weeklyTradingLines(tr), "\n"); strings.Contains(lines, "장부") {
+		t.Errorf("a week without a book B writes of one:\n%s", lines)
 	}
 }

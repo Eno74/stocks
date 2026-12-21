@@ -11,6 +11,7 @@ const trading: WeeklyTrading = {
   running: true, mode: 'paper', sleeves: [{ id: 'dca', return: 0.0063, drawdown: 0.0041 }],
   account: { id: '', return: 0.0041, drawdown: 0.0032 }, benchmark: 0.0068, sp500: 0.512,
   orders: [{ reason: '체결', count: 4 }, { reason: '취소', count: 1 }], held: [], rejected: [{ reason: '가격 범위', count: 2 }], halts: [],
+  ab: null,
 };
 
 const item = (date: string, title: string) => ({ date, time: null, market: 'KR' as const, title, symbol: null, estimated: false });

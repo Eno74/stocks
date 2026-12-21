@@ -491,17 +491,17 @@ func (l *Ledger) recordDecisions(ctx context.Context, at time.Time, envHash stri
 			multiplier, source = a.Multiplier, a.Source
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO trade_decisions (at, now, broker, mode, sleeve, strategy, version, config,
-				inputs, multiplier, adjust_source, intents, snapshot, output, bytes)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				inputs, multiplier, adjust_source, intents, snapshot, output, bytes, book)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.At.UnixMilli(), r.Snapshot.Now.UnixMilli(), r.Broker, r.Mode, r.Sleeve, r.Strategy, r.Version, r.Config,
-			r.Inputs, multiplier, source, r.intents(), string(snapshot), string(output), len(snapshot)+len(output)); err != nil {
+			r.Inputs, multiplier, source, r.intents(), string(snapshot), string(output), len(snapshot)+len(output), l.book); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// pruneDecisions deletes the decision records decided before cutoff, then the oldest until the
+// pruneDecisions deletes the decision records of every book decided before cutoff, then the oldest until the
 // records and their stored inputs take at most maxBytes (down to nine tenths of it), and the stored
 // inputs no record names any more. It reports how many records it deleted.
 func (l *Ledger) pruneDecisions(ctx context.Context, cutoff time.Time, maxBytes int64) (int64, error) {
@@ -557,8 +557,8 @@ func (l *Ledger) pruneDecisions(ctx context.Context, cutoff time.Time, maxBytes 
 // none.
 func (l *Ledger) lastAdjust(ctx context.Context, broker Broker, sleeve string) (*AdjustRecord, error) {
 	var output []byte
-	err := l.db.QueryRowContext(ctx, `SELECT output FROM trade_decisions WHERE broker = ? AND sleeve = ? AND adjust_source <> ''
-		ORDER BY id DESC LIMIT 1`, broker, sleeve).Scan(&output)
+	err := l.db.QueryRowContext(ctx, `SELECT output FROM trade_decisions WHERE book = ? AND broker = ? AND sleeve = ?
+		AND adjust_source <> '' ORDER BY id DESC LIMIT 1`, l.book, broker, sleeve).Scan(&output)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -575,7 +575,8 @@ func (l *Ledger) lastAdjust(ctx context.Context, broker Broker, sleeve string) (
 const decisionColumns = `id, at, broker, mode, sleeve, strategy, version, config, inputs, snapshot, output`
 
 func (l *Ledger) decisions(ctx context.Context, where string, args ...any) ([]DecisionRecord, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT `+decisionColumns+` FROM trade_decisions WHERE `+where+` ORDER BY id`, args...)
+	rows, err := l.db.QueryContext(ctx, `SELECT `+decisionColumns+` FROM trade_decisions WHERE book = ? AND `+where+` ORDER BY id`,
+		append([]any{l.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +611,7 @@ func (l *Ledger) Decisions(ctx context.Context, from, to time.Time, sleeve strin
 // DecisionCheck reads the records of the check decision record id belongs to; none when there is no
 // such record.
 func (l *Ledger) DecisionCheck(ctx context.Context, id int64) ([]DecisionRecord, error) {
-	return l.decisions(ctx, `(broker, now) = (SELECT broker, now FROM trade_decisions WHERE id = ?)`, id)
+	return l.decisions(ctx, `(book, broker, now) = (SELECT book, broker, now FROM trade_decisions WHERE id = ?)`, id)
 }
 
 // DecisionInputs reads the stored inputs of hashes, by hash.

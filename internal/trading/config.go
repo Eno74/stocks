@@ -141,10 +141,22 @@ func splitList(v string) []string {
 	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
-// envSymbols reads a symbol list from name, fallback when it is empty; ok is false when an entry is not
-// a symbol.
-func envSymbols(name, fallback string) ([]string, bool) {
-	v := strings.TrimSpace(os.Getenv(name))
+// bookBPrefix starts the variables of book B's own settings (docs/trading.md 14).
+const bookBPrefix = "STOCKS_TRADING_B_"
+
+// bookBEnv reads a STOCKS_TRADING_* variable for book B: its STOCKS_TRADING_B_* twin when that is not
+// empty, the variable itself otherwise, so book B differs from book A only where the owner says so.
+func bookBEnv(name string) string {
+	if v := os.Getenv(bookBPrefix + strings.TrimPrefix(name, "STOCKS_TRADING_")); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return os.Getenv(name)
+}
+
+// symbolsOf reads a symbol list from get's name, fallback when it is empty; ok is false when an entry
+// is not a symbol.
+func symbolsOf(get func(string) string, name, fallback string) ([]string, bool) {
+	v := strings.TrimSpace(get(name))
 	if v == "" {
 		v = fallback
 	}
@@ -157,9 +169,9 @@ func envSymbols(name, fallback string) ([]string, bool) {
 	return out, true
 }
 
-// envFloat reads a number in lo..hi from name, fallback when it is empty.
-func envFloat(name string, fallback, lo, hi float64) (float64, bool) {
-	v := strings.TrimSpace(os.Getenv(name))
+// floatOf reads a number in lo..hi from get's name, fallback when it is empty.
+func floatOf(get func(string) string, name string, fallback, lo, hi float64) (float64, bool) {
+	v := strings.TrimSpace(get(name))
 	if v == "" {
 		return fallback, true
 	}
@@ -167,14 +179,23 @@ func envFloat(name string, fallback, lo, hi float64) (float64, bool) {
 	return f, err == nil && f >= lo && f <= hi
 }
 
-// envInt reads a whole number in lo..hi from name, fallback when it is empty.
-func envInt(name string, fallback, lo, hi int) (int, bool) {
-	v := strings.TrimSpace(os.Getenv(name))
+// intOf reads a whole number in lo..hi from get's name, fallback when it is empty.
+func intOf(get func(string) string, name string, fallback, lo, hi int) (int, bool) {
+	v := strings.TrimSpace(get(name))
 	if v == "" {
 		return fallback, true
 	}
 	n, err := strconv.Atoi(v)
 	return n, err == nil && n >= lo && n <= hi
+}
+
+// envFloat and envInt read the environment as floatOf and intOf do.
+func envFloat(name string, fallback, lo, hi float64) (float64, bool) {
+	return floatOf(os.Getenv, name, fallback, lo, hi)
+}
+
+func envInt(name string, fallback, lo, hi int) (int, bool) {
+	return intOf(os.Getenv, name, fallback, lo, hi)
 }
 
 // sleevesFromEnv reads the sleeve mix: STOCKS_TRADING_SLEEVES lists kind:weight[:position_weight]
@@ -183,12 +204,12 @@ func envInt(name string, fallback, lo, hi int) (int, bool) {
 // STOCKS_TRADING_JUDGMENT_SYMBOLS names them. A list that does not read runs no sleeve; a kind whose
 // variables do not read is left out. Either is a problem named by variable.
 func sleevesFromEnv(watch []string) ([]Sleeve, []string) {
-	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"), watch)
+	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"), watch, os.Getenv)
 }
 
 // sleevesFrom reads the sleeve mix raw (kind:weight[:position_weight] entries, empty: defaultSleeves)
-// as sleevesFromEnv does.
-func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
+// as sleevesFromEnv does, each kind's variables through get.
+func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve, []string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		raw = defaultSleeves
@@ -214,20 +235,20 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 		switch s.ID {
 		case "dca":
 			a := Accumulate{}
-			if symbols, ok = envSymbols("STOCKS_TRADING_DCA_SYMBOL", defaultDCASymbol); !ok || len(symbols) != 1 {
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_DCA_SYMBOL", defaultDCASymbol); !ok || len(symbols) != 1 {
 				problems = append(problems, "STOCKS_TRADING_DCA_SYMBOL is not one symbol: the dca sleeve is left out")
 				continue
 			}
 			a.Symbol = symbols[0]
-			if a.Day, ok = envInt("STOCKS_TRADING_DCA_DAY", defaultDCADay, 1, 31); !ok {
+			if a.Day, ok = intOf(get, "STOCKS_TRADING_DCA_DAY", defaultDCADay, 1, 31); !ok {
 				problems = append(problems, "STOCKS_TRADING_DCA_DAY is not a day 1 to 31: the dca sleeve is left out")
 				continue
 			}
-			if a.Months, ok = envInt("STOCKS_TRADING_DCA_MONTHS", defaultDCAMonths, 1, 120); !ok {
+			if a.Months, ok = intOf(get, "STOCKS_TRADING_DCA_MONTHS", defaultDCAMonths, 1, 120); !ok {
 				problems = append(problems, "STOCKS_TRADING_DCA_MONTHS is not 1 to 120: the dca sleeve is left out")
 				continue
 			}
-			if v := os.Getenv("STOCKS_TRADING_DCA_START"); strings.TrimSpace(v) != "" {
+			if v := get("STOCKS_TRADING_DCA_START"); strings.TrimSpace(v) != "" {
 				if a.Start, err = parseYearMonth(v); err != nil {
 					problems = append(problems, "STOCKS_TRADING_DCA_START is not YYYY-MM: the dca sleeve is left out")
 					continue
@@ -235,17 +256,17 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 			}
 			s.Strategy = a
 		case "cash":
-			if symbols, ok = envSymbols("STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol); !ok || len(symbols) != 1 {
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol); !ok || len(symbols) != 1 {
 				problems = append(problems, "STOCKS_TRADING_CASH_SYMBOL is not one symbol: the cash sleeve is left out")
 				continue
 			}
 			s.Strategy, s.Sweep = Park{Symbol: symbols[0]}, true
 		case "momentum":
-			if symbols, ok = envSymbols("STOCKS_TRADING_MOMENTUM_SYMBOLS", defaultMomentumSymbols); !ok || len(symbols) == 0 {
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_MOMENTUM_SYMBOLS", defaultMomentumSymbols); !ok || len(symbols) == 0 {
 				problems = append(problems, "STOCKS_TRADING_MOMENTUM_SYMBOLS is not a symbol list: the momentum sleeve is left out")
 				continue
 			}
-			cash, ok := envSymbols("STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol)
+			cash, ok := symbolsOf(get, "STOCKS_TRADING_CASH_SYMBOL", defaultCashSymbol)
 			if !ok || len(cash) != 1 {
 				problems = append(problems, "STOCKS_TRADING_CASH_SYMBOL is not one symbol: the momentum sleeve is left out")
 				continue
@@ -254,7 +275,7 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 				problems = append(problems, "STOCKS_TRADING_MOMENTUM_SYMBOLS names the cash symbol: the momentum sleeve is left out")
 				continue
 			}
-			top, ok := envInt("STOCKS_TRADING_MOMENTUM_TOP", min(momentumTop, len(symbols)), 1, len(symbols))
+			top, ok := intOf(get, "STOCKS_TRADING_MOMENTUM_TOP", min(momentumTop, len(symbols)), 1, len(symbols))
 			if !ok {
 				problems = append(problems, "STOCKS_TRADING_MOMENTUM_TOP is not 1 to the number of candidates: the momentum sleeve is left out")
 				continue
@@ -269,7 +290,7 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 				{"STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", &m.Credit.Level, defaultCreditLevel, 0, 100},
 				{"STOCKS_TRADING_MOMENTUM_CREDIT_RISE", &m.Credit.Rise, defaultCreditRise, 0, 100},
 			} {
-				if *v.to, ok = envFloat(v.name, v.fallback, v.lo, v.hi); !ok {
+				if *v.to, ok = floatOf(get, v.name, v.fallback, v.lo, v.hi); !ok {
 					problems = append(problems, fmt.Sprintf("%s is not %g to %g: the momentum sleeve is left out", v.name, v.lo, v.hi))
 					break
 				}
@@ -279,13 +300,13 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 			}
 			s.Strategy = m
 		case "drift":
-			if symbols, ok = envSymbols("STOCKS_TRADING_DRIFT_SYMBOLS", ""); !ok {
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_DRIFT_SYMBOLS", ""); !ok {
 				problems = append(problems, "STOCKS_TRADING_DRIFT_SYMBOLS is not a symbol list: the drift sleeve is left out")
 				continue
 			}
 			s.Strategy = EarningsDrift{Candidates: symbols, Hold: driftHold, Entry: driftEntry}
 		case "judgment":
-			if symbols, ok = envSymbols("STOCKS_TRADING_JUDGMENT_SYMBOLS", ""); !ok {
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_JUDGMENT_SYMBOLS", ""); !ok {
 				problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not a symbol list: the judgment sleeve is left out")
 				continue
 			}
@@ -304,7 +325,7 @@ func sleevesFrom(raw string, watch []string) ([]Sleeve, []string) {
 				{"STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", &j.Before, defaultJudgmentBefore, 0, 30},
 				{"STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER", &j.After, defaultJudgmentAfter, 0, 30},
 			} {
-				if *v.to, ok = envInt(v.name, v.fallback, v.lo, v.hi); !ok {
+				if *v.to, ok = intOf(get, v.name, v.fallback, v.lo, v.hi); !ok {
 					problems = append(problems, fmt.Sprintf("%s is not %d to %d: the judgment sleeve is left out", v.name, v.lo, v.hi))
 					break
 				}
@@ -334,7 +355,7 @@ func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error
 	case strategy == "all":
 		sleeves, problems = sleevesFromEnv(watch)
 	case kind:
-		sleeves, problems = sleevesFrom(strategy+":1", watch)
+		sleeves, problems = sleevesFrom(strategy+":1", watch, os.Getenv)
 	default:
 		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum, drift or judgment", ErrBacktest, strategy)
 	}

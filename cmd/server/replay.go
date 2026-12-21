@@ -32,6 +32,7 @@ func runReplay(args []string, out io.Writer) error {
 	from := f.String("from", today, "first Seoul date, YYYY-MM-DD")
 	to := f.String("to", today, "last Seoul date, YYYY-MM-DD")
 	sleeve := f.String("sleeve", "", "replay this sleeve's records only")
+	book := f.String("book", string(trading.BookA), "the paper book whose records to replay: A or B")
 	whatIf := f.Bool("whatif", false, "replay with the configuration of this process's STOCKS_TRADING_* environment")
 	raw := f.Bool("raw", false, "replay without the recorded adjustment of new buys")
 	show := f.Int("show", 20, "how many records to list")
@@ -41,6 +42,9 @@ func runReplay(args []string, out io.Writer) error {
 	}
 	if f.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(f.Args(), " "))
+	}
+	if b := trading.BookID(*book); b != trading.BookA && b != trading.BookB {
+		return fmt.Errorf("-book %q: want A or B", *book)
 	}
 	ctx := context.Background()
 	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
@@ -55,12 +59,20 @@ func runReplay(args []string, out io.Writer) error {
 			return fmt.Errorf("read %s: %w", *path, err)
 		}
 		cfg, problems := trading.ConfigFromEnv(watch)
+		if trading.BookID(*book) == trading.BookB {
+			// Book B's records are replayed with book B's settings of this environment.
+			trial, on, more := trading.TrialFromEnv(cfg, watch)
+			if !on {
+				return errors.New("-whatif -book B: STOCKS_TRADING_BOOK_B is not on in this environment")
+			}
+			cfg, problems = trial, append(problems, more...)
+		}
 		for _, p := range problems {
 			fmt.Fprintln(out, "warning:", p)
 		}
 		opt.WhatIf = &cfg
 	}
-	report, err := trading.NewLedger(src).Replay(ctx, trading.ReplaySelect{ID: *id, From: *from, To: *to, Sleeve: *sleeve}, opt)
+	report, err := trading.NewBookLedger(src, trading.BookID(*book)).Replay(ctx, trading.ReplaySelect{ID: *id, From: *from, To: *to, Sleeve: *sleeve}, opt)
 	if errors.Is(err, trading.ErrReplay) {
 		return err
 	}

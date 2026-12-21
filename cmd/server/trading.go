@@ -37,16 +37,25 @@ type liveArmer func(tc *toss.Client) (func() (trading.Adapter, error), error)
 func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer) (*trading.Engine, *trading.Alerts) {
 	watch, err := market.OwnerWatchlist(context.Background())
 	cfg, problems := trading.ConfigFromEnv(watch)
-	market.CollectAlso(trading.SleeveSymbols(cfg.Sleeves))
-	market.KeepFilings(trading.FilingSymbols(cfg.Sleeves))
+	trial, bookB, more := trading.TrialFromEnv(cfg, watch)
+	for _, p := range more {
+		problems = append(problems, "book B: "+p)
+	}
+	market.CollectAlso(trading.SleeveSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
+	market.KeepFilings(trading.FilingSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	var engine *trading.Engine
 	var alerts *trading.Alerts
-	judged := slices.ContainsFunc(cfg.Sleeves, func(s trading.Sleeve) bool { _, ok := s.Strategy.(trading.Judgment); return ok })
+	judged := slices.ContainsFunc(append(slices.Clone(cfg.Sleeves), trial.Sleeves...),
+		func(s trading.Sleeve) bool { _, ok := s.Strategy.(trading.Judgment); return ok })
 	if err != nil && judged {
 		// Without its candidates the judgment sleeve would sell what it holds.
 		log.Printf("read the owner's watchlist: %v: auto-trading is off", err)
 	} else {
-		engine, alerts = buildEngine(db, tc, market, publicURL, live, cfg, problems)
+		var b *trading.Config
+		if bookB {
+			b = &trial
+		}
+		engine, alerts = buildEngine(db, tc, market, publicURL, live, cfg, b, problems)
 	}
 	if engine == nil || engine.Mode() != trading.ModeLive {
 		switch revoked, err := trading.NewLedger(db).RevokeLive(context.Background(), time.Now()); {
@@ -60,8 +69,10 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	return engine, alerts
 }
 
+// buildEngine is the engine of cfg in the mode of the environment; in paper mode with trial, book B's
+// configuration (STOCKS_TRADING_BOOK_B), the pair of paper books. Live mode runs no book B.
 func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer, cfg trading.Config,
-	problems []string) (*trading.Engine, *trading.Alerts) {
+	trial *trading.Config, problems []string) (*trading.Engine, *trading.Alerts) {
 	mode, err := trading.ModeFromEnv()
 	if err != nil {
 		log.Printf("%v: auto-trading is off", err)
@@ -111,9 +122,15 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 		log.Print("KIS_APP_KEY is empty: the trading engine does not see 관리종목 designations or ETF premiums")
 	}
 	var engine *trading.Engine
-	if mode == trading.ModeLive {
+	switch {
+	case mode == trading.ModeLive:
+		if trial != nil {
+			log.Print("STOCKS_TRADING_BOOK_B: live mode runs no book B")
+		}
 		engine, err = trading.NewLiveEngine(db, cfg, arm)
-	} else {
+	case trial != nil:
+		engine, err = trading.NewPaperBooks(db, cfg, *trial)
+	default:
 		engine, err = trading.NewPaperEngine(db, cfg)
 	}
 	if err != nil {
@@ -126,7 +143,21 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	} else {
 		log.Printf("paper trading: %d sleeves; halted until the paper broker reconciles, then under the saved halt state", len(cfg.Sleeves))
 	}
+	if engine.Trial() != nil {
+		log.Printf("paper book B beside it: %d sleeves on the same checks and readings, a ledger and paper broker of its own",
+			len(trial.Sleeves))
+	}
 	return engine, cfg.Alerts
+}
+
+// abMinDays is how many trading days the comparison of the paper books needs before it is judged
+// (STOCKS_TRADING_AB_MIN_DAYS).
+func abMinDays() int {
+	days, problems := trading.ABMinDaysFromEnv()
+	for _, p := range problems {
+		log.Print(p)
+	}
+	return days
 }
 
 // marketCalendar is the daily refresh of the holiday calendar from Toss's market calendar

@@ -48,11 +48,20 @@ function isCurvePoints(v: unknown): v is TradingCurvePoint[] {
 
 const isCurve = (v: unknown) => isRecord(v) && isNum(v.capital) && isCurvePoints(v.points);
 
+const isBookRecord = (v: unknown, book: string) => isRecord(v) && v.book === book && HALTS.includes(v.halt as string) &&
+  isNum(v.return) && isNum(v.cagr) && isNum(v.maxDrawdown) && isNum(v.volatility) && isNum(v.turnover) && isNum(v.orders);
+
+const isComparison = (v: unknown) => isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isNum(v.days) &&
+  isNum(v.minDays) && typeof v.enough === 'boolean' && typeof v.trial === 'string' && isBookRecord(v.a, 'A') && isBookRecord(v.b, 'B') &&
+  isRecord(v.verdict) && isNum(v.verdict.drawdownGain) && isNum(v.verdict.returnCost) && isNum(v.verdict.allowed) &&
+  typeof v.verdict.pass === 'boolean';
+
 /** The curves of GET /api/trading/performance; a curve's first point is its start. */
 export function isTradingPerformance(v: unknown): v is TradingPerformance {
   return isRecord(v) && isStrOrNull(v.start) && (v.account === null || isCurve(v.account)) &&
     Array.isArray(v.sleeves) && v.sleeves.every((s) => isCurve(s) && typeof s.id === 'string') &&
-    (v.benchmark === null || isRecord(v.benchmark) && typeof v.benchmark.symbol === 'string' && isCurvePoints(v.benchmark.points));
+    (v.benchmark === null || isRecord(v.benchmark) && typeof v.benchmark.symbol === 'string' && isCurvePoints(v.benchmark.points)) &&
+    (v.comparison === null || isComparison(v.comparison));
 }
 
 export async function getTradingPerformance(): Promise<TradingPerformance> {

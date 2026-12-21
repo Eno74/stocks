@@ -49,12 +49,20 @@ type API struct {
 	alerts  *Alerts // nil without the trading channel
 	session func(*http.Request) WebSession
 	now     func() time.Time
+	// MinDays is how many trading days the books' comparison needs before it is judged
+	// (STOCKS_TRADING_AB_MIN_DAYS; 0: the default).
+	MinDays int
 }
 
 // NewAPI serves the ledger of db and engine (nil when trading is off). session reads the session of a
-// request that passed the session check.
+// request that passed the session check. With a book B beside engine (NewPaperBooks) it posts that
+// book's daily summary to alerts: call it before the engine runs.
 func NewAPI(db *sql.DB, engine *Engine, alerts *Alerts, session func(*http.Request) WebSession) *API {
-	return &API{ledger: NewLedger(db), engine: engine, alerts: alerts, session: session, now: time.Now}
+	a := &API{ledger: NewLedger(db), engine: engine, alerts: alerts, session: session, now: time.Now}
+	if b := engine.Trial(); b != nil {
+		b.onClose = a.trialSummary
+	}
+	return a
 }
 
 // Register adds /api/trading/*, each route behind authed.

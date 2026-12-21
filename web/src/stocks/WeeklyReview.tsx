@@ -3,8 +3,9 @@ import { Grid } from '../layout/Grid.tsx';
 import { formatKrw } from '../lib/format.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { getWeeklyReviews } from './api.ts';
-import type { WeeklyReview, WeeklyReviews, WeeklyTrading } from './model.ts';
+import type { WeeklyAB, WeeklyReview, WeeklyReviews, WeeklyTrading } from './model.ts';
 import { toneOf } from './stocks.ts';
+import { comparisonVerdict } from './tradingReport.ts';
 import {
   AI_STATUS_TEXT,
   benchmarkGap,
@@ -105,6 +106,7 @@ function ReviewCard({ review }: { review: WeeklyReview }) {
           <TradingWeek trading={review.trading} />
         )}
       </section>
+      {review.trading !== null && review.trading.ab !== null && <BooksWeek ab={review.trading.ab} />}
       {review.trading !== null && (
         <section className="weekly-section" aria-label="주문·보류·거절·자동 정지">
           <h3 className="weekly-section-title">주문·보류·거절·자동 정지</h3>
@@ -188,6 +190,44 @@ function TradingWeek({ trading }: { trading: WeeklyTrading }) {
         미국S&amp;P500)의 수정 종가 수익률, 옆은 계좌와의 차이입니다.
       </p>
     </>
+  );
+}
+
+/** Paper book A against book B up to the end of the week. */
+function BooksWeek({ ab }: { ab: WeeklyAB }) {
+  const verdict = comparisonVerdict({ ...ab, verdict: ab });
+  return (
+    <section className="weekly-section" aria-label="장부 A·B 비교">
+      <h3 className="weekly-section-title">장부 A·B 비교 <span className="stocks-sub">{ab.from} ~ {ab.to} · 거래일 {ab.days}일</span></h3>
+      <div className="stocks-table-wrap">
+        <table className="stocks-table weekly-table">
+          <thead>
+            <tr>
+              <th scope="col">장부</th>
+              <th scope="col">누적 수익</th>
+              <th scope="col">최대 낙폭</th>
+              <th scope="col">변동성(연)</th>
+              <th scope="col">회전율(연)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {([['A · 현행 규칙', ab.a], ['B · 시험 설정', ab.b]] as const).map(([label, book]) => (
+              <tr key={label}>
+                <th scope="row">{label}</th>
+                <td><Rate value={book.return} /></td>
+                <td>{weeklyShare(book.maxDrawdown, 2)}</td>
+                <td>{weeklyShare(book.volatility, 2)}</td>
+                <td>{book.turnover.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="stocks-source-note">
+        {verdict.warning !== null && <strong>{verdict.warning} </strong>}
+        판정: {verdict.line}{verdict.warning === null ? '' : '(참고)'}
+      </p>
+    </section>
   );
 }
 
