@@ -368,6 +368,43 @@ func TestLiveHaltCancelsTheOpenOrder(t *testing.T) {
 	}
 }
 
+// A live engine lifts its own daily_stale halt as a paper one does: the halt cancels the open order at
+// Toss, and once the stored daily bars are back for two checks the engine orders again.
+func TestLiveEngineLiftsItsDailyStaleHalt(t *testing.T) {
+	l := newLiveRig(t, core)
+	bars := &storedBars{bars: map[string]Collected{"A000001": barsBack}}
+	l.cfg.Collected = bars.read
+	l.restart()
+	in := l.start()
+	step := func(clock string) {
+		t.Helper()
+		l.at("2026-12-21 " + clock + ":00")
+		l.quote("A000001", 10_000, time.Second)
+		l.step()
+	}
+	bars.bars["A000001"] = barsBehind
+	step("10:10")
+	l.wantHalt(TriggerDailyStale)
+	step("10:11")
+	if in = l.intent(in.ID); in.State != StateCanceled || l.fake.Count("POST", "/api/v1/orders/"+in.BrokerOrderID+"/cancel") != 1 {
+		t.Fatalf("the open order under the halt = %+v", in)
+	}
+	bars.bars["A000001"] = barsBack
+	step("10:20")
+	l.wantHalt(TriggerDailyStale)
+	step("10:30")
+	if st := l.state(); st.Mode != ModeLive || st.Halt != HaltActive || st.Reason != "daily_stale_cleared" || st.ChangedBy != ActorAuto {
+		t.Fatalf("state after the lift = %+v", st)
+	}
+	if n := len(l.fake.OrderIDs()); n != 1 {
+		t.Fatalf("%d orders before the first check after the lift", n)
+	}
+	step("10:31")
+	if got := l.intents(); len(got) != 2 || got[1].State != StateAccepted || len(l.fake.OrderIDs()) != 2 {
+		t.Fatalf("intents after the lift = %+v, orders %v", got, l.fake.OrderIDs())
+	}
+}
+
 // The order stream books a fill without waiting for the next tick, and after a lost connection the
 // engine reads its orders again.
 func TestLiveEngineFollowsTheOrderStream(t *testing.T) {

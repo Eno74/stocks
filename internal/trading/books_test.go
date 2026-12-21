@@ -237,6 +237,71 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 	}
 }
 
+// Each book's own daily_stale halt lifts by itself once the stored daily bars are back, and book A alone
+// alerts it. The owner's halt on the halts reaches both books and keeps both.
+func TestBooksLiftTheirDailyStaleHalts(t *testing.T) {
+	ctx := context.Background()
+	core := []Sleeve{{ID: "core", Weight: 0.5, PositionWeight: 1, Strategy: hold("A000001", 20)}}
+	start := func(t *testing.T) (*booksRig, *storedBars, *Alerts) {
+		t.Helper()
+		p := newBooksRig(t, core, core, nil)
+		bars := &storedBars{bars: map[string]Collected{"A000001": barsBehind}}
+		alerts := NewAlerts(func(context.Context, []byte) error { return nil }, "")
+		p.cfg.Collected, p.cfg.Alerts = bars.read, alerts
+		p.restartBooks(core, nil)
+		p.step("2026-12-21 10:00:00", 10_000)
+		if _, changed, err := p.e.ApplyHalt(ctx, resume, p.clock); err != nil || !changed {
+			t.Fatalf("resume: changed %v, err %v", changed, err)
+		}
+		p.step("2026-12-21 10:01:00", 10_000)
+		for _, l := range []*Ledger{p.ledger, p.lb} {
+			if st, err := l.State(ctx); err != nil || st.Halt != HaltHalted || st.Reason != string(TriggerDailyStale) || st.ChangedBy != ActorAuto {
+				t.Fatalf("book %s after the bars fell behind = %+v, %v", l.Book(), st, err)
+			}
+		}
+		drain(alerts)
+		bars.bars["A000001"] = barsBack
+		return p, bars, alerts
+	}
+	t.Run("both lift", func(t *testing.T) {
+		p, _, alerts := start(t)
+		p.step("2026-12-21 10:11:00", 10_000)
+		if a, b := p.haltOf(p.ledger), p.haltOf(p.lb); a != HaltHalted || b != HaltHalted {
+			t.Fatalf("after one check: A %s, B %s", a, b)
+		}
+		p.step("2026-12-21 10:21:00", 10_000)
+		for _, l := range []*Ledger{p.ledger, p.lb} {
+			st, err := l.State(ctx)
+			audit, aerr := l.Audit(ctx, 1)
+			if err != nil || aerr != nil || st.Halt != HaltActive || st.Reason != "daily_stale_cleared" || st.ChangedBy != ActorAuto ||
+				len(audit) != 1 || audit[0].Actor.Kind != ActorAuto || audit[0].Action != AuditResume {
+				t.Fatalf("book %s after the lift = %+v, audit %+v, %v, %v", l.Book(), st, audit, err, aerr)
+			}
+		}
+		if got := drain(alerts); len(got) != 1 || !strings.HasPrefix(got[0], "자동 해제: 정상(ACTIVE)") {
+			t.Fatalf("alerts of the lift = %q", got)
+		}
+		p.step("2026-12-21 10:22:00", 10_000)
+		if a, b := p.intentsOf(p.ledger), p.intentsOf(p.lb); len(a) != 1 || len(b) != 1 {
+			t.Fatalf("intents after the lift: A %+v, B %+v", a, b)
+		}
+	})
+	t.Run("the owner's halt keeps both", func(t *testing.T) {
+		p, _, _ := start(t)
+		if _, changed, err := p.e.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorDiscord}, To: HaltHalted, Reason: "made-up reason"}, p.clock); err != nil || !changed {
+			t.Fatalf("halt: changed %v, err %v", changed, err)
+		}
+		for _, clock := range []string{"10:11", "10:21", "10:31"} {
+			p.step("2026-12-21 "+clock+":00", 10_000)
+		}
+		for _, l := range []*Ledger{p.ledger, p.lb} {
+			if st, err := l.State(ctx); err != nil || st.Halt != HaltHalted || st.Reason != "made-up reason" || st.ChangedBy != ActorDiscord {
+				t.Fatalf("book %s = %+v, %v", l.Book(), st, err)
+			}
+		}
+	})
+}
+
 // With the same configuration and no adjustment, book B's orders, fills, daily rows and halt state are
 // book A's, check by check.
 func TestBooksAgreeWithoutADifference(t *testing.T) {
