@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { briefingHeadline, briefingLines, type NearThesis, nearLeftText, nearTheses, recentFilingText } from './briefing.ts';
+import { briefingHeadline, briefingLines, type NearThesis, nearTheses, recentFilingText } from './briefing.ts';
 import type { MarketIndex, MarketWeather, PriceAlert, RecentFiling, StockEvent, StockQuote, StockThesis } from './model.ts';
 
 function thesis(id: number, symbol: string, direction: 'up' | 'down', start: number, target: number, close: number | null, status: StockThesis['status'] = 'open'): StockThesis {
@@ -22,11 +22,10 @@ describe('theses near target', () => {
     ];
     const near = nearTheses(list, new Map([['AAA', 96]]));
     expect(near.map((n) => n.thesis.id)).toEqual([6, 2, 3, 1]);
-    // Past the target counts as no move left; progress runs from the start price to the target.
-    expect(near[0]).toMatchObject({ left: 0, progress: 1 });
+    // Past the target counts as no move left.
+    expect(near[0]?.left).toBe(0);
     expect(near[1]?.left).toBeCloseTo(2 / 98);
-    expect(near[1]?.progress).toBeCloseTo(0.9);
-    expect(near[2]?.progress).toBeCloseTo(17 / 20);
+    expect(near[2]?.left).toBeCloseTo(3 / 103);
     expect(near[3]?.price).toBe(96);
   });
 });
@@ -34,7 +33,7 @@ describe('theses near target', () => {
 const quote = (symbol: string, changeRate: number | null): StockQuote => ({
   symbol, name: symbol, market: 'NASDAQ', currency: 'USD', price: 1, previousClose: 1, change: null, changeRate, at: null,
 });
-const nearOf = (name: string, left: number): NearThesis => ({ thesis: { ...thesis(1, 'AAA', 'up', 80, 100, 99), name }, price: 99, left, progress: 0.9 });
+const nearOf = (name: string, left: number): NearThesis => ({ thesis: { ...thesis(1, 'AAA', 'up', 80, 100, 99), name }, price: 99, left });
 const weatherWith = (risks: number): MarketWeather => ({
   status: 'ok', weather: risks === 0 ? 'clear' : 'partly-cloudy', risks, updatedAt: null, signals: [],
 });
@@ -117,7 +116,5 @@ describe('morning lines', () => {
       report: { date: '2026-12-01', broker: '두레투자', direction: 'down', field: 'opinion', from: 'buy', to: 'hold' },
     };
     expect(recentFilingText(opinion)).toBe('Acme 투자의견 매수에서 중립');
-    expect(nearLeftText(0)).toBe('목표 도달');
-    expect(nearLeftText(0.0284)).toBe('2.8% 남음');
   });
 });

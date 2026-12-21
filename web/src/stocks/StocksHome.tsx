@@ -27,7 +27,8 @@ import { CorrelationCard } from './CorrelationCard.tsx';
 import { InstitutionsCard } from './InstitutionsCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
 import { ThesisScorecardCard } from './ThesisScorecard.tsx';
-import { MorningCard, RecentFilingsCard, ThesisNearCard, useNearTheses, useRecentFilings, useThesisList } from './TodayCards.tsx';
+import { MorningCard, RecentFilingsCard, useNearTheses, useRecentFilings, useThesisList } from './TodayCards.tsx';
+import { TradingHomeCard } from './TradingHomeCard.tsx';
 
 export type HomeSectionId = 'today' | 'analysis' | 'flows';
 
@@ -66,13 +67,13 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
   const flows = useMarketFlows();
 
   const grids: Record<HomeSectionId, ReactNode> = {
-    // The treemap beside the theses near target, the week strip across, then news beside the alerts.
+    // The treemap beside the auto-trading state, the week strip across, then news beside the alerts.
     today: (
       <Grid
         rows={[
           [
             { size: 'L', cards: { heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} /> } },
-            { size: 'S', cards: { near: <ThesisNearCard theses={theses} near={near} onOpen={onOpen} /> } },
+            { size: 'S', cards: { trading: <TradingHomeCard /> } },
           ],
           [{
             size: 'F',

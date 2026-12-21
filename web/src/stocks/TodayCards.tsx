@@ -1,28 +1,17 @@
-// The home's lead and 오늘 cards built from what the page already loads: 아침 요약 (the headline and the
-// labelled lines over the Discord morning summary's state), 가설 근접 (open theses near their target at
-// the price now) and the rail's 새 공시·리포트.
+// The home's lead and rail cards built from what the page already loads: 아침 요약 (the headline and the
+// labelled lines over the Discord morning summary's state, with the open theses near their target at the
+// price now) and the rail's 새 공시·리포트.
 import { useEffect, useState } from 'react';
 import { caches } from '../lib/cache.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { getMorningSummaryStatus, getRecentFilings, getStockAlerts, getStockTheses } from './api.ts';
-import {
-  briefingHeadline,
-  briefingLines,
-  NEAR_WITHIN,
-  type NearThesis,
-  nearLeftText,
-  nearTheses,
-  recentFilingSource,
-  recentFilingText,
-} from './briefing.ts';
+import { briefingHeadline, briefingLines, type NearThesis, nearTheses, recentFilingSource, recentFilingText } from './briefing.ts';
 import { useLive, withLiveTick } from './live.ts';
 import { kstToday } from './marketSchedule.ts';
 import type { MorningSummaryStatus, PriceAlert, RecentFilings, StockThesis } from './model.ts';
 import { filingsHash } from '../lib/route.ts';
 import { recentFilingKey } from './filingFeed.ts';
-import { THESIS_DIRECTION_LABELS } from './theses.ts';
-import { formatPrice } from './stocks.ts';
 
 export type ThesesState = { list: StockThesis[] } | { error: string };
 export type RecentState = { data: RecentFilings } | { error: string };
@@ -62,53 +51,6 @@ export function useNearTheses(theses: ThesesState | null): NearThesis[] | null {
   if (theses === null || 'error' in theses) return null;
   const prices = new Map((quotes ?? []).map((q) => [q.symbol, withLiveTick(q, live.ticks.get(q.symbol)).price] as const));
   return nearTheses(theses.list, prices);
-}
-
-/**
- * 가설 근접: open theses within NEAR_WITHIN of their target, nearest first. Each row has what is left to the
- * target (amber once reached), how far the price came from the start, and the target with the thesis' note.
- */
-export function ThesisNearCard({ theses, near, onOpen }: {
-  theses: ThesesState | null;
-  near: readonly NearThesis[] | null;
-  onOpen(symbol: string): void;
-}) {
-  const open = theses !== null && 'list' in theses ? theses.list.filter((t) => t.status === 'open').length : 0;
-  const within = Math.round(NEAR_WITHIN * 100);
-  return (
-    <Card
-      title="가설 근접"
-      meta={<span className="stocks-sub">{near === null ? `목표까지 ${within}% 이내` : `${near.length}건, 목표까지 ${within}% 이내`}</span>}
-      summary={near === null ? undefined : `${near.length}건`}
-    >
-      {theses === null ? (
-        <CardState kind="loading">투자 가설을 불러오는 중입니다…</CardState>
-      ) : 'error' in theses ? (
-        <CardState kind="error">{theses.error}</CardState>
-      ) : near === null || near.length === 0 ? (
-        <CardState kind="empty">
-          {open === 0 ? '진행 중인 가설이 없습니다. 종목 화면에서 적습니다.' : `진행 중인 가설 ${open}건 가운데 목표까지 ${within}% 안에 든 것이 없습니다.`}
-        </CardState>
-      ) : (
-        <ul className="near-list">
-          {near.map(({ thesis, left, progress }) => (
-            <li key={thesis.id} className={left === 0 ? 'near-item is-reached' : 'near-item'}>
-              <span className="near-row">
-                <button type="button" className="near-name" onClick={() => onOpen(thesis.symbol)}>{thesis.name}</button>
-                <strong className="near-left num">{nearLeftText(left)}</strong>
-              </span>
-              <span className="near-bar" aria-hidden="true"><span className="near-fill" style={{ width: `${progress * 100}%` }} /></span>
-              <span className="near-note">
-                {THESIS_DIRECTION_LABELS[thesis.direction]} 목표 {formatPrice(thesis.targetPrice, thesis.currency)}
-                {thesis.note !== '' && `, ${thesis.note}`}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="stocks-source-note">지금 가격 기준 · 판정은 그대로 종가로 합니다</p>
-    </Card>
-  );
 }
 
 /**

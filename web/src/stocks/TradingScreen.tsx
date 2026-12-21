@@ -27,6 +27,7 @@ import {
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { symbolText, useStockNames } from './stockNames.ts';
 import { UniverseCard } from './UniverseCard.tsx';
 import {
   accountEquity,
@@ -56,18 +57,24 @@ const TABS: readonly { id: TradingSub; label: string }[] = [
 ];
 
 /** A signed amount of won in its direction's colour: +4,800원, −900원; null is "—". */
-function Won({ value }: { value: number | null }) {
+export function Won({ value }: { value: number | null }) {
   return <span className={`num stock-${toneAt(value, 0)}`}>{value === null ? MISSING : `${formatSigned(value, 0)}원`}</span>;
 }
 
 /** A signed rate (a fraction) as a percentage in its direction's colour. */
-function Rate({ value }: { value: number | null }) {
+export function Rate({ value }: { value: number | null }) {
   return <span className={`num stock-${toneAt(value === null ? null : value * 100, 2)}`}>
     {value === null ? MISSING : `${formatSigned(value * 100, 2)}%`}
   </span>;
 }
 
 const won = (value: number | null) => (value === null ? MISSING : formatKrw(value));
+
+/** A symbol of an order or a holding with its name beside it once known. */
+export function SymbolName({ symbol, names }: { symbol: string; names: ReadonlyMap<string, string> }) {
+  const name = names.get(symbol);
+  return <>{symbol}{name !== undefined && <span className="trading-name"> {name}</span>}</>;
+}
 
 /**
  * The screens of the auto-trading record (docs/trading.md 8 '화면 API'), each its own hash that the
@@ -122,6 +129,7 @@ function AccountView({ status }: { status: TradingStatus }) {
   const a = status.account;
   const equity = accountEquity(status);
   const empty = status.sleeves.length === 0;
+  const names = useStockNames(status.sleeves.flatMap((s) => s.holdings.map((h) => h.symbol)));
   return (
     <Grid rows={[
       [{ size: 'F', cards: {
@@ -170,7 +178,7 @@ function AccountView({ status }: { status: TradingStatus }) {
               <CardState kind="empty">아직 묶음이 없습니다. 엔진이 묶음 설정으로 뜨면 묶음마다 자금과 보유가 여기에 보입니다.</CardState>
             ) : (
               <>
-                {status.sleeves.map((s) => <SleeveHoldings key={s.id} sleeve={s} />)}
+                {status.sleeves.map((s) => <SleeveHoldings key={s.id} sleeve={s} names={names} />)}
                 <p className="stocks-sub trading-foot">
                   괴리율은 ETF 시장가와 장중 iNAV(장 밖에서는 최근 NAV)의 차이로, 엔진이 10분마다 한국투자증권에서 읽습니다. 기록만 하고
                   주문 판단에는 쓰지 않으며, 장중에 경고 기준(기본 국내형 ±1%·해외형 ±2%)을 넘으면 거래 채널에 알립니다.
@@ -184,7 +192,7 @@ function AccountView({ status }: { status: TradingStatus }) {
   );
 }
 
-function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
+function SleeveHoldings({ sleeve: s, names }: { sleeve: TradingSleeve; names: ReadonlyMap<string, string> }) {
   return (
     <section className="trading-sleeve" aria-label={`${s.id} 묶음`}>
       <header className="trading-sleeve-head">
@@ -216,7 +224,7 @@ function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
             <tbody>
               {s.holdings.map((h) => (
                 <tr key={h.symbol}>
-                  <th scope="row">{h.symbol}</th>
+                  <th scope="row"><SymbolName symbol={h.symbol} names={names} /></th>
                   <td>{formatFixed(h.quantity, 0)}주</td>
                   <td>{priceText(h.avgPrice, h.currency)}</td>
                   <td>{h.price === null ? MISSING : priceText(h.price, h.currency)}</td>
@@ -251,7 +259,7 @@ function Premium({ premium }: { premium: TradingHolding['premium'] }) {
 type Loaded<T> = { key: string; value: T } | { key: string; error: string };
 
 /** The answer of read for key, read again whenever key changes; null while it is read. */
-function useRead<T>(key: string, read: () => Promise<T>, failed: string): Loaded<T> | null {
+export function useRead<T>(key: string, read: () => Promise<T>, failed: string): Loaded<T> | null {
   const [state, setState] = useState<Loaded<T> | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: key names everything read depends on
   useEffect(() => {
@@ -555,6 +563,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
   const log: TradingLog | null = loaded !== null && 'value' in loaded ? loaded.value : null;
   const sleeves = [...new Set([...status.sleeves.map((s) => s.id), ...(log?.intents ?? []).map((i) => i.sleeve)])];
   const symbols = [...new Set((log?.intents ?? []).map((i) => i.symbol))].sort();
+  const names = useStockNames([...symbols, ...(log?.dividends ?? []).map((d) => d.symbol)]);
   const shown = log === null ? [] : filterIntents(log.intents, filter);
   const toolbar = (
     <div className="trading-filters">
@@ -573,7 +582,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
         <span className="sr-only">종목</span>
         <select value={filter.symbol} onChange={(e) => setFilter({ ...filter, symbol: e.target.value })}>
           <option value="">종목 전체</option>
-          {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+          {symbols.map((s) => <option key={s} value={s}>{symbolText(s, names)}</option>)}
         </select>
       </label>
       <label>
@@ -602,7 +611,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
               </CardState>
             ) : (
               <ol className="trading-timeline">
-                {shown.map((intent, index) => <IntentItem key={intent.id} intent={intent} open={index < 8} />)}
+                {shown.map((intent, index) => <IntentItem key={intent.id} intent={intent} names={names} open={index < 8} />)}
               </ol>
             )}
           </Card>
@@ -627,7 +636,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
             {log.dividends.length === 0 ? (
               <CardState kind="empty">이 기간에 넣은 분배금이 없습니다.</CardState>
             ) : (
-              <ol className="trading-audit">{log.dividends.map((d) => <DividendItem key={d.id} dividend={d} />)}</ol>
+              <ol className="trading-audit">{log.dividends.map((d) => <DividendItem key={d.id} dividend={d} names={names} />)}</ol>
             )}
           </Card>
         ),
@@ -636,7 +645,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
   );
 }
 
-function IntentItem({ intent, open }: { intent: TradingIntent; open: boolean }) {
+function IntentItem({ intent, names, open }: { intent: TradingIntent; names: ReadonlyMap<string, string>; open: boolean }) {
   const outcome = intentOutcome(intent);
   const side = intent.side === 'buy' ? '매수' : '매도';
   return (
@@ -645,7 +654,7 @@ function IntentItem({ intent, open }: { intent: TradingIntent; open: boolean }) 
         <summary className="trading-intent-head">
           <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time>
           <span className="trading-intent-what">
-            <strong>{intent.symbol}</strong> {side} {formatFixed(intent.quantity, 0)}주
+            <strong><SymbolName symbol={intent.symbol} names={names} /></strong> {side} {formatFixed(intent.quantity, 0)}주
             {intent.limitPrice !== null && ` · 지정가 ${priceText(intent.limitPrice, intent.currency)}`}
           </span>
           <span className="stocks-sub">{intent.sleeve}</span>
@@ -668,11 +677,11 @@ function IntentItem({ intent, open }: { intent: TradingIntent; open: boolean }) 
   );
 }
 
-function DividendItem({ dividend: d }: { dividend: TradingDividend }) {
+function DividendItem({ dividend: d, names }: { dividend: TradingDividend; names: ReadonlyMap<string, string> }) {
   return (
     <li className="trading-audit-item">
       <div className="trading-step-head">
-        <strong>{d.symbol} 분배금 {formatKrw(d.net)}</strong>
+        <strong><SymbolName symbol={d.symbol} names={names} /> 분배금 {formatKrw(d.net)}</strong>
         <time className="stocks-sub" dateTime={d.at}>{seoulTime(d.at)}</time>
       </div>
       <p>

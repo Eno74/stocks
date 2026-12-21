@@ -10,7 +10,10 @@ import {
   logSpan,
   premiumText,
   sleeveWeights,
+  heldSymbols,
+  dayCounts,
   timeline,
+  totalReturn,
   yardstick,
 } from './tradingReport.ts';
 
@@ -83,6 +86,36 @@ it('weighs each sleeve’s holdings against the account’s equity', () => {
   ]);
 });
 
+describe('the home’s account lines', () => {
+  const holding = (symbol: string, cost: number, value: number | null) => ({
+    symbol, currency: 'KRW', quantity: 1, avgPrice: cost, cost, price: value, value, unrealized: value === null ? null : value - cost,
+    fund: '', premium: null,
+  });
+
+  it('sums a symbol over the sleeves that hold it, largest first, unknown while one sleeve has no quote', () => {
+    const status = {
+      account: book,
+      sleeves: [
+        { ...book, id: 'dca', holdings: [holding('0DTF01', 100, 110), holding('0DTF03', 50, null)] },
+        { ...book, id: 'momentum', holdings: [holding('0DTF01', 200, 190), holding('0DTF03', 70, 80), holding('0DTF02', 400, 420)] },
+      ],
+    } as unknown as TradingStatus;
+    expect(heldSymbols(status)).toEqual([
+      { symbol: '0DTF02', quantity: 1, cost: 400, value: 420, unrealized: 20 },
+      { symbol: '0DTF01', quantity: 2, cost: 300, value: 300, unrealized: 0 },
+      { symbol: '0DTF03', quantity: 2, cost: 120, value: null, unrealized: null },
+    ]);
+  });
+
+  it('counts the realized profit, distributions included, into the total return', () => {
+    const at = (over: Record<string, number | null>) =>
+      totalReturn({ account: { ...book, ...over } } as unknown as TradingStatus);
+    expect(at({ realized: 30_000, dividends: 5_000, unrealized: -10_000 })).toEqual({ won: 20_000, rate: 0.02 });
+    expect(at({ unrealized: null })).toBeNull();
+    expect(at({ realized: 1_000, unrealized: 0, capital: null })).toEqual({ won: 1_000, rate: null });
+  });
+});
+
 const verdict = (over: Partial<TradingRiskVerdict> = {}): TradingRiskVerdict => ({
   outcome: 'pass', quantity: 2,
   sleeve: { outcome: 'pass', quantity: 2, checks: [{ check: 'order_amount', value: 42_900, limit: 500_000, ok: true }] },
@@ -115,6 +148,11 @@ describe('the order log', () => {
   it('tells a risk rejection, a skipped buy and a broker’s rejection apart', () => {
     expect([intent(), rejectedByRisk, skipped, brokerRejected, intent({ state: 'accepted' }), intent({ state: 'stuck' })]
       .map(intentOutcome)).toEqual(['filled', 'risk', 'book', 'broker', 'open', 'unknown']);
+  });
+
+  it('counts a day’s orders past the risk check and those with a share filled', () => {
+    expect(dayCounts([intent({ filledQuantity: 2 }), rejectedByRisk, intent({ state: 'partially_filled', filledQuantity: 1 }),
+      intent({ state: 'accepted' })])).toEqual({ orders: 3, fills: 2 });
   });
 
   it('filters by sleeve, symbol and outcome together', () => {

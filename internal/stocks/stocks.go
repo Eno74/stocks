@@ -821,6 +821,22 @@ func (s *Server) getStockQuotes(w http.ResponseWriter, r *http.Request, uid int6
 	shared.WriteJSON(w, http.StatusOK, out)
 }
 
+// getStockNames answers the Toss names of the asked symbols, keyed by symbol; a symbol Toss does not
+// list, or one a failed lookup left unknown, is left out. The names are cached for the server's life,
+// so a page labels its order lists without asking for prices.
+func (s *Server) getStockNames(w http.ResponseWriter, r *http.Request, uid int64) {
+	symbols, ok := quoteSymbols(r.URL.Query().Get("symbols"))
+	if !ok {
+		http.Error(w, "invalid symbols", http.StatusBadRequest)
+		return
+	}
+	if s.stocks.toss == nil {
+		stockMarketError(w, errStockNotConfigured)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, s.stocks.stockNames(r.Context(), symbols))
+}
+
 // getStockCandles answers daily, weekly and monthly bars (interval day, week, month) or the minute
 // bars (1m, 5m, 15m) of the newest days trading dates (1 to minuteMaxDays, default 1).
 func (s *Server) getStockCandles(w http.ResponseWriter, r *http.Request, uid int64) {

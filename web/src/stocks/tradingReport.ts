@@ -118,6 +118,47 @@ export function accountEquity(status: TradingStatus): number | null {
   return capital === null || unrealized === null ? null : capital + realized + unrealized;
 }
 
+/**
+ * The account's total return: the realized profit (the distributions booked included) and the
+ * holdings' unrealized profit, in won and over the capital; null while a holding has no quote, the
+ * rate also without a capital.
+ */
+export function totalReturn(status: TradingStatus): { won: number; rate: number | null } | null {
+  const { capital, realized, unrealized } = status.account;
+  if (unrealized === null) return null;
+  const won = realized + unrealized;
+  return { won, rate: capital === null || capital <= 0 ? null : won / capital };
+}
+
+/** One symbol the account holds, summed over the sleeves that hold it. Won but the quantity. */
+export interface HeldSymbol {
+  symbol: string;
+  quantity: number;
+  cost: number;
+  /** Null while a sleeve's holding of it has no quote. */
+  value: number | null;
+  unrealized: number | null;
+}
+
+/** The account's holdings by symbol, the largest market value (then cost) first. */
+export function heldSymbols(status: TradingStatus): HeldSymbol[] {
+  const out = new Map<string, HeldSymbol>();
+  for (const s of status.sleeves) {
+    for (const h of s.holdings) {
+      const got = out.get(h.symbol);
+      if (got === undefined) {
+        out.set(h.symbol, { symbol: h.symbol, quantity: h.quantity, cost: h.cost, value: h.value, unrealized: h.unrealized });
+        continue;
+      }
+      got.quantity += h.quantity;
+      got.cost += h.cost;
+      got.value = got.value === null || h.value === null ? null : got.value + h.value;
+      got.unrealized = got.unrealized === null || h.unrealized === null ? null : got.unrealized + h.unrealized;
+    }
+  }
+  return [...out.values()].sort((a, b) => (b.value ?? b.cost) - (a.value ?? a.cost));
+}
+
 export function sleeveWeights(status: TradingStatus): SleeveWeight[] {
   const equity = accountEquity(status);
   return status.sleeves.map((s) => ({
@@ -154,6 +195,14 @@ export function intentOutcome(intent: TradingIntent): Outcome {
     default:
       return 'unknown';
   }
+}
+
+/** A trading day's orders (intents that passed the risk check) and fills (intents with a share filled). */
+export function dayCounts(intents: readonly TradingIntent[]): { orders: number; fills: number } {
+  return {
+    orders: intents.filter((i) => i.riskPassed).length,
+    fills: intents.filter((i) => i.filledQuantity > 0).length,
+  };
 }
 
 export interface LogFilter {
