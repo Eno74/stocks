@@ -130,6 +130,9 @@ const (
 	FlagOverheated        = "overheated"         // designated 단기과열
 	FlagWarrants          = "warrants"           // a subscription warrant (신주인수권)
 	FlagUnknown           = "unknown"            // the symbol's measures could not be read
+	// FlagNoDaily is no market flag: the status names with it a sleeve symbol whose buys wait for its
+	// first stored daily bars (Engine.await).
+	FlagNoDaily = "no_daily"
 )
 
 var flagStopsAll = map[string]bool{FlagVI: true, FlagInvestmentWarning: true, FlagInvestmentRisk: true, FlagManaged: true,
@@ -410,8 +413,10 @@ const dailyLiftChecks = 2
 // the sleeve symbols whose newest stored daily bar at Toss or Yahoo is more than DailyLagSessions
 // finished sessions of its market behind, and those it cannot tell for want of a quote this tick: the
 // quote names the market. A symbol whose trading is suspended is neither: it has no session to
-// collect. err is the read's.
-func (e *Engine) storedDaily(ctx context.Context, now time.Time, mkt market) (behind, unseen int, due bool, err error) {
+// collect. Nor is one with no stored bar at Toss or at Yahoo that no sleeve of books holds: it is new
+// to the sleeves, not left behind by the collections, and waits for its first bars with its buys held
+// (await). err is the read's.
+func (e *Engine) storedDaily(ctx context.Context, now time.Time, mkt market, books map[string]*positions) (behind, unseen int, due bool, err error) {
 	if e.cfg.Collected == nil || !e.dailyAt.IsZero() && now.Sub(e.dailyAt) < inputsEvery && !now.Before(e.dailyAt) {
 		return 0, 0, false, nil
 	}
@@ -425,9 +430,12 @@ func (e *Engine) storedDaily(ctx context.Context, now time.Time, mkt market) (be
 		return 0, 0, true, err
 	}
 	lag := int(e.cfg.Guard.DailyLagSessions)
+	awaiting := map[string]bool{}
 	for _, s := range symbols {
 		q, ok := mkt.quotes[s]
 		switch c := got[s]; {
+		case (c.Toss == "" || c.Yahoo == "") && !holds(books, s):
+			awaiting[s] = true
 		case !ok:
 			unseen++
 		case q.Suspended:
@@ -435,14 +443,45 @@ func (e *Engine) storedDaily(ctx context.Context, now time.Time, mkt market) (be
 			behind++
 		}
 	}
+	e.await(awaiting)
 	return behind, unseen, true, nil
 }
 
+// holds reports whether a sleeve of books holds symbol.
+func holds(books map[string]*positions, symbol string) bool {
+	for _, p := range books {
+		if p.held(symbol) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// await sets the sleeve symbols waiting for their first stored daily bars to next, logging a change
+// of their count, and asks the collections to fetch them now (Config.Backfill). Their buys are held
+// (Engine.stops) until a check finds their bars; the account trades on.
+func (e *Engine) await(next map[string]bool) {
+	if len(next) != e.awaitLogged {
+		e.awaitLogged = len(next)
+		if len(next) == 0 {
+			log.Printf("trading: book %s: every sleeve symbol has stored daily bars", e.Book())
+		} else {
+			log.Printf("trading: book %s: %d sleeve symbols wait for their first stored daily bars; their buys are held",
+				e.Book(), len(next))
+		}
+	}
+	e.awaiting = next
+	if len(next) > 0 && e.cfg.Backfill != nil {
+		e.cfg.Backfill(slices.Sorted(maps.Keys(next)))
+	}
+}
+
 // watchDaily halts (daily_stale) when storedDaily finds a sleeve symbol's stored daily bars behind: the
-// daily collections are failing. A symbol without a quote this tick is not checked, and a read that
-// fails halts nothing. It reports whether it halted.
-func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (bool, error) {
-	behind, _, due, err := e.storedDaily(ctx, now, mkt)
+// daily collections are failing. A symbol without a quote this tick is not checked, one waiting for
+// its first bars only has its buys held, and a read that fails halts nothing. It reports whether it
+// halted.
+func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market, books map[string]*positions) (bool, error) {
+	behind, _, due, err := e.storedDaily(ctx, now, mkt, books)
 	if err != nil {
 		log.Printf("trading: the stored daily bars: %v", err)
 		return false, nil
@@ -463,11 +502,11 @@ func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (boo
 // left out must not lift a halt) or fails to read starts the count anew. A halt with another cause or
 // the owner's own halt on it is not self-clearing and stays. The state returns to the one before the
 // halt (Ledger.liftHalt), logged and alerted, and the next tick trades under it.
-func (e *Engine) liftDaily(ctx context.Context, now time.Time, st State, mkt market) error {
+func (e *Engine) liftDaily(ctx context.Context, now time.Time, st State, mkt market, books map[string]*positions) error {
 	if !st.selfClearing() || st.Reason != string(TriggerDailyStale) {
 		return nil
 	}
-	behind, unseen, due, err := e.storedDaily(ctx, now, mkt)
+	behind, unseen, due, err := e.storedDaily(ctx, now, mkt, books)
 	if !due {
 		return nil
 	}
@@ -638,10 +677,10 @@ func (e *Engine) flag(market string, flags map[string][]string, now time.Time) {
 }
 
 // stops reports whether the market checks block an order of symbol in market on side: a buy of a
-// market whose buys are held, or of a symbol with any flag; a sell of a symbol with a flag of
-// flagStopsAll.
+// market whose buys are held, of a symbol with any flag or of one waiting for its first stored daily
+// bars; a sell of a symbol with a flag of flagStopsAll.
 func (e *Engine) stops(symbol, market, side string) bool {
-	if side == SideBuy && e.held[market] != "" {
+	if side == SideBuy && (e.held[market] != "" || e.awaiting[symbol]) {
 		return true
 	}
 	for _, f := range e.flagged[symbol].flags {
@@ -668,12 +707,12 @@ func flagsText(flags []string) string {
 var flagText = map[string]string{
 	FlagVI: "VI 발동", FlagInvestmentWarning: "투자경고", FlagInvestmentRisk: "투자위험", FlagManaged: "관리종목",
 	FlagTradingHalt: "임시 정지", FlagStall: "체결 멈춤(정지 추정)", FlagLiquidation: "정리매매", FlagOverheated: "단기과열",
-	FlagWarrants: "신주인수권", FlagUnknown: "상태를 읽지 못함",
+	FlagWarrants: "신주인수권", FlagUnknown: "상태를 읽지 못함", FlagNoDaily: "일봉 수집 전",
 }
 
 // watchState is what the data and market checks hold after a tick: since when each input behind a
 // halt trigger has kept failing, the markets whose buys are held and why, and the symbols whose orders
-// are blocked with their flags.
+// are blocked with their flags (FlagNoDaily for one waiting for its first stored daily bars).
 type watchState struct {
 	at      time.Time
 	failing map[HaltTrigger]time.Time
@@ -686,6 +725,9 @@ func (e *Engine) publishWatch() {
 	w := &watchState{at: e.now(), failing: maps.Clone(e.failing), held: maps.Clone(e.held), flagged: map[string][]string{}}
 	for s, f := range e.flagged {
 		w.flagged[s] = slices.Clone(f.flags)
+	}
+	for s := range e.awaiting {
+		w.flagged[s] = append(w.flagged[s], FlagNoDaily)
 	}
 	e.watch.Store(w)
 }

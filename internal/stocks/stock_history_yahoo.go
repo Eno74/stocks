@@ -128,12 +128,35 @@ func (c *yahooCollector) collect(ctx context.Context, market string, now time.Ti
 	if len(symbols) == 0 {
 		return
 	}
+	rows, unlisted, err := c.syncAll(ctx, market, symbols, now)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if !c.failing {
+			log.Printf("yahoo %s: %v; skipped until Yahoo answers again", market, err)
+			c.failing = true
+		}
+		return
+	}
+	if err := c.prune(ctx); err != nil {
+		log.Printf("yahoo %s: prune: %v", market, err)
+	}
+	if c.failing {
+		log.Print("yahoo: answering again")
+		c.failing = false
+	}
+	log.Printf("yahoo %s: %d symbols, %d rows written, %d not listed", market, len(symbols), rows, unlisted)
+}
+
+// syncAll syncs symbols of market in order, stopping at the first failure but an unlisted symbol: the
+// bars written and the symbols Yahoo does not list.
+func (c *yahooCollector) syncAll(ctx context.Context, market string, symbols []string, now time.Time) (rows, unlisted int, err error) {
 	var markets map[string]tossStockInfo
 	if market == "KR" {
 		// A domestic code's Yahoo suffix depends on its market, which only Toss tells.
 		markets = c.s.stocks.stockInfosOf(ctx, symbols)
 	}
-	rows, unlisted := 0, 0
 	for _, sym := range symbols {
 		ysym, ok := yahooSymbol(sym, markets[sym].Market)
 		if !ok {
@@ -146,24 +169,10 @@ func (c *yahooCollector) collect(ctx context.Context, market string, now time.Ti
 		case errors.Is(err, errYahooNotListed):
 			unlisted++
 		case err != nil:
-			if ctx.Err() != nil {
-				return
-			}
-			if !c.failing {
-				log.Printf("yahoo %s: %v; skipped until Yahoo answers again", market, err)
-				c.failing = true
-			}
-			return
+			return rows, unlisted, err
 		}
 	}
-	if err := c.prune(ctx); err != nil {
-		log.Printf("yahoo %s: prune: %v", market, err)
-	}
-	if c.failing {
-		log.Print("yahoo: answering again")
-		c.failing = false
-	}
-	log.Printf("yahoo %s: %d symbols, %d rows written, %d not listed", market, len(symbols), rows, unlisted)
+	return rows, unlisted, nil
 }
 
 // sync appends the settled bars newer than the stored ones and the events around them. A symbol with

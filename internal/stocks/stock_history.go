@@ -110,9 +110,19 @@ func (c *candleCollector) run(ctx context.Context) {
 	}
 }
 
-// collect syncs every series of market ("KR" also covers the domestic indices, "US" the US indices).
-// Symbols stay out of the log.
+// stockSeries is the Toss daily candle series of the stock symbol.
+func (c *candleCollector) stockSeries(toss *tossClient, symbol string) candleSeries {
+	return candleSeries{kind: "stock", symbol: symbol, loc: stockLocation(symbol), gap: c.stockGap,
+		fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
+			return toss.dailyCandles(ctx, symbol, candlePageSize, before)
+		}}
+}
+
+// collect syncs every series of market ("KR" also covers the domestic indices, "US" the US indices),
+// one collection at a time (Server.collecting). Symbols stay out of the log.
 func (c *candleCollector) collect(ctx context.Context, market string, now time.Time) {
+	c.s.collecting.Lock()
+	defer c.s.collecting.Unlock()
 	var series []candleSeries
 	if toss := c.s.stocks.toss; toss != nil {
 		symbols, err := c.s.candleSymbols(ctx, market)
@@ -121,10 +131,7 @@ func (c *candleCollector) collect(ctx context.Context, market string, now time.T
 			return
 		}
 		for _, sym := range symbols {
-			series = append(series, candleSeries{kind: "stock", symbol: sym, loc: stockLocation(sym), gap: c.stockGap,
-				fetch: func(ctx context.Context, before string) ([]tossCandle, string, error) {
-					return toss.dailyCandles(ctx, sym, candlePageSize, before)
-				}})
+			series = append(series, c.stockSeries(toss, sym))
 		}
 		if market == "KR" {
 			for _, code := range candleIndexCodes {

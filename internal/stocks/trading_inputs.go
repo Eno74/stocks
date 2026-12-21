@@ -3,10 +3,13 @@ package stocks
 import (
 	"context"
 	"encoding/json"
+	"log"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	kisapi "stocks/internal/brokerapi/kis"
@@ -22,15 +25,128 @@ func (s *Server) CollectAlso(symbols []string) {
 	s.trading = uniqueSymbols(append(slices.Clone(s.trading), symbols...))
 }
 
-// tradingSymbols are the symbols of CollectAlso in market.
+// CollectAlsoOf adds to the daily collections, beside CollectAlso's, the symbols more names at each
+// run: the trading engine's sleeve symbols as they are now, which a rule-picked judgment sleeve changes
+// by the week. more must be safe to call from any goroutine. Call it before Start.
+func (s *Server) CollectAlsoOf(more func() []string) { s.moreTrading = more }
+
+// tradingSymbols are the symbols of CollectAlso and CollectAlsoOf in market.
 func (s *Server) tradingSymbols(market string) []string {
+	all := s.trading
+	if s.moreTrading != nil {
+		all = uniqueSymbols(append(slices.Clone(all), s.moreTrading()...))
+	}
 	var out []string
-	for _, sym := range s.trading {
+	for _, sym := range all {
 		if stockMarketOf(sym) == market {
 			out = append(out, sym)
 		}
 	}
 	return out
+}
+
+// backfillRetry is how long a symbol Backfill took waits before Backfill takes it again: the engine
+// asks for a symbol at every check until its bars are stored, and one a source does not list never
+// gets them.
+const backfillRetry = time.Hour
+
+// backfills are the symbols Backfill was asked for and not yet fetched, when each was last taken, and
+// the signal that wakes the run (runBackfill).
+type backfills struct {
+	mu      sync.Mutex
+	pending map[string]bool
+	taken   map[string]time.Time
+	wake    chan struct{}
+}
+
+// Backfill fetches, soon and in the background, the Toss daily candles and the Yahoo history of
+// symbols: the trading engine asks for the sleeve symbols that have no stored bars yet, such as a new
+// pick of the judgment sleeve, so their buys need not wait for the next market's collection. It does
+// not block; the run skips a symbol it took within backfillRetry. The symbols must also be ones the daily
+// collections fetch (CollectAlso, CollectAlsoOf), or the next Yahoo collection prunes their history.
+func (s *Server) Backfill(symbols []string) {
+	b := &s.backfills
+	b.mu.Lock()
+	if b.pending == nil {
+		b.pending, b.taken = map[string]bool{}, map[string]time.Time{}
+	}
+	added := false
+	for _, sym := range symbols {
+		if stockSymbolRe.MatchString(sym) {
+			b.pending[sym], added = true, true
+		}
+	}
+	b.mu.Unlock()
+	if added {
+		select {
+		case b.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// runBackfill fetches what Backfill asked for each time it is woken, until ctx ends.
+func (s *Server) runBackfill(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.backfills.wake:
+		}
+		s.backfill(ctx, time.Now())
+	}
+}
+
+// backfill fetches the pending symbols of Backfill as the daily collections do (each series synced:
+// a symbol without rows is fetched whole), after any collection in progress. Symbols stay out of the
+// log.
+func (s *Server) backfill(ctx context.Context, now time.Time) {
+	b := &s.backfills
+	b.mu.Lock()
+	var symbols []string
+	for _, sym := range slices.Sorted(maps.Keys(b.pending)) {
+		if at, ok := b.taken[sym]; !ok || now.Sub(at) >= backfillRetry || now.Before(at) {
+			symbols = append(symbols, sym)
+			b.taken[sym] = now
+		}
+	}
+	clear(b.pending)
+	b.mu.Unlock()
+	if len(symbols) == 0 {
+		return
+	}
+	s.collecting.Lock()
+	defer s.collecting.Unlock()
+	c := newCandleCollector(s)
+	rows, failed, yrows := 0, 0, 0
+	for _, m := range candleMarkets {
+		var list []string
+		for _, sym := range symbols {
+			if stockMarketOf(sym) == m.market {
+				list = append(list, sym)
+			}
+		}
+		if len(list) == 0 {
+			continue
+		}
+		if toss := s.stocks.toss; toss != nil {
+			for _, sym := range list {
+				n, err := c.sync(ctx, c.stockSeries(toss, sym), now)
+				if err != nil {
+					failed++
+				}
+				rows += n
+			}
+		}
+		if s.yahoo != nil {
+			n, _, err := s.yahoo.syncAll(ctx, m.market, list, now)
+			yrows += n
+			if err != nil {
+				log.Printf("backfill: yahoo %s: %v", m.market, err)
+			}
+		}
+	}
+	log.Printf("backfill: %d symbols, %d candle rows written, %d failed, %d yahoo rows written", len(symbols), rows, failed, yrows)
 }
 
 // OwnerWatchlist is the owner's watchlist in its order, the candidates of the judgment sleeve; none

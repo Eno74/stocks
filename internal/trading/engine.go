@@ -106,6 +106,9 @@ type Config struct {
 	Warnings  FlagFunc
 	Status    FlagFunc
 	Collected CollectedFunc
+	// Backfill asks the daily collections to fetch now, in the background, the bars of sleeve symbols
+	// that have none stored yet (nil: they wait for the next collection). It must not block.
+	Backfill func(symbols []string)
 	// HighYield reads the stored high-yield spread the dual momentum's credit rule judges (nil: none).
 	HighYield SeriesFunc
 	// SP500 names the index of each listing that adds up to the account's S&P 500 exposure, which the
@@ -191,16 +194,18 @@ type Engine struct {
 	hours map[string]brokerHours // the broker's market hours as last read, by market
 
 	// The data and market checks (guard.go).
-	failing   map[HaltTrigger]time.Time // since when the input behind a trigger has kept failing
-	prev      map[string]Quote          // each symbol's latest quote, for the price jump check
-	status    map[string][]string       // Config.Status's flags as last read (nil: unread)
-	statusAt  time.Time                 // when status was read
-	statusFor []string                  // the symbols status was read for
-	dailyAt   time.Time                 // when the stored daily bars were last checked
-	dailyOK   int                       // checks in a row that found them back under a daily_stale halt
-	dailyNote string                    // why the latest check kept that halt, as logged ("": it did not)
-	flagged   map[string]flagged        // symbols whose orders are blocked, by symbol
-	held      map[string]string         // markets whose buys are held, and why
+	failing     map[HaltTrigger]time.Time // since when the input behind a trigger has kept failing
+	prev        map[string]Quote          // each symbol's latest quote, for the price jump check
+	status      map[string][]string       // Config.Status's flags as last read (nil: unread)
+	statusAt    time.Time                 // when status was read
+	statusFor   []string                  // the symbols status was read for
+	dailyAt     time.Time                 // when the stored daily bars were last checked
+	dailyOK     int                       // checks in a row that found them back under a daily_stale halt
+	dailyNote   string                    // why the latest check kept that halt, as logged ("": it did not)
+	awaiting    map[string]bool           // sleeve symbols waiting for their first stored daily bars: buys held
+	awaitLogged int                       // how many of them the log names
+	flagged     map[string]flagged        // symbols whose orders are blocked, by symbol
+	held        map[string]string         // markets whose buys are held, and why
 
 	started     time.Time                // the first saved trading state, zero until read
 	inputsAt    time.Time                // when the strategies' inputs were last read
@@ -261,7 +266,7 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
-		pooled: pooled, allowed: cfg.Universe}
+		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -270,12 +275,24 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 // Sleeves are the engine's sleeves as its latest tick decided with them.
 func (e *Engine) Sleeves() []Sleeve { return *e.sleeves.Load() }
 
+// Symbols are the symbols the sleeves of e and of its book B read now (SleeveSymbols), a rule-picked
+// judgment sleeve's candidates among them: what the daily collections must cover. Safe between ticks.
+func (e *Engine) Symbols() []string {
+	sleeves := slices.Clone(e.Sleeves())
+	if e.trial != nil {
+		sleeves = append(sleeves, e.trial.Sleeves()...)
+	}
+	return SleeveSymbols(sleeves)
+}
+
 // compose sets the candidates of each judgment sleeve whose candidates a rule picks (docs/trading.md 9
 // '종목 자동 선정'): the pick in effect and the owner's overrides, read at most every inputsEvery (the
 // last read when a read fails; none before the first, which leaves only the holdings), with the
 // stocks the sleeve holds (UniverseView.candidates). The risk check lets the engine trade them and the
 // sleeve's holdings (an excluded one is sold) beside the configured symbols. A change reads the
-// strategies' inputs again at once and records the configuration anew.
+// strategies' inputs again at once and records the configuration anew. A candidate new to the sleeve
+// that it does not hold has its buys held until the next check of the stored daily bars tells its
+// bars are there (storedDaily).
 func (e *Engine) compose(ctx context.Context, now time.Time, books map[string]*positions) {
 	if !e.pooled {
 		return
@@ -315,6 +332,9 @@ func (e *Engine) compose(ctx context.Context, now time.Time, books map[string]*p
 		candidates := view.candidates(*j.Pool, held)
 		for _, symbol := range candidates {
 			allowed[symbol] = true
+			if e.cfg.Collected != nil && !slices.Contains(j.Candidates, symbol) && !slices.Contains(held, symbol) {
+				e.awaiting[symbol] = true
+			}
 		}
 		if !slices.Equal(candidates, j.Candidates) {
 			j.Candidates = candidates
@@ -602,11 +622,11 @@ func (e *Engine) tick(ctx context.Context) error {
 		if err := e.cancelOpen(ctx, open); err != nil {
 			return err
 		}
-		return e.liftDaily(ctx, now, st, mkt)
+		return e.liftDaily(ctx, now, st, mkt, books)
 	}
 	halted, err := e.watchMarket(ctx, now, mkt, stalled)
 	if err == nil && !halted {
-		halted, err = e.watchDaily(ctx, now, mkt)
+		halted, err = e.watchDaily(ctx, now, mkt, books)
 	}
 	if err != nil {
 		return err

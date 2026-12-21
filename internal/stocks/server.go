@@ -80,6 +80,13 @@ type Server struct {
 	// moreFilings, when set, names more symbols whose filings are kept fresh at each refresh
 	// (KeepFilingsOf): the auto-trading rule's picks, which change by the week.
 	moreFilings func(context.Context) ([]string, error)
+	// moreTrading, when set, names more symbols the daily collections fetch at each run
+	// (CollectAlsoOf): the trading engine's sleeve symbols now.
+	moreTrading func() []string
+	// backfills are the symbols the trading engine asked to fetch now (Backfill); collecting is held
+	// through a candle collection (with its Yahoo run) and a backfill, so their calls do not overlap.
+	backfills  backfills
+	collecting sync.Mutex
 	// poolGrades caches the composite grades of the pool (PoolGrades).
 	poolGrades poolGradeCache
 	gradesMu   sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
@@ -97,6 +104,7 @@ type Server struct {
 // route answers 403) unless STOCKS_OWNER_EMAIL is set.
 func New(db *sql.DB, brokers Brokers) *Server {
 	s := &Server{db: db}
+	s.backfills.wake = make(chan struct{}, 1)
 	s.stocks = newStocksService(brokers)
 	s.universe = gradeUniverses
 	if s.stocks != nil {
@@ -156,6 +164,7 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	if s.stocks != nil && (s.stocks.toss != nil || s.stocks.kis != nil) {
 		go newCandleCollector(s).run(ctx)
+		go s.runBackfill(ctx)
 	}
 	if s.stocks != nil && s.stocks.live != nil {
 		go s.stocks.live.run(ctx)
