@@ -232,6 +232,7 @@ func run() error {
 	api.Universe, api.Questions = selector, trading.NewQuestions(db, hook, alerts)
 	// The alerts and the Discord replies name stocks as the page does: 이름(코드).
 	api.Names = market.StockNames
+	api.Account = realAccount(clients.toss)
 	if alerts != nil {
 		alerts.Names = market.StockNames
 		go alerts.Run(ctx)

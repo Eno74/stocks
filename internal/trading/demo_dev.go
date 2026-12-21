@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 )
 
@@ -377,4 +378,55 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 		}
 	}
 	return nil
+}
+
+// demoPositions are the made-up holdings of the demo's real account: four of the demo market's made-up
+// companies, one of them a fraction of a share, and the demo's accumulated ETF. prev is the previous
+// close.
+var demoPositions = []struct {
+	symbol, name, market, currency string
+	quantity, avg, price, prev     float64
+}{
+	{"0DEMO1", "가람전자", "KR", "KRW", 8, 231_500, 263_000, 251_300},
+	{"0DEMO3", "다온바이오", "KR", "KRW", 30, 92_400, 81_700, 78_400},
+	{"0DTF01", "가람 미국대형주", "KR", "KRW", 21, 21_190, 21_450, 21_350},
+	{"ACM1", "Acme Robotics", "US", "USD", 6, 312.4, 369.7, 368.49},
+	{"CYN1", "Cyan Cloud Systems", "US", "USD", 2.5, 78.2, 70.98, 71.4},
+}
+
+// DemoAccount is the made-up real account of the demo: the holdings above, valued as Toss does, at
+// the demo's USD/KRW rate. It calls no broker.
+func DemoAccount() *RealAccount {
+	var p toss.Portfolio
+	var cost, prev float64 // won at the demo's rate
+	add := func(m *toss.Money, currency string, v float64) {
+		if currency == "USD" {
+			m.USD += v
+		} else {
+			m.KRW += v
+		}
+	}
+	for _, d := range demoPositions {
+		pos := toss.Position{Symbol: d.symbol, Name: d.name, Market: d.market, Currency: d.currency, Quantity: d.quantity,
+			AvgPrice: d.avg, Price: d.price, Cost: d.quantity * d.avg, Value: d.quantity * d.price,
+			DayPnL: d.quantity * (d.price - d.prev), DayRate: d.price/d.prev - 1}
+		pos.PnL, pos.PnLRate = pos.Value-pos.Cost, pos.Value/pos.Cost-1
+		p.Positions = append(p.Positions, pos)
+		add(&p.Cost, d.currency, pos.Cost)
+		add(&p.Value, d.currency, pos.Value)
+		add(&p.PnL, d.currency, pos.PnL)
+		add(&p.DayPnL, d.currency, pos.DayPnL)
+		fx := 1.0
+		if d.currency == "USD" {
+			fx = demoUSDKRW
+		}
+		cost += pos.Cost * fx
+		prev += d.quantity * d.prev * fx
+	}
+	value := p.Value.KRW + p.Value.USD*demoUSDKRW
+	p.PnLRate, p.DayRate = value/cost-1, value/prev-1
+	return &RealAccount{
+		Holdings: func(context.Context) (toss.Portfolio, error) { return p, nil },
+		USDKRW:   func(context.Context) (float64, error) { return demoUSDKRW, nil },
+	}
 }

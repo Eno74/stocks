@@ -36,7 +36,7 @@ var limitOrder = []string{LimitCapitalKRW, LimitOrderAmountKRW, LimitPositionWei
 // API is /api/trading/* (docs/architecture.md 3): the trading state with each sleeve's capital,
 // holdings and profit, the owner's halt and resume, the ledger's log and the risk limits, which the
 // owner may only tighten. It reads the ledger and the engine's latest quotes; nothing it serves calls a
-// broker.
+// broker but GET /api/trading/account, which reads the real account's holdings (account.go).
 type API struct {
 	ledger *Ledger
 	engine *Engine // nil while trading is off in this process
@@ -53,6 +53,8 @@ type API struct {
 	Questions *Questions
 	// Names labels the stocks of the Discord replies (Chat; nil: symbols alone).
 	Names NameFunc
+	// Account is the owner's real Toss account (nil: no Toss keys).
+	Account *RealAccount
 }
 
 // NewAPI serves the ledger of db and engine (nil when trading is off). ref reads the audit reference
@@ -82,6 +84,7 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
 	mux.HandleFunc("GET /api/trading/universe", authed(a.getUniverse))
 	mux.HandleFunc("PUT /api/trading/universe/overrides", authed(a.putOverride))
+	mux.HandleFunc("GET /api/trading/account", authed(a.getAccount))
 }
 
 // broker is the broker whose ledger the API shows: the engine's, else the paper broker.

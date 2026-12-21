@@ -76,6 +76,50 @@ export interface TradingHolding {
 }
 
 /**
+ * One stock of the owner's real Toss account (GET /api/trading/account, internal/trading account.go) as
+ * Toss values it, every amount and price in its currency; `quantity` may be a fraction. Rates are
+ * fractions (0.1 is 10%); `pnl` is before selling costs.
+ */
+export interface TradingAccountPosition {
+  symbol: string;
+  name: string;
+  market: 'KR' | 'US';
+  currency: 'KRW' | 'USD';
+  quantity: number;
+  avgPrice: number;
+  price: number;
+  cost: number;
+  value: number;
+  pnl: number;
+  pnlRate: number;
+  dayPnl: number;
+  dayRate: number;
+}
+
+/** An amount of the real account in each currency: won of the KRX stocks, dollars of the US ones. */
+export interface TradingMoney {
+  krw: number;
+  usd: number;
+}
+
+/**
+ * The owner's real Toss account, read from Toss when asked, apart from the auto-trading ledger. `usdkrw`
+ * is Toss's USD/KRW middle rate, null when it holds no dollar stock or that read failed. `pnlRate` and
+ * `dayRate` are Toss's, of the whole account in won at the current rate.
+ */
+export interface TradingAccount {
+  at: string;
+  usdkrw: number | null;
+  positions: TradingAccountPosition[];
+  cost: TradingMoney;
+  value: TradingMoney;
+  pnl: TradingMoney;
+  dayPnl: TradingMoney;
+  pnlRate: number;
+  dayRate: number;
+}
+
+/**
  * A KRX ETF's market price against its NAV per share (internal/trading premium.go), recorded and shown
  * only: no check reads it. `state` 'none' is a read that failed, with only `limit` and `overseas`.
  * `navKind` 'inav' is the exchange's intraday estimate, 'nav' the latest NAV read outside the session.

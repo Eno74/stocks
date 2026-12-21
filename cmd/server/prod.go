@@ -34,6 +34,9 @@ func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL st
 	return engine, alerts, selector, engine != nil
 }
 
+// realAccount is the owner's real Toss account (tossAccount).
+func realAccount(tc *toss.Client) *trading.RealAccount { return tossAccount(tc) }
+
 // armLive checks TOSS_ACCOUNT_SEQ, the one account live orders go to, and returns what builds the live
 // adapter. The function it returns is the only place of the server that builds an order capability
 // (toss.Trader); a live engine calls it once the owner allowed live orders on the web.

@@ -6,6 +6,7 @@ import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerEr
 import { stockLabel } from './format.ts';
 import { isNum, isRecord, isStrOrNull } from './guards.ts';
 import type {
+  TradingAccount,
   TradingActor,
   TradingCurvePoint,
   TradingExposure,
@@ -126,6 +127,43 @@ export async function setUniverseOverride(symbol: string, action: 'include' | 'e
   const body = await readJson(response);
   if (!isTradingUniverse(body)) throw new Error(BAD_SHAPE);
   return body;
+}
+
+const isMoney = (v: unknown) => isRecord(v) && isNum(v.krw) && isNum(v.usd);
+
+const isAccountPosition = (v: unknown) => isRecord(v) && typeof v.symbol === 'string' && typeof v.name === 'string' &&
+  (v.market === 'KR' && v.currency === 'KRW' || v.market === 'US' && v.currency === 'USD') &&
+  ['quantity', 'avgPrice', 'price', 'cost', 'value', 'pnl', 'pnlRate', 'dayPnl', 'dayRate'].every((k) => isNum(v[k]));
+
+/** The fields of GET /api/trading/account the page reads. */
+export function isTradingAccount(v: unknown): v is TradingAccount {
+  return isRecord(v) && typeof v.at === 'string' && (v.usdkrw === null || isNum(v.usdkrw)) && Array.isArray(v.positions) &&
+    v.positions.every(isAccountPosition) && isMoney(v.cost) && isMoney(v.value) && isMoney(v.pnl) && isMoney(v.dayPnl) &&
+    isNum(v.pnlRate) && isNum(v.dayRate);
+}
+
+/**
+ * A read of the owner's real Toss account, or why the server does not read it (503): 'keys' without the
+ * Toss keys, 'account' when Toss's account list names no single brokerage account and TOSS_ACCOUNT_SEQ is
+ * not set.
+ */
+export type TradingAccountRead = { account: TradingAccount } | { missing: 'keys' | 'account' };
+
+/** GET /api/trading/account. A failed read of Toss (502) throws. */
+export async function getTradingAccount(): Promise<TradingAccountRead> {
+  let response: Response;
+  try {
+    response = await request('/api/trading/account', { headers: JSON_HEADERS }, true);
+  } catch (err) {
+    if (err instanceof ServerError && err.status === 503) {
+      return { missing: err.reason?.startsWith('toss account not found') ? 'account' : 'keys' };
+    }
+    if (err instanceof ServerError && err.status === 502) throw new Error('토스에서 잔고를 읽지 못했습니다.');
+    throw err;
+  }
+  const body = await readJson(response);
+  if (!isTradingAccount(body)) throw new Error(BAD_SHAPE);
+  return { account: body };
 }
 
 /** Why the rule did not pick a stock, in words. */

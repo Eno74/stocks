@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Grid } from '../layout/Grid.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
-import { formatFixed, formatKrw, formatLargeAmount, formatPointChange, formatSigned, MISSING, toneAt } from '../lib/format.ts';
+import {
+  formatFixed,
+  formatKrw,
+  formatLargeAmount,
+  formatPointChange,
+  formatSigned,
+  formatUsd,
+  MINUS,
+  MISSING,
+  toneAt,
+} from '../lib/format.ts';
 import type {
+  TradingAccount,
   TradingAuditEntry,
   TradingBenchmark,
   TradingBookRecord,
@@ -16,17 +27,20 @@ import type {
   TradingSleeve,
   TradingStatus,
 } from '../lib/model.ts';
-import { type TradingSub, tradingHash } from '../lib/route.ts';
+import { pushHash, type TradingSub, tradingHash } from '../lib/route.ts';
 import {
   ACTOR_LABEL,
+  getTradingAccount,
   getTradingLog,
   getTradingPerformance,
   HALT_LABEL,
   modeLabel,
   reasonLabel,
+  type TradingAccountRead,
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { type AccountRow, accountGroups, accountTotal, sharesText } from './realAccount.ts';
 import { symbolText, useStockNames } from './stockNames.ts';
 import { UniverseCard } from './UniverseCard.tsx';
 import {
@@ -127,9 +141,10 @@ function AccountView({ status }: { status: TradingStatus }) {
     ...status.sp500.parts.map((p) => p.symbol)]);
   return (
     <Grid rows={[
+      [{ size: 'F', cards: { real: <RealAccountCard /> } }],
       [{ size: 'F', cards: {
         account: (
-          <Card title="계좌 합계" meta={stateMeta(status)} summary={equity === null ? undefined : formatKrw(equity)}>
+          <Card title="자동투자 장부 합계" meta={stateMeta(status)} summary={equity === null ? undefined : formatKrw(equity)}>
             {empty && !status.running ? (
               <CardState kind="empty">이 서버에서 자동투자가 꺼져 있고 원장에 체결이 없습니다.</CardState>
             ) : (
@@ -184,6 +199,166 @@ function AccountView({ status }: { status: TradingStatus }) {
         ),
       } }],
     ]} />
+  );
+}
+
+// ---- 토스 실제 계좌 ----
+
+const ACCOUNT_PERIOD_MS = 60_000;
+
+/** The real account, read now and every minute while the page is shown; null until the first answer. */
+function useTradingAccount(): { read: TradingAccountRead } | { error: string } | null {
+  const [state, setState] = useState<{ read: TradingAccountRead } | { error: string } | null>(null);
+  useEffect(() => {
+    let current = true;
+    const load = () => {
+      if (document.hidden) return;
+      getTradingAccount().then(
+        (read) => { if (current) setState({ read }); },
+        (err: unknown) => { if (current) setState({ error: err instanceof Error ? err.message : '토스에서 잔고를 읽지 못했습니다.' }); },
+      );
+    };
+    load();
+    const timer = window.setInterval(load, ACCOUNT_PERIOD_MS);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+  return state;
+}
+
+const ACCOUNT_MISSING: Record<'keys' | 'account', string> = {
+  keys: '이 서버에 토스 키가 없어 실제 계좌를 읽지 않습니다. 서버 환경변수에 토스 키를 넣으면 여기에 보유 주식이 보입니다.',
+  account: '토스 계좌 목록에 종합매매 계좌가 하나가 아니어서 어느 계좌를 읽을지 모릅니다. 서버 환경변수 TOSS_ACCOUNT_SEQ에 계좌 순번을 넣으세요.',
+};
+
+/**
+ * What the owner's real Toss account holds now, read from Toss (GET /api/trading/account), apart from
+ * the auto-trading ledger: 국내 주식 then 해외 주식 as Toss lists them, each by market value.
+ */
+function RealAccountCard() {
+  const state = useTradingAccount();
+  const account = state !== null && 'read' in state && 'account' in state.read ? state.read.account : null;
+  const total = account === null ? null : accountTotal(account);
+  return (
+    <Card title="토스 실제 계좌" meta={`실제 계좌 · 조회만${account === null ? '' : ` · ${seoulTime(account.at)} 기준`}`}
+      summary={total?.value == null ? undefined : formatKrw(total.value)}>
+      {state === null ? (
+        <CardState kind="loading">토스에서 잔고를 읽는 중입니다…</CardState>
+      ) : 'error' in state ? (
+        <CardState kind="error">{state.error}</CardState>
+      ) : 'missing' in state.read ? (
+        <CardState kind="empty">{ACCOUNT_MISSING[state.read.missing]}</CardState>
+      ) : (
+        <RealAccountHoldings account={state.read.account} />
+      )}
+    </Card>
+  );
+}
+
+/** A won amount, and under it the dollar amount it converts for a dollar stock (`usd` null for a won one). */
+function Amount({ krw, usd, signed = false }: { krw: number | null; usd: number | null; signed?: boolean }) {
+  return (
+    <>
+      {signed ? <Won value={krw} /> : <span className="num">{won(krw)}</span>}
+      {usd !== null && (
+        <small className="stocks-sub">{signed && usd !== 0 ? `${usd > 0 ? '+' : MINUS}${formatUsd(Math.abs(usd))}` : formatUsd(usd)}</small>
+      )}
+    </>
+  );
+}
+
+/**
+ * A holding; with an analysis screen its name is the link there (Tab and Enter) and a press anywhere on
+ * the row opens it too, as the watchlist's rows do.
+ */
+function RealAccountRow({ row: { position: p, valueKrw, pnlKrw, href } }: { row: AccountRow }) {
+  const dollar = p.currency === 'USD';
+  return (
+    // The name's link is the keyboard's way; the row's press only widens the pointer's target.
+    <tr className={href === null ? undefined : 'is-link'}
+      onClick={href === null ? undefined : (event) => {
+        if (!(event.target as Element).closest('a')) pushHash(href);
+      }}>
+      <th scope="row">
+        {href === null ? p.name : <a href={href}>{p.name}</a>}
+        <small className="stocks-sub">{p.symbol}</small>
+      </th>
+      <td>{sharesText(p.quantity)}</td>
+      <td>{priceText(p.avgPrice, p.currency)}</td>
+      <td>{priceText(p.price, p.currency)}</td>
+      <td><Amount krw={valueKrw} usd={dollar ? p.value : null} /></td>
+      <td><Amount krw={pnlKrw} usd={dollar ? p.pnl : null} signed /></td>
+      <td><Rate value={p.pnlRate} /></td>
+    </tr>
+  );
+}
+
+function RealAccountHoldings({ account }: { account: TradingAccount }) {
+  const groups = accountGroups(account);
+  const total = accountTotal(account);
+  const dollars = groups.some((g) => g.currency === 'USD');
+  return (
+    <>
+      <dl className="stocks-stats trading-stats">
+        <div><dt>평가금액</dt><dd>{won(total.value)}</dd></div>
+        <div><dt>투자 원금</dt><dd>{won(total.cost)}</dd></div>
+        <div><dt>평가 손익</dt><dd><Won value={total.pnl} /> <Rate value={account.pnlRate} /></dd></div>
+        <div><dt>오늘 손익</dt><dd><Won value={total.dayPnl} /> <Rate value={account.dayRate} /></dd></div>
+        {dollars && (
+          <div><dt>기준 환율</dt><dd>{account.usdkrw === null ? MISSING : `${formatFixed(account.usdkrw, 2)}원/달러`}</dd></div>
+        )}
+      </dl>
+      {groups.length === 0 ? (
+        <p className="card-note">보유 주식이 없습니다.</p>
+      ) : (
+        <div className="stocks-table-wrap">
+          <table className="stocks-table trading-table trading-real-table" aria-label="토스 실제 계좌 보유 주식">
+            <thead>
+              <tr>
+                <th scope="col">종목</th>
+                <th scope="col">보유 수량</th>
+                <th scope="col">평균 단가</th>
+                <th scope="col">현재가</th>
+                <th scope="col">평가금액</th>
+                <th scope="col">평가 손익</th>
+                <th scope="col">수익률</th>
+              </tr>
+            </thead>
+            {groups.map((g) => (
+              <tbody key={g.market}>
+                <tr>
+                  <th scope="rowgroup" colSpan={7} className="trading-real-group">{g.label}<span className="stocks-sub"> {g.rows.length}종목</span></th>
+                </tr>
+                {g.rows.map((row) => <RealAccountRow key={row.position.symbol} row={row} />)}
+                <tr className="trading-real-sum">
+                  <th scope="row">{g.label} 합계</th>
+                  <td colSpan={3} />
+                  <td><Amount krw={g.valueKrw} usd={g.currency === 'USD' ? g.value : null} /></td>
+                  <td><Amount krw={g.pnlKrw} usd={g.currency === 'USD' ? g.pnl : null} signed /></td>
+                  <td><Rate value={g.rate} /></td>
+                </tr>
+              </tbody>
+            ))}
+            <tfoot>
+              <tr className="trading-real-sum">
+                <th scope="row">합계{dollars ? '(원화 환산)' : ''}</th>
+                <td colSpan={3} />
+                <td>{won(total.value)}</td>
+                <td><Won value={total.pnl} /></td>
+                <td><Rate value={account.pnlRate} /></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+      <p className="stocks-sub trading-foot">
+        토스증권 계좌를 조회만 해서 토스가 준 값 그대로 보여 줍니다. 아래 자동투자 장부(페이퍼)와는 따로이고, 이 화면은 주문을 내지
+        않습니다. 손익은 매도 수수료·세금 전입니다. 해외 주식의 원화 금액은 지금의 매매기준율로 환산한 값이라 환차손익을 따로 나누지
+        않으며, 합계 수익률은 토스가 계산한 전체 원화 환산 수익률입니다. 1분마다 다시 읽습니다.
+      </p>
+    </>
   );
 }
 

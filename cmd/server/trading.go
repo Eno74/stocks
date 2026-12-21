@@ -18,6 +18,22 @@ import (
 	"stocks/internal/trading"
 )
 
+// tossAccount is the owner's real Toss account the account screen shows (GET /api/trading/account),
+// read through the read-only asset capability of tc whatever the trading mode: the account
+// TOSS_ACCOUNT_SEQ names, else the one brokerage account of Toss's account list. Nil without a Toss
+// client, or with a TOSS_ACCOUNT_SEQ that is not a number.
+func tossAccount(tc *toss.Client) *trading.RealAccount {
+	if tc == nil {
+		return nil
+	}
+	assets, err := tc.Assets(strings.TrimSpace(os.Getenv("TOSS_ACCOUNT_SEQ")))
+	if err != nil {
+		log.Print("TOSS_ACCOUNT_SEQ is not an account sequence number: the real account is not shown")
+		return nil
+	}
+	return trading.TossAccount(assets, tc.Market())
+}
+
 // liveArmer is what a build that may place real orders hands tradingEngine: it checks the account of
 // the environment and returns the function that builds the live adapter, and with it the order
 // capability of tc. A dev build has none (docs/trading.md 1).

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TradingStatus } from './model.ts';
 import {
+  getTradingAccount,
   getTradingLog,
   getTradingPerformance,
   getTradingStatus,
@@ -75,6 +76,25 @@ describe('trading requests', () => {
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [], benchmark: null,
       comparison: { ...comparison, a: comparison.b } }));
     await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+  });
+
+  it('reads the real account, or why it is not read', async () => {
+    const money = { krw: 0, usd: 0 };
+    const account = { at: '2026-12-21T05:00:00Z', usdkrw: null, cost: money, value: money, pnl: money, dayPnl: money, pnlRate: 0, dayRate: 0,
+      positions: [{ symbol: 'A00001', name: '가상전자', market: 'KR', currency: 'KRW', quantity: 1, avgPrice: 1, price: 1, cost: 1,
+        value: 1, pnl: 0, pnlRate: 0, dayPnl: 0, dayRate: 0 }] };
+    server(() => Response.json(account));
+    expect(await getTradingAccount()).toEqual({ account });
+    server(() => Response.json({ ...account, positions: [{ ...account.positions[0], currency: 'USD' }] }));
+    await expect(getTradingAccount()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+    const refusal = (status: number, reason: string) => () =>
+      new Response(`${reason}\n`, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    server(refusal(503, 'toss account not configured'));
+    expect(await getTradingAccount()).toEqual({ missing: 'keys' });
+    server(refusal(503, 'toss account not found: set TOSS_ACCOUNT_SEQ'));
+    expect(await getTradingAccount()).toEqual({ missing: 'account' });
+    server(refusal(502, 'toss holdings unavailable'));
+    await expect(getTradingAccount()).rejects.toThrow('토스에서 잔고를 읽지 못했습니다.');
   });
 
   it('halts with the reason and the CSRF token', async () => {
