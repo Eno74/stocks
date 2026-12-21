@@ -1299,12 +1299,23 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .heat-scale i.is-down { background: linear-gradient(90deg, var(--dn), var(--paper)); }
 .heat-scale i.is-up { background: linear-gradient(90deg, var(--paper), var(--up)); }
 
-/* 가설 근접: name and what is left, the progress bar from the start price, then the target and note. */
-.near-list { margin: 0; padding: 0; list-style: none; }
-.near-item { display: flex; flex-direction: column; padding: 9px 0; border-top: 1px solid var(--hair); }
-.near-item:first-child { padding-top: 2px; border-top: 0; }
-.near-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-12); font-size: 13.5px; }
-.near-name, .alert-name {
+/* 자동매매 현황: the engine's state, today's counts, the newest orders, the holdings, then the books' line. */
+.auto-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-8); margin: 0; font-size: var(--size-table); }
+.auto-state .strip-trading { margin-inline-start: calc(-1 * var(--space-6)); }
+.auto-reason { flex-basis: 100%; color: var(--ink2); }
+.auto-stats { margin-top: var(--space-10); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.auto-head { margin: var(--space-14) 0 var(--space-4); color: var(--ink2); font-size: var(--size-aux); font-weight: var(--weight-medium); }
+.auto-list { margin: 0; padding: 0; list-style: none; }
+.auto-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); padding: var(--space-6) 0; border-top: 1px solid var(--hair); font-size: var(--size-table); }
+.auto-item:first-child { border-top: 0; }
+.auto-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-figure { flex: none; font-variant-numeric: tabular-nums; }
+.auto-outcome { flex: none; white-space: nowrap; }
+.auto-when { display: block; color: var(--ink2); font-size: var(--size-aux); }
+.auto-books { margin: var(--space-14) 0 0; padding: var(--space-8) var(--space-10); border-radius: var(--radius-control); background: var(--well); font-size: var(--size-table); }
+.trading-name { color: var(--ink2); font-weight: var(--weight-regular); }
+
+.alert-name {
   min-width: 0;
   padding: 0;
   border: 0;
@@ -1315,13 +1326,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   text-align: left;
   cursor: pointer;
 }
-.near-name:hover, .alert-name:hover { text-decoration: underline; text-underline-offset: 3px; }
-.near-left { flex: none; font-weight: var(--weight-semibold); }
-.is-reached .near-left { color: var(--note); }
-.near-bar { display: block; height: 4px; margin-top: 7px; overflow: hidden; border-radius: 2px; background: var(--sunk); }
-.near-fill { display: block; height: 100%; border-radius: 2px; background: var(--ink); }
-.is-reached .near-fill { background: var(--note); }
-.near-note { display: block; margin-top: 4px; overflow: hidden; color: var(--ink3); font-size: var(--size-aux); text-overflow: ellipsis; white-space: nowrap; }
+.alert-name:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* 다가오는 일정: one column per weekday, today shaded; a heavy rule marks a watchlist event. */
 .week-wrap { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; }
@@ -1760,7 +1765,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-audit-item:is(.is-halt, .is-reduce) strong { color: var(--note); }
 /* Each sleeve's table has the same columns, so they line up down the card. */
 .trading-sleeve .trading-table { table-layout: fixed; min-width: 40rem; }
-.trading-sleeve .trading-table :is(th, td):first-child { width: 14%; }
+.trading-sleeve .trading-table :is(th, td):first-child { width: 24%; }
 .trading-premium-over { color: var(--note); font-weight: var(--weight-medium); }
 
 /* ---- 계좌 세금 비교 (stocks/AccountTaxScreen.tsx): the form, the result table, the yearly chart ---- */

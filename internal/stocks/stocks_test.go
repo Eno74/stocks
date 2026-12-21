@@ -382,6 +382,18 @@ func TestStockQuotes(t *testing.T) {
 	}
 }
 
+func TestStockNames(t *testing.T) {
+	_, h, _, _ := stocksTestServer(t, true, false)
+	var names map[string]string
+	getStocksJSON(t, h, "/api/stocks/names?symbols=005930,ZZZZ", &names)
+	if len(names) != 1 || names["005930"] != "삼성전자" {
+		t.Fatalf("names = %+v", names)
+	}
+	for _, q := range []string{"", "aapl", "AAPL,AAPL"} {
+		testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/names?symbols="+q, ""), http.StatusBadRequest)
+	}
+}
+
 func TestStockQuotesReissueTokenOn401(t *testing.T) {
 	_, h, toss, _ := stocksTestServer(t, true, false)
 	toss.mu.Lock()
@@ -396,7 +408,8 @@ func TestStockQuotesReissueTokenOn401(t *testing.T) {
 
 func TestStocksNotConfigured(t *testing.T) {
 	_, h, _, _ := stocksTestServer(t, false, false)
-	for _, target := range []string{"/api/stocks/quotes?symbols=AAPL", "/api/stocks/candles?symbol=AAPL&interval=day", "/api/stocks/search?q=AAPL"} {
+	for _, target := range []string{"/api/stocks/quotes?symbols=AAPL", "/api/stocks/names?symbols=AAPL", "/api/stocks/candles?symbol=AAPL&interval=day",
+		"/api/stocks/search?q=AAPL"} {
 		rec := testutil.Do(h, http.MethodGet, target, "")
 		testutil.Expect(t, rec, http.StatusServiceUnavailable)
 		if got := strings.TrimSpace(rec.Body.String()); got != stocksNotConfigured {

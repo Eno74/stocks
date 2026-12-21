@@ -217,6 +217,13 @@ export async function getStockQuotes(symbols: readonly string[]): Promise<StockQ
   return body.map(toQuote);
 }
 
+/** GET /api/stocks/names: the Toss names of up to 100 symbols, keyed by symbol; one Toss does not list is left out. */
+export async function getStockNames(symbols: readonly string[]): Promise<Record<string, string>> {
+  const body = await readStocks(`/names?symbols=${encodeURIComponent(symbols.join(','))}`);
+  if (!isRecord(body) || !Object.values(body).every((v) => typeof v === 'string')) throw new Error(BAD_SHAPE);
+  return body as Record<string, string>;
+}
+
 /** Candles of one symbol; a minute interval covers the newest `days` trading dates (1 to 5). */
 export async function getStockCandles(symbol: string, interval: StockInterval, days = 1): Promise<StockCandle[]> {
   const range = isMinuteInterval(interval) ? `&days=${days}` : '';

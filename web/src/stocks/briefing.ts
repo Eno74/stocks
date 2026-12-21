@@ -1,5 +1,5 @@
-// The home's lead and 오늘 cards that read only what the page already holds: open theses close to their
-// target (가설 근접), and the 아침 요약's headline and labelled lines.
+// The home's 아침 요약 from only what the page already holds: its headline and labelled lines, with the
+// open theses close to their target (가설 근접).
 import { formatChangeRate, formatFixed } from '../lib/format.ts';
 import { OPINION_LABELS } from './consensus.ts';
 import { alertConditionText } from './alerts.ts';
@@ -16,14 +16,12 @@ const FIRED_WITHIN_MS = 24 * 3_600_000;
 
 /**
  * An open thesis against the price now: `left` is the move still needed to the target as a fraction of
- * the price (0 once the price is at or past it), `progress` how far the price came from the start price
- * toward the target (0..1).
+ * the price (0 once the price is at or past it).
  */
 export interface NearThesis {
   thesis: StockThesis;
   price: number;
   left: number;
-  progress: number;
 }
 
 /**
@@ -40,16 +38,9 @@ export function nearTheses(theses: readonly StockThesis[], prices: ReadonlyMap<s
     const up = thesis.direction === 'up';
     const left = Math.max(0, (up ? thesis.targetPrice - price : price - thesis.targetPrice) / price);
     if (left > NEAR_WITHIN) continue;
-    const span = thesis.targetPrice - thesis.startPrice;
-    const progress = span === 0 ? 1 : Math.min(1, Math.max(0, (price - thesis.startPrice) / span));
-    out.push({ thesis, price, left, progress });
+    out.push({ thesis, price, left });
   }
   return out.sort((a, b) => a.left - b.left);
-}
-
-/** "2.8% 남음", or "목표 도달" once the price is at or past the target. */
-export function nearLeftText(left: number): string {
-  return left === 0 ? '목표 도달' : `${formatFixed(left * 100, 1)}% 남음`;
 }
 
 /** What the 아침 요약 reads; each part is null while unknown. */
