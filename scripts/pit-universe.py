@@ -6,19 +6,21 @@ the next trading day on), the daily bars of the members the database copy has no
 delistings. The backtest reads it with -universe. Everything it holds comes from market data: keep it
 and the cache outside the repository.
 
-    python3 scripts/pit-universe.py --db <stocks.db copy> --cache <dir> --out <file.json.gz> \
-        [--kr-key-file <file>] [--us-key-file <file>]
+    python3 scripts/pit-universe.py --db <stocks.db copy> --cache <dir> --out <file.json.gz>
+
+Keys come from the environment, the server's names (deploy/server.env.example), and are never printed:
+KRX_OPENAPI_KEY, DATA_GO_KR_API_KEY, TIINGO_API_KEY. A source without its key is skipped with a warning.
 
 Sources (terms checked 2026-12-21, docs/trading.md 11):
-- KR members and bars: the public data portal's 금융위원회_주식시세정보 (getStockPriceInfo, one call a
-  day for every stock, one call a stock for its history), a service key read from --kr-key-file.
-  Each month end, the KOSPI and KOSDAQ common stocks (no preferred shares, SPACs, REITs or foreign
-  issuers) ranked by market value; the first --kr-top are members.
+- KR members and bars: KRX Open API (KRX_OPENAPI_KEY; 유가증권·코스닥 일별매매정보, one call a market a
+  day, 2010 on) or, without it, the public data portal's 금융위원회_주식시세정보 (DATA_GO_KR_API_KEY;
+  getStockPriceInfo_V2, one call a month end and one a stock for its history). Each month end, the KOSPI
+  and KOSDAQ common stocks (no preferred shares, SPACs, REITs or foreign issuers) ranked by market
+  value; the first --kr-top are members. Without either key there is no KR part.
 - US members: the English Wikipedia article 'S&P 100' as its newest revision at each month end showed
   it (CC BY-SA 4.0, the Wikimedia API). Old tickers map to today's (aliases), one share class a company.
-- US bars: Tiingo's daily prices (adjusted for splits only here), a token read from --us-key-file.
-Without a key, that market's part is left out (KR) or its missing members stay without bars (US).
-Keys are read from their files and never printed.
+- US bars: Tiingo's daily prices (TIINGO_API_KEY, adjusted for splits only here). Without it the
+  members the database lacks stay without bars.
 """
 
 import argparse
@@ -36,7 +38,7 @@ import urllib.request
 
 # Wikimedia asks for a contact in the User-Agent: the repository's address.
 UA = "stocks-backtest-universe/1 (https://github.com/Eno74/stocks; personal research)"
-KR_API = "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService/getStockPriceInfo"
+KR_API = "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 TIINGO_API = "https://api.tiingo.com/tiingo/daily/"
 
@@ -54,13 +56,12 @@ def log(*args):
     print(*args, file=sys.stderr, flush=True)
 
 
-def read_key(path):
-    with open(path) as f:
-        key = f.read().strip()
+def env_key(name, what):
+    """The key in the environment variable name, or "" with a warning that what is skipped."""
+    key = os.environ.get(name, "").strip()
     if not key:
-        raise SystemExit(f"{path}: empty key file")
-    # The portal issues the key encoded and decoded; the query is encoded here.
-    return urllib.parse.unquote(key)
+        log(f"warning: {name} is empty: {what} skipped")
+    return key
 
 
 def fetch(url, headers=None, tries=4, gap=1.0):
@@ -187,12 +188,45 @@ def kr_members(key, cache, ends, top):
 
 
 def kr_bars(key, cache, code, first, last):
-    """A stock's daily bars from the portal adjusted for splits, reverse splits and bonus issues (a day
-    whose listed shares changed by a factor of at least 1.5 while the price moved about as much the other
-    way scales the bars before it), the days without trading left out; and its last day in the data."""
+    """A stock's daily bars from the portal (kr_series) and its last day in the data."""
     after = (dt.date.fromisoformat(last) + dt.timedelta(days=1)).isoformat()  # endBasDt is exclusive
     rows = cached(cache, f"kr-stock-{code}", lambda: kr_rows(key, {
         "likeSrtnCd": code, "beginBasDt": first.replace("-", ""), "endBasDt": after.replace("-", "")}))
+    return kr_series(code, rows)
+
+
+# KRX Open API: one market's every stock on one day, as the portal's rows.
+KRX_API = "https://data-dbg.krx.co.kr/svc/apis/sto/"
+KRX_MARKETS = {"stk_bydd_trd": "KOSPI", "ksq_bydd_trd": "KOSDAQ"}
+
+
+def krx_day(key, cache, date):
+    def get():
+        rows = []
+        for path, market in KRX_MARKETS.items():
+            got = fetch(KRX_API + path + "?" + urllib.parse.urlencode({"basDd": date.replace("-", "")}),
+                        headers={"AUTH_KEY": key}, gap=0.3) or {}
+            for r in got.get("OutBlock_1") or []:
+                num = lambda k: (r.get(k) or "0").replace(",", "")
+                rows.append({"basDt": r.get("BAS_DD"), "srtnCd": r.get("ISU_CD"), "itmsNm": r.get("ISU_NM"),
+                             "mrktCtg": market, "mkp": num("TDD_OPNPRC"), "clpr": num("TDD_CLSPRC"),
+                             "trqu": num("ACC_TRDVOL"), "lstgStCnt": num("LIST_SHRS"), "mrktTotAmt": num("MKTCAP")})
+        return rows
+    return cached(cache, f"krx-day-{date}", get)
+
+
+def krx_weekdays(first, last):
+    d, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    while d <= end:
+        if d.weekday() < 5:
+            yield d.isoformat()
+        d += dt.timedelta(days=1)
+
+
+def kr_series(code, rows):
+    """A stock's daily bars adjusted for splits, reverse splits and bonus issues (a day whose listed
+    shares changed by a factor of at least 1.5 while the price moved about as much the other way scales
+    the bars before it), the days without trading left out; and its last day in the data."""
     rows = sorted((r for r in rows if (r["srtnCd"] or "")[-6:] == code), key=lambda r: r["basDt"])
     seen, out = set(), []
     for r in rows:
@@ -313,8 +347,10 @@ def us_bars(token, cache, symbol, first, last):
         date = r["date"][:10]
         o, c, v = float(r.get("open") or 0), float(r.get("close") or 0), float(r.get("volume") or 0)
         if date >= US_BARS_FROM.get(symbol, "") and o > 0 and c > 0 and v > 0:
+            if bars and dt.date.fromisoformat(date) - dt.date.fromisoformat(bars[-1][0]) > dt.timedelta(days=60):
+                break  # a long gap: another company took the ticker over (MON's SPAC after Monsanto)
             bars.append([date, round(o / f, 6), round(c / f, 6), round(v * f)])
-    return bars, (rows[-1]["date"][:10] if rows else "")
+    return bars, (bars[-1][0] if bars else "")
 
 
 # --- the file -----------------------------------------------------------------------------------------
@@ -335,29 +371,47 @@ def main():
     p.add_argument("--cache", required=True, help="directory for the answers (market data: outside the repository)")
     p.add_argument("--out", required=True, help="the universe file to write (.json or .json.gz)")
     p.add_argument("--from", dest="first", default="2016-11-01", help="first month end to take, YYYY-MM-DD")
-    p.add_argument("--kr-key-file", help="file holding the public data portal service key")
     p.add_argument("--kr-top", type=int, default=122, help="KR members: the first this many by market value")
-    p.add_argument("--us-key-file", help="file holding a Tiingo API token")
     a = p.parse_args()
     os.makedirs(a.cache, mode=0o700, exist_ok=True)
     db = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     stored = stored_symbols(db)
     out = {"members": {}, "bars": {}, "delisted": {}}
 
-    if a.kr_key_file:
-        key = read_key(a.kr_key_file)
+    krx = os.environ.get("KRX_OPENAPI_KEY", "").strip()
+    # The portal issues its key encoded and decoded; queries are encoded here.
+    portal = "" if krx else urllib.parse.unquote(env_key("DATA_GO_KR_API_KEY", "KR from the public data portal"))
+    if not krx and not portal:
+        log("warning: KRX_OPENAPI_KEY is empty too: no KR members")
+    if krx or portal:
         days = trading_days(db, "KOSPI")
         ends = month_ends(days, a.first)
-        log(f"KR: {len(ends)} month ends")
-        snapshots = kr_members(key, a.cache, ends, a.kr_top)
+        first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
+        log(f"KR: {len(ends)} month ends from {'KRX Open API' if krx else 'the public data portal'}")
+        if krx:
+            by_code, snapshots = {}, {}
+            for i, date in enumerate(krx_weekdays(first, days[-1])):
+                rows = krx_day(krx, a.cache, date)
+                for r in rows:
+                    by_code.setdefault((r["srtnCd"] or "")[-6:], []).append(r)
+                if date in ends and rows:
+                    ranked = sorted((r for r in rows if kr_common(r) and float(r["mrktTotAmt"]) > 0),
+                                    key=lambda r: -float(r["mrktTotAmt"]))
+                    snapshots[date] = [r["srtnCd"][-6:] for r in ranked[:a.kr_top]]
+                if (i + 1) % 250 == 0:
+                    log(f"  KRX days {i + 1}")
+        else:
+            snapshots = kr_members(portal, a.cache, ends, a.kr_top)
         members = spans_of(snapshots, days)
         out["members"]["KR"] = members
         missing = sorted(s for s in members if s not in stored)
         log(f"KR: {len(members)} members ever, {len(missing)} without stored candles")
-        first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
         ends_of = {}
         for i, code in enumerate(missing):
-            bars, last = kr_bars(key, a.cache, code, first, days[-1])
+            if krx:
+                bars, last = kr_series(code, by_code.get(code, []))
+            else:
+                bars, last = kr_bars(portal, a.cache, code, first, days[-1])
             if bars:
                 out["bars"][code] = bars
             ends_of[code] = last
@@ -372,12 +426,14 @@ def main():
     out["members"]["US"] = members
     missing = sorted(s for s in members if s not in stored)
     log(f"US: {len(members)} members ever, {len(missing)} without stored candles")
-    if a.us_key_file:
-        token = read_key(a.us_key_file)
+    token = env_key("TIINGO_API_KEY", "US bars of the members the database lacks")
+    if token:
         first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
         ends_of = {}
         for symbol in missing:
             bars, last = us_bars(token, a.cache, symbol, first, days[-1])
+            if bars and members[symbol][-1]["to"] and bars[0][0] >= members[symbol][-1]["to"]:
+                bars = []  # the ticker's bars start after its membership: another company's (MON)
             if bars:
                 out["bars"][symbol] = bars
                 ends_of[symbol] = last
