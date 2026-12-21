@@ -1723,8 +1723,9 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-audit-item:first-child { padding-top: 0; border-top: 0; }
 .trading-audit-item:is(.is-halt, .is-reduce) strong { color: var(--note); }
 /* Each sleeve's table has the same columns, so they line up down the card. */
-.trading-sleeve .trading-table { table-layout: fixed; min-width: 36rem; }
-.trading-sleeve .trading-table :is(th, td):first-child { width: 16%; }
+.trading-sleeve .trading-table { table-layout: fixed; min-width: 40rem; }
+.trading-sleeve .trading-table :is(th, td):first-child { width: 14%; }
+.trading-premium-over { color: var(--note); font-weight: var(--weight-medium); }
 
 /* ---- 계좌 세금 비교 (stocks/AccountTaxScreen.tsx): the form, the result table, the yearly chart ---- */
 .tax-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: var(--space-10) var(--space-12); margin: 0; }

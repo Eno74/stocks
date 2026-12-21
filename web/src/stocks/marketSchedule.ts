@@ -1,13 +1,16 @@
-// Market calendar computed in the browser: official FOMC and CPI dates plus rule-based
-// option expiries and Korean export statistics. No upstream source; extend the tables each year.
+// Market calendar computed in the browser: official FOMC, CPI and MSCI review dates plus rule-based
+// option expiries, KOSPI 200 regular reviews and Korean export statistics. No upstream source; extend the
+// tables each year (internal/stocks/market_schedule.go keeps the same tables for the weekly review).
 // Per-symbol events (earnings, dividends, lock-ups) come from the server and join as category 'mine'
-// (stockEvents.ts). Exchange closures and special hours are the server's (GET /api/stocks/market-calendar,
-// the calendar its order sessions use) on the dates it covers, the tables below elsewhere.
+// (stockEvents.ts). Exchange closures, special hours and the auto-trading ETFs' projected distribution
+// ex-dates are the server's (GET /api/stocks/market-calendar, the calendar its order sessions use) on the
+// dates it covers, the tables below elsewhere.
 import { caches } from '../lib/cache.ts';
 import type { MarketCalendar } from './model.ts';
 
 export type MarketEventCategory = 'economy' | 'flow' | 'mine';
-export type MarketEventKind = 'fomc' | 'cpi' | 'option-expiry' | 'exports' | 'earnings' | 'dividend' | 'lockup';
+export type MarketEventKind =
+  | 'fomc' | 'cpi' | 'option-expiry' | 'index-review' | 'exports' | 'earnings' | 'dividend' | 'lockup' | 'distribution';
 
 export interface MarketEvent {
   id: string;
@@ -43,6 +46,15 @@ const CPI_RELEASES: readonly (readonly [string, string])[] = [
   ['2027-03-10', '2027-02'], ['2027-04-13', '2027-03'], ['2027-05-12', '2027-04'], ['2027-06-10', '2027-05'],
   ['2027-07-14', '2027-06'], ['2027-08-11', '2027-07'], ['2027-09-14', '2027-08'], ['2027-10-14', '2027-09'],
   ['2027-11-10', '2027-10'], ['2027-12-10', '2027-11'],
+];
+
+// MSCI's regular index reviews as MSCI published them on 2026-11-11: review month, announcement date,
+// effective date. The changes go in at the close of the last trading day before the effective date.
+const MSCI_REVIEWS: readonly (readonly [string, string, string])[] = [
+  ['2027-02', '2027-02-09', '2027-03-01'], ['2027-05', '2027-05-10', '2027-05-28'],
+  ['2027-08', '2027-08-12', '2027-09-01'], ['2027-11', '2027-11-11', '2027-12-01'],
+  ['2028-02', '2028-02-10', '2028-03-01'], ['2028-05', '2028-05-11', '2028-06-01'],
+  ['2028-08', '2028-08-14', '2028-09-01'], ['2028-11', '2028-11-13', '2028-12-01'],
 ];
 
 // KRX closed weekdays from 2026-11 (public holidays, substitute holidays, year-end close), as in
@@ -276,9 +288,39 @@ function cpiEvents(): MarketEvent[] {
   });
 }
 
+/**
+ * MSCI's quarterly reviews: the announcement on its New York date and the KRX close before the
+ * effective date, when index funds trade the changes.
+ */
+function msciEvents(): MarketEvent[] {
+  return MSCI_REVIEWS.flatMap(([review, announced, effective]): MarketEvent[] => {
+    const month = Number(review.slice(5));
+    const close = previousOpen(addDays(effective, -1), 'KR');
+    return [
+      {
+        id: `msci-announce-${review}`, date: announced, time: null, kind: 'index-review', category: 'flow', region: 'US',
+        title: `MSCI ${month}월 리뷰 발표`, detail: '편입·편출 종목 발표 (현지 날짜, 한국은 다음 날 아침)',
+      },
+      {
+        id: `msci-close-${review}`, date: close, time: null, kind: 'index-review', category: 'flow', region: 'KR',
+        title: `MSCI ${month}월 리뷰 종가 반영`,
+        detail: `추종 자금이 이날 종가에 사고팖 · ${Number(effective.slice(5, 7))}/${Number(effective.slice(8, 10))} 적용`,
+      },
+    ];
+  });
+}
+
 function monthlyEvents(year: number, month: number): MarketEvent[] {
   const quarter = month % 3 === 0;
   const kr = previousOpen(nthWeekday(year, month, 4, 2), 'KR');
+  // The KOSPI 200 regular review applies the trading day after the June and December expiry, so index
+  // funds trade it at the expiry's close; KRX announces the changes by notice, usually 2–3 weeks before.
+  const applied = nextOpen(addDays(kr, 1), 'KR');
+  const kospi200: MarketEvent[] = month === 6 || month === 12 ? [{
+    id: `kospi200-review-${kr}`, date: kr, time: null, kind: 'index-review', category: 'flow', region: 'KR',
+    title: '코스피200 정기변경 종가 반영',
+    detail: `추종 자금이 이날 종가에 사고팖 · ${Number(applied.slice(5, 7))}/${Number(applied.slice(8, 10))} 적용`,
+  }] : [];
   const us = previousOpen(nthWeekday(year, month, 5, 3), 'US');
   const previousMonth = month === 1 ? 12 : month - 1;
   const tenDay = nextOpen(ymd(year, month, 11), 'KR');
@@ -306,13 +348,22 @@ function monthlyEvents(year: number, month: number): MarketEvent[] {
       id: `kr-exports-20-${year}-${month}`, date: twentyDay, time: null, kind: 'exports', category: 'economy', region: 'KR',
       title: '한국 20일 수출', detail: `${month}월 1~20일 수출입 현황 (관세청)`,
     },
+    ...kospi200,
   ];
+}
+
+/** The server's stored market events: the auto-trading ETFs' projected distribution ex-dates. */
+function serverEvents(): MarketEvent[] {
+  return (caches.stocksCalendar.get().data?.events ?? []).map((e): MarketEvent => ({
+    id: `${e.kind}-${e.market}-${e.symbol}-${e.date}`, date: e.date, time: null, kind: 'distribution', category: 'mine',
+    region: e.market, title: e.title, detail: e.detail, symbol: e.symbol, estimated: e.estimated,
+  }));
 }
 
 /** Events from `today` through `until` (inclusive, capped at the coverage end), by date then time. */
 export function marketEvents(today: string, until: string): MarketEvent[] {
   const last = until < SCHEDULE_COVERAGE_END ? until : SCHEDULE_COVERAGE_END;
-  const events = [...fomcEvents(), ...cpiEvents()];
+  const events = [...fomcEvents(), ...cpiEvents(), ...msciEvents(), ...serverEvents()];
   for (let k = Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - 1; ymd(Math.floor(k / 12), (k % 12) + 1, 1) <= last; k++) {
     events.push(...monthlyEvents(Math.floor(k / 12), (k % 12) + 1));
   }

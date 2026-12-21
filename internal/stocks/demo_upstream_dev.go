@@ -50,6 +50,15 @@ var demoListings = []demoListing{
 	{"FLX1", "Flux Motors", "NASDAQ"},
 }
 
+// demoETFs are the made-up ETFs of the trading demo (internal/trading/demo_dev.go): Toss lists them as
+// domestic ETFs and the KIS ETF quotation answers a made-up NAV a little under their walk's price.
+var demoETFs = []demoListing{
+	{"0DTF01", "가람 미국대형주", "KOSPI"},
+	{"0DTF02", "가람 단기채권", "KOSPI"},
+	{"0DTF03", "가람 코리아대형주", "KOSPI"},
+	{"0DTF04", "누리 미국대형주", "KOSPI"},
+}
+
 func demoSymbols(market string) []string {
 	var out []string
 	for _, l := range demoListings {
@@ -193,6 +202,7 @@ func startDemoUpstream() (*demoUpstream, error) {
 		fmt.Fprint(w, `{"access_token":"demo","token_type":"Bearer","expires_in":86400}`)
 	})
 	mux.HandleFunc("GET /kis"+kisapi.IndexChartPath, u.kisIndexChart)
+	mux.HandleFunc("GET /kis"+kisapi.ETFPricePath, u.kisETFPrice)
 	// Every other KIS quotation is not emulated: the tables it would fill are seeded instead.
 	mux.HandleFunc("/kis/", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"DEMO","msg1":"not emulated"}`)
@@ -219,7 +229,7 @@ func demoResult(w http.ResponseWriter, v any) {
 
 // demoKnown reports whether the demo lists symbol: its own companies and the grade universe.
 func demoKnown(symbol string) (demoListing, bool) {
-	for _, l := range demoListings {
+	for _, l := range slices.Concat(demoListings, demoETFs) {
 		if l.symbol == symbol {
 			return l, true
 		}
@@ -238,7 +248,12 @@ func (u *demoUpstream) tossStocks(w http.ResponseWriter, r *http.Request) {
 	out := []tossStockInfo{}
 	for _, sym := range strings.Split(r.URL.Query().Get("symbols"), ",") {
 		if l, ok := demoKnown(sym); ok {
-			out = append(out, tossStockInfo{Symbol: l.symbol, Name: l.name, Market: l.market, Currency: stockCurrencyOf(l.symbol), Status: "ACTIVE", ListDate: "2015-03-02"})
+			kind := "STOCK"
+			if slices.Contains(demoETFs, l) {
+				kind = tossETF
+			}
+			out = append(out, tossStockInfo{Symbol: l.symbol, Name: l.name, Market: l.market, Currency: stockCurrencyOf(l.symbol), Status: "ACTIVE",
+				ListDate: "2015-03-02", SecurityType: kind})
 		}
 	}
 	demoResult(w, out)
@@ -371,6 +386,24 @@ func (u *demoUpstream) tossIndicatorCandles(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	demoCandlePage(w, r, u.bars(code, true, shared.Seoul, time.Now()))
+}
+
+// kisETFPrice answers KIS's ETF quotation of a demo ETF: its walk's last price over a made-up NAV
+// (the nth ETF 0.15n% under it), the previous NAV and a tracking error.
+func (u *demoUpstream) kisETFPrice(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("FID_INPUT_ISCD")
+	i := slices.IndexFunc(demoETFs, func(l demoListing) bool { return l.symbol == symbol })
+	if i < 0 {
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"DEMO","msg1":"not a demo ETF"}`)
+		return
+	}
+	bars := u.bars(symbol, false, shared.Seoul, time.Now())
+	last, prev := bars[len(bars)-1], bars[len(bars)-2]
+	nav := math.Round(last.close*(1-0.0015*float64(i+1))*100) / 100
+	prevNAV := math.Round(prev.close*(1-0.0015*float64(i+1))*100) / 100
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "msg_cd": "MCA00000", "output": map[string]string{
+		"stck_prpr": demoNum(math.Round(last.close)), "nav": demoNum(nav), "prdy_last_nav": demoNum(prevNAV), "trc_errt": "0.12"}})
 }
 
 // kisIndexChart answers the overseas index daily chart: the latest quote and the kisIndexPageSize

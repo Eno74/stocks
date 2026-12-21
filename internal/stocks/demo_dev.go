@@ -138,7 +138,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 	for _, seed := range []func(context.Context, time.Time) error{
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
 		s.seedDemoSurprises, s.seedDemoInstitutions, s.seedDemoValuations,
-		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews, s.seedDemoMorning,
+		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews, s.seedDemoMorning, s.seedDemoMarketEvents,
 	} {
 		if err := seed(ctx, seoul); err != nil {
 			return err
@@ -154,6 +154,22 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 		return err
 	}
 	return s.seedDemoOptions(ctx, up, now)
+}
+
+// seedDemoMarketEvents stores the projected distribution ex-dates of two demo ETFs as the market events
+// refresh would (market_events.go), from made-up quarterly distributions of the past year: one that
+// distributes in this month's quarter cycle, one in the next month's.
+func (s *Server) seedDemoMarketEvents(ctx context.Context, now time.Time) error {
+	today := now.Format(shared.DateLayout)
+	var events []MarketEvent
+	for i, etf := range []demoListing{demoETFs[2], demoETFs[0]} {
+		var past []string
+		for back := 12 - i; back > 0; back -= 3 {
+			past = append(past, now.AddDate(0, -back, 0).Format("2006-01")+"-27")
+		}
+		events = append(events, distributionEvents(etf.symbol, etf.name, past, today)...)
+	}
+	return s.replaceMarketEvents(ctx, "demo", events, now)
 }
 
 // demoWeeks are the made-up trading weeks of the two reviews before the latest one due, newest first.

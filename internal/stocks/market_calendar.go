@@ -62,9 +62,11 @@ func regularSession(market string, t time.Time) bool {
 const calendarBack = 62 * 24 * time.Hour
 
 // MarketCalendar is the answer of GET /api/stocks/market-calendar: each market's closed weekdays and
-// days of special hours from calendarBack before today through the last day the calendars cover.
+// days of special hours from calendarBack before today through the last day the calendars cover, and
+// the stored market events (market_events.go) dated from calendarBack before today on.
 type MarketCalendar struct {
 	Markets []MarketCalendarMarket `json:"markets"`
+	Events  []MarketEvent          `json:"events"`
 }
 
 // MarketCalendarMarket is one market's calendar. Dates are the market's own (YYYY-MM-DD), times its
@@ -134,8 +136,15 @@ func marketCalendar(market string, now time.Time) MarketCalendarMarket {
 	return out
 }
 
-// getMarketCalendar answers the market calendar the order sessions and the market lookups use.
-func (s *Server) getMarketCalendar(w http.ResponseWriter, _ *http.Request, _ int64) {
+// getMarketCalendar answers the market calendar the order sessions and the market lookups use, with
+// the stored market events.
+func (s *Server) getMarketCalendar(w http.ResponseWriter, r *http.Request, _ int64) {
 	now := time.Now()
-	shared.WriteJSON(w, http.StatusOK, MarketCalendar{Markets: []MarketCalendarMarket{marketCalendar("KR", now), marketCalendar("US", now)}})
+	events, err := s.storedMarketEvents(r.Context(), now.In(shared.Seoul).Add(-calendarBack).Format(shared.DateLayout), "9999-12-31")
+	if err != nil {
+		shared.InternalError(w, "read market events", err)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, MarketCalendar{Markets: []MarketCalendarMarket{marketCalendar("KR", now), marketCalendar("US", now)},
+		Events: events})
 }

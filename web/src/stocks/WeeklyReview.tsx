@@ -226,7 +226,7 @@ function Schedule({ review }: { review: WeeklyReview }) {
     <section className="weekly-section" aria-label="다음 주 일정">
       <h3 className="weekly-section-title">다음 주 일정 <span className="stocks-sub">{weekRange(review.schedule.from, review.schedule.to)}</span></h3>
       {items.length === 0 ? (
-        <p className="card-note">관심 종목 실적·큰 지표·휴장·만기가 없습니다.</p>
+        <p className="card-note">관심 종목 실적·큰 지표·휴장·만기·지수 변경·분배락이 없습니다.</p>
       ) : (
         <ul className="weekly-schedule">
           {items.map((it) => (
@@ -235,7 +235,7 @@ function Schedule({ review }: { review: WeeklyReview }) {
               <span className={`weekly-kind is-${KIND_CLASS[it.kind]}`}>{it.kind}</span>
               <span>
                 {it.title}
-                {it.kind === '실적' && it.estimated && <span className="stocks-sub"> (추정)</span>}
+                {it.estimated && <span className="stocks-sub"> (추정)</span>}
               </span>
             </li>
           ))}
@@ -245,4 +245,4 @@ function Schedule({ review }: { review: WeeklyReview }) {
   );
 }
 
-const KIND_CLASS = { 휴장: 'closure', 지표: 'indicator', 실적: 'earnings', 만기: 'expiry' } as const;
+const KIND_CLASS = { 휴장: 'closure', 지표: 'indicator', 실적: 'earnings', 만기: 'expiry', 지수: 'index', ETF: 'distribution' } as const;

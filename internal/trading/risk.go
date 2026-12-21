@@ -230,6 +230,9 @@ type RiskVerdict struct {
 	Sleeve   RiskResult  `json:"sleeve"`
 	Account  RiskResult  `json:"account"`
 	Book     *BookCheck  `json:"book,omitempty"`
+	// Premium is the ETF premium read right before a KRX ETF order was sent (premium.go): recorded
+	// only, it decides nothing.
+	Premium *PremiumRecord `json:"premium,omitempty"`
 }
 
 // CheckSleeveOrder checks o with CheckOrder twice, for the sleeve and for the account, and combines

@@ -993,3 +993,22 @@ CREATE TABLE IF NOT EXISTS market_calendar (
   PRIMARY KEY (market, date),
   CHECK ((open = 1) = (open_min IS NOT NULL AND close_min IS NOT NULL AND open_min < close_min))
 ) STRICT;
+
+-- Dated market events the server makes from a source (internal/stocks/market_events.go), kept like
+-- market_calendar: today the distribution ex-dates (kind 'distribution') of the auto-trading sleeves'
+-- KRX ETFs, projected from their Yahoo distribution history (source 'yahoo'). date is the market's
+-- local date (YYYY-MM-DD), symbol the listing, title and detail the schedule's words, estimated 1 for a
+-- projected date. fetched_at (Unix ms): the refresh that made the row; a refresh replaces every row of
+-- its source. The market calendar answer and the weekly review read them beside the built-in tables.
+CREATE TABLE IF NOT EXISTS market_events (
+  source     TEXT    NOT NULL,
+  kind       TEXT    NOT NULL CHECK (kind IN ('distribution')),
+  market     TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  date       TEXT    NOT NULL,
+  symbol     TEXT    NOT NULL,
+  title      TEXT    NOT NULL,
+  detail     TEXT    NOT NULL,
+  estimated  INTEGER NOT NULL CHECK (estimated IN (0, 1)),
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, market, date, symbol)
+) STRICT;

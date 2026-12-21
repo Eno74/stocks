@@ -2,17 +2,20 @@ package stocks
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"stocks/internal/shared"
 )
 
 // The market-wide schedule of the weekly review (weekly_review.go): FOMC decisions, US CPI releases,
-// option expiries and the exchanges' closures in a span of Seoul dates. Closures and the days that
-// move an expiry come from the merged calendar the order sessions use (shared.MarketDay). The page
-// computes the same schedule in the browser (web/src/stocks/marketSchedule.ts); the FOMC and CPI
-// tables are the same official dates, and TestScheduleTablesMatchThePage keeps them so. A new year is a
-// line in both.
+// option expiries, the KOSPI 200 and MSCI index reviews and the exchanges' closures in a span of Seoul
+// dates. Closures and the days that move an expiry or a review's close come from the merged calendar
+// the order sessions use (shared.MarketDay). The page computes the same schedule in the browser
+// (web/src/stocks/marketSchedule.ts); the FOMC, CPI and MSCI tables are the same official dates, and
+// TestScheduleTablesMatchThePage keeps them so. A new year is a line in both.
 
 // fomcDecisionDays are the second days of the FOMC meetings, New York dates (federalreserve.gov).
 var fomcDecisionDays = []string{
@@ -26,6 +29,16 @@ var cpiReleases = [][2]string{
 	{"2027-03-10", "2027-02"}, {"2027-04-13", "2027-03"}, {"2027-05-12", "2027-04"}, {"2027-06-10", "2027-05"},
 	{"2027-07-14", "2027-06"}, {"2027-08-11", "2027-07"}, {"2027-09-14", "2027-08"}, {"2027-10-14", "2027-09"},
 	{"2027-11-10", "2027-10"}, {"2027-12-10", "2027-11"},
+}
+
+// msciReviews are MSCI's regular index reviews: the review's month, the announcement date and the
+// effective date, as MSCI published them on 2026-11-11 (msci.com, "MSCI Announces the Next Eight Index
+// Review Dates"). The changes go in at the close of the last trading day before the effective date.
+var msciReviews = [][3]string{
+	{"2027-02", "2027-02-09", "2027-03-01"}, {"2027-05", "2027-05-10", "2027-05-28"},
+	{"2027-08", "2027-08-12", "2027-09-01"}, {"2027-11", "2027-11-11", "2027-12-01"},
+	{"2028-02", "2028-02-10", "2028-03-01"}, {"2028-05", "2028-05-11", "2028-06-01"},
+	{"2028-08", "2028-08-14", "2028-09-01"}, {"2028-11", "2028-11-13", "2028-12-01"},
 }
 
 // ScheduleEvent is one dated item of the weekly review's schedule: Date in Seoul for the FOMC and CPI
@@ -125,6 +138,49 @@ func expiryEvents(from, to string) []ScheduleEvent {
 			out = append(out, ScheduleEvent{Date: us, Market: "US", Title: usTitle})
 		}
 	}
+	return out
+}
+
+// indexReviewEvents are the index reviews in [from, to] that index funds trade at a close: the KOSPI
+// 200's regular review in June and December, applied the trading day after the quarterly expiry (KRX
+// 코스피200 지수 방법론), so the funds trade at the expiry's close; and MSCI's quarterly reviews, on
+// their announcement date (New York) and at the KRX close before their effective date. The KOSPI 200
+// review's announcement has no fixed date (a KRX notice, usually two to three weeks before) and is not
+// listed.
+func indexReviewEvents(from, to string) []ScheduleEvent {
+	start, err := time.Parse(shared.DateLayout, from)
+	if err != nil {
+		return nil
+	}
+	krOpen := func(d time.Time) bool { return openOn("KR", d) }
+	out := []ScheduleEvent{}
+	add := func(date, market, title string) {
+		if date >= from && date <= to {
+			out = append(out, ScheduleEvent{Date: date, Market: market, Title: title})
+		}
+	}
+	for m := time.Date(start.Year(), start.Month(), 1, 12, 0, 0, 0, time.UTC); m.Format(shared.DateLayout) <= to; m = m.AddDate(0, 1, 0) {
+		if m.Month() != time.June && m.Month() != time.December {
+			continue
+		}
+		expiry := openOnOrBefore(nthWeekday(m.Year(), m.Month(), time.Thursday, 2), krOpen)
+		effective := expiry.AddDate(0, 0, 1)
+		for !krOpen(effective) {
+			effective = effective.AddDate(0, 0, 1)
+		}
+		add(expiry.Format(shared.DateLayout), "KR", fmt.Sprintf("코스피200 정기변경 종가 반영(%s 적용)", shortDate(effective.Format(shared.DateLayout))))
+	}
+	for _, r := range msciReviews {
+		month, _ := strconv.Atoi(r[0][5:])
+		add(r[1], "US", fmt.Sprintf("MSCI %d월 리뷰 발표", month))
+		effective, err := time.Parse(shared.DateLayout, r[2])
+		if err != nil {
+			continue
+		}
+		last := openOnOrBefore(effective.AddDate(0, 0, -1), krOpen).Format(shared.DateLayout)
+		add(last, "KR", fmt.Sprintf("MSCI %d월 리뷰 종가 반영(%s 적용)", month, shortDate(r[2])))
+	}
+	slices.SortStableFunc(out, func(a, b ScheduleEvent) int { return strings.Compare(a.Date, b.Date) })
 	return out
 }
 

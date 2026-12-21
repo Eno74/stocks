@@ -1,11 +1,12 @@
 // The screens of the auto-trading record (TradingScreen.tsx, docs/trading.md 8 '화면 API'): how an
 // equity curve did, the owner's yardstick against the S&P 500 ETF, each sleeve's weight, and the order
 // log read as a timeline. Pure functions; the words are the screens'.
-import { formatFixed, formatKrw, formatSigned, formatUsd } from '../lib/format.ts';
+import { formatFixed, formatKrw, formatSigned, formatUsd, MISSING } from '../lib/format.ts';
 import type {
   TradingAuditEntry,
   TradingCurvePoint,
   TradingIntent,
+  TradingPremium,
   TradingRiskCheck,
   TradingStatus,
 } from '../lib/model.ts';
@@ -187,9 +188,21 @@ export function checkText(c: TradingRiskCheck): string {
   return `${checkLabel(c.check)} ${shown(c.value)} ${c.ok ? '≤' : '>'} ${shown(c.limit)}`;
 }
 
+/**
+ * An ETF premium as the screens show it: the signed percentage ('—' without a read), what it was read
+ * against with its alert limit, and whether an intraday premium is beyond that limit. Shown only.
+ */
+export function premiumText(p: TradingPremium | null | undefined): { text: string; note: string; over: boolean } {
+  if (p === null || p === undefined) return { text: MISSING, note: '', over: false };
+  if (p.state !== 'ok' || p.premium === undefined) return { text: MISSING, note: 'NAV를 읽지 못함', over: false };
+  const over = p.navKind === 'inav' && p.limit > 0 && Math.abs(p.premium) > p.limit;
+  const note = `${p.navKind === 'inav' ? 'iNAV' : '최근 NAV'} 기준${p.limit > 0 ? ` · 경고 ±${p.limit}%` : ''}`;
+  return { text: `${formatSigned(p.premium, 2)}%`, note, over };
+}
+
 /** One step of an intent's timeline. */
 export interface Step {
-  kind: 'decide' | 'risk' | 'book' | 'order';
+  kind: 'decide' | 'risk' | 'book' | 'premium' | 'order';
   /** RFC 3339; null when the ledger has no time of its own for the step. */
   at: string | null;
   title: string;
@@ -246,6 +259,16 @@ export function timeline(intent: TradingIntent): Step[] {
         title: skipped ? '호가 넓음 · 그날 건너뜀' : b.held !== undefined ? '호가 보류 뒤 보냄' : intent.side === 'buy' ? '호가 확인' : '호가 기록',
         tone: skipped ? 'fail' : b.held !== undefined ? 'wait' : 'ok',
       });
+    }
+    const p = risk.premium;
+    if (p !== undefined) {
+      const shown = premiumText(p);
+      const lines = p.state === 'ok' && p.price !== undefined && p.nav !== undefined
+        ? [`시장가 ${price(p.price)} · ${p.navKind === 'inav' ? 'iNAV' : 'NAV'} ${formatFixed(p.nav, 2)}원`,
+          `괴리율 ${shown.text}${p.trackingError === undefined ? '' : ` · 추적오차 ${formatFixed(p.trackingError, 2)}%`} · ${shown.note}`]
+        : [shown.note];
+      steps.push({ kind: 'premium', at: p.at ?? null, title: shown.over ? '괴리율 기록 · 경고 기준 넘음' : '괴리율 기록', lines,
+        tone: shown.over ? 'wait' : 'plain' });
     }
   }
   for (const e of intent.events ?? []) {

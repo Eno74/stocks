@@ -119,6 +119,17 @@ var fundTypes = map[string]string{
 	"411060": fundCommodity,      // ACE KRX금현물
 }
 
+// overseasListings are the KRX ETFs among the sleeves' default and optional symbols whose holdings
+// trade abroad (docs/trading.md 9): their premium alert takes the overseas limit (premium.go). An ETF
+// not listed here takes the domestic one.
+var overseasListings = map[string]bool{
+	"360750": true, // TIGER 미국S&P500
+	"379800": true, // KODEX 미국S&P500
+	"133690": true, // TIGER 미국나스닥100
+	"195980": true, // PLUS 신흥국MSCI(합성 H)
+	"453850": true, // ACE 미국30년국채액티브(H)
+}
+
 var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "judgment": 0.25}
 
 // etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no

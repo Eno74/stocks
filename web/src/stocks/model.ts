@@ -158,9 +158,51 @@ export interface MarketCalendarMarket {
   fetchedAt: string | null;
 }
 
+/**
+ * A dated market event the server stores (internal/stocks/market_events.go): today the auto-trading
+ * ETFs' projected distribution ex-dates. `date` is the market's local date; `estimated` marks a
+ * projection; `source` and `fetchedAt` name the refresh that made it.
+ */
+export interface MarketCalendarEvent {
+  date: string;
+  market: 'KR' | 'US';
+  kind: 'distribution';
+  symbol: string;
+  title: string;
+  detail: string;
+  estimated: boolean;
+  source: string;
+  fetchedAt: string;
+}
+
 /** GET /api/stocks/market-calendar. */
 export interface MarketCalendar {
   markets: MarketCalendarMarket[];
+  events: MarketCalendarEvent[];
+}
+
+/**
+ * A domestic ETF's market price against its NAV per share (GET /api/stocks/etf-premium, KIS ETF/ETN
+ * 현재가): `navKind` 'inav' is the exchange's intraday estimate read in the regular session, 'nav' the
+ * latest one read outside it. `premium` and `trackingError` are percentages; null fields KIS did not give.
+ */
+export interface EtfPremium {
+  symbol: string;
+  at: string;
+  navKind: 'inav' | 'nav';
+  price: number;
+  nav: number;
+  premium: number;
+  prevNav: number | null;
+  trackingError: number | null;
+}
+
+/** GET /api/stocks/etf-premium: `configured` false without KIS keys; `etf` whether Toss lists the symbol as a domestic ETF. */
+export interface EtfPremiumAnswer {
+  symbol: string;
+  configured: boolean;
+  etf: boolean;
+  premium: EtfPremium | null;
 }
 
 /** FRED series behind the market weather: 10Y−2Y curve, high-yield spread, VIX and the US 10-year yield. */
@@ -1285,6 +1327,10 @@ export interface WeeklySchedule {
   indicators: WeeklyScheduleItem[];
   closures: WeeklyScheduleItem[];
   expiries: WeeklyScheduleItem[];
+  /** The KOSPI 200 and MSCI reviews' closes and MSCI's announcements; [] in a review made before they were listed. */
+  rebalances: WeeklyScheduleItem[];
+  /** The auto-trading ETFs' projected distribution ex-dates; [] in a review made before they were listed. */
+  distributions: WeeklyScheduleItem[];
 }
 
 export type WeeklyAIStatus = 'ok' | 'off' | 'over_budget' | 'failed' | 'rejected' | 'pending';

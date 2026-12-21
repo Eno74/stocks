@@ -161,6 +161,8 @@ type holdingJSON struct {
 	// Fund is the listing's fund type (Config.Funds), "" for one not named there: a single stock or
 	// an ETF outside the sleeves' lists.
 	Fund string `json:"fund"`
+	// Premium is the latest premium read of a KRX ETF (Config.Premiums), null before one.
+	Premium *PremiumRecord `json:"premium"`
 }
 
 type sleeveJSON struct {
@@ -452,6 +454,7 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 		if a.engine != nil {
 			for i := range holdings {
 				holdings[i].Fund = a.engine.cfg.Funds[holdings[i].Symbol]
+				holdings[i].Premium = a.engine.cfg.Premiums.Latest(holdings[i].Symbol)
 			}
 		}
 		b.OrdersToday = counts[id]

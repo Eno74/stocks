@@ -102,6 +102,8 @@ func candlePage(candles ...string) string {
 var fakeTossStocks = map[string]string{
 	"005930": `{"symbol":"005930","name":"삼성전자","market":"KOSPI","currency":"KRW","status":"ACTIVE"}`,
 	"AAPL":   `{"symbol":"AAPL","name":"애플","market":"NASDAQ","currency":"USD","status":"ACTIVE"}`,
+	"9E0001": `{"symbol":"9E0001","name":"가상 코스피 ETF","market":"KOSPI","currency":"KRW","status":"ACTIVE","securityType":"ETF"}`,
+	"9E0002": `{"symbol":"9E0002","name":"가상 미국 ETF","market":"KOSPI","currency":"KRW","status":"ACTIVE","securityType":"ETF"}`,
 }
 
 var fakeTossPrices = map[string]string{
@@ -263,7 +265,8 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 		// Only market-data quotations may be called: no account, balance, fill or order path.
 		trs := map[string]string{kisapi.IndexChartPath: kisIndexTR, kisapi.OpinionPath: kisOpinionTR, kisapi.EstimatePath: kisEstimateTR,
 			kisapi.DomesticPricePath: kisDomesticPriceTR, kisapi.OverseasDetailPath: kisOverseasDetailTR, kisapi.RightsPath: kisRightsTR,
-			kisapi.InvestorFlowPath: kisInvestorFlowTR, kisapi.ShortSalePath: kisShortSaleTR, kisapi.LendingPath: kisLendingTR}
+			kisapi.InvestorFlowPath: kisInvestorFlowTR, kisapi.ShortSalePath: kisShortSaleTR, kisapi.LendingPath: kisLendingTR,
+			kisapi.ETFPricePath: kisETFPriceTR}
 		if r.Method != http.MethodGet || trs[path] == "" {
 			t.Errorf("kis %s %s: only market-data quotations are allowed", r.Method, path)
 			http.NotFound(w, r)
@@ -288,6 +291,13 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			return
 		case kisapi.InvestorFlowPath, kisapi.ShortSalePath, kisapi.LendingPath:
 			fmt.Fprint(w, fakeKisFlows(t, r))
+			return
+		case kisapi.ETFPricePath:
+			out, ok := fakeKisETFs[q.Get("FID_INPUT_ISCD")]
+			if !ok || q.Get("FID_COND_MRKT_DIV_CODE") != "J" {
+				out = `{"stck_prpr":"0","nav":"0.00","prdy_last_nav":"0.00","trc_errt":""}`
+			}
+			fmt.Fprintf(w, `{"rt_cd":"0","msg_cd":"MCA00000","output":%s}`, out)
 			return
 		}
 		out, ok := fakeKisIndices[q.Get("FID_INPUT_ISCD")]

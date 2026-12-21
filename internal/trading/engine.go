@@ -119,6 +119,9 @@ type Config struct {
 	// the environment the configuration came from that its records name.
 	Decisions DecisionRetention
 	EnvHash   string
+	// Premiums reads the KRX ETFs' premiums (premium.go): the engine records the one read before an
+	// ETF order is sent, Run starts its watch, and the status shows the latest on the holdings (nil: none).
+	Premiums *PremiumWatch
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -266,6 +269,7 @@ func newClientOrderID() string {
 
 // Run checks every tradeEvery until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
+	go e.cfg.Premiums.Run(ctx)
 	ticker := time.NewTicker(tradeEvery)
 	defer ticker.Stop()
 	for {
@@ -1436,6 +1440,9 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		if v.Outcome == RiskPass && e.cfg.Orderbook != nil {
 			v = e.book(ctx, now, c, v, tr.Check)
+		}
+		if v.Outcome == RiskPass && c.quote.ETF && c.order.Market == "KR" {
+			v.Premium = e.cfg.Premiums.Read(ctx, c.target.Symbol)
 		}
 		tr.Verdict = &v
 		if v.Outcome != RiskWait {

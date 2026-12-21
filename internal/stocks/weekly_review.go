@@ -127,14 +127,18 @@ type WeeklyMiss struct {
 	Close     *float64 `json:"close"`
 }
 
-// WeeklySchedule is next week, From (Monday) to To (Sunday).
+// WeeklySchedule is next week, From (Monday) to To (Sunday). Rebalances are the index reviews' closes
+// and MSCI's announcements, Distributions the auto-trading ETFs' projected distribution ex-dates (both
+// absent from a review made before they were listed).
 type WeeklySchedule struct {
-	From       string          `json:"from"`
-	To         string          `json:"to"`
-	Earnings   []ScheduleEvent `json:"earnings"`
-	Indicators []ScheduleEvent `json:"indicators"`
-	Closures   []ScheduleEvent `json:"closures"`
-	Expiries   []ScheduleEvent `json:"expiries"`
+	From          string          `json:"from"`
+	To            string          `json:"to"`
+	Earnings      []ScheduleEvent `json:"earnings"`
+	Indicators    []ScheduleEvent `json:"indicators"`
+	Closures      []ScheduleEvent `json:"closures"`
+	Expiries      []ScheduleEvent `json:"expiries"`
+	Rebalances    []ScheduleEvent `json:"rebalances"`
+	Distributions []ScheduleEvent `json:"distributions"`
 }
 
 // WeeklyReport is the numbers of the week starting Monday Week and ending Sunday To. Trading is nil
@@ -310,7 +314,13 @@ func (s *Server) weeklyReport(ctx context.Context, week, sunday string, now time
 	rep := WeeklyReport{Week: week, To: sunday, Theses: WeeklyTheses{Misses: []WeeklyMiss{}},
 		Schedule: WeeklySchedule{From: next, To: addDate(next, 6), Earnings: []ScheduleEvent{},
 			Indicators: indicatorEvents(next, addDate(next, 6)), Closures: closureEvents(next, addDate(next, 6)),
-			Expiries: expiryEvents(next, addDate(next, 6))}}
+			Expiries: expiryEvents(next, addDate(next, 6)), Rebalances: indexReviewEvents(next, addDate(next, 6)),
+			Distributions: []ScheduleEvent{}}}
+	distributions, err := s.distributionSchedule(ctx, next, addDate(next, 6))
+	if err != nil {
+		return rep, err
+	}
+	rep.Schedule.Distributions = distributions
 	if trading != nil {
 		t, err := trading(ctx, week, sunday)
 		if err != nil {
@@ -449,8 +459,8 @@ func weeklyPrompt(rep WeeklyReport) string {
 	fmt.Fprintf(&b, "[가설] 이번 주 맞음 %d건, 빗나감 %d건, 취소 %d건; 누적 판정 %d건, 누적 적중률 %s\n",
 		th.Achieved, th.Missed, th.Canceled, th.Judged, pctPlain(th.HitRate, false))
 	sc := rep.Schedule
-	fmt.Fprintf(&b, "[다음 주 일정] 관심 종목 실적 %d건, 큰 지표 %d건, 휴장·조기 폐장 %d건, 옵션 만기 %d건\n",
-		len(sc.Earnings), len(sc.Indicators), len(sc.Closures), len(sc.Expiries))
+	fmt.Fprintf(&b, "[다음 주 일정] 관심 종목 실적 %d건, 큰 지표 %d건, 휴장·조기 폐장 %d건, 옵션 만기 %d건, 지수 변경 %d건, ETF 분배락 %d건\n",
+		len(sc.Earnings), len(sc.Indicators), len(sc.Closures), len(sc.Expiries), len(sc.Rebalances), len(sc.Distributions))
 	return b.String()
 }
 
@@ -698,14 +708,15 @@ func weeklyScheduleLines(sc WeeklySchedule) []string {
 	for _, g := range []struct {
 		kind   string
 		events []ScheduleEvent
-	}{{"휴장", sc.Closures}, {"지표", sc.Indicators}, {"실적", sc.Earnings}, {"만기", sc.Expiries}} {
+	}{{"휴장", sc.Closures}, {"지표", sc.Indicators}, {"실적", sc.Earnings}, {"만기", sc.Expiries}, {"지수", sc.Rebalances},
+		{"ETF", sc.Distributions}} {
 		for _, e := range g.events {
 			items = append(items, item{e, g.kind})
 		}
 	}
 	slices.SortStableFunc(items, func(a, b item) int { return strings.Compare(a.e.Date, b.e.Date) })
 	if len(items) == 0 {
-		return []string{"관심 종목 실적·큰 지표·휴장·만기가 없습니다."}
+		return []string{"관심 종목 실적·큰 지표·휴장·만기·지수 변경·분배락이 없습니다."}
 	}
 	lines := make([]string, 0, len(items))
 	for _, it := range items {
@@ -716,9 +727,9 @@ func weeklyScheduleLines(sc WeeklySchedule) []string {
 		title := discordText(it.e.Title, morningNameMax)
 		if it.kind == "실적" {
 			title = "**" + title + "**"
-			if it.e.Estimated {
-				title += "(추정)"
-			}
+		}
+		if it.e.Estimated {
+			title += "(추정)"
 		}
 		lines = append(lines, fmt.Sprintf("%s · %s %s", line, it.kind, title))
 	}
@@ -771,6 +782,13 @@ func (s *Server) weeklyReviews(ctx context.Context, now time.Time) (WeeklyReview
 		}
 		if err := json.Unmarshal([]byte(report), &it.WeeklyReport); err != nil {
 			return out, err
+		}
+		// A review made before index reviews and distributions were listed has neither.
+		if it.Schedule.Rebalances == nil {
+			it.Schedule.Rebalances = []ScheduleEvent{}
+		}
+		if it.Schedule.Distributions == nil {
+			it.Schedule.Distributions = []ScheduleEvent{}
 		}
 		it.CreatedAt = time.UnixMilli(created).UTC().Format(time.RFC3339)
 		if sent.Valid {

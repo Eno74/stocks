@@ -44,21 +44,26 @@ export const AI_STATUS_TEXT: Readonly<Record<WeeklyAIStatus, string>> = {
   pending: 'AI 해석을 기다리는 중이었습니다.',
 };
 
-export type WeeklyItemKind = '휴장' | '지표' | '실적' | '만기';
+export type WeeklyItemKind = '휴장' | '지표' | '실적' | '만기' | '지수' | 'ETF';
 
 export interface WeeklyItem extends WeeklyScheduleItem {
   kind: WeeklyItemKind;
 }
 
-const KIND_ORDER: readonly WeeklyItemKind[] = ['휴장', '지표', '실적', '만기'];
+const KIND_ORDER: readonly WeeklyItemKind[] = ['휴장', '지표', '실적', '만기', '지수', 'ETF'];
 
-/** Next week's items by date, then closures, indicators, earnings and expiries on the same date. */
+/**
+ * Next week's items by date, then closures, indicators, earnings, expiries, index reviews and the
+ * auto-trading ETFs' distribution ex-dates on the same date.
+ */
 export function scheduleItems(schedule: WeeklySchedule): WeeklyItem[] {
   const items: WeeklyItem[] = [
     ...schedule.closures.map((e) => ({ ...e, kind: '휴장' as const })),
     ...schedule.indicators.map((e) => ({ ...e, kind: '지표' as const })),
     ...schedule.earnings.map((e) => ({ ...e, kind: '실적' as const })),
     ...schedule.expiries.map((e) => ({ ...e, kind: '만기' as const })),
+    ...schedule.rebalances.map((e) => ({ ...e, kind: '지수' as const })),
+    ...schedule.distributions.map((e) => ({ ...e, kind: 'ETF' as const })),
   ];
   return items.sort((a, b) => a.date.localeCompare(b.date) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
 }
