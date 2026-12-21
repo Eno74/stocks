@@ -89,7 +89,7 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `stocks:cache:stocksWeather` | `Cached<MarketWeather>` | 시장 날씨(FRED 네 지표, 신호 수, 날씨, 수집 상태). 홈의 시장 날씨 카드와 미국 10년물 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksGrades` | `Cached<StockGradeList>` | 세션 계정 추적 종목의 최신 등급. 종목 탭의 등급 배지·종합 등급 카드가 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
 | `stocks:cache:stocksFigures` | `Cached<WatchlistFigures>` | 관심 종목의 시가총액과 1개월 종가. 홈 히트맵의 칸 크기와 관심 종목 레일의 1개월 선이 함께 쓴다. 형식이 맞지 않는 저장값은 버린다. |
-| `stocks:cache:stocksCalendar` | `Cached<MarketCalendar>` | 서버 주문 판정과 같은 국내·미국 휴장일과 시간이 바뀌는 날. 시장 일정의 만기·통계 날짜와 시장 띠의 개장·마감 시각이 쓴다. 보는 화면과 상관없이 로그인 때와 15분마다 받는다. 형식이 맞지 않는 저장값은 버린다. |
+| `stocks:cache:stocksCalendar` | `Cached<MarketCalendar>` | 서버 주문 판정과 같은 국내·미국 휴장일과 시간이 바뀌는 날. 시장 일정의 만기·통계 날짜, 시장 날씨의 개장·마감 시각, 장 상태 줄이 쓴다. 보는 화면과 상관없이 로그인 때와 15분마다 받는다. 형식이 맞지 않는 저장값은 버린다. |
 
 `Cached<T> = { data: T | null, fetchedAt: number | null, error: CacheError | null }`, `CacheError = { message: string, at: number }`.
 
@@ -122,7 +122,8 @@ Google이 발급한 토큰은 저장하지 않는다(로그인 확인에만 쓰�
 | `StockEventSource` | `id: StockEventSourceId`, `status: 'ok' \| 'unconfigured' \| 'pending' \| 'failed'`, `updatedAt: string \| null` | 출처 상태. `unconfigured`는 서버 키가 없음, `pending`은 아직 받은 적 없음, `failed`는 마지막 수집에서 실패가 있었음. `updatedAt`은 그 출처의 가장 최근 성공(RFC 3339 UTC)이다. |
 | `StockEventList` | `events: StockEvent[]`, `sources: StockEventSource[]` | 날짜·심볼 순 일정과 출처 다섯 개(`edgar`, `alphavantage`, `dart`, `datagokr`, `toss`)의 상태. 각 시장의 오늘부터 400일 뒤까지다. Alpha Vantage 확정일이 30일 안에 있으면 같은 종목의 추정 실적일은 뺀다. |
 | `MarketSpecialHour` | `date: string`, `open: string`, `close: string` | 정규장 시간이 평소와 다른 거래일과 그날의 개장·마감(그 시장 시각 `HH:MM`, 국내 마감은 종가 단일가 끝). |
-| `MarketCalendarMarket` | `market: 'KR' \| 'US'`, `from: string`, `to: string`, `closed: string[]`, `hours: MarketSpecialHour[]`, `source: string \| null`, `fetchedAt: string \| null` | 한 시장의 `from`~`to`(그 시장 날짜) 휴장 평일과 시간이 바뀌는 날. 받아 온 캘린더와 내장 표를 보수적으로 합친 값이다(`trading.md` 7절). `source`(`toss`)와 `fetchedAt`(가장 최근에 받은 시각, RFC 3339 UTC)은 받아 온 캘린더를 쓸 때만 있고, 내장 표만 쓰면 null이다. 어느 쪽도 다루지 않는 평일은 열린 날로 둔다. |
+| `MarketClosedDay` | `date: string`, `name: string \| null` | 휴장 평일 하나와 내장 휴장일 표(`internal/shared/calendar.go`)의 휴일 이름(예: '성탄절 대체'). 받아 온 캘린더만 닫은 날은 null이다. |
+| `MarketCalendarMarket` | `market: 'KR' \| 'US'`, `from: string`, `to: string`, `closed: MarketClosedDay[]`, `hours: MarketSpecialHour[]`, `source: string \| null`, `fetchedAt: string \| null` | 한 시장의 `from`~`to`(그 시장 날짜) 휴장 평일과 시간이 바뀌는 날. 받아 온 캘린더와 내장 표를 보수적으로 합친 값이다(`trading.md` 7절). `source`(`toss`)와 `fetchedAt`(가장 최근에 받은 시각, RFC 3339 UTC)은 받아 온 캘린더를 쓸 때만 있고, 내장 표만 쓰면 null이다. 어느 쪽도 다루지 않는 평일은 열린 날로 둔다. |
 | `MarketCalendarEvent` | `date: string`, `market: 'KR' \| 'US'`, `kind: 'distribution'`, `symbol: string`, `title: string`, `detail: string`, `estimated: boolean`, `source: string`, `fetchedAt: string` | 서버가 저장한 시장 일정 하나(`market_events`). 지금은 자동투자 ETF의 분배락 예상일뿐이다: `date`는 분배락일(그 시장 날짜), `title`은 '종목명 분배락', `detail`은 지급기준일과 추정 근거(지난 1년 분배 달). `fetchedAt`은 만든 시각(RFC 3339 UTC). |
 | `MarketCalendar` | `markets: MarketCalendarMarket[]`, `events: MarketCalendarEvent[]` | `GET /api/stocks/market-calendar`. 국내, 미국 순. `events`는 오늘 62일 전부터의 저장된 시장 일정(날짜순). |
 | `EtfPremium` | `symbol: string`, `at: string`, `navKind: 'inav' \| 'nav'`, `price: number`, `nav: number`, `premium: number`, `prevNav: number \| null`, `trackingError: number \| null` | 국내 ETF의 시장가와 1좌당 순자산가치(한투 ETF/ETN 현재가, `architecture.md` 2절 'ETF 괴리율'). `navKind`는 정규장 중에 읽었으면 장중 추정 NAV(`inav`), 아니면 최근 NAV(`nav`). `premium`은 (시장가 ÷ NAV − 1) × 100, `trackingError`는 한투 추적오차율(%), `at`은 읽은 시각(RFC 3339 UTC). |

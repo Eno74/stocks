@@ -327,7 +327,7 @@ function isClock(v: unknown): v is string {
 
 function isMarketCalendarMarket(v: unknown): v is MarketCalendarMarket {
   return isRecord(v) && (v.market === 'KR' || v.market === 'US') && isDay(v.from) && isDay(v.to) &&
-    Array.isArray(v.closed) && v.closed.every(isDay) && Array.isArray(v.hours) &&
+    Array.isArray(v.closed) && v.closed.every((c) => isRecord(c) && isDay(c.date) && isStrOrNull(c.name)) && Array.isArray(v.hours) &&
     v.hours.every((h) => isRecord(h) && isDay(h.date) && isClock(h.open) && isClock(h.close)) &&
     isStrOrNull(v.source) && isStrOrNull(v.fetchedAt);
 }

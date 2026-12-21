@@ -26,6 +26,7 @@ import { HaltButton } from '../ui/HaltButton.tsx';
 import { LoginPanel } from '../ui/LoginPanel.tsx';
 import { HOME_ALERTS_ID, RungAlertsLink } from './Alerts.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
+import { MarketHours } from './MarketHours.tsx';
 import { MarketSchedule } from './MarketSchedule.tsx';
 import { MarketStrip } from './MarketStrip.tsx';
 import { StockDetail } from './StockDetail.tsx';
@@ -254,7 +255,7 @@ export function StocksPage() {
   );
 
   return (
-    <PageShell className="stocks" bar={bar} strip={<MarketStrip />}>
+    <PageShell className="stocks" bar={bar} strip={<><MarketStrip /><MarketHours /></>}>
       {account === null ? (
         <LoginPanel session={session} />
       ) : (
