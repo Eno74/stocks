@@ -31,11 +31,20 @@ function isTradingState(v: unknown): v is TradingState {
     isStrOrNull(v.changedAt) && ACTORS.includes(v.changedBy as string);
 }
 
+const isPendingOrder = (v: unknown) => isRecord(v) && typeof v.symbol === 'string' && ['buy', 'sell', ''].includes(v.side as string) &&
+  isNum(v.shares) && typeof v.skip === 'string' && typeof v.outcome === 'string' && isStrOrNull(v.at);
+
+const isOutlook = (v: unknown) => v === null || isRecord(v) && typeof v.at === 'string' && HALTS.includes(v.halt as string) &&
+  Array.isArray(v.sleeves) && v.sleeves.every((s) => isRecord(s) && typeof s.id === 'string' && typeof s.strategy === 'string' &&
+    typeof s.rest === 'string' && typeof s.waits === 'boolean' && isNum(s.leftover) && isStrOrNull(s.due) &&
+    Array.isArray(s.orders) && s.orders.every(isPendingOrder));
+
 /** The fields of GET /api/trading/status the page reads; the money is the server's to check. */
 export function isTradingStatus(v: unknown): v is TradingStatus {
   return isRecord(v) && isTradingState(v) && MODES.includes(v.engineMode as string) && typeof v.running === 'boolean' &&
     typeof v.reconciled === 'boolean' && typeof v.tradingDay === 'string' && isStrOrNull(v.quotesAt) &&
-    isRecord(v.account) && typeof v.account.ordersToday === 'number' && isRecord(v.sp500) && Array.isArray(v.sp500.parts);
+    isRecord(v.account) && typeof v.account.ordersToday === 'number' && isRecord(v.sp500) && Array.isArray(v.sp500.parts) &&
+    isOutlook(v.outlook) && isOutlook(v.trialOutlook);
 }
 
 export async function getTradingStatus(): Promise<TradingStatus> {

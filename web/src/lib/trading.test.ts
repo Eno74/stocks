@@ -26,6 +26,7 @@ const status: TradingStatus = {
   account: { capital: null, cash: null, invested: 0, value: null, realized: 0, dividends: 0, unrealized: null, dayPnl: null, drawdown: null,
     ordersToday: 0 },
   sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
+  outlook: null, trialOutlook: null,
 };
 
 /** Answers /api/auth/me with a session and the trading route with answer, recording the trading request. */

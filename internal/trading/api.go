@@ -273,6 +273,10 @@ type statusJSON struct {
 	} `json:"alerts"`
 	// SP500 is the account's exposure to the S&P 500 through the listings of Config.SP500, shown only.
 	SP500 exposureJSON `json:"sp500"`
+	// Outlook is what the engine's latest check decided for each sleeve (outlook.go), TrialOutlook book
+	// B's; null without the engine or book B, or before its first decision.
+	Outlook      *outlookJSON `json:"outlook"`
+	TrialOutlook *outlookJSON `json:"trialOutlook"`
 }
 
 // exposureJSON is the market value of the listings of one index family the account holds, over the
@@ -434,6 +438,7 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 	if a.engine != nil {
 		out.EngineMode = a.engine.mode
 	}
+	out.Outlook, out.TrialOutlook = outlookOut(a.engine), outlookOut(a.engine.Trial())
 	if usdkrw > 0 {
 		out.USDKRW = new(usdkrw)
 	}

@@ -83,7 +83,9 @@ type Decision struct {
 	// of the sweep sleeve (docs/trading.md 9).
 	Leftover float64 `json:"leftover,omitempty"`
 	// Rest says why the strategy holds still in whole or in part ("" when it does not): an input it lacks
-	// or its rule's choice. The engine logs it when it changes; it names neither symbols nor amounts.
+	// or its rule's choice. The engine logs it when it changes and the status shows it (outlook.go); it
+	// names neither symbols nor amounts. The home card names each text in Korean
+	// (web/src/stocks/tradingOutlook.ts REST_LABEL): a new or changed text needs its label there.
 	Rest string `json:"rest,omitempty"`
 	// Partial is set when an input the strategy needs is missing this tick, so its Leftover is not
 	// known: the sweep sleeve then waits for a tick where every other sleeve decided fully.
