@@ -32,6 +32,10 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := addColumns(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -41,6 +45,39 @@ func Open(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// addedColumns are nullable columns appended to a table after it shipped; schema.sql lists them for a
+// new database.
+var addedColumns = []struct{ table, column, kind string }{
+	{"stock_flows", "pension_net", "REAL"}, {"stock_flows", "fin_invest_net", "REAL"}, {"stock_flows", "trust_net", "REAL"},
+	{"stock_flows", "private_equity_net", "REAL"}, {"stock_flows", "insurance_net", "REAL"}, {"stock_flows", "bank_net", "REAL"},
+	{"stock_flows", "other_finance_net", "REAL"}, {"stock_flows", "credit_balance", "REAL"}, {"stock_flows", "credit_rate", "REAL"},
+	{"stock_flows", "short_balance", "REAL"}, {"stock_flows", "short_balance_value", "REAL"},
+	{"stock_flows", "short_balance_rate", "REAL"},
+}
+
+// addColumns appends each of addedColumns its table has not; a database without the table is left to the
+// schema, so this runs on every start.
+func addColumns(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, c := range addedColumns {
+		exists, has, err := hasColumn(tx, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if !exists || has {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.kind); err != nil {
+			return fmt.Errorf("%s: add the %s column: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // The paper books (docs/trading.md 14): every trading ledger table names the book a row belongs to.

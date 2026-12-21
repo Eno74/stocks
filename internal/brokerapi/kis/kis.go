@@ -38,6 +38,8 @@ const (
 	NewsPath           = "/uapi/domestic-stock/v1/quotations/news-title"
 	OverseasNewsPath   = "/uapi/overseas-price/v1/quotations/news-title"
 	ETFPricePath       = "/uapi/etfetn/v1/quotations/inquire-price"
+	ProgramTradePath   = "/uapi/domestic-stock/v1/quotations/comp-program-trade-daily"
+	FuturesBoardPath   = "/uapi/domestic-futureoption/v1/quotations/display-board-futures"
 )
 
 // quotationPaths are the reads Market may reach. Anything else, such as an account, balance or order
@@ -59,6 +61,8 @@ var quotationPaths = map[string]bool{
 	NewsPath:           true,
 	OverseasNewsPath:   true,
 	ETFPricePath:       true,
+	ProgramTradePath:   true,
+	FuturesBoardPath:   true,
 }
 
 const (

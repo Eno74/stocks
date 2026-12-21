@@ -132,7 +132,7 @@ var sessionRoutes = []struct{ method, path string }{
 	{"GET", "/api/stocks/grades/backtest"}, {"GET", "/api/stocks/returns"}, {"GET", "/api/stocks/correlation?window=6m"},
 	{"GET", "/api/stocks/fundamentals?symbol=005930"}, {"GET", "/api/stocks/flows?symbol=005930"},
 	{"GET", "/api/stocks/etf-premium?symbol=069500"},
-	{"GET", "/api/stocks/market-weather"}, {"GET", "/api/stocks/sentiment"}, {"GET", "/api/stocks/news"},
+	{"GET", "/api/stocks/market-weather"}, {"GET", "/api/stocks/sentiment"}, {"GET", "/api/stocks/market-flows"}, {"GET", "/api/stocks/news"},
 	{"GET", "/api/stocks/disclosures?symbol=005930"}, {"GET", "/api/stocks/earnings-reaction?symbol=005930"},
 	{"GET", "/api/stocks/filing-digests?symbol=005930"},
 	{"GET", "/api/stocks/earnings-surprise?symbol=005930"}, {"GET", "/api/stocks/insiders?symbol=005930"},

@@ -16,9 +16,11 @@ import (
 // (holidays) are skipped by KIS.
 //   - 종목별 투자자매매동향(일별) (investor-trade-by-stock-daily): 30 days ending at FID_INPUT_DATE_1, with
 //     the net buy value of individuals (prsn), foreigners (frgn) and institutions (orgn) in million
-//     KRW and the traded value (acml_tr_pbmn) in KRW. Asked for today during the session it fails
-//     (OPSQ2001), so the collector asks for days before today only. A code KIS does not list answers
-//     rows with dates and empty prices.
+//     KRW and the traded value (acml_tr_pbmn) in KRW, and of the institution kinds: pension funds
+//     (fund, 기금), financial investment (scrt, 증권), investment trusts (ivtr), private equity (pe_fund),
+//     insurance (insu), banks (bank) and other financial institutions (mrbn, 종금). Asked for today
+//     during the session it fails (OPSQ2001), so the collector asks for days before today only. A code
+//     KIS does not list answers rows with dates and empty prices.
 //   - 국내주식 공매도 일별추이 (daily-short-sale): up to 100 days between FID_INPUT_DATE_1 and _2: volume
 //     (acml_vol) and short-sold volume (ssts_cntg_qty). An unknown code answers empty objects.
 //   - 종목별 일별 대차거래추이 (daily-loan-trans): up to 100 days between START_DATE and END_DATE: the
@@ -71,6 +73,13 @@ func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]fl
 			Individual  string `json:"prsn_ntby_tr_pbmn"`
 			Foreign     string `json:"frgn_ntby_tr_pbmn"`
 			Institution string `json:"orgn_ntby_tr_pbmn"`
+			Pension     string `json:"fund_ntby_tr_pbmn"`
+			Securities  string `json:"scrt_ntby_tr_pbmn"`
+			Trust       string `json:"ivtr_ntby_tr_pbmn"`
+			Private     string `json:"pe_fund_ntby_tr_pbmn"`
+			Insurance   string `json:"insu_ntby_tr_pbmn"`
+			Bank        string `json:"bank_ntby_tr_pbmn"`
+			Merchant    string `json:"mrbn_ntby_tr_pbmn"`
 		} `json:"output2"`
 	}
 	if json.Unmarshal(data, &body) != nil {
@@ -89,8 +98,27 @@ func (c *kisClient) investorFlows(ctx context.Context, symbol, end string) ([]fl
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || *traded < 0 || ind == nil || frgn == nil || inst == nil {
 			return nil, badKis(kisapi.InvestorFlowPath)
 		}
-		out = append(out, flowRow{date: date, traded: traded,
-			individual: scaled(ind, kisMillion), foreign: scaled(frgn, kisMillion), institution: scaled(inst, kisMillion)})
+		row := flowRow{date: date, traded: traded,
+			individual: scaled(ind, kisMillion), foreign: scaled(frgn, kisMillion), institution: scaled(inst, kisMillion)}
+		// The kinds are kept only all together; a row without one of them keeps none.
+		var kinds [7]float64
+		complete := true
+		for i, s := range []string{o.Pension, o.Securities, o.Trust, o.Private, o.Insurance, o.Bank, o.Merchant} {
+			v, err := kisNumber(s)
+			if err != nil {
+				return nil, badKis(kisapi.InvestorFlowPath)
+			}
+			if v == nil {
+				complete = false
+				continue
+			}
+			kinds[i] = *v * kisMillion
+		}
+		if complete {
+			row.kinds = &InstitutionFlows{Pension: kinds[0], FinancialInvestment: kinds[1], Trust: kinds[2], PrivateEquity: kinds[3],
+				Insurance: kinds[4], Bank: kinds[5], OtherFinancial: kinds[6]}
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

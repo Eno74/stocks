@@ -203,6 +203,8 @@ func newFakeTossFor(t *testing.T, id, secret string) *fakeBroker {
 			default:
 				result(`[]`)
 			}
+		case "/api/v1/stocks/005930/credit-trades", "/api/v1/stocks/000660/credit-trades":
+			result(fakeTossCredit(t, path, q))
 		default:
 			t.Errorf("unexpected toss path %s", path)
 			http.NotFound(w, r)
@@ -260,6 +262,14 @@ func newFakeKIS(t *testing.T) *fakeBroker {
 			}
 			f.issue()
 			fmt.Fprint(w, `{"access_token":"kis-tok","token_type":"Bearer","expires_in":86400}`)
+			return
+		}
+		// The KRX data portal's short positions share the fake (stocksTestServer points KRX_DATA_BASE_URL here).
+		if path == fakeKrxPath {
+			f.mu.Lock()
+			f.calls[path]++
+			f.mu.Unlock()
+			fmt.Fprint(w, fakeKrxShortPositions(t, r))
 			return
 		}
 		// Only market-data quotations may be called: no account, balance, fill or order path.
@@ -325,6 +335,7 @@ func stocksTestServer(t *testing.T, withToss, withKIS bool) (*Server, http.Handl
 	t.Setenv("KIS_APP_KEY", key)
 	t.Setenv("KIS_APP_SECRET", ksecret)
 	t.Setenv("KIS_BASE_URL", kis.srv.URL)
+	t.Setenv("KRX_DATA_BASE_URL", kis.srv.URL)
 	s, h := newTestServer(t, filepath.Join(t.TempDir(), "d.db"))
 	enableStocks(t, s)
 	if s.stocks.toss != nil {

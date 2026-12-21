@@ -14,19 +14,35 @@ import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
 import { ReturnsCard, useStockReturns } from './ReturnsCard.tsx';
 import { HeatmapCard } from './HeatmapCard.tsx';
+import {
+  CreditCard,
+  DollarCard,
+  EtfFlowsCard,
+  FuturesCard,
+  MarketInvestorsCard,
+  ProgramTradingCard,
+  useMarketFlows,
+} from './MarketFlowsCards.tsx';
 import { CorrelationCard } from './CorrelationCard.tsx';
 import { InstitutionsCard } from './InstitutionsCard.tsx';
 import { ThesesOverviewCard } from './Theses.tsx';
 import { ThesisScorecardCard } from './ThesisScorecard.tsx';
 import { MorningCard, RecentFilingsCard, ThesisNearCard, useNearTheses, useRecentFilings, useThesisList } from './TodayCards.tsx';
 
-export type HomeSectionId = 'today' | 'analysis';
+export type HomeSectionId = 'today' | 'analysis' | 'flows';
 
-/** The home tab's two sections in the main column; `short` is the note on phones. */
-const HOME_SECTIONS: readonly { id: HomeSectionId; title: string; note: string; short: string }[] = [
+type HomeSection = { id: HomeSectionId; title: string; note: string; short: string };
+
+/** The home tab's first two sections in the main column, which swap places; `short` is the note on phones. */
+const HOME_SECTIONS: readonly HomeSection[] = [
   { id: 'today', title: '오늘', note: '장중에 바뀌는 것, 정규장에는 이 구역이 먼저', short: '장중' },
   { id: 'analysis', title: '분석', note: '장 마감 후 다시 계산, 접힌 카드는 핵심 수치만', short: '장 마감 후' },
 ];
+
+/** The market's supply and demand, always last: context only, the grades and auto-trading read none of it. */
+const FLOWS_SECTION: HomeSection = {
+  id: 'flows', title: '수급', note: '시장 전체의 돈 흐름, 보기만 하고 등급·자동투자에 쓰지 않음', short: '보기만',
+};
 
 function homeSectionId(id: HomeSectionId): string {
   return `stocks-section-${id}`;
@@ -47,6 +63,7 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
   const events = useCached(caches.stocksEvents).data;
   const today = kstToday(new Date());
   const todayEvents = (events?.events ?? []).filter((e) => e.date === today).length + marketEvents(today, today).length;
+  const flows = useMarketFlows();
 
   const grids: Record<HomeSectionId, ReactNode> = {
     // The treemap beside the theses near target, the week strip across, then news beside the alerts.
@@ -102,8 +119,27 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
         }]]}
       />
     ),
+    // Investors beside program trading, the futures beside credit, then the dollar beside the ETF flows.
+    flows: (
+      <Grid
+        rows={[
+          [
+            { size: 'M', cards: { investors: <MarketInvestorsCard state={flows} /> } },
+            { size: 'M', cards: { program: <ProgramTradingCard state={flows} /> } },
+          ],
+          [
+            { size: 'M', cards: { futures: <FuturesCard state={flows} /> } },
+            { size: 'M', cards: { credit: <CreditCard state={flows} /> } },
+          ],
+          [
+            { size: 'M', cards: { dollar: <DollarCard state={flows} /> } },
+            { size: 'M', cards: { etfFlows: <EtfFlowsCard state={flows} /> } },
+          ],
+        ]}
+      />
+    ),
   };
-  const section = (item: (typeof HOME_SECTIONS)[number]) => (
+  const section = (item: HomeSection) => (
     <section key={item.id} id={homeSectionId(item.id)} className="stocks-section" aria-labelledby={`${homeSectionId(item.id)}-h`}>
       <header className="stocks-section-head">
         <h2 id={`${homeSectionId(item.id)}-h`}>{item.title}</h2>
@@ -114,7 +150,7 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
     </section>
   );
 
-  const sections = !railColumn || regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse();
+  const sections = [...(!railColumn || regularSessionOpen(new Date()) ? HOME_SECTIONS : [...HOME_SECTIONS].reverse()), FLOWS_SECTION];
   const filings = <RecentFilingsCard recent={recent} />;
   const railFilings = <RecentFilingsCard recent={recent} limit={3} />;
   return (

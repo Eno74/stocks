@@ -127,6 +127,16 @@ func TestDemoFillsEveryCard(t *testing.T) {
 			t.Errorf("sentiment indicator %s has no history", it.ID)
 		}
 	}
+	// Every market flow series has made-up points, the ETFs' flows too.
+	var marketFlows MarketFlows
+	if get("/api/stocks/market-flows", &marketFlows); len(marketFlows.Series) != len(marketFlowSpecs)+4 {
+		t.Errorf("market flow series = %d", len(marketFlows.Series))
+	}
+	for _, s := range marketFlows.Series {
+		if len(s.History) == 0 || s.Symbol != nil && s.Name == nil {
+			t.Errorf("market flow %s %s: %d points, name %v", s.ID, s.Market, len(s.History), s.Name)
+		}
+	}
 	var news StockNewsList
 	if get("/api/stocks/news", &news); !news.Configured || len(news.Items) == 0 {
 		t.Errorf("news = %+v", news)
@@ -177,7 +187,8 @@ func TestDemoFillsEveryCard(t *testing.T) {
 		t.Errorf("consensus = %+v", consensus)
 	}
 	var flows StockFlows
-	if get("/api/stocks/flows?symbol="+kr, &flows); len(flows.Investors) == 0 || len(flows.ShortSales) == 0 {
+	if get("/api/stocks/flows?symbol="+kr, &flows); len(flows.Investors) == 0 || len(flows.ShortSales) == 0 ||
+		flows.Investors[0].Institutions == nil || flows.Margin == nil || flows.ShortPosition == nil {
 		t.Errorf("flows = %+v", flows)
 	}
 	var institutions StockInstitutions

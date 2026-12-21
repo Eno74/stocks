@@ -41,6 +41,34 @@ func hasSleeve(t *testing.T, db *sql.DB, table string) bool {
 	return n == 1
 }
 
+// A stock_flows table as it shipped keeps its rows and gains the columns added after it; a later start
+// changes nothing.
+func TestOpenAddsColumnsToShippedTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	rawExec(t, path, `CREATE TABLE stock_flows (symbol TEXT NOT NULL, date TEXT NOT NULL, individual_net REAL, foreign_net REAL,
+		institution_net REAL, traded_value REAL, volume REAL, short_volume REAL, lending_balance REAL, lending_value REAL,
+		PRIMARY KEY (symbol, date)) STRICT, WITHOUT ROWID`,
+		`INSERT INTO stock_flows (symbol, date, foreign_net) VALUES ('A000001', '2026-11-27', -5)`)
+	for range 2 {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var foreign float64
+		var pension, short sql.NullFloat64
+		if err := db.QueryRow(`SELECT foreign_net, pension_net, short_balance_rate FROM stock_flows`).Scan(&foreign, &pension, &short); err != nil {
+			t.Fatal(err)
+		}
+		if foreign != -5 || pension.Valid || short.Valid {
+			t.Fatalf("upgraded row %v %v %v", foreign, pension, short)
+		}
+		if _, err := db.Exec(`UPDATE stock_flows SET credit_rate = 0.4`); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+}
+
 // A database whose trading tables shipped without sleeves gets them, empty as they were; a later start
 // changes nothing; a shipped table with rows is refused and nothing is dropped.
 func TestOpenRebuildsSleevelessTradingTables(t *testing.T) {

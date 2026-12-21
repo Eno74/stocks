@@ -18,9 +18,13 @@ import (
 // balance in stock_flows, one row per trading day. GET /api/stocks/flows sums them over 5 and 20
 // trading days for the stock detail, and the grades' flow factor reads them as of each graded day.
 //
-// Sources: three KIS domestic quotations (stock_flows_kis.go), market data only. US stocks have no
-// source: KIS gives investor-type trading, short selling and lending for domestic stocks only, and
-// no free US feed splits trading by investor type. The API answers covered false for them.
+// Sources: three KIS domestic quotations (stock_flows_kis.go), market data only; with Toss configured
+// also the margin loan balance (Toss credit-trades); and the reported short positions of the KRX data
+// portal (stock_short_position_krx.go). The institution kinds, margin loans and short positions are
+// shown only: the grades read the investor totals and short volume as before, the trading engine none.
+// US stocks have no source: KIS gives investor-type trading, short selling and lending for domestic
+// stocks only, and no free US feed splits trading by investor type. The API answers covered false for
+// them.
 //
 // Each run asks for the days before the run's date (today's investor figures come after the close
 // and lending a day later), from the newest stored day of each part minus flowOverlapDays, so a
@@ -50,27 +54,60 @@ const (
 	flowForeignDays = 100
 	// flowMaxPages bounds one part's backfill; flowKeepDays fit in 6 investor pages.
 	flowMaxPages = 10
+	// shortPositionDays of reported short positions are kept filled; a run asks at most
+	// shortPositionMaxDays of them (two KRX calls each), newest first.
+	shortPositionDays    = 60
+	shortPositionMaxDays = 45
 )
 
-// flowRow is one stored trading day; each part (investors, short sales, lending) is nil until fetched.
-// Amounts are in KRW, volumes and the balance in shares.
+// flowRow is one stored trading day; each part (investors, short sales, lending, margin loans, short
+// positions) is nil until fetched. Amounts are in KRW, volumes and balances in shares, rates in percent.
 type flowRow struct {
 	date                             string
 	individual, foreign, institution *float64 // net buy value
 	traded                           *float64 // traded value
+	kinds                            *InstitutionFlows
 	volume, short                    *float64 // traded and short-sold volume
 	lending, lendingValue            *float64 // lending balance
+	credit, creditRate               *float64 // margin loan balance
+	shortBalance, shortValue         *float64 // reported short position
+	shortRate                        *float64
+}
+
+// InstitutionFlows is the net buying of the seven kinds of institutions KRX reports, in KRW: pension
+// funds (연기금 등), financial investment (금융투자), investment trusts (투신), private equity funds (사모),
+// insurance, banks and other financial institutions (기타금융).
+type InstitutionFlows struct {
+	Pension             float64 `json:"pension"`
+	FinancialInvestment float64 `json:"financialInvestment"`
+	Trust               float64 `json:"trust"`
+	PrivateEquity       float64 `json:"privateEquity"`
+	Insurance           float64 `json:"insurance"`
+	Bank                float64 `json:"bank"`
+	OtherFinancial      float64 `json:"otherFinancial"`
+}
+
+func (f *InstitutionFlows) add(o InstitutionFlows) {
+	f.Pension += o.Pension
+	f.FinancialInvestment += o.FinancialInvestment
+	f.Trust += o.Trust
+	f.PrivateEquity += o.PrivateEquity
+	f.Insurance += o.Insurance
+	f.Bank += o.Bank
+	f.OtherFinancial += o.OtherFinancial
 }
 
 // InvestorFlowWindow is the net buying by investor type over the Days trading days From..To, in KRW.
+// Institutions splits Institution by kind; null when a day of the window has no split.
 type InvestorFlowWindow struct {
-	Days        int     `json:"days"`
-	From        string  `json:"from"`
-	To          string  `json:"to"`
-	Individual  float64 `json:"individual"`
-	Foreign     float64 `json:"foreign"`
-	Institution float64 `json:"institution"`
-	TradedValue float64 `json:"tradedValue"`
+	Days         int               `json:"days"`
+	From         string            `json:"from"`
+	To           string            `json:"to"`
+	Individual   float64           `json:"individual"`
+	Foreign      float64           `json:"foreign"`
+	Institution  float64           `json:"institution"`
+	TradedValue  float64           `json:"tradedValue"`
+	Institutions *InstitutionFlows `json:"institutions"`
 }
 
 // ShortSaleWindow is the short selling over the Days trading days From..To; Share is the percentage
@@ -94,6 +131,28 @@ type LendingBalance struct {
 	Change20d *float64 `json:"change20d"`
 }
 
+// MarginBalance is the newest margin loan balance (신용융자 잔고, shares) with its percent of the listed
+// shares and its change over the last 5 and 20 trading days, nil without a balance that far back.
+type MarginBalance struct {
+	Date      string   `json:"date"`
+	Balance   float64  `json:"balance"`
+	Rate      *float64 `json:"rate"`
+	Change5d  *float64 `json:"change5d"`
+	Change20d *float64 `json:"change20d"`
+}
+
+// ShortPosition is the newest reported short position (공매도 순보유잔고: the sum of the positions that
+// reached the reporting threshold, shares and KRW, and percent of the listed shares) with its change in
+// shares over the last 5 and 20 reported trading days. KRX publishes a day two trading days later.
+type ShortPosition struct {
+	Date      string   `json:"date"`
+	Balance   float64  `json:"balance"`
+	Value     *float64 `json:"value"`
+	Rate      *float64 `json:"rate"`
+	Change5d  *float64 `json:"change5d"`
+	Change20d *float64 `json:"change20d"`
+}
+
 // ForeignRate is the percent of a domestic stock's listed shares held by foreigners on one Seoul date,
 // as the daily fundamentals stored it.
 type ForeignRate struct {
@@ -105,15 +164,19 @@ type ForeignRate struct {
 // runs. Covered: the market has a source (KR only). Tracked: the session account watches
 // the symbol. The windows list the complete ones of flowShortDays and flowLongDays, shortest first.
 // ForeignRates are the stored daily foreign ownership of the last flowForeignDays, oldest first.
+// CreditConfigured: Toss is configured, so margin loans are collected.
 type StockFlows struct {
-	Symbol       string               `json:"symbol"`
-	Configured   bool                 `json:"configured"`
-	Covered      bool                 `json:"covered"`
-	Tracked      bool                 `json:"tracked"`
-	Investors    []InvestorFlowWindow `json:"investors"`
-	ShortSales   []ShortSaleWindow    `json:"shortSales"`
-	Lending      *LendingBalance      `json:"lending"`
-	ForeignRates []ForeignRate        `json:"foreignRates"`
+	Symbol           string               `json:"symbol"`
+	Configured       bool                 `json:"configured"`
+	Covered          bool                 `json:"covered"`
+	Tracked          bool                 `json:"tracked"`
+	CreditConfigured bool                 `json:"creditConfigured"`
+	Investors        []InvestorFlowWindow `json:"investors"`
+	ShortSales       []ShortSaleWindow    `json:"shortSales"`
+	Lending          *LendingBalance      `json:"lending"`
+	Margin           *MarginBalance       `json:"margin"`
+	ShortPosition    *ShortPosition       `json:"shortPosition"`
+	ForeignRates     []ForeignRate        `json:"foreignRates"`
 }
 
 // flowEnd is the newest Seoul date a run at now asks for: the day before its run slot's date.
@@ -157,6 +220,7 @@ type flowPart struct {
 type flowCollector struct {
 	s     *Server
 	parts []flowPart
+	krx   *krxSource // the reported short positions
 
 	runMu sync.Mutex // one run at a time
 
@@ -166,16 +230,29 @@ type flowCollector struct {
 
 func newFlowCollector(s *Server) *flowCollector {
 	kis := s.stocks.kis
-	return &flowCollector{s: s, parts: []flowPart{
+	c := &flowCollector{s: s, krx: newKrxSource(), parts: []flowPart{
 		{
-			name: "traded_value", size: kisInvestorFlowPage,
+			// The institution kinds came after the totals: a symbol stored without them is backfilled once.
+			name: "pension_net", size: kisInvestorFlowPage,
 			fetch: func(ctx context.Context, symbol, _, to string) ([]flowRow, error) {
 				return kis.investorFlows(ctx, symbol, to)
 			},
-			upsert: `INSERT INTO stock_flows (symbol, date, individual_net, foreign_net, institution_net, traded_value)
-				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (symbol, date) DO UPDATE SET individual_net = excluded.individual_net,
-				foreign_net = excluded.foreign_net, institution_net = excluded.institution_net, traded_value = excluded.traded_value`,
-			args: func(r flowRow) []any { return []any{r.individual, r.foreign, r.institution, r.traded} },
+			upsert: `INSERT INTO stock_flows (symbol, date, individual_net, foreign_net, institution_net, traded_value,
+				pension_net, fin_invest_net, trust_net, private_equity_net, insurance_net, bank_net, other_finance_net)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (symbol, date) DO UPDATE SET
+				individual_net = excluded.individual_net, foreign_net = excluded.foreign_net,
+				institution_net = excluded.institution_net, traded_value = excluded.traded_value,
+				pension_net = excluded.pension_net, fin_invest_net = excluded.fin_invest_net, trust_net = excluded.trust_net,
+				private_equity_net = excluded.private_equity_net, insurance_net = excluded.insurance_net,
+				bank_net = excluded.bank_net, other_finance_net = excluded.other_finance_net`,
+			args: func(r flowRow) []any {
+				k := make([]any, 7)
+				if r.kinds != nil {
+					k = []any{r.kinds.Pension, r.kinds.FinancialInvestment, r.kinds.Trust, r.kinds.PrivateEquity,
+						r.kinds.Insurance, r.kinds.Bank, r.kinds.OtherFinancial}
+				}
+				return append([]any{r.individual, r.foreign, r.institution, r.traded}, k...)
+			},
 		},
 		{
 			name: "short_volume", size: kisFlowRangePage, fetch: kis.shortSales,
@@ -190,6 +267,15 @@ func newFlowCollector(s *Server) *flowCollector {
 			args: func(r flowRow) []any { return []any{r.lending, r.lendingValue} },
 		},
 	}}
+	if toss := s.stocks.toss; toss != nil {
+		c.parts = append(c.parts, flowPart{
+			name: "credit_balance", size: tossFlowPage, fetch: toss.creditTrades,
+			upsert: `INSERT INTO stock_flows (symbol, date, credit_balance, credit_rate) VALUES (?, ?, ?, ?)
+				ON CONFLICT (symbol, date) DO UPDATE SET credit_balance = excluded.credit_balance, credit_rate = excluded.credit_rate`,
+			args: func(r flowRow) []any { return []any{r.credit, r.creditRate} },
+		})
+	}
+	return c
 }
 
 // run fills the current slot once and then each daily slot; a run with failures is repeated after
@@ -251,6 +337,12 @@ func (c *flowCollector) collect(ctx context.Context, now time.Time) int {
 			}
 			failed++
 		}
+	}
+	n, err := c.syncShortPositions(ctx, symbols, end)
+	written += n
+	if err != nil {
+		log.Printf("flows: short positions: %v", err)
+		failed++
 	}
 	pruned, err := c.prune(ctx, symbols, keepFrom)
 	if err != nil {
@@ -340,6 +432,76 @@ func (c *flowCollector) store(ctx context.Context, p flowPart, symbol string, ro
 	return len(rows), tx.Commit()
 }
 
+// syncShortPositions stores the reported short positions of the tracked symbols for each KRX trading day
+// of the shortPositionDays through end that none of them has one for, newest first and at most
+// shortPositionMaxDays a run. KRX answers a day it has not published yet (two trading days back) with
+// nothing, so those few days are asked again each run. A symbol KRX does not list (an ETF) gets no row.
+func (c *flowCollector) syncShortPositions(ctx context.Context, symbols []string, end string) (int, error) {
+	if c.krx == nil || len(symbols) == 0 {
+		return 0, nil
+	}
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return 0, err
+	}
+	start := shiftDate(end, -shortPositionDays)
+	rows, err := c.s.db.QueryContext(ctx, `SELECT DISTINCT date FROM stock_flows WHERE short_balance IS NOT NULL
+		AND date >= ? AND symbol IN (SELECT value FROM json_each(?))`, start, string(list))
+	if err != nil {
+		return 0, err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		have[d] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	written, asked := 0, 0
+	for date := end; date >= start && asked < shortPositionMaxDays; date = shiftDate(date, -1) {
+		day, err := time.ParseInLocation(shared.DateLayout, date, shared.Seoul)
+		if err != nil {
+			return written, err
+		}
+		if have[date] || !krxTradingDay(day.Add(12*time.Hour)) {
+			continue
+		}
+		asked++
+		for _, market := range krxShortMarkets {
+			positions, err := c.krx.shortPositions(ctx, market, date)
+			if err != nil {
+				return written, err
+			}
+			for _, sym := range symbols {
+				p, ok := positions[sym]
+				if !ok {
+					continue
+				}
+				n, err := c.store(ctx, shortPositionPart, sym, []flowRow{{date: date, shortBalance: new(p.balance), shortValue: p.value, shortRate: p.rate}})
+				written += n
+				if err != nil {
+					return written, err
+				}
+			}
+		}
+	}
+	return written, nil
+}
+
+// shortPositionPart stores the KRX short positions; syncShortPositions fetches them by day, not by symbol.
+var shortPositionPart = flowPart{
+	upsert: `INSERT INTO stock_flows (symbol, date, short_balance, short_balance_value, short_balance_rate) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (symbol, date) DO UPDATE SET short_balance = excluded.short_balance,
+		short_balance_value = excluded.short_balance_value, short_balance_rate = excluded.short_balance_rate`,
+	args: func(r flowRow) []any { return []any{r.shortBalance, r.shortValue, r.shortRate} },
+}
+
 // prune deletes the rows dated before keepFrom and those of symbols not in tracked.
 func (c *flowCollector) prune(ctx context.Context, tracked []string, keepFrom string) (int64, error) {
 	// A nil list would marshal to null, which json_each reads as one NULL row that matches nothing.
@@ -359,7 +521,9 @@ func (c *flowCollector) prune(ctx context.Context, tracked []string, keepFrom st
 // and does not check who tracks the symbol; callers pass only the session account's own.
 func readFlows(ctx context.Context, q queryer, symbol, from string) ([]flowRow, error) {
 	rows, err := q.QueryContext(ctx, `SELECT date, individual_net, foreign_net, institution_net, traded_value,
-		volume, short_volume, lending_balance, lending_value FROM stock_flows WHERE symbol = ? AND date >= ? ORDER BY date`,
+		volume, short_volume, lending_balance, lending_value, pension_net, fin_invest_net, trust_net, private_equity_net,
+		insurance_net, bank_net, other_finance_net, credit_balance, credit_rate, short_balance, short_balance_value,
+		short_balance_rate FROM stock_flows WHERE symbol = ? AND date >= ? ORDER BY date`,
 		symbol, from)
 	if err != nil {
 		return nil, err
@@ -368,9 +532,15 @@ func readFlows(ctx context.Context, q queryer, symbol, from string) ([]flowRow, 
 	var out []flowRow
 	for rows.Next() {
 		var r flowRow
+		var k [7]*float64
 		if err := rows.Scan(&r.date, &r.individual, &r.foreign, &r.institution, &r.traded, &r.volume, &r.short,
-			&r.lending, &r.lendingValue); err != nil {
+			&r.lending, &r.lendingValue, &k[0], &k[1], &k[2], &k[3], &k[4], &k[5], &k[6], &r.credit, &r.creditRate,
+			&r.shortBalance, &r.shortValue, &r.shortRate); err != nil {
 			return nil, err
+		}
+		if !slices.Contains(k[:], nil) {
+			r.kinds = &InstitutionFlows{Pension: *k[0], FinancialInvestment: *k[1], Trust: *k[2], PrivateEquity: *k[3],
+				Insurance: *k[4], Bank: *k[5], OtherFinancial: *k[6]}
 		}
 		out = append(out, r)
 	}
@@ -381,9 +551,31 @@ func (r flowRow) hasInvestors() bool {
 	return r.individual != nil && r.foreign != nil && r.institution != nil && r.traded != nil
 }
 
-// summarize fills the windows and the lending balance of out from rows, oldest first.
+// balanceTrend is the newest row of rows (oldest first) whose balance get gives, and that balance's
+// change over the last flowShortDays and flowLongDays such rows (nil without a row that far back).
+func balanceTrend(rows []flowRow, get func(flowRow) *float64) (last flowRow, change5d, change20d *float64, ok bool) {
+	var with []flowRow
+	for _, r := range rows {
+		if get(r) != nil {
+			with = append(with, r)
+		}
+	}
+	if len(with) == 0 {
+		return flowRow{}, nil, nil, false
+	}
+	last = with[len(with)-1]
+	if k := len(with) - 1 - flowShortDays; k >= 0 {
+		change5d = new(*get(last) - *get(with[k]))
+	}
+	if k := len(with) - 1 - flowLongDays; k >= 0 {
+		change20d = new(*get(last) - *get(with[k]))
+	}
+	return last, change5d, change20d, true
+}
+
+// summarize fills the windows and the balances of out from rows, oldest first.
 func (out *StockFlows) summarize(rows []flowRow) {
-	var inv, short, lend []flowRow
+	var inv, short []flowRow
 	for _, r := range rows {
 		if r.hasInvestors() {
 			inv = append(inv, r)
@@ -391,18 +583,20 @@ func (out *StockFlows) summarize(rows []flowRow) {
 		if r.volume != nil && r.short != nil {
 			short = append(short, r)
 		}
-		if r.lending != nil {
-			lend = append(lend, r)
-		}
 	}
 	for _, n := range []int{flowShortDays, flowLongDays} {
 		if len(inv) >= n {
-			w := InvestorFlowWindow{Days: n, From: inv[len(inv)-n].date, To: inv[len(inv)-1].date}
+			w := InvestorFlowWindow{Days: n, From: inv[len(inv)-n].date, To: inv[len(inv)-1].date, Institutions: &InstitutionFlows{}}
 			for _, r := range inv[len(inv)-n:] {
 				w.Individual += *r.individual
 				w.Foreign += *r.foreign
 				w.Institution += *r.institution
 				w.TradedValue += *r.traded
+				if r.kinds == nil {
+					w.Institutions = nil
+				} else if w.Institutions != nil {
+					w.Institutions.add(*r.kinds)
+				}
 			}
 			out.Investors = append(out.Investors, w)
 		}
@@ -418,18 +612,16 @@ func (out *StockFlows) summarize(rows []flowRow) {
 			out.ShortSales = append(out.ShortSales, w)
 		}
 	}
-	if len(lend) == 0 {
-		return
+	if last, c5, c20, ok := balanceTrend(rows, func(r flowRow) *float64 { return r.lending }); ok {
+		out.Lending = &LendingBalance{Date: last.date, Balance: *last.lending, Value: last.lendingValue, Change5d: c5, Change20d: c20}
 	}
-	last := lend[len(lend)-1]
-	b := &LendingBalance{Date: last.date, Balance: *last.lending, Value: last.lendingValue}
-	if k := len(lend) - 1 - flowShortDays; k >= 0 {
-		b.Change5d = new(*last.lending - *lend[k].lending)
+	if last, c5, c20, ok := balanceTrend(rows, func(r flowRow) *float64 { return r.credit }); ok {
+		out.Margin = &MarginBalance{Date: last.date, Balance: *last.credit, Rate: last.creditRate, Change5d: c5, Change20d: c20}
 	}
-	if k := len(lend) - 1 - flowLongDays; k >= 0 {
-		b.Change20d = new(*last.lending - *lend[k].lending)
+	if last, c5, c20, ok := balanceTrend(rows, func(r flowRow) *float64 { return r.shortBalance }); ok {
+		out.ShortPosition = &ShortPosition{Date: last.date, Balance: *last.shortBalance, Value: last.shortValue, Rate: last.shortRate,
+			Change5d: c5, Change20d: c20}
 	}
-	out.Lending = b
 }
 
 // getStockFlows answers from the stored rows only. A tracked domestic symbol without rows starts a
@@ -447,13 +639,14 @@ func (s *Server) getStockFlows(w http.ResponseWriter, r *http.Request, uid int64
 		return
 	}
 	out := StockFlows{
-		Symbol:       symbol,
-		Configured:   s.stocks.kis != nil,
-		Covered:      market == "KR",
-		Tracked:      slices.Contains(tracked, symbol),
-		Investors:    []InvestorFlowWindow{},
-		ShortSales:   []ShortSaleWindow{},
-		ForeignRates: []ForeignRate{},
+		Symbol:           symbol,
+		Configured:       s.stocks.kis != nil,
+		Covered:          market == "KR",
+		Tracked:          slices.Contains(tracked, symbol),
+		CreditConfigured: s.stocks.kis != nil && s.stocks.toss != nil,
+		Investors:        []InvestorFlowWindow{},
+		ShortSales:       []ShortSaleWindow{},
+		ForeignRates:     []ForeignRate{},
 	}
 	if out.Tracked && out.Covered {
 		today := time.Now().In(shared.Seoul)

@@ -449,21 +449,37 @@ CREATE TABLE IF NOT EXISTS stock_fundamentals (
 ) STRICT, WITHOUT ROWID;
 
 -- Daily investor flows of a tracked domestic stock (stock_flows.go), one row per KRX trading day, not per
--- account. Three KIS quotations fill their own columns, NULL until fetched: net buy value of individuals,
--- foreigners and institutions and the traded value (KRW); traded and short-sold volume (shares); the
--- lending balance (shares, and KRW when given). The grades read the rows before each graded day; rows
--- older than 223 days and rows of untracked symbols are pruned.
+-- account. Each source fills its own columns, NULL until fetched: net buy value of individuals,
+-- foreigners and institutions, the traded value and the net buy value of seven kinds of institutions
+-- (KRW, KIS); traded and short-sold volume (shares, KIS); the lending balance (shares, and KRW when given,
+-- KIS); the margin loan balance (shares) and its share of the listed shares (percent, Toss); the reported
+-- short position (shares, KRW, percent of the listed shares, KRX). The grades read the rows before each
+-- graded day (the institution kinds, margin loans and short positions are shown only); rows older than
+-- 223 days and rows of untracked symbols are pruned. Columns after lending_value were added later
+-- (store.go addedColumns).
 CREATE TABLE IF NOT EXISTS stock_flows (
-  symbol          TEXT NOT NULL,
-  date            TEXT NOT NULL,
-  individual_net  REAL,
-  foreign_net     REAL,
-  institution_net REAL,
-  traded_value    REAL,
-  volume          REAL,
-  short_volume    REAL,
-  lending_balance REAL,
-  lending_value   REAL,
+  symbol              TEXT NOT NULL,
+  date                TEXT NOT NULL,
+  individual_net      REAL,
+  foreign_net         REAL,
+  institution_net     REAL,
+  traded_value        REAL,
+  volume              REAL,
+  short_volume        REAL,
+  lending_balance     REAL,
+  lending_value       REAL,
+  pension_net         REAL,
+  fin_invest_net      REAL,
+  trust_net           REAL,
+  private_equity_net  REAL,
+  insurance_net       REAL,
+  bank_net            REAL,
+  other_finance_net   REAL,
+  credit_balance      REAL,
+  credit_rate         REAL,
+  short_balance       REAL,
+  short_balance_value REAL,
+  short_balance_rate  REAL,
   PRIMARY KEY (symbol, date)
 ) STRICT, WITHOUT ROWID;
 
@@ -506,6 +522,22 @@ CREATE TABLE IF NOT EXISTS stock_option_snapshots (
 -- date: YYYY-MM-DD of the market (a month is its first day). fetched_at: Unix seconds of the last write.
 -- Rows older than 450 days are pruned.
 CREATE TABLE IF NOT EXISTS market_sentiment (
+  series     TEXT    NOT NULL,
+  date       TEXT    NOT NULL,
+  value      REAL    NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (series, date)
+) STRICT, WITHOUT ROWID;
+
+-- Market-wide flows shown on the home page (market_flows.go), shared by every account and read by no
+-- grade or trading check. series: 'PROGRAM_ARB_<market>', 'PROGRAM_NONARB_<market>' (KIS, net buy KRW),
+-- 'INVESTOR_<kind>_<market>' (Toss, net buy KRW; market 'KOSPI' or 'KOSDAQ'), 'K200F_OI',
+-- 'K200F_FRONT_OI' (contracts), 'K200F_BASIS', 'K200F_THEORY_BASIS' (points), 'K200F_GAP' (percent),
+-- 'ETF_SHARES:<symbol>', 'ETF_NAV:<symbol>' (KIS), 'CREDIT_LOAN', 'CREDIT_LOAN_KOSPI',
+-- 'CREDIT_LOAN_KOSDAQ', 'INVESTOR_DEPOSIT', 'UNSETTLED', 'FORCED_SALE' (KRW), 'FORCED_SALE_SHARE'
+-- (percent; data.go.kr KOFIA), 'DTWEXBGS' (FRED) and 'DXY' (Yahoo). date: YYYY-MM-DD of the market.
+-- fetched_at: Unix seconds of the last write. Rows older than 200 days are pruned.
+CREATE TABLE IF NOT EXISTS market_flows (
   series     TEXT    NOT NULL,
   date       TEXT    NOT NULL,
   value      REAL    NOT NULL,

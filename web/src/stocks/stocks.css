@@ -294,6 +294,8 @@
 .stocks-table.stocks-flow-table caption { text-align: left; padding-bottom: 4px; }
 .stocks-table.stocks-flow-table tbody tr { cursor: default; }
 .stocks-table.stocks-flow-table tbody th { font-weight: 400; }
+/* The kinds of institutions under 기관: indented and quieter than the investor totals. */
+.stocks-flow-table tr.stocks-flow-sub th { padding-left: 16px; color: var(--ink2); }
 .stocks-returns { display: flex; flex-direction: column; gap: 8px; }
 .stocks-returns p { margin: 0; }
 .stocks-returns-table .stocks-row-pick { max-width: 14rem; }

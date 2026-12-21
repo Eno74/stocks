@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { getStockFlows } from './api.ts';
 import { formatFlowAmount } from './flows.ts';
+import { INSTITUTION_ROWS } from './marketFlows.ts';
 import type { InvestorFlowWindow, StockFlows } from './model.ts';
 import { toneOf } from './stocks.ts';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -48,8 +49,9 @@ export function flowsNote(data: StockFlows): string | null {
 }
 
 /**
- * 수급 card: net buying of foreigners, institutions and individuals over 5 and 20 trading days and the
- * share sold short. Foreign ownership and the lending balance have cards of their own.
+ * 수급 card: net buying of foreigners, institutions (and, under them, the seven kinds of institutions) and
+ * individuals over 5 and 20 trading days and the share sold short. Foreign ownership, the lending and
+ * margin loan balances and the reported short position have cards of their own.
  */
 export function FlowCard({ state }: { state: FlowsState | null }) {
   const data = state?.kind === 'done' ? state.data : null;
@@ -99,12 +101,23 @@ function FlowBody({ data }: { data: StockFlows }) {
             </thead>
             <tbody>
               {INVESTORS.map(({ key, label }) => (
-                <tr key={key}>
-                  <th scope="row">{label}</th>
-                  {data.investors.map((w) => (
-                    <td key={w.days} className={`stock-${toneOf(w[key])}`}>{formatFlowAmount(w[key])}</td>
+                <Fragment key={key}>
+                  <tr>
+                    <th scope="row">{label}</th>
+                    {data.investors.map((w) => (
+                      <td key={w.days} className={`stock-${toneOf(w[key])}`}>{formatFlowAmount(w[key])}</td>
+                    ))}
+                  </tr>
+                  {key === 'institution' && data.investors.some((w) => w.institutions !== null) && INSTITUTION_ROWS.map((row) => (
+                    <tr key={row.key} className="stocks-flow-sub">
+                      <th scope="row">{row.label}</th>
+                      {data.investors.map((w) => {
+                        const v = w.institutions?.[row.key] ?? null;
+                        return <td key={w.days} className={v === null ? undefined : `stock-${toneOf(v)}`}>{v === null ? '—' : formatFlowAmount(v)}</td>;
+                      })}
+                    </tr>
                   ))}
-                </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>

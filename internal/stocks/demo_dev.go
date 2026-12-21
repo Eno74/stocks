@@ -43,7 +43,7 @@ func NewDemo(db *sql.DB) (*Server, error) {
 		"DATA_GO_KR_API_KEY": "demo", "DATA_GO_KR_BASE_URL": up.url + "/none",
 		"ALPHAVANTAGE_API_KEY": "demo", "ALPHAVANTAGE_BASE_URL": up.url + "/none",
 		"SEC_BASE_URL": up.url + "/none", "SEC_DATA_BASE_URL": up.url + "/none",
-		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none",
+		"FINRA_SHORT_VOLUME_BASE_URL": up.url + "/none", "YAHOO_BASE_URL": up.url + "/none", "KRX_DATA_BASE_URL": up.url + "/none",
 		"STOCKS_DEEPSEEK_API_KEY": "demo", "DEEPSEEK_BASE_URL": up.url + "/deepseek",
 		institutionEnv: demoManagerCIKs(),
 	} {
@@ -68,6 +68,9 @@ func NewDemo(db *sql.DB) (*Server, error) {
 	s.surprises.autoRefresh = false
 	s.valuations.autoRefresh = false
 	s.news.autoKick = false
+	s.marketFlows.autoKick = false
+	// The two made-up US large-cap ETFs stand in for the strategies' overseas ETFs.
+	s.WatchETFFlows([]string{demoETFs[0].symbol, demoETFs[3].symbol})
 	// No Discord: the morning summary card reads the default time and the summary seedDemoMorning records.
 	morning, _ := ParseMorningTime("")
 	s.morningAt.Store(&morning)
@@ -139,6 +142,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
 		s.seedDemoSurprises, s.seedDemoInstitutions, s.seedDemoValuations,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews, s.seedDemoMorning, s.seedDemoMarketEvents,
+		s.seedDemoMarketFlows,
 	} {
 		if err := seed(ctx, seoul); err != nil {
 			return err
@@ -897,19 +901,112 @@ func (s *Server) seedDemoFlows(ctx context.Context, now time.Time) error {
 		price, _, _ := demoStart(symbol, false)
 		r := demoSeed("flows:" + symbol)
 		lending := 1.5e6 + r.Float64()*3e6
-		for _, date := range weekdays(end, 150) {
+		credit := 2e5 + r.Float64()*8e5
+		listed := 5e7 + r.Float64()*4e8
+		short := listed * (0.0005 + r.Float64()*0.003)
+		days := weekdays(end, 150)
+		for i, date := range days {
 			volume := math.Round(3e5 + r.Float64()*2e6)
-			foreign, institution := math.Round(r.NormFloat64()*volume*0.08)*price, math.Round(r.NormFloat64()*volume*0.05)*price
+			foreign := math.Round(r.NormFloat64()*volume*0.08) * price
+			// Seven made-up kinds of institutions; their sum is the institutions' net buying.
+			var kinds [7]float64
+			institution := 0.0
+			for k, scale := range []float64{0.02, 0.025, 0.012, 0.008, 0.006, 0.004, 0.003} {
+				kinds[k] = math.Round(r.NormFloat64()*volume*scale) * price
+				institution += kinds[k]
+			}
 			lending = math.Max(1e5, lending+r.NormFloat64()*4e4)
+			credit = math.Max(1e4, credit+r.NormFloat64()*1.5e4)
+			short = math.Max(0, short+r.NormFloat64()*listed*0.00004)
+			// The reported short position lags two trading days.
+			var shortBalance, shortValue, shortRate any
+			if i < len(days)-2 {
+				shortBalance, shortValue, shortRate = math.Round(short), math.Round(short)*price, math.Round(short/listed*1e4)/100
+			}
 			if _, err := s.db.ExecContext(ctx, `INSERT INTO stock_flows
-				(symbol, date, individual_net, foreign_net, institution_net, traded_value, volume, short_volume, lending_balance, lending_value)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, symbol, date, -(foreign + institution), foreign, institution, volume*price,
-				volume, math.Round(volume*(0.02+r.Float64()*0.06)), math.Round(lending), math.Round(lending)*price); err != nil {
+				(symbol, date, individual_net, foreign_net, institution_net, traded_value, volume, short_volume, lending_balance, lending_value,
+				pension_net, fin_invest_net, trust_net, private_equity_net, insurance_net, bank_net, other_finance_net,
+				credit_balance, credit_rate, short_balance, short_balance_value, short_balance_rate)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, symbol, date, -(foreign + institution), foreign,
+				institution, volume*price, volume, math.Round(volume*(0.02+r.Float64()*0.06)), math.Round(lending), math.Round(lending)*price,
+				kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], kinds[6],
+				math.Round(credit), math.Round(credit/listed*1e4)/100, shortBalance, shortValue, shortRate); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// seedDemoMarketFlows stores made-up market flows as the market flows collector would (market_flows.go):
+// investor trading and program trading of both markets, the futures, credit and forced sales, the dollar
+// indices and the listed shares of the watched demo ETFs.
+func (s *Server) seedDemoMarketFlows(ctx context.Context, now time.Time) error {
+	r := demoSeed("market-flows")
+	days := weekdays(now.AddDate(0, 0, -1), 120)
+	var points []sentimentPoint
+	add := func(series, date string, v float64) {
+		points = append(points, sentimentPoint{series, date, math.Round(v)})
+	}
+	for _, m := range flowMarkets {
+		scale := map[string]float64{"KOSPI": 1, "KOSDAQ": 0.4}[m.name]
+		for _, d := range days {
+			foreign := r.NormFloat64() * 3.5e11 * scale
+			other := r.NormFloat64() * 4e10 * scale
+			institution := 0.0
+			for k, kind := range investorKinds[4:] {
+				v := r.NormFloat64() * []float64{8e10, 1.2e11, 5e10, 3e10, 2e10, 1.2e10, 8e9}[k] * scale
+				institution += v
+				add(investorSeries(kind, m.name), d, v)
+			}
+			add(investorSeries("foreigner", m.name), d, foreign)
+			add(investorSeries("institution", m.name), d, institution)
+			add(investorSeries("otherCorporation", m.name), d, other)
+			add(investorSeries("individual", m.name), d, -(foreign + institution + other))
+			add(programSeries("ARB", m.name), d, r.NormFloat64()*6e10*scale)
+			add(programSeries("NONARB", m.name), d, r.NormFloat64()*2.5e11*scale)
+		}
+	}
+	oi, kospi, kosdaq, deposit, unsettled, dxy, broad := 2.9e5, 1.34e13, 8.6e12, 5.6e13, 9.2e11, 103.5, 121.0
+	for i, d := range days {
+		oi = math.Max(2e5, oi+r.NormFloat64()*4e3)
+		basis := 1.4 + r.NormFloat64()*0.6
+		theory := 1.1 + r.NormFloat64()*0.05
+		points = append(points, sentimentPoint{seriesFuturesOI, d, math.Round(oi)},
+			sentimentPoint{seriesFuturesFrontOI, d, math.Round(oi * 0.88)},
+			sentimentPoint{seriesFuturesBasis, d, math.Round(basis*100) / 100},
+			sentimentPoint{seriesFuturesTheoryBasis, d, math.Round(theory*100) / 100},
+			sentimentPoint{seriesFuturesGap, d, math.Round((basis-theory)/3.6*1000) / 1000})
+		dxy += r.NormFloat64() * 0.35
+		broad += r.NormFloat64() * 0.3
+		points = append(points, sentimentPoint{seriesDXY, d, math.Round(dxy*100) / 100}, sentimentPoint{seriesBroadDollar, d, math.Round(broad*100) / 100})
+		// KOFIA publishes a business day later.
+		if i == len(days)-1 {
+			continue
+		}
+		kospi += r.NormFloat64() * 6e10
+		kosdaq += r.NormFloat64() * 4e10
+		deposit += r.NormFloat64() * 6e11
+		unsettled = math.Max(3e11, unsettled+r.NormFloat64()*4e10)
+		forced := math.Max(1e9, 5e9+r.NormFloat64()*2e9)
+		add(seriesCreditLoan, d, kospi+kosdaq)
+		add(seriesCreditLoanKOSPI, d, kospi)
+		add(seriesCreditLoanKOSDAQ, d, kosdaq)
+		add(seriesDeposit, d, deposit)
+		add(seriesUnsettled, d, unsettled)
+		add(seriesForcedSale, d, forced)
+		points = append(points, sentimentPoint{seriesForcedSaleShare, d, math.Round(forced/unsettled*1000) / 10})
+	}
+	for _, sym := range s.etfFlows {
+		price, _, _ := demoStart(sym, false)
+		shares := 4e7 + r.Float64()*6e7
+		for _, d := range days {
+			shares = math.Max(1e6, shares+math.Round(r.NormFloat64()*3e5/1e4)*1e4)
+			add(etfSeries("SHARES", sym), d, shares)
+			points = append(points, sentimentPoint{etfSeries("NAV", sym), d, math.Round(price*(1+r.NormFloat64()*0.002)*100) / 100})
+		}
+	}
+	return s.marketFlows.store(ctx, points, now)
 }
 
 func (s *Server) seedDemoNews(ctx context.Context, now time.Time) error {

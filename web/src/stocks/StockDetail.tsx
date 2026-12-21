@@ -54,7 +54,7 @@ import { FilingDigestCard } from './FilingDigestCard.tsx';
 import { InsiderTradesCard } from './InsiderTradesCard.tsx';
 import { SymbolInstitutionsCard } from './InstitutionsCard.tsx';
 import { OptionsCard } from './OptionsCard.tsx';
-import { ForeignOwnershipCard, LendingCard } from './OwnershipCards.tsx';
+import { ForeignOwnershipCard, LendingCard, MarginCard, ShortPositionCard } from './OwnershipCards.tsx';
 import { ReportsCard } from './ReportsCard.tsx';
 import { type ChartShow, StockChart } from './StockChart.tsx';
 import { useWatchlistEditor } from './useWatchlistEditor.ts';
@@ -113,7 +113,7 @@ const SUB_TABS: readonly { id: StockSub; label: string }[] = [
 
 type SubCards = Readonly<Record<
   | 'grade' | 'etf' | 'range' | 'events' | 'reaction' | 'surprise' | 'valuation' | 'reports' | 'summary' | 'financials' | 'flow' | 'insiders'
-  | 'institutions' | 'options' | 'foreign' | 'lending' | 'disclosures' | 'digest' | 'news',
+  | 'institutions' | 'options' | 'foreign' | 'lending' | 'margin' | 'shortPosition' | 'disclosures' | 'digest' | 'news',
   ReactNode
 >>;
 
@@ -134,6 +134,8 @@ function subRows(c: SubCards): Record<StockSub, Place[][]> {
       // foreign ownership and lending row below (domestic only) takes its place.
       [{ size: 'M', cards: { institutions: c.institutions } }, { size: 'M', cards: { options: c.options } }],
       [{ size: 'M', cards: { foreign: c.foreign } }, { size: 'M', cards: { lending: c.lending } }],
+      // Domestic only: margin loans beside the reported short position.
+      [{ size: 'M', cards: { margin: c.margin } }, { size: 'M', cards: { shortPosition: c.shortPosition } }],
     ],
     // Filings and the brokers' reports: the timeline and its AI summary, then the consensus moves beside news.
     filings: [
@@ -709,6 +711,8 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
             options: market === 'US' ? <OptionsCard symbol={symbol} tick={tick} /> : null,
             foreign: market === 'KR' ? <ForeignOwnershipCard state={flows} /> : null,
             lending: market === 'KR' ? <LendingCard state={flows} /> : null,
+            margin: market === 'KR' ? <MarginCard state={flows} /> : null,
+            shortPosition: market === 'KR' ? <ShortPositionCard state={flows} /> : null,
             grade: <GradeCard symbol={symbol} state={gradeState} />,
             etf: hasEtfCard(etfPremium) ? <EtfPremiumCard state={etfPremium} /> : null,
             range: (
