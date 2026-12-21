@@ -148,9 +148,11 @@ func (s *Server) storeEstimates(ctx context.Context, symbol string, rows []alpha
 
 // alphaVantageCalls counts the Alpha Vantage calls of the last 24 hours by ledger source of
 // stock_event_fetches ("alphavantage", alphaVantageEstimatesSource, alphaVantageEarningsSource), and
-// all of them under "".
+// all of them under "". A call stamped exactly 24 hours before now no longer counts: a run's calls carry
+// its start in whole seconds, so the next day's 06:30 run (in the same second) would otherwise find the
+// day's calls all spent and the collection would get its calls only every other day.
 func alphaVantageCalls(ctx context.Context, q queryer, now time.Time) (map[string]int, error) {
-	rows, err := q.QueryContext(ctx, `SELECT source, count(*) FROM stock_event_fetches WHERE source IN (?, ?, ?) AND fetched_at >= ?
+	rows, err := q.QueryContext(ctx, `SELECT source, count(*) FROM stock_event_fetches WHERE source IN (?, ?, ?) AND fetched_at > ?
 		GROUP BY source`, "alphavantage", alphaVantageEstimatesSource, alphaVantageEarningsSource, now.Add(-24*time.Hour).Unix())
 	if err != nil {
 		return nil, err
@@ -170,10 +172,11 @@ func alphaVantageCalls(ctx context.Context, q queryer, now time.Time) (map[strin
 }
 
 // refreshEstimates asks the estimates of the collected US symbols that are due within the shared
-// budget: first, daily, the watched releases' (WatchReleases) whose release is in the window of the
-// pre-release estimates, then weekly the tracked symbols and the rest. An answer of a symbol whose
-// release is in that window also adds the quarter's pre-release row. It grades again when it stored a
-// snapshot. Symbols stay out of the log; a run that finds symbols due without calls left says so once.
+// budget left after the watched releases' reports (refreshReleaseReports, run before it): first, daily,
+// the watched releases' (WatchReleases) whose release is in the window of the pre-release estimates,
+// then weekly the tracked symbols and the rest. An answer of a symbol whose release is in that window
+// also adds the quarter's pre-release row. It grades again when it stored a snapshot. Symbols stay out
+// of the log; a run that finds symbols due without calls left says so once.
 func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventCollector, tracked []string, now time.Time) error {
 	collected, err := c.s.collectedSymbols(ctx, "US")
 	if err != nil {

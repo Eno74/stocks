@@ -33,8 +33,10 @@ import (
 //
 // After a release the candidates' reports (Alpha Vantage EARNINGS) are fetched by the events collector
 // as the surprise card fetches a watched symbol's (refreshReleaseReports), so the drift does not wait for
-// a stock tab to be opened. Domestic stocks have no source: the KIS consensus quotations have no
-// quarterly estimate (estimate-perform is its research center's yearly one) and OpenDART none at all.
+// a stock tab to be opened. They are asked right after the calendar, before any EARNINGS_ESTIMATES call,
+// so the weekly estimates of the grade universe cannot spend their calls. Domestic stocks have no
+// source: the KIS consensus quotations have no quarterly estimate (estimate-perform is its research
+// center's yearly one) and OpenDART none at all.
 
 const (
 	// releaseEstimateDays: rows are taken one to this many New York days before the release date.
