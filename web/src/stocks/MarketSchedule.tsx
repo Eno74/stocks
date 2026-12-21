@@ -110,8 +110,9 @@ export function WeekSchedule() {
 }
 
 /**
- * Upcoming FOMC, CPI, option expiries, Korean export statistics and the watchlist's
- * earnings, dividend and lock-up dates, with category filters.
+ * Upcoming FOMC, CPI, option expiries, KOSPI 200 and MSCI index reviews, Korean export statistics, the
+ * watchlist's earnings, dividend and lock-up dates and the auto-trading ETFs' distribution ex-dates, with
+ * category filters.
  * `days` bounds the window from today; `limit` caps the rows (home card).
  */
 export function MarketSchedule({ days, limit, label }: { days: number; limit?: number; label: string }) {
@@ -153,7 +154,8 @@ export function MarketSchedule({ days, limit, label }: { days: number; limit?: n
         </ul>
       )}
       <p className="stocks-sub">
-        시간은 한국 시간 · 미국 옵션 만기와 미국 종목 일정은 현지 날짜 · 경제·수급 일정은 {SCHEDULE_COVERAGE_END.slice(0, 4)}년까지 수록
+        시간은 한국 시간 · 미국 옵션 만기·MSCI 발표와 미국 종목 일정은 현지 날짜 · 분배락은 지난 1년 분배 달로 추정 ·
+        경제·수급 일정은 {SCHEDULE_COVERAGE_END.slice(0, 4)}년까지 수록
         {attribution !== null && ` · ${attribution}`}
       </p>
     </div>

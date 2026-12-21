@@ -7,6 +7,7 @@ import {
   filterIntents,
   intentOutcome,
   logSpan,
+  premiumText,
   sleeveWeights,
   timeline,
   yardstick,
@@ -119,6 +120,19 @@ describe('the order log', () => {
     expect(steps[0]?.lines).toEqual(['목표 18주', '적립 회차 1', '목표 원가 229,166원']);
     expect(steps[2]?.lines[0]).toBe('12. 21. 10:01부터 4번 미룸 (그때 스프레드 16.3bp)');
     expect(steps[3]?.lines).toEqual(['누적 2주 · 평균 21,450원']);
+  });
+
+  it('records the ETF premium read before sending, flagging one beyond its limit', () => {
+    const at = '2026-12-21T01:04:59Z';
+    const sent = intent({ risk: verdict({ premium: { state: 'ok', at, navKind: 'inav', price: 18_400, nav: 17_973.12, premium: 2.3751,
+      trackingError: 0.12, limit: 2, overseas: true } }) });
+    expect(timeline(sent).find((s) => s.kind === 'premium')).toEqual({ kind: 'premium', at, title: '괴리율 기록 · 경고 기준 넘음', tone: 'wait',
+      lines: ['시장가 18,400원 · iNAV 17,973.12원', '괴리율 +2.38% · 추적오차 0.12% · iNAV 기준 · 경고 ±2%'] });
+    const unread = intent({ risk: verdict({ premium: { state: 'none', limit: 1 } }) });
+    expect(timeline(unread).find((s) => s.kind === 'premium')).toMatchObject({ title: '괴리율 기록', tone: 'plain', lines: ['NAV를 읽지 못함'] });
+    // A latest NAV read outside the session is no alert, whatever the gap.
+    expect(premiumText({ state: 'ok', navKind: 'nav', premium: -3.1, limit: 1 })).toEqual({ text: '−3.10%', note: '최근 NAV 기준 · 경고 ±1%', over: false });
+    expect(premiumText(null)).toEqual({ text: '—', note: '', over: false });
   });
 
   it('names the failed checks and the broker’s code', () => {

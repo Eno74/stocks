@@ -6,6 +6,7 @@ import type {
   TradingAuditEntry,
   TradingBenchmark,
   TradingCurve,
+  TradingHolding,
   TradingIntent,
   TradingLog,
   TradingPerformance,
@@ -34,6 +35,7 @@ import {
   OUTCOME_LABEL,
   type Outcome,
   percentText,
+  premiumText,
   priceText,
   seoulTime,
   sleeveWeights,
@@ -159,7 +161,13 @@ function AccountView({ status }: { status: TradingStatus }) {
             {empty ? (
               <CardState kind="empty">아직 묶음이 없습니다. 엔진이 묶음 설정으로 뜨면 묶음마다 자금과 보유가 여기에 보입니다.</CardState>
             ) : (
-              status.sleeves.map((s) => <SleeveHoldings key={s.id} sleeve={s} />)
+              <>
+                {status.sleeves.map((s) => <SleeveHoldings key={s.id} sleeve={s} />)}
+                <p className="stocks-sub trading-foot">
+                  괴리율은 ETF 시장가와 장중 iNAV(장 밖에서는 최근 NAV)의 차이로, 엔진이 10분마다 한국투자증권에서 읽습니다. 기록만 하고
+                  주문 판단에는 쓰지 않으며, 장중에 경고 기준(기본 국내형 ±1%·해외형 ±2%)을 넘으면 거래 채널에 알립니다.
+                </p>
+              </>
             )}
           </Card>
         ),
@@ -194,6 +202,7 @@ function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
                 <th scope="col">평가액</th>
                 <th scope="col">평가 손익</th>
                 <th scope="col">수익률</th>
+                <th scope="col" title="ETF 시장가와 1좌당 순자산가치(장중 iNAV)의 차이. 기록만 하고 주문 판단에는 쓰지 않습니다.">괴리율</th>
               </tr>
             </thead>
             <tbody>
@@ -206,6 +215,7 @@ function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
                   <td>{won(h.value)}</td>
                   <td><Won value={h.unrealized} /></td>
                   <td><Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} /></td>
+                  <td><Premium premium={h.premium} /></td>
                 </tr>
               ))}
             </tbody>
@@ -213,6 +223,18 @@ function SleeveHoldings({ sleeve: s }: { sleeve: TradingSleeve }) {
         </div>
       )}
     </section>
+  );
+}
+
+/** An ETF holding's latest premium, flagged beyond its alert limit; its read time and basis in the tooltip. */
+function Premium({ premium }: { premium: TradingHolding['premium'] }) {
+  const { text, note, over } = premiumText(premium);
+  const at = premium?.at === undefined ? '' : `${seoulTime(premium.at)} · `;
+  return (
+    <span className={`num${over ? ' trading-premium-over' : ''}`} title={note === '' ? undefined : `${at}${note}`}>
+      {text}
+      {over && <small className="stocks-stat-why">경고</small>}
+    </span>
   );
 }
 

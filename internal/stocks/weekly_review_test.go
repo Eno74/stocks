@@ -347,7 +347,7 @@ func TestMarketScheduleFollowsTheFetchedCalendar(t *testing.T) {
 	}
 }
 
-// TestScheduleTablesMatchThePage keeps the FOMC and CPI dates the same as the page's schedule.
+// TestScheduleTablesMatchThePage keeps the FOMC, CPI and MSCI dates the same as the page's schedule.
 func TestScheduleTablesMatchThePage(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "stocks", "marketSchedule.ts"))
 	if err != nil {
@@ -378,6 +378,17 @@ func TestScheduleTablesMatchThePage(t *testing.T) {
 	}
 	if !slices.Equal(cpi, server) {
 		t.Errorf("CPI: page %q, server %q", cpi, server)
+	}
+	var msci []string
+	for _, m := range date.FindAllStringSubmatch(block("MSCI_REVIEWS"), -1) {
+		msci = append(msci, m[1])
+	}
+	var serverMSCI []string
+	for _, r := range msciReviews {
+		serverMSCI = append(serverMSCI, r[0], r[1], r[2])
+	}
+	if !slices.Equal(msci, serverMSCI) {
+		t.Errorf("MSCI: page %q, server %q", msci, serverMSCI)
 	}
 }
 

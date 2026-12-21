@@ -33,6 +33,8 @@ type tossStockInfo struct {
 	Status   string `json:"status"`
 	IsinCode string `json:"isinCode"`
 	ListDate string `json:"listDate"` // YYYY-MM-DD (KST) or empty
+	// SecurityType is Toss's kind of listing: STOCK, ETF (domestic), FOREIGN_ETF and others.
+	SecurityType string `json:"securityType"`
 }
 
 // tossPrice is a last price; At is nil when Toss sends no timestamp.

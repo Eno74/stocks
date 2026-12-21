@@ -37,6 +37,18 @@ describe('marketEvents', () => {
     expect(find('kr-exports-20-2027-2')?.date).toBe('2027-02-22');
   });
 
+  it('lists the index reviews at the close the funds trade them', () => {
+    // The KOSPI 200 regular review applies the day after the June and December expiry.
+    expect(find('kospi200-review-2027-06-10')).toMatchObject({ kind: 'index-review', category: 'flow', title: '코스피200 정기변경 종가 반영',
+      detail: '추종 자금이 이날 종가에 사고팖 · 6/11 적용' });
+    expect(find('kospi200-review-2026-12-10')?.detail).toBe('추종 자금이 이날 종가에 사고팖 · 12/11 적용');
+    expect(find('kospi200-review-2027-03-11')).toBeUndefined();
+    // MSCI: the announcement on its own date, the changes at the KRX close before the effective Monday.
+    expect(find('msci-announce-2027-02')).toMatchObject({ date: '2027-02-09', region: 'US', title: 'MSCI 2월 리뷰 발표' });
+    expect(find('msci-close-2027-02')).toMatchObject({ date: '2027-02-26', region: 'KR', detail: '추종 자금이 이날 종가에 사고팖 · 3/1 적용' });
+    expect(find('msci-close-2027-05')?.date).toBe('2027-05-27');
+  });
+
   it('lists FOMC decisions on the KST date and keeps the strategy meeting separate', () => {
     expect(find('fomc-2026-12-09')).toMatchObject({ date: '2026-12-10', time: '04:00', title: 'FOMC 금리 결정' });
     expect(find('fomc-2027-10-27')?.title).toBe('FOMC 회의 (금리 결정 없음)');
@@ -118,6 +130,10 @@ describe('the server market calendar', () => {
           hours: [{ date: '2027-11-26', open: '09:30', close: '13:00' }], source: null, fetchedAt: null,
         },
       ],
+      events: [{
+        date: '2027-11-29', market: 'KR', kind: 'distribution', symbol: '0DTF03', title: '가람 코리아대형주 분배락',
+        detail: '기준일 11/30 · 지난 1년 2·5·8·11월 분배로 추정', estimated: true, source: 'yahoo', fetchedAt: '2027-11-15T22:00:00Z',
+      }],
     },
     fetchedAt: Date.parse('2027-11-16T00:00:00Z'),
     error: null,
@@ -130,6 +146,13 @@ describe('the server market calendar', () => {
     expect(text('KR', '2027-11-18T07:00:00Z')).toBe('16:30 마감 · 30분 남음'); // 16:00 Seoul
     expect(text('US', '2027-11-26T17:30:00Z')).toBe('03:00 마감 · 30분 남음'); // 12:30 New York, early close
     expect(marketSession('US', new Date('2027-11-26T18:30:00Z')).open).toBe(false); // 13:30 New York
+  });
+
+  it('lists the projected ETF distribution ex-dates it stores among the own events', () => {
+    load();
+    expect(marketEvents('2027-11-20', '2027-11-30').find((e) => e.kind === 'distribution')).toMatchObject({
+      date: '2027-11-29', category: 'mine', symbol: '0DTF03', title: '가람 코리아대형주 분배락', estimated: true,
+    });
   });
 
   it('closes the days it lists, and the tables answer outside its dates', () => {

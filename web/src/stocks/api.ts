@@ -12,6 +12,8 @@ import type {
   DigestFiling,
   EarningsReaction,
   EarningsSurprise,
+  EtfPremium,
+  EtfPremiumAnswer,
   ForeignRate,
   FundamentalField,
   FundamentalReason,
@@ -32,6 +34,7 @@ import type {
   LiveStatus,
   LiveTick,
   MarketCalendar,
+  MarketCalendarEvent,
   MarketCalendarMarket,
   MarketIndex,
   MarketPoint,
@@ -321,11 +324,21 @@ function isMarketCalendarMarket(v: unknown): v is MarketCalendarMarket {
     isStrOrNull(v.source) && isStrOrNull(v.fetchedAt);
 }
 
-export function isMarketCalendar(v: unknown): v is MarketCalendar {
-  return isRecord(v) && Array.isArray(v.markets) && v.markets.every(isMarketCalendarMarket);
+function isMarketCalendarEvent(v: unknown): v is MarketCalendarEvent {
+  return isRecord(v) && isDay(v.date) && (v.market === 'KR' || v.market === 'US') && v.kind === 'distribution' &&
+    typeof v.symbol === 'string' && typeof v.title === 'string' && typeof v.detail === 'string' && typeof v.estimated === 'boolean' &&
+    typeof v.source === 'string' && typeof v.fetchedAt === 'string';
 }
 
-/** GET /api/stocks/market-calendar: the closed weekdays and special hours the server's order sessions use. */
+export function isMarketCalendar(v: unknown): v is MarketCalendar {
+  return isRecord(v) && Array.isArray(v.markets) && v.markets.every(isMarketCalendarMarket) && Array.isArray(v.events) &&
+    v.events.every(isMarketCalendarEvent);
+}
+
+/**
+ * GET /api/stocks/market-calendar: the closed weekdays and special hours the server's order sessions use,
+ * and the market events it stores (the auto-trading ETFs' projected distribution ex-dates).
+ */
 export async function getMarketCalendar(): Promise<MarketCalendar> {
   const body = await readStocks('/market-calendar');
   if (!isMarketCalendar(body)) throw new Error(BAD_SHAPE);
@@ -333,6 +346,26 @@ export async function getMarketCalendar(): Promise<MarketCalendar> {
     markets: body.markets.map(({ market, from, to, closed, hours, source, fetchedAt }) => ({
       market, from, to, closed, hours: hours.map(({ date, open, close }) => ({ date, open, close })), source, fetchedAt,
     })),
+    events: body.events.map(({ date, market, kind, symbol, title, detail, estimated, source, fetchedAt }) =>
+      ({ date, market, kind, symbol, title, detail, estimated, source, fetchedAt })),
+  };
+}
+
+function isEtfPremium(v: unknown): v is EtfPremium {
+  return isRecord(v) && typeof v.symbol === 'string' && typeof v.at === 'string' && (v.navKind === 'inav' || v.navKind === 'nav') &&
+    isNum(v.price) && isNum(v.nav) && isNum(v.premium) && isNumOrNull(v.prevNav) && isNumOrNull(v.trackingError);
+}
+
+/** GET /api/stocks/etf-premium: a domestic ETF's price against its NAV, read from KIS; none for a symbol that is not an ETF. */
+export async function getEtfPremium(symbol: string): Promise<EtfPremiumAnswer> {
+  const body = await readStocks(`/etf-premium?symbol=${encodeURIComponent(symbol)}`);
+  if (!isRecord(body) || typeof body.symbol !== 'string' || typeof body.configured !== 'boolean' || typeof body.etf !== 'boolean' ||
+    !(body.premium === null || isEtfPremium(body.premium))) throw new Error(BAD_SHAPE);
+  const p = body.premium;
+  return {
+    symbol: body.symbol, configured: body.configured, etf: body.etf,
+    premium: p === null ? null : { symbol: p.symbol, at: p.at, navKind: p.navKind, price: p.price, nav: p.nav, premium: p.premium,
+      prevNav: p.prevNav, trackingError: p.trackingError },
   };
 }
 
@@ -1247,7 +1280,8 @@ function isWeeklyScheduleItems(v: unknown): v is WeeklyScheduleItem[] {
 
 function isWeeklySchedule(v: unknown): v is WeeklySchedule {
   return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isWeeklyScheduleItems(v.earnings) &&
-    isWeeklyScheduleItems(v.indicators) && isWeeklyScheduleItems(v.closures) && isWeeklyScheduleItems(v.expiries);
+    isWeeklyScheduleItems(v.indicators) && isWeeklyScheduleItems(v.closures) && isWeeklyScheduleItems(v.expiries) &&
+    isWeeklyScheduleItems(v.rebalances) && isWeeklyScheduleItems(v.distributions);
 }
 
 const WEEKLY_AI_STATUSES: readonly WeeklyAI['status'][] = ['ok', 'off', 'over_budget', 'failed', 'rejected', 'pending'];

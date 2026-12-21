@@ -77,6 +77,8 @@ type Server struct {
 	morningAt atomic.Pointer[MorningTime]
 	// weekly is set once RunWeeklyReview started: GET /api/stocks/weekly-reviews reports it.
 	weekly atomic.Pointer[weeklyState]
+	// premiums keeps the latest ETF premium reads (etf_premium.go).
+	premiums etfPremiums
 }
 
 // New builds the stocks server over db and the brokers' market data. Stocks stay disabled (every
@@ -150,6 +152,9 @@ func (s *Server) Start(ctx context.Context) {
 	if s.weather.configured() {
 		go s.weather.run(ctx)
 	}
+	if s.stocks != nil {
+		go s.runMarketEvents(ctx)
+	}
 }
 
 // Register adds the stocks routes to mux. authed resolves the signed-in user; the stocks
@@ -179,6 +184,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/correlation", stocksAuthed(s.getStockCorrelation))
 	mux.HandleFunc("GET /api/stocks/fundamentals", stocksAuthed(s.getStockFundamentals))
 	mux.HandleFunc("GET /api/stocks/flows", stocksAuthed(s.getStockFlows))
+	mux.HandleFunc("GET /api/stocks/etf-premium", stocksAuthed(s.getETFPremium))
 	mux.HandleFunc("GET /api/stocks/market-weather", stocksAuthed(s.getMarketWeather))
 	mux.HandleFunc("GET /api/stocks/sentiment", stocksAuthed(s.getMarketSentiment))
 	mux.HandleFunc("GET /api/stocks/news", stocksAuthed(s.getStockNews))

@@ -44,6 +44,7 @@ import { Card, CardState } from '../ui/Card.tsx';
 import { SaveMessage, Toast } from '../ui/SaveStatus.tsx';
 import { ScheduleList } from './MarketSchedule.tsx';
 import { GradeCard, useSymbolGrade } from './Grades.tsx';
+import { EtfPremiumCard, hasEtfCard, useEtfPremium } from './EtfPremiumCard.tsx';
 import { FlowCard, useFlows } from './FlowCard.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { DisclosuresCard, useDisclosures } from './DisclosuresCard.tsx';
@@ -111,7 +112,7 @@ const SUB_TABS: readonly { id: StockSub; label: string }[] = [
 ];
 
 type SubCards = Readonly<Record<
-  | 'grade' | 'range' | 'events' | 'reaction' | 'surprise' | 'valuation' | 'reports' | 'summary' | 'financials' | 'flow' | 'insiders'
+  | 'grade' | 'etf' | 'range' | 'events' | 'reaction' | 'surprise' | 'valuation' | 'reports' | 'summary' | 'financials' | 'flow' | 'insiders'
   | 'institutions' | 'options' | 'foreign' | 'lending' | 'disclosures' | 'digest' | 'news',
   ReactNode
 >>;
@@ -119,8 +120,9 @@ type SubCards = Readonly<Record<
 /** Each sub-tab's cards in rows of the page grid. */
 function subRows(c: SubCards): Record<StockSub, Place[][]> {
   return {
-    // The grade with its factor bars beside the range and the symbol's dates, all in the first view.
-    overview: [[{ size: 'M', cards: { grade: c.grade } }, { size: 'M', cards: { range: c.range, events: c.events } }]],
+    // The grade with its factor bars (and an ETF's premium under it) beside the range and the symbol's
+    // dates, all in the first view.
+    overview: [[{ size: 'M', cards: { grade: c.grade, etf: c.etf } }, { size: 'M', cards: { range: c.range, events: c.events } }]],
     earnings: [[{ size: 'L', cards: { reaction: c.reaction } }, { size: 'S', cards: { surprise: c.surprise, events: c.events } }]],
     value: [
       [{ size: 'L', cards: { valuation: c.valuation } }, { size: 'S', cards: { summary: c.summary } }],
@@ -280,6 +282,9 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   // The flows feed the flows sub-tab, its key figure and the right column's foreign ownership.
   const flows = useFlows(symbol);
   const holders = useHolders(symbol, tick);
+  // A domestic ETF's premium beside its grade (only a KRX listing can be one); a stock's answer has none
+  // and gets no card.
+  const etfPremium = useEtfPremium(symbol !== null && marketOf(symbol) === 'KR' ? symbol : null, tick);
   // The price alert form of the right column, opened by its own button or the header's 알림 추가.
   const [alertFormFor, setAlertFormFor] = useState<string | null>(null);
   const [alertPending, setAlertPending] = useState(false);
@@ -705,6 +710,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
             foreign: market === 'KR' ? <ForeignOwnershipCard state={flows} /> : null,
             lending: market === 'KR' ? <LendingCard state={flows} /> : null,
             grade: <GradeCard symbol={symbol} state={gradeState} />,
+            etf: hasEtfCard(etfPremium) ? <EtfPremiumCard state={etfPremium} /> : null,
             range: (
               <Card
                 title="1개월 예상 범위"

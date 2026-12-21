@@ -68,6 +68,27 @@ export interface TradingHolding {
   unrealized: number | null;
   /** The ETF's fund type (internal/trading config.go fundTypes); '' for a single stock or an ETF not listed there. */
   fund: TradingFund;
+  /** The latest premium read of a KRX ETF the engine watches; null before one, for a stock, or without KIS. */
+  premium: TradingPremium | null;
+}
+
+/**
+ * A KRX ETF's market price against its NAV per share (internal/trading premium.go), recorded and shown
+ * only: no check reads it. `state` 'none' is a read that failed, with only `limit` and `overseas`.
+ * `navKind` 'inav' is the exchange's intraday estimate, 'nav' the latest NAV read outside the session.
+ * `premium`, `trackingError` and `limit` (the alert limit, 0 off) are percentages.
+ */
+export interface TradingPremium {
+  state: 'ok' | 'none';
+  at?: string;
+  navKind?: 'inav' | 'nav';
+  price?: number;
+  nav?: number;
+  premium?: number;
+  prevNav?: number;
+  trackingError?: number;
+  limit: number;
+  overseas?: boolean;
 }
 
 /** How the account tax comparison (stocks/accountTax.ts) taxes a fund's trading gain. */
@@ -162,6 +183,8 @@ export interface TradingRiskVerdict {
   sleeve: TradingRiskResult;
   account: TradingRiskResult;
   book?: TradingBookCheck;
+  /** The premium read right before a KRX ETF order was sent; it decides nothing. */
+  premium?: TradingPremium;
 }
 
 /**

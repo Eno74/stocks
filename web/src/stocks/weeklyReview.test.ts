@@ -21,6 +21,8 @@ const schedule: WeeklySchedule = {
   indicators: [{ ...item('2026-12-23', '미국 CPI (11월)'), market: 'US', time: '22:30' }],
   closures: [item('2026-12-25', '국내 증시 휴장')],
   expiries: [item('2026-12-22', '국내 옵션 만기')],
+  rebalances: [item('2026-12-22', '코스피200 정기변경 종가 반영(12/23 적용)')],
+  distributions: [{ ...item('2026-12-21', '가람 미국대형주 분배락'), symbol: '0DTF01', estimated: true }],
 };
 
 const review: WeeklyReview = {
@@ -49,7 +51,9 @@ it('writes the week and its rates as the page does', () => {
 
 it('lists next week by date, closures before the rest of a day', () => {
   expect(scheduleItems(schedule).map((e) => `${e.date} ${e.kind} ${e.title}`)).toEqual([
+    '2026-12-21 ETF 가람 미국대형주 분배락',
     '2026-12-22 만기 국내 옵션 만기',
+    '2026-12-22 지수 코스피200 정기변경 종가 반영(12/23 적용)',
     '2026-12-23 지표 미국 CPI (11월)',
     '2026-12-23 실적 가람전자',
     '2026-12-25 휴장 국내 증시 휴장',

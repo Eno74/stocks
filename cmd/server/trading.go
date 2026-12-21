@@ -99,12 +99,17 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
 	cfg.Grades, cfg.Notices = tradingGrades(market.StoredGrades), tradingNotices(market)
 	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
+	cfg.Alerts = tradingAlerts(publicURL)
 	if market.HasKIS() {
 		cfg.Status = tradingStatus(market)
+		limits, problems := trading.PremiumLimitsFromEnv()
+		for _, p := range problems {
+			log.Print(p)
+		}
+		cfg.Premiums = trading.NewPremiumWatch(tradingPremium(market), cfg.Sleeves, limits, cfg.Alerts)
 	} else {
-		log.Print("KIS_APP_KEY is empty: the trading engine does not see 관리종목 designations")
+		log.Print("KIS_APP_KEY is empty: the trading engine does not see 관리종목 designations or ETF premiums")
 	}
-	cfg.Alerts = tradingAlerts(publicURL)
 	var engine *trading.Engine
 	if mode == trading.ModeLive {
 		engine, err = trading.NewLiveEngine(db, cfg, arm)
@@ -172,6 +177,18 @@ func tradingHighYield(market *stocks.Server) trading.SeriesFunc {
 			out[i] = trading.Observation{Date: p.Date, Value: p.Value}
 		}
 		return out, nil
+	}
+}
+
+// tradingPremium reads a KRX ETF's premium from market's KIS quotations (stocks.Server.ETFPremium).
+func tradingPremium(market *stocks.Server) trading.PremiumFunc {
+	return func(ctx context.Context, symbol string) (trading.Premium, error) {
+		p, err := market.ETFPremium(ctx, symbol)
+		if err != nil {
+			return trading.Premium{}, err
+		}
+		return trading.Premium{At: p.At, Intraday: p.NAVKind == stocks.NAVIntraday, Price: p.Price, NAV: p.NAV, Premium: p.Premium,
+			PrevNAV: p.PrevNAV, TrackingError: p.TrackingError}, nil
 	}
 }
 

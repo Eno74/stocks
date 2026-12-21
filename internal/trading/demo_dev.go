@@ -86,6 +86,36 @@ func demoDaily(now time.Time) DailyFunc {
 	}
 }
 
+// demoNAVs are the made-up NAV per share of each demo ETF over its price: 0DTF01 and 0DTF04 stand for
+// ETFs whose holdings trade abroad, and 0DTF04 trades beyond the overseas alert limit.
+var demoNAVs = map[string]float64{"0DTF01": 0.9962, "0DTF02": 1.0001, "0DTF03": 0.9991, "0DTF04": 0.9768}
+
+// demoOverseas are the demo ETFs whose holdings trade abroad.
+var demoOverseas = map[string]bool{"0DTF01": true, "0DTF04": true}
+
+// demoPremium is a made-up intraday premium read of a demo ETF at price, at at.
+func demoPremium(symbol string, price float64, at time.Time) *PremiumRecord {
+	nav := round(price*demoNAVs[symbol], 2)
+	limit := 1.0
+	if demoOverseas[symbol] {
+		limit = 2
+	}
+	return &PremiumRecord{State: PremiumOK, At: &at, NAVKind: NAVIntraday, Price: price, NAV: nav,
+		Premium: new(round((price/nav-1)*100, 4)), PrevNAV: new(round(nav*0.998, 2)), TrackingError: new(0.12), Limit: limit,
+		Overseas: demoOverseas[symbol]}
+}
+
+// demoPremiumWatch is a watch that read the demo ETFs a minute before now: it is never run.
+func demoPremiumWatch(now time.Time) *PremiumWatch {
+	w := &PremiumWatch{read: func(context.Context, string) (Premium, error) { return Premium{}, errTossQuote },
+		limits: PremiumLimits{Domestic: defaultPremiumDomestic, Overseas: defaultPremiumOverseas}, overseas: demoOverseas,
+		now: time.Now, latest: map[string]PremiumRecord{}, alerted: map[string]string{}}
+	for symbol := range demoNAVs {
+		w.latest[symbol] = *demoPremium(symbol, demoQuotes[symbol].Price, now.Add(-time.Minute).UTC().Truncate(time.Second))
+	}
+	return w
+}
+
 // NewDemoEngine is the engine of the demo on db at now: the first sleeve mix on made-up symbols and a
 // ledger of made-up orders, halts and limits over the three days before now. It is never run, so it
 // reads no quote and orders nothing; its latest quotes are made up and it counts as reconciled, so the
@@ -104,8 +134,9 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 		// The made-up accumulated ETF and momentum candidate stand for the S&P 500 listings.
 		SP500: map[string]string{"0DTF01": "S&P 500", "0DTF04": "S&P 500"},
 		// 0DTF02 stands for the cash sleeve's short-term bond ETF, 0DTF03 for the domestic momentum candidate.
-		Funds: map[string]string{"0DTF01": fundForeignEquity, "0DTF02": fundBond, "0DTF03": fundDomesticEquity, "0DTF04": fundForeignEquity},
-		Daily: demoDaily(now),
+		Funds:    map[string]string{"0DTF01": fundForeignEquity, "0DTF02": fundBond, "0DTF03": fundDomesticEquity, "0DTF04": fundForeignEquity},
+		Daily:    demoDaily(now),
+		Premiums: demoPremiumWatch(now),
 	}
 	for symbol := range demoQuotes {
 		cfg.Universe[symbol] = true
@@ -207,6 +238,9 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 				SpreadBp: round(7*tick/(o.price-2.5*tick)*1e4, 2), LastPrice: o.price}
 		}
 		verdict.Book = &book
+		if q.ETF {
+			verdict.Premium = demoPremium(o.symbol, o.price, at)
+		}
 	default:
 		verdict.Outcome, verdict.Quantity = RiskReject, 0
 		verdict.Account = RiskResult{Outcome: RiskReject, Checks: []RiskCheck{{Check: "price_band", Value: 0.031, Limit: new(0.02), OK: false}}}
