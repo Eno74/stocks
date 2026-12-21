@@ -62,6 +62,8 @@ type performanceJSON struct {
 	// Comparison is book A against book B (compare.go); null without a book B or before both closed a
 	// day since it started.
 	Comparison *Comparison `json:"comparison"`
+	// Bar is the owner's bar the screen also holds the account against the benchmark by.
+	Bar OwnerBar `json:"bar"`
 }
 
 // benchmarkSymbol is the symbol the account is compared with: the first accumulating sleeve's (the
@@ -87,7 +89,7 @@ func (a *API) getPerformance(w http.ResponseWriter, r *http.Request, _ int64) {
 // performance is the equity of the account and each sleeve at the start, at the end of each trading
 // day since (the daily rows) and at the latest quotes, and the benchmark at the same points.
 func (a *API) performance(ctx context.Context) (performanceJSON, error) {
-	out := performanceJSON{Sleeves: []curveJSON{}}
+	out := performanceJSON{Sleeves: []curveJSON{}, Bar: a.bar()}
 	started, err := a.ledger.started(ctx)
 	if err != nil || started.IsZero() {
 		return out, err

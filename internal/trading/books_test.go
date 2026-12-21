@@ -203,7 +203,9 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 	}
 	got := drain(alerts)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "장부 B 일일 요약: 2026-12-21 ~ 2026-12-21 (1거래일)") ||
-		!strings.Contains(got[0], "표본 부족: 1일 / 최소 126일") {
+		!strings.Contains(got[0], "판정(연수익↑·샤프↑, 최대 낙폭 +5%p 이내, 최소 60거래일): 판단 이르다 · 연수익") ||
+		!strings.Contains(got[0], "샤프 ") || !strings.Contains(got[0], "소르티노 ") || !strings.Contains(got[0], "칼마 ") ||
+		!strings.Contains(got[0], "표본 부족: 1일 / 최소 60일") {
 		t.Fatalf("alerts of the day's end = %q", got)
 	}
 
@@ -213,13 +215,13 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 		t.Fatalf("comparison = %+v, %v", c, err)
 	}
 	near := func(got, want float64) bool { return math.Abs(got-want) < 1e-9 }
-	if c.From != "2026-12-21" || c.Days != 1 || c.Enough || c.MinDays != 126 || c.Trial != "" ||
+	if c.From != "2026-12-21" || c.Days != 1 || c.Enough || c.MinDays != 60 || c.Decision != DecideEarly || c.Trial != "" ||
 		!near(c.A.Return, 2_000.0/2_500_000) || !near(c.B.Return, 1_000.0/2_500_000) || c.A.Orders != 1 || c.B.Orders != 1 ||
 		c.A.Book != BookA || c.B.Book != BookB || c.Verdict.Pass {
 		t.Fatalf("comparison = %+v", c)
 	}
-	api.MinDays = 1
-	if c, err = api.Compare(ctx, "2026-12-21"); err != nil || c == nil || !c.Enough {
+	api.Bar = OwnerBar{MinDays: 1, DrawdownRise: 0.05}
+	if c, err = api.Compare(ctx, "2026-12-21"); err != nil || c == nil || !c.Enough || c.Decision == DecideEarly {
 		t.Fatalf("comparison with a day as the minimum = %+v, %v", c, err)
 	}
 	if c, err = api.Compare(ctx, "2026-12-20"); err != nil || c != nil {
@@ -382,7 +384,8 @@ func TestTrialFromEnv(t *testing.T) {
 	clearSleeveEnv(t)
 	for _, v := range []string{"STOCKS_TRADING_BOOK_B", "STOCKS_TRADING_B_SLEEVES", "STOCKS_TRADING_B_ADJUST", "STOCKS_TRADING_B_MOMENTUM_TOP",
 		"STOCKS_TRADING_B_MOMENTUM_SYMBOLS", "STOCKS_TRADING_B_MOMENTUM_CREDIT_CUT", "STOCKS_TRADING_B_EWMA_TARGET",
-		"STOCKS_TRADING_B_EWMA_LAMBDA", "STOCKS_TRADING_B_EWMA_DAYS", "STOCKS_TRADING_SYMBOLS", "STOCKS_TRADING_AB_MIN_DAYS"} {
+		"STOCKS_TRADING_B_EWMA_LAMBDA", "STOCKS_TRADING_B_EWMA_DAYS", "STOCKS_TRADING_SYMBOLS", "STOCKS_TRADING_AB_MIN_DAYS",
+		"STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE"} {
 		t.Setenv(v, "")
 	}
 	t.Setenv("STOCKS_TRADING_SYMBOLS", "360750,153130,069500,379800,133690")
@@ -437,31 +440,50 @@ func TestTrialFromEnv(t *testing.T) {
 		t.Fatalf("book B's adjuster = %+v, %v", trial.Adjuster, problems)
 	}
 
-	if days, problems := ABMinDaysFromEnv(); days != 126 || problems != nil {
-		t.Fatalf("minimum days = %d, %v", days, problems)
+	if bar, problems := OwnerBarFromEnv(); bar != (OwnerBar{MinDays: 60, DrawdownRise: 0.05}) || problems != nil {
+		t.Fatalf("bar = %+v, %v", bar, problems)
 	}
-	t.Setenv("STOCKS_TRADING_AB_MIN_DAYS", "60")
-	if days, _ := ABMinDaysFromEnv(); days != 60 {
-		t.Fatalf("minimum days = %d", days)
+	t.Setenv("STOCKS_TRADING_AB_MIN_DAYS", "126")
+	t.Setenv("STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE", "3")
+	if bar, problems := OwnerBarFromEnv(); bar.MinDays != 126 || math.Abs(bar.DrawdownRise-0.03) > 1e-12 || problems != nil {
+		t.Fatalf("bar = %+v, %v", bar, problems)
+	}
+	t.Setenv("STOCKS_TRADING_AB_MIN_DAYS", "0")
+	t.Setenv("STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE", "five")
+	if bar, problems := OwnerBarFromEnv(); bar != DefaultOwnerBar || len(problems) != 2 {
+		t.Fatalf("bar with values that do not read = %+v, %v", bar, problems)
 	}
 }
 
-// The owner's bar: a point of drawdown cut pays for half a point of yearly return, and a trial that
-// does not cut the drawdown does not pass whatever it earns.
-func TestJudgeBar(t *testing.T) {
+// The owner's bar seeks return: book B is adopted when its yearly return and its Sharpe ratio are both
+// higher and its maximum drawdown is at most 5 points deeper, kept otherwise, and too early to tell
+// before the minimum days whatever its figures.
+func TestBarDecision(t *testing.T) {
+	base := BarMetrics{CAGR: 0.10, Sharpe: 0.80, MaxDrawdown: 0.20}
 	for _, c := range []struct {
-		baseCAGR, baseDD, trialCAGR, trialDD float64
-		pass                                 bool
+		name     string
+		trial    BarMetrics
+		days     int
+		pass     bool
+		decision BookDecision
 	}{
-		{0.10, 0.20, 0.095, 0.18, true},  // 2 points cut for 0.5
-		{0.10, 0.20, 0.090, 0.18, true},  // 2 points cut for exactly 1
-		{0.10, 0.20, 0.085, 0.18, false}, // 2 points cut for 1.5
-		{0.10, 0.20, 0.120, 0.20, false}, // earns more, cuts nothing
-		{0.10, 0.20, 0.120, 0.22, false}, // earns more, falls deeper
-		{0.10, 0.20, 0.110, 0.19, true},  // earns more and cuts
+		{"more return, higher Sharpe", BarMetrics{CAGR: 0.12, Sharpe: 0.90, MaxDrawdown: 0.22}, 60, true, DecideAdopt},
+		{"more return, lower Sharpe", BarMetrics{CAGR: 0.12, Sharpe: 0.70, MaxDrawdown: 0.18}, 60, false, DecideKeep},
+		{"more return, drawdown 6 points deeper", BarMetrics{CAGR: 0.15, Sharpe: 0.95, MaxDrawdown: 0.26}, 60, false, DecideKeep},
+		{"more return, drawdown exactly 5 points deeper", BarMetrics{CAGR: 0.15, Sharpe: 0.95, MaxDrawdown: 0.25}, 60, true, DecideAdopt},
+		{"higher Sharpe, less return", BarMetrics{CAGR: 0.09, Sharpe: 1.10, MaxDrawdown: 0.10}, 60, false, DecideKeep},
+		{"the same", base, 60, false, DecideKeep},
+		{"passing, but too few days", BarMetrics{CAGR: 0.12, Sharpe: 0.90, MaxDrawdown: 0.20}, 59, true, DecideEarly},
+		{"failing, and too few days", BarMetrics{CAGR: 0.08, Sharpe: 0.70, MaxDrawdown: 0.30}, 10, false, DecideEarly},
 	} {
-		if v := JudgeBar(c.baseCAGR, c.baseDD, c.trialCAGR, c.trialDD); v.Pass != c.pass {
-			t.Errorf("JudgeBar(%v) = %+v, want pass %v", c, v, c.pass)
+		v := DefaultOwnerBar.Judge(base, c.trial)
+		if got := DefaultOwnerBar.Decide(c.days, v); v.Pass != c.pass || got != c.decision {
+			t.Errorf("%s: %+v, decision %s; want pass %v, %s", c.name, v, got, c.pass, c.decision)
 		}
+	}
+	// The limit is the bar's: at 10 points the 6 points deeper drawdown passes.
+	wide := OwnerBar{MinDays: 60, DrawdownRise: 0.10}
+	if v := wide.Judge(base, BarMetrics{CAGR: 0.15, Sharpe: 0.95, MaxDrawdown: 0.26}); !v.Pass || v.DrawdownLimit != 0.10 {
+		t.Errorf("with a 10 point limit: %+v", v)
 	}
 }

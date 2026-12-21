@@ -14,33 +14,116 @@ import (
 // trading days both have a day-end snapshot of since book B started, each measured from its own equity
 // just before, and the owner's bar for making the trial the default.
 
-// barReturnPerDrawdown is the owner's bar (docs/trading.md 11, decided 2026-12-21): each percentage
-// point the maximum drawdown falls by may cost up to this many points of yearly return.
-const barReturnPerDrawdown = 0.5
+const (
+	// defaultABMinDays is how many trading days both books must have closed before their comparison
+	// is a decision rather than a sample too short to judge: about three months.
+	defaultABMinDays = 60
+	// defaultBarDrawdownRise is how much deeper than the base's the trial's maximum drawdown may fall
+	// and still pass the owner's bar: 5 percentage points.
+	defaultBarDrawdownRise = 0.05
+)
 
-// BarVerdict is the owner's bar applied to a trial against its base, as fractions: DrawdownGain how
-// much smaller the trial's maximum drawdown is, ReturnCost how much lower its yearly return, Allowed
-// the cost the gain pays for. Pass needs a drawdown that fell and a cost within Allowed: a trial that
-// does not cut the drawdown does not pass, whatever it earns.
-type BarVerdict struct {
-	DrawdownGain float64 `json:"drawdownGain"`
-	ReturnCost   float64 `json:"returnCost"`
-	Allowed      float64 `json:"allowed"`
-	Pass         bool    `json:"pass"`
+// OwnerBar is the owner's bar for making a trial the default (docs/trading.md 11 '해석할 때', decided
+// 2026-12-21, return-seeking): a higher yearly return, a higher Sharpe ratio with it, and a maximum
+// drawdown at most DrawdownRise (a fraction) deeper than the base's. MinDays is how many trading days
+// the paper books' comparison needs before its verdict is a decision.
+type OwnerBar struct {
+	MinDays      int     `json:"minDays"`
+	DrawdownRise float64 `json:"drawdownRise"`
 }
 
-// JudgeBar applies the owner's bar to a trial's yearly return and maximum drawdown against the base's.
-func JudgeBar(baseCAGR, baseDrawdown, trialCAGR, trialDrawdown float64) BarVerdict {
-	v := BarVerdict{DrawdownGain: baseDrawdown - trialDrawdown, ReturnCost: baseCAGR - trialCAGR}
-	v.Allowed = barReturnPerDrawdown * v.DrawdownGain
-	v.Pass = v.DrawdownGain > 0 && v.ReturnCost <= v.Allowed+1e-12
+// DefaultOwnerBar is the bar without STOCKS_TRADING_AB_MIN_DAYS and STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE.
+var DefaultOwnerBar = OwnerBar{MinDays: defaultABMinDays, DrawdownRise: defaultBarDrawdownRise}
+
+// OwnerBarFromEnv reads the bar: STOCKS_TRADING_AB_MIN_DAYS (1 to 2500 trading days) and
+// STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE (0 to 100 percentage points). A value that does not read keeps
+// its default and is a problem named by variable.
+func OwnerBarFromEnv() (OwnerBar, []string) {
+	bar := DefaultOwnerBar
+	var problems []string
+	days, ok := envInt("STOCKS_TRADING_AB_MIN_DAYS", defaultABMinDays, 1, 2500)
+	if ok {
+		bar.MinDays = days
+	} else {
+		problems = append(problems, "STOCKS_TRADING_AB_MIN_DAYS is not 1 to 2500: the default is kept")
+	}
+	rise, ok := envFloat("STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE", defaultBarDrawdownRise*100, 0, 100)
+	if ok {
+		bar.DrawdownRise = rise / 100
+	} else {
+		problems = append(problems, "STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE is not 0 to 100: the default is kept")
+	}
+	return bar, problems
+}
+
+// BarMetrics is what the bar reads of a run, as fractions but the ratio: its yearly return, its yearly
+// Sharpe ratio and its maximum drawdown.
+type BarMetrics struct {
+	CAGR        float64
+	Sharpe      float64
+	MaxDrawdown float64
+}
+
+// BarVerdict is the bar applied to a trial against its base: ReturnGain how much higher the trial's
+// yearly return is, SharpeGain how much higher its Sharpe ratio, DrawdownRise how much deeper its
+// maximum drawdown (fractions but the ratio; negative where the trial is lower or shallower) and
+// DrawdownLimit the deepening the bar allows. Pass needs both gains above 0 and the rise within the limit.
+type BarVerdict struct {
+	ReturnGain    float64 `json:"returnGain"`
+	SharpeGain    float64 `json:"sharpeGain"`
+	DrawdownRise  float64 `json:"drawdownRise"`
+	DrawdownLimit float64 `json:"drawdownLimit"`
+	Pass          bool    `json:"pass"`
+}
+
+// Judge applies the bar to a trial against its base.
+func (b OwnerBar) Judge(base, trial BarMetrics) BarVerdict {
+	v := BarVerdict{ReturnGain: trial.CAGR - base.CAGR, SharpeGain: trial.Sharpe - base.Sharpe,
+		DrawdownRise: trial.MaxDrawdown - base.MaxDrawdown, DrawdownLimit: b.DrawdownRise}
+	v.Pass = v.ReturnGain > 0 && v.SharpeGain > 0 && v.DrawdownRise <= v.DrawdownLimit+1e-12
 	return v
 }
 
-// BookRecord is one book over the compared days, as fractions: Return the equity at the last day over
-// the equity just before the first, CAGR that return a year, MaxDrawdown the deepest fall from a high,
-// Volatility the yearly standard deviation of the daily returns and Turnover half the won traded over
-// the mean equity, a year. Orders counts the fills' intents. Halt is the book's halt state now.
+// BookDecision is what the bar says of book B over the compared days: adopt it (shown only; no setting
+// changes), keep book A's rules, or too early to tell before MinDays.
+type BookDecision string
+
+const (
+	DecideAdopt BookDecision = "adopt"
+	DecideKeep  BookDecision = "keep"
+	DecideEarly BookDecision = "early"
+)
+
+// decisionText is a decision in the owner's words.
+var decisionText = map[BookDecision]string{DecideAdopt: "B 채택", DecideKeep: "유지", DecideEarly: "판단 이르다"}
+
+// Decide is the decision on a trial that ran days trading days beside its base and got the verdict v.
+func (b OwnerBar) Decide(days int, v BarVerdict) BookDecision {
+	switch {
+	case days < b.MinDays:
+		return DecideEarly
+	case v.Pass:
+		return DecideAdopt
+	default:
+		return DecideKeep
+	}
+}
+
+// Text is the bar in the owner's words, as the summaries head their verdict.
+func (b OwnerBar) Text() string {
+	return fmt.Sprintf("연수익↑·샤프↑, 최대 낙폭 +%.3g%%p 이내, 최소 %d거래일", b.DrawdownRise*100, b.MinDays)
+}
+
+// Metrics is what the bar reads of the run.
+func (r BacktestResult) Metrics() BarMetrics {
+	return BarMetrics{CAGR: r.CAGR, Sharpe: r.Sharpe, MaxDrawdown: r.MaxDrawdown}
+}
+
+// BookRecord is one book over the compared days, as fractions but the ratios: Return the equity at the
+// last day over the equity just before the first, CAGR that return a year, MaxDrawdown the deepest fall
+// from a high, Volatility the yearly standard deviation of the daily returns, Sharpe, Sortino and Calmar
+// the yearly ratios of the backtest (ratios), and Turnover half the won traded over the mean equity, a
+// year. Orders counts the fills' intents. Halt is the book's halt state now.
 type BookRecord struct {
 	Book        BookID  `json:"book"`
 	Halt        Halt    `json:"halt"`
@@ -48,24 +131,33 @@ type BookRecord struct {
 	CAGR        float64 `json:"cagr"`
 	MaxDrawdown float64 `json:"maxDrawdown"`
 	Volatility  float64 `json:"volatility"`
+	Sharpe      float64 `json:"sharpe"`
+	Sortino     float64 `json:"sortino"`
+	Calmar      float64 `json:"calmar"`
 	Turnover    float64 `json:"turnover"`
 	Orders      int     `json:"orders"`
 }
 
+// Metrics is what the bar reads of the book.
+func (r BookRecord) Metrics() BarMetrics {
+	return BarMetrics{CAGR: r.CAGR, Sharpe: r.Sharpe, MaxDrawdown: r.MaxDrawdown}
+}
+
 // Comparison is book A against book B over the trading days From to To (Days of them) both closed since
 // book B started. Enough is whether Days reaches MinDays (STOCKS_TRADING_AB_MIN_DAYS): before that the
-// numbers are a sample too short to judge and Verdict is shown as a reading only. Trial names what book
-// B's adjuster is ("" for none).
+// numbers are a sample too short to judge, Verdict is a reading only and Decision is early. Trial names
+// what book B's adjuster is ("" for none).
 type Comparison struct {
-	From    string     `json:"from"`
-	To      string     `json:"to"`
-	Days    int        `json:"days"`
-	MinDays int        `json:"minDays"`
-	Enough  bool       `json:"enough"`
-	Trial   string     `json:"trial"`
-	A       BookRecord `json:"a"`
-	B       BookRecord `json:"b"`
-	Verdict BarVerdict `json:"verdict"`
+	From     string       `json:"from"`
+	To       string       `json:"to"`
+	Days     int          `json:"days"`
+	MinDays  int          `json:"minDays"`
+	Enough   bool         `json:"enough"`
+	Trial    string       `json:"trial"`
+	A        BookRecord   `json:"a"`
+	B        BookRecord   `json:"b"`
+	Verdict  BarVerdict   `json:"verdict"`
+	Decision BookDecision `json:"decision"`
 }
 
 // allDays is a trading day after every stored one: equityCurve stops before it.
@@ -168,7 +260,8 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 	last, _ := time.ParseInLocation(shared.DateLayout, days[len(days)-1], shared.Seoul)
 	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
 	start, end := first.Add(dayStartHour*time.Hour), last.AddDate(0, 0, 1).Add(dayStartHour*time.Hour)
-	out := &Comparison{From: days[0], To: days[len(days)-1], Days: len(days), MinDays: a.abMinDays()}
+	bar := a.bar()
+	out := &Comparison{From: days[0], To: days[len(days)-1], Days: len(days), MinDays: bar.MinDays}
 	out.Enough = out.Days >= out.MinDays
 	if adj, ok := t.engine.cfg.Adjuster.(interface{ Source() string }); ok {
 		out.Trial = adj.Source()
@@ -194,6 +287,7 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 		}
 		r := BookRecord{Book: s.api.ledger.book, Halt: s.halt, Return: equity[len(equity)-1] - 1}
 		r.CAGR, r.MaxDrawdown, r.Volatility = curve(1, equity, years)
+		r.Sharpe, r.Sortino, r.Calmar = ratios(1, equity, years, r.CAGR, r.MaxDrawdown)
 		traded := 0.0
 		intents := map[int64]bool{}
 		for _, f := range s.fills {
@@ -212,32 +306,42 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 			out.B = r
 		}
 	}
-	out.Verdict = JudgeBar(out.A.CAGR, out.A.MaxDrawdown, out.B.CAGR, out.B.MaxDrawdown)
+	out.Verdict = bar.Judge(out.A.Metrics(), out.B.Metrics())
+	out.Decision = bar.Decide(out.Days, out.Verdict)
 	return out, nil
 }
 
-// abMinDays is how many compared days a judgment needs.
-func (a *API) abMinDays() int {
-	if a.MinDays > 0 {
-		return a.MinDays
+// bar is the API's bar, the default where Bar is unset.
+func (a *API) bar() OwnerBar {
+	if a.Bar == (OwnerBar{}) {
+		return DefaultOwnerBar
 	}
-	return defaultABMinDays
+	return a.Bar
 }
 
 // summaryText is the lines of book B's daily summary: rates only, no won amount or symbol.
 func (c *Comparison) summaryText() string {
-	verdict := "통과"
-	if !c.Verdict.Pass {
-		verdict = "미통과"
-	}
-	if !c.Enough {
-		verdict += fmt.Sprintf(" (표본 부족: %d일 / 최소 %d일, 참고만)", c.Days, c.MinDays)
-	}
 	line := func(r BookRecord) string {
-		return fmt.Sprintf("장부 %s: 누적 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 회전율 %.2f, 상태 %s", r.Book, percentText(r.Return*100),
-			math.Abs(r.MaxDrawdown)*100, r.Volatility*100, r.Turnover, haltText[r.Halt])
+		return fmt.Sprintf("장부 %s: 누적 %s, 연수익 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f, 칼마 %.2f, 회전율 %.2f, 상태 %s",
+			r.Book, percentText(r.Return*100), percentText(r.CAGR*100), math.Abs(r.MaxDrawdown)*100, r.Volatility*100, r.Sharpe, r.Sortino,
+			r.Calmar, r.Turnover, haltText[r.Halt])
 	}
-	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s\n판정(낙폭 1%%p 개선당 연수익 0.5%%p 양보): %s", c.From, c.To, c.Days, line(c.A), line(c.B), verdict)
+	short := ""
+	if !c.Enough {
+		short = fmt.Sprintf(" (표본 부족: %d일 / 최소 %d일, 참고만)", c.Days, c.MinDays)
+	}
+	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s\n판정(%s): %s · %s%s", c.From, c.To, c.Days, line(c.A), line(c.B),
+		OwnerBar{MinDays: c.MinDays, DrawdownRise: c.Verdict.DrawdownLimit}.Text(), decisionText[c.Decision], c.Verdict.Text(), short)
+}
+
+// Text is the verdict's figures in the owner's words: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.00%p(허용 +5%p) → 통과".
+func (v BarVerdict) Text() string {
+	pass := "미통과"
+	if v.Pass {
+		pass = "통과"
+	}
+	return fmt.Sprintf("연수익 %+.2f%%p · 샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p) → %s", v.ReturnGain*100, v.SharpeGain,
+		v.DrawdownRise*100, v.DrawdownLimit*100, pass)
 }
 
 // trialSummary is what book B's engine calls once its trading day is snapshot: the one alert of book

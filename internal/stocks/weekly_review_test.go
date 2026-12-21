@@ -438,29 +438,40 @@ func TestWeeklyReviewsAPI(t *testing.T) {
 	}
 }
 
-// The paper books' comparison goes into the message and the prompt as rates, with the verdict of the
-// owner's bar and the warning of a sample too short to judge.
+// The paper books' comparison goes into the message and the prompt as rates and ratios, with the
+// decision of the owner's bar and the warning of a sample too short to judge.
 func TestWeeklyBooksComparison(t *testing.T) {
-	tr := &WeeklyTrading{Running: true, Mode: "paper", AB: &WeeklyAB{From: "2026-12-07", To: "2026-12-18", Days: 10, MinDays: 126,
-		A:            WeeklyABBook{Return: 0.0112, CAGR: 0.34, MaxDrawdown: 0.0091, Volatility: 0.071, Turnover: 0.42},
-		B:            WeeklyABBook{Return: 0.0098, CAGR: 0.29, MaxDrawdown: 0.0064, Volatility: 0.058, Turnover: 0.38},
-		DrawdownGain: 0.0027, ReturnCost: 0.05, Allowed: 0.00135}}
+	tr := &WeeklyTrading{Running: true, Mode: "paper", AB: &WeeklyAB{From: "2026-12-07", To: "2026-12-18", Days: 10, MinDays: 60,
+		A: WeeklyABBook{Return: 0.0112, CAGR: 0.34, MaxDrawdown: 0.0091, Volatility: 0.071, Sharpe: 4.2, Sortino: 6.8, Calmar: 37.4,
+			Turnover: 0.42},
+		B: WeeklyABBook{Return: 0.0098, CAGR: 0.29, MaxDrawdown: 0.0064, Volatility: 0.058, Sharpe: 4.5, Sortino: 7.1, Calmar: 45.3,
+			Turnover: 0.38},
+		ReturnGain: -0.05, SharpeGain: 0.3, DrawdownRise: -0.0027, DrawdownLimit: 0.05, Decision: "early"}}
 	lines := strings.Join(weeklyTradingLines(tr), "\n")
-	for _, want := range []string{"**장부 A·B** 2026-12-07 ~ 2026-12-18 (10거래일)", "- A 누적 +1.12% · 최대 낙폭 0.91% · 변동성 7.10% · 회전율 0.42",
-		"- B 누적 +0.98% · 최대 낙폭 0.64%", "판정 미통과 (표본 부족 10일/최소 126일, 참고만) · 낙폭 +0.27%p 개선, 연수익 +5.00%p 양보(허용 0.14%p)"} {
+	for _, want := range []string{"**장부 A·B** 2026-12-07 ~ 2026-12-18 (10거래일)",
+		"- A 누적 +1.12% · 연수익 +34.00% · 최대 낙폭 0.91% · 샤프 4.20 · 소르티노 6.80 · 칼마 37.40 · 회전율 0.42",
+		"- B 누적 +0.98% · 연수익 +29.00% · 최대 낙폭 0.64%",
+		"판정: 판단 이르다 · 연수익 -5.00%p · 샤프 +0.30 · 최대 낙폭 -0.27%p(허용 +5%p) → 미통과 (표본 부족 10일/최소 60일, 참고만)"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("the message lacks %q:\n%s", want, lines)
 		}
 	}
 	prompt := weeklyPrompt(WeeklyReport{Week: "2026-12-14", To: "2026-12-20", Trading: tr})
-	for _, want := range []string{"페이퍼 장부 A(현행 규칙), 비교 10거래일: 누적 +1.12%", "페이퍼 장부 B(시험 설정)", "미통과 (표본 부족 10일/최소 126일, 참고만)"} {
+	for _, want := range []string{"페이퍼 장부 A(현행 규칙), 비교 10거래일: 누적 +1.12%", "샤프 4.20, 소르티노 6.80, 칼마 37.40",
+		"페이퍼 장부 B(시험 설정)", "장부 비교 판정(연수익↑·샤프↑, 최대 낙폭 +5%p 이내, 최소 60거래일): 판단 이르다",
+		"(표본 부족 10일/최소 60일, 참고만)"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, prompt)
 		}
 	}
-	tr.AB.Enough, tr.AB.Pass = true, true
-	if got := abVerdict(tr.AB); got != "통과" {
+	tr.AB.Days, tr.AB.Enough, tr.AB.Pass, tr.AB.Decision = 60, true, true, "adopt"
+	tr.AB.ReturnGain = 0.012
+	if got := abVerdict(tr.AB); got != "B 채택 · 연수익 +1.20%p · 샤프 +0.30 · 최대 낙폭 -0.27%p(허용 +5%p) → 통과" {
 		t.Errorf("verdict with enough days = %q", got)
+	}
+	// A review made under the earlier bar has no decision of this one.
+	if got := abVerdict(&WeeklyAB{Pass: true}); got != "판정 없음(이전 기준으로 만든 회고)" {
+		t.Errorf("verdict of an earlier review = %q", got)
 	}
 	tr.AB = nil
 	if lines := strings.Join(weeklyTradingLines(tr), "\n"); strings.Contains(lines, "장부") {

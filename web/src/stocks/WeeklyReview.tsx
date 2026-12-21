@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Grid } from '../layout/Grid.tsx';
-import { formatKrw } from '../lib/format.ts';
+import { formatFixed, formatKrw, MISSING } from '../lib/format.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { getWeeklyReviews } from './api.ts';
 import type { WeeklyAB, WeeklyReview, WeeklyReviews, WeeklyTrading } from './model.ts';
@@ -196,6 +196,8 @@ function TradingWeek({ trading }: { trading: WeeklyTrading }) {
 /** Paper book A against book B up to the end of the week. */
 function BooksWeek({ ab }: { ab: WeeklyAB }) {
   const verdict = comparisonVerdict({ ...ab, verdict: ab });
+  // A review made under the earlier bar kept no ratios.
+  const ratio = (v: number) => (ab.decision === '' ? MISSING : formatFixed(v, 2));
   return (
     <section className="weekly-section" aria-label="장부 A·B 비교">
       <h3 className="weekly-section-title">장부 A·B 비교 <span className="stocks-sub">{ab.from} ~ {ab.to} · 거래일 {ab.days}일</span></h3>
@@ -205,8 +207,12 @@ function BooksWeek({ ab }: { ab: WeeklyAB }) {
             <tr>
               <th scope="col">장부</th>
               <th scope="col">누적 수익</th>
+              <th scope="col">연수익</th>
               <th scope="col">최대 낙폭</th>
               <th scope="col">변동성(연)</th>
+              <th scope="col">샤프</th>
+              <th scope="col">소르티노</th>
+              <th scope="col">칼마</th>
               <th scope="col">회전율(연)</th>
             </tr>
           </thead>
@@ -215,8 +221,12 @@ function BooksWeek({ ab }: { ab: WeeklyAB }) {
               <tr key={label}>
                 <th scope="row">{label}</th>
                 <td><Rate value={book.return} /></td>
+                <td><Rate value={book.cagr} /></td>
                 <td>{weeklyShare(book.maxDrawdown, 2)}</td>
                 <td>{weeklyShare(book.volatility, 2)}</td>
+                <td>{ratio(book.sharpe)}</td>
+                <td>{ratio(book.sortino)}</td>
+                <td>{ratio(book.calmar)}</td>
                 <td>{book.turnover.toFixed(2)}</td>
               </tr>
             ))}
@@ -225,7 +235,7 @@ function BooksWeek({ ab }: { ab: WeeklyAB }) {
       </div>
       <p className="stocks-source-note">
         {verdict.warning !== null && <strong>{verdict.warning} </strong>}
-        판정: {verdict.line}{verdict.warning === null ? '' : '(참고)'}
+        판정: <strong>{verdict.decision}</strong> {verdict.line}{verdict.warning === null ? '' : '(참고)'}
       </p>
     </section>
   );

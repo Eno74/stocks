@@ -143,10 +143,6 @@ func EWMAFromEnv(sleeves []Sleeve) (*EWMAAdjuster, []string) {
 	return NewEWMAAdjuster(sleeves, target, lambda, days), problems
 }
 
-// defaultABMinDays is how many trading days both books must have closed before their comparison is
-// more than a sample too short to judge: about six months.
-const defaultABMinDays = 126
-
 // TrialFromEnv reads book B (docs/trading.md 14): on reports whether STOCKS_TRADING_BOOK_B asks for it
 // (on, 1 or true; empty or off: no), and trial is cfg with book B's own settings. Its sleeves read
 // STOCKS_TRADING_B_SLEEVES and each kind's STOCKS_TRADING_B_* twin (bookBEnv), so an unset twin keeps
@@ -189,15 +185,4 @@ func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems [
 		problems = append(problems, bookBPrefix+"ADJUST is not ewma or off: book B adjusts nothing")
 	}
 	return trial, true, problems
-}
-
-// ABMinDaysFromEnv reads STOCKS_TRADING_AB_MIN_DAYS (1 to 2500 trading days, default defaultABMinDays):
-// how long both books must have run before their comparison is judged. A value that does not read keeps
-// the default and is a problem named by variable.
-func ABMinDaysFromEnv() (int, []string) {
-	days, ok := envInt("STOCKS_TRADING_AB_MIN_DAYS", defaultABMinDays, 1, 2500)
-	if !ok {
-		return defaultABMinDays, []string{"STOCKS_TRADING_AB_MIN_DAYS is not 1 to 2500: the default is kept"}
-	}
-	return days, nil
 }

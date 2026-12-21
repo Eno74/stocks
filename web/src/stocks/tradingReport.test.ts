@@ -22,11 +22,19 @@ const point = (date: string, equity: number, kind: TradingCurvePoint['kind'] = '
 
 describe('curveStats', () => {
   it('has no return before a day ends and measures the drawdown from the running peak', () => {
-    expect(curveStats([point('2026-12-21', 1_000, 'start')], 1_000)).toEqual({ returnRate: null, maxDrawdown: 0 });
+    expect(curveStats([point('2026-12-21', 1_000, 'start')], 1_000)).toEqual({ returnRate: null, maxDrawdown: 0, sharpe: null });
     const s = curveStats([point('2026-12-21', 1_000, 'start'), point('2026-12-21', 1_100), point('2026-12-22', 990),
       point('2026-12-23', 1_050, 'now')], 1_000);
     expect(s.returnRate).toBeCloseTo(0.05);
     expect(s.maxDrawdown).toBeCloseTo(0.1);
+    // The day-end returns +10% and −10% (the latest quote is not a day's end): no mean, no Sharpe ratio to speak of.
+    expect(s.sharpe).toBeCloseTo(0);
+  });
+
+  it('makes the Sharpe ratio of the day-end returns yearly', () => {
+    const s = curveStats([point('2026-12-21', 1_000, 'start'), point('2026-12-21', 1_010), point('2026-12-22', 1_030.2)], 1_000);
+    // Returns 1% and 2%: mean 1.5%, standard deviation 0.7071%.
+    expect(s.sharpe).toBeCloseTo(0.015 / (0.01 / Math.SQRT2) * Math.sqrt(252));
   });
 
   it('counts a fall below the capital from the first day', () => {
@@ -35,37 +43,46 @@ describe('curveStats', () => {
 });
 
 describe('yardstick', () => {
-  it('lets each point of drawdown saved cost half a point of return', () => {
-    const y = yardstick({ returnRate: 0.04, maxDrawdown: 0.05 }, { returnRate: 0.05, maxDrawdown: 0.08 });
-    expect(y.drawdownGain).toBeCloseTo(3);
-    expect(y.allowed).toBeCloseTo(1.5);
-    expect(y.returnGap).toBeCloseTo(-1);
+  const bench = { returnRate: 0.05, maxDrawdown: 0.08, sharpe: 1.0 };
+
+  it('meets the bar with more return and a higher Sharpe ratio, a deeper drawdown within the limit', () => {
+    const y = yardstick({ returnRate: 0.07, maxDrawdown: 0.12, sharpe: 1.2 }, bench, 0.05);
+    expect(y.returnGap).toBeCloseTo(2);
+    expect(y.sharpeGap).toBeCloseTo(0.2);
+    expect(y.drawdownRise).toBeCloseTo(4);
+    expect(y.limit).toBeCloseTo(5);
     expect(y.meets).toBe(true);
-    expect(yardstick({ returnRate: 0.02, maxDrawdown: 0.05 }, { returnRate: 0.05, maxDrawdown: 0.08 }).meets).toBe(false);
   });
 
-  it('fails a deeper drawdown even with more return, and waits for a day to compare', () => {
-    expect(yardstick({ returnRate: 0.1, maxDrawdown: 0.09 }, { returnRate: 0.05, maxDrawdown: 0.08 }).meets).toBe(false);
-    expect(yardstick({ returnRate: null, maxDrawdown: 0 }, { returnRate: null, maxDrawdown: 0 }).meets).toBeNull();
+  it('fails a lower Sharpe ratio or a drawdown more than the limit deeper, and waits for two days to compare', () => {
+    expect(yardstick({ returnRate: 0.07, maxDrawdown: 0.06, sharpe: 0.9 }, bench, 0.05).meets).toBe(false);
+    expect(yardstick({ returnRate: 0.09, maxDrawdown: 0.14, sharpe: 1.3 }, bench, 0.05).meets).toBe(false);
+    expect(yardstick({ returnRate: 0.09, maxDrawdown: 0.14, sharpe: 1.3 }, bench, 0.1).meets).toBe(true);
+    expect(yardstick({ returnRate: 0.01, maxDrawdown: 0, sharpe: null }, bench, 0.05).meets).toBeNull();
   });
 });
 
 describe('comparisonVerdict', () => {
-  const verdict = { drawdownGain: 0.021, returnCost: 0.009, allowed: 0.0105, pass: true };
+  const verdict = { returnGain: 0.012, sharpeGain: 0.15, drawdownRise: 0.021, drawdownLimit: 0.05, pass: true };
 
-  it('writes what book B gave and took in points and warns of a short sample', () => {
-    const short = comparisonVerdict({ days: 10, minDays: 126, enough: false, verdict });
-    expect(short.line).toBe('낙폭 +2.10%p 개선 · 연수익 −0.90%p · 양보 한도 1.05%p → 통과');
-    expect(short.warning).toBe('표본 부족: 거래일 10일 / 최소 126일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.');
-    expect(comparisonVerdict({ days: 130, minDays: 126, enough: true, verdict }).warning).toBeNull();
+  it('says what the bar decides of book B, in points, and warns of a short sample', () => {
+    const short = comparisonVerdict({ days: 10, minDays: 60, enough: false, verdict, decision: 'early' });
+    expect(short.decision).toBe('판단 이르다');
+    expect(short.line).toBe('연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과');
+    expect(short.warning).toBe('표본 부족: 거래일 10일 / 최소 60일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.');
+    const enough = comparisonVerdict({ days: 60, minDays: 60, enough: true, verdict, decision: 'adopt' });
+    expect(enough.decision).toBe('B 채택');
+    expect(enough.warning).toBeNull();
   });
 
-  it('fails a book that fell deeper and allows it nothing', () => {
-    const worse = comparisonVerdict({ days: 130, minDays: 126, enough: true,
-      verdict: { drawdownGain: -0.01, returnCost: -0.02, allowed: -0.005, pass: false } });
-    expect(worse.pass).toBe(false);
-    expect(worse.line).toContain('악화');
-    expect(worse.line).toContain('양보 한도 0.00%p → 미통과');
+  it('keeps book A for a lower Sharpe ratio, and has no decision for a review made under the earlier bar', () => {
+    const keep = comparisonVerdict({ days: 60, minDays: 60, enough: true, decision: 'keep',
+      verdict: { ...verdict, sharpeGain: -0.1, pass: false } });
+    expect(keep.decision).toBe('유지');
+    expect(keep.line).toBe('연수익 +1.20%p · 샤프 −0.10 · 최대 낙폭 +2.10%p(허용 +5%p) → 미통과');
+    const old = comparisonVerdict({ days: 60, minDays: 126, enough: false, verdict, decision: '' });
+    expect(old.decision).toBe('판정 없음');
+    expect(old.pass).toBe(false);
   });
 });
 

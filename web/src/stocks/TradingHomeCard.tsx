@@ -149,8 +149,8 @@ function TradingHome({ status }: { status: TradingStatus }) {
             ? perf.error
             : comparison === null
               ? '장부 B가 없거나 함께 끝난 거래일이 아직 없습니다.'
-              : `A ${formatSigned(comparison.a.return * 100, 2)}% · B ${formatSigned(comparison.b.return * 100, 2)}% · ${
-                comparisonVerdict(comparison).line}${comparison.enough ? '' : '(참고)'}`}
+              : `A ${formatSigned(comparison.a.return * 100, 2)}% · B ${formatSigned(comparison.b.return * 100, 2)}% · 판정: ${
+                comparisonVerdict(comparison).decision}`}
       </p>
       <p className="stocks-source-note">
         평가 손익은 엔진이 마지막으로 읽은 시세({status.quotesAt === null ? '없음' : seoulTime(status.quotesAt)}) 기준, 총수익은 실현

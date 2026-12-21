@@ -428,8 +428,9 @@ export interface TradingBenchmark {
 }
 
 /**
- * One paper book over the compared days, as fractions: the return, that return a year, the deepest fall
- * from a high, the yearly volatility and half the won traded over the mean equity, a year.
+ * One paper book over the compared days, as fractions but the ratios: the return, that return a year,
+ * the deepest fall from a high, the yearly volatility, the yearly Sharpe, Sortino and Calmar ratios and
+ * half the won traded over the mean equity, a year.
  */
 export interface TradingBookRecord {
   book: 'A' | 'B';
@@ -439,16 +440,42 @@ export interface TradingBookRecord {
   cagr: number;
   maxDrawdown: number;
   volatility: number;
+  sharpe: number;
+  sortino: number;
+  calmar: number;
   turnover: number;
   orders: number;
 }
 
 /**
+ * The owner's bar (docs/trading.md 11 '해석할 때'): a trial passes with a higher yearly return, a higher
+ * Sharpe ratio and a maximum drawdown at most `drawdownRise` (a fraction) deeper than its base's;
+ * `minDays` is how many trading days the paper books' comparison needs before it decides.
+ */
+export interface TradingBar {
+  minDays: number;
+  drawdownRise: number;
+}
+
+/**
+ * The bar applied to a trial against its base: how much higher its yearly return, its Sharpe ratio and
+ * how much deeper its maximum drawdown (fractions but the ratio), the deepening allowed, and the verdict.
+ */
+export interface TradingBarVerdict {
+  returnGain: number;
+  sharpeGain: number;
+  drawdownRise: number;
+  drawdownLimit: number;
+  pass: boolean;
+}
+
+/** What the bar says of book B: adopt it (shown only), keep book A's rules, or too early before the minimum days. */
+export type TradingDecision = 'adopt' | 'keep' | 'early';
+
+/**
  * Paper book A (the rules in use) against book B (the trial) over the `days` trading days both closed
  * since book B started. `enough` is whether `days` reaches `minDays`; before that the verdict is a
- * reading only. verdict: how much smaller book B's maximum drawdown is, how much lower its yearly
- * return, the cost that gain pays for (0.5 points a point) and whether it passes. `trial` names book
- * B's adjuster ("" for none).
+ * reading only and the decision early. `trial` names book B's adjuster ("" for none).
  */
 export interface TradingComparison {
   from: string;
@@ -459,7 +486,8 @@ export interface TradingComparison {
   trial: string;
   a: TradingBookRecord;
   b: TradingBookRecord;
-  verdict: { drawdownGain: number; returnCost: number; allowed: number; pass: boolean };
+  verdict: TradingBarVerdict;
+  decision: TradingDecision;
 }
 
 /** GET /api/trading/performance */
@@ -473,6 +501,8 @@ export interface TradingPerformance {
   benchmark: TradingBenchmark | null;
   /** Null without a book B, or before both books closed a day since it started. */
   comparison: TradingComparison | null;
+  /** The bar the account is also held against the benchmark by. */
+  bar: TradingBar;
 }
 
 export interface TradingLimitKey {

@@ -282,14 +282,14 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	return engine, cfg.Alerts, selector
 }
 
-// abMinDays is how many trading days the comparison of the paper books needs before it is judged
-// (STOCKS_TRADING_AB_MIN_DAYS).
-func abMinDays() int {
-	days, problems := trading.ABMinDaysFromEnv()
+// ownerBar is the owner's bar on the paper books' comparison and the backtest's adjusted run
+// (STOCKS_TRADING_AB_MIN_DAYS, STOCKS_TRADING_AB_MAX_DRAWDOWN_RISE).
+func ownerBar() trading.OwnerBar {
+	bar, problems := trading.OwnerBarFromEnv()
 	for _, p := range problems {
 		log.Print(p)
 	}
-	return days
+	return bar
 }
 
 // marketCalendar is the daily refresh of the holiday calendar from Toss's market calendar

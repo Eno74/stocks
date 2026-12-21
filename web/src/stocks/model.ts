@@ -1395,19 +1395,23 @@ export interface WeeklyTrading {
   ab: WeeklyAB | null;
 }
 
-/** One paper book over the compared days (fractions; turnover a year). */
+/** One paper book over the compared days (fractions but the yearly ratios, 0 in reviews made before they were kept; turnover a year). */
 export interface WeeklyABBook {
   return: number;
   cagr: number;
   maxDrawdown: number;
   volatility: number;
+  sharpe: number;
+  sortino: number;
+  calmar: number;
   turnover: number;
 }
 
 /**
  * Paper book A against book B up to the end of the week, over the `days` trading days both closed since
- * book B started. `enough`: `days` reaches `minDays`. drawdownGain, returnCost and allowed are the
- * owner's bar (fractions) and `pass` its verdict.
+ * book B started. `enough`: `days` reaches `minDays`. returnGain, sharpeGain, drawdownRise and
+ * drawdownLimit are the owner's bar (TradingBarVerdict), `pass` its verdict and `decision` what it says of
+ * book B; `decision` is '' in reviews made under the earlier bar, whose `pass` is not this bar's.
  */
 export interface WeeklyAB {
   from: string;
@@ -1417,10 +1421,12 @@ export interface WeeklyAB {
   enough: boolean;
   a: WeeklyABBook;
   b: WeeklyABBook;
-  drawdownGain: number;
-  returnCost: number;
-  allowed: number;
+  returnGain: number;
+  sharpeGain: number;
+  drawdownRise: number;
+  drawdownLimit: number;
   pass: boolean;
+  decision: 'adopt' | 'keep' | 'early' | '';
 }
 
 /** An expired thesis of the week: `close` is its deciding close on `date`, null when it had none. */
