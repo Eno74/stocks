@@ -127,10 +127,30 @@ var (
 	ErrEvent = errors.New("trading: event contradicts its intent")
 )
 
-// Ledger reads and writes the trading tables of the stocks database.
-type Ledger struct{ db *sql.DB }
+// BookID names a paper book (docs/trading.md 14): BookA runs the rules in use, BookB a trial
+// configuration beside it on the same inputs. Every ledger row names its book and a Ledger reads and
+// writes one book's rows only.
+type BookID string
 
-func NewLedger(db *sql.DB) *Ledger { return &Ledger{db: db} }
+const (
+	BookA BookID = "A"
+	BookB BookID = "B"
+)
+
+// Ledger reads and writes one book's rows of the trading tables of the stocks database.
+type Ledger struct {
+	db   *sql.DB
+	book BookID
+}
+
+// NewLedger is the ledger of book A, the only book of a database without a trial.
+func NewLedger(db *sql.DB) *Ledger { return NewBookLedger(db, BookA) }
+
+// NewBookLedger is the ledger of book.
+func NewBookLedger(db *sql.DB, book BookID) *Ledger { return &Ledger{db: db, book: book} }
+
+// Book is the book l reads and writes.
+func (l *Ledger) Book() BookID { return l.book }
 
 // State is the saved trading state.
 type State struct {
@@ -267,7 +287,8 @@ type rowQueryer interface {
 // started is when the trading state was first saved (its first mode audit row), zero when it never was.
 func (l *Ledger) started(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64
-	if err := l.db.QueryRowContext(ctx, `SELECT MIN(at) FROM trading_audit WHERE action = ?`, AuditMode).Scan(&at); err != nil {
+	if err := l.db.QueryRowContext(ctx, `SELECT MIN(at) FROM trading_audit WHERE book = ? AND action = ?`, l.book, AuditMode).
+		Scan(&at); err != nil {
 		return time.Time{}, err
 	}
 	if !at.Valid {
@@ -277,12 +298,12 @@ func (l *Ledger) started(ctx context.Context) (time.Time, error) {
 }
 
 // State reads the saved trading state: mode off and halted when none was saved.
-func (l *Ledger) State(ctx context.Context) (State, error) { return stateOf(ctx, l.db) }
+func (l *Ledger) State(ctx context.Context) (State, error) { return stateOf(ctx, l.db, l.book) }
 
-func stateOf(ctx context.Context, db rowQueryer) (State, error) {
+func stateOf(ctx context.Context, db rowQueryer, book BookID) (State, error) {
 	st := State{Mode: ModeOff, Halt: HaltHalted}
 	var at int64
-	err := db.QueryRowContext(ctx, `SELECT mode, halt, reason, changed_at, changed_by FROM trading_state WHERE id = 1`).
+	err := db.QueryRowContext(ctx, `SELECT mode, halt, reason, changed_at, changed_by FROM trading_state WHERE book = ?`, book).
 		Scan(&st.Mode, &st.Halt, &st.Reason, &at, &st.ChangedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
@@ -308,11 +329,11 @@ func (l *Ledger) SetState(ctx context.Context, next State, actor Actor, action A
 		return err
 	}
 	defer tx.Rollback()
-	prev, err := stateOf(ctx, tx)
+	prev, err := stateOf(ctx, tx, l.book)
 	if err != nil {
 		return err
 	}
-	if err := writeState(ctx, tx, prev, next, actor, action, at); err != nil {
+	if err := writeState(ctx, tx, l.book, prev, next, actor, action, at); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -346,7 +367,7 @@ func (l *Ledger) setMode(ctx context.Context, next func(State) (State, bool), ac
 		return State{}, false, err
 	}
 	defer tx.Rollback()
-	prev, err := stateOf(ctx, tx)
+	prev, err := stateOf(ctx, tx, l.book)
 	if err != nil {
 		return State{}, false, err
 	}
@@ -354,14 +375,14 @@ func (l *Ledger) setMode(ctx context.Context, next func(State) (State, bool), ac
 	if !change {
 		return prev, false, nil
 	}
-	if err := writeState(ctx, tx, prev, st, actor, AuditMode, at); err != nil {
+	if err := writeState(ctx, tx, l.book, prev, st, actor, AuditMode, at); err != nil {
 		return State{}, false, err
 	}
 	return st, true, tx.Commit()
 }
 
-// writeState saves next over prev and appends the audit row of the change, inside tx.
-func writeState(ctx context.Context, tx *sql.Tx, prev, next State, actor Actor, action AuditAction, at time.Time) error {
+// writeState saves book's state next over prev and appends the audit row of the change, inside tx.
+func writeState(ctx context.Context, tx *sql.Tx, book BookID, prev, next State, actor Actor, action AuditAction, at time.Time) error {
 	detail, err := json.Marshal(struct {
 		From stateDetail `json:"from"`
 		To   stateDetail `json:"to"`
@@ -369,20 +390,21 @@ func writeState(ctx context.Context, tx *sql.Tx, prev, next State, actor Actor, 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO trading_state (id, mode, halt, reason, changed_at, changed_by)
-		VALUES (1, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, halt = excluded.halt, reason = excluded.reason,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO trading_state (book, mode, halt, reason, changed_at, changed_by)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (book) DO UPDATE SET mode = excluded.mode, halt = excluded.halt, reason = excluded.reason,
 			changed_at = excluded.changed_at, changed_by = excluded.changed_by`,
-		next.Mode, next.Halt, next.Reason, at.UnixMilli(), actor.Kind); err != nil {
+		book, next.Mode, next.Halt, next.Reason, at.UnixMilli(), actor.Kind); err != nil {
 		return err
 	}
-	_, err = appendAudit(ctx, tx, AuditEntry{At: at, Actor: actor, Action: action, Detail: detail})
+	_, err = appendAudit(ctx, tx, book, AuditEntry{At: at, Actor: actor, Action: action, Detail: detail})
 	return err
 }
 
 // Limits reads the risk limits the owner set, the account's first, by sleeve and key.
 func (l *Ledger) Limits(ctx context.Context) ([]Limit, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, key, value, changed_at FROM trading_limits ORDER BY sleeve, key`)
+	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, key, value, changed_at FROM trading_limits WHERE book = ?
+		ORDER BY sleeve, key`, l.book)
 	if err != nil {
 		return nil, err
 	}
@@ -410,8 +432,8 @@ func (l *Ledger) SetLimit(ctx context.Context, sleeve, key string, value float64
 	}
 	defer tx.Rollback()
 	var prev *float64
-	if err := tx.QueryRowContext(ctx, `SELECT value FROM trading_limits WHERE sleeve = ? AND key = ?`, sleeve, key).
-		Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM trading_limits WHERE book = ? AND sleeve = ? AND key = ?`,
+		l.book, sleeve, key).Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	detail, err := json.Marshal(struct {
@@ -423,12 +445,12 @@ func (l *Ledger) SetLimit(ctx context.Context, sleeve, key string, value float64
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO trading_limits (sleeve, key, value, changed_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (sleeve, key) DO UPDATE SET value = excluded.value, changed_at = excluded.changed_at`,
-		sleeve, key, value, at.UnixMilli()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO trading_limits (book, sleeve, key, value, changed_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (book, sleeve, key) DO UPDATE SET value = excluded.value, changed_at = excluded.changed_at`,
+		l.book, sleeve, key, value, at.UnixMilli()); err != nil {
 		return err
 	}
-	if _, err := appendAudit(ctx, tx, AuditEntry{At: at, Actor: actor, Action: AuditLimit, Detail: detail}); err != nil {
+	if _, err := appendAudit(ctx, tx, l.book, AuditEntry{At: at, Actor: actor, Action: AuditLimit, Detail: detail}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -436,18 +458,18 @@ func (l *Ledger) SetLimit(ctx context.Context, sleeve, key string, value float64
 
 // AppendAudit records a change SetState and SetLimit do not cover (AuditRelease) and returns its id.
 func (l *Ledger) AppendAudit(ctx context.Context, e AuditEntry) (int64, error) {
-	return appendAudit(ctx, l.db, e)
+	return appendAudit(ctx, l.db, l.book, e)
 }
 
-func appendAudit(ctx context.Context, db execer, e AuditEntry) (int64, error) {
+func appendAudit(ctx context.Context, db execer, book BookID, e AuditEntry) (int64, error) {
 	var uid sql.NullInt64
 	var session []byte
 	if e.Actor.Kind == ActorWeb {
 		uid = sql.NullInt64{Int64: e.Actor.UserID, Valid: true}
 		session = e.Actor.Session
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO trading_audit (at, actor, action, user_id, session, detail) VALUES (?, ?, ?, ?, ?, ?)`,
-		e.At.UnixMilli(), e.Actor.Kind, e.Action, uid, session, string(e.Detail))
+	res, err := db.ExecContext(ctx, `INSERT INTO trading_audit (at, actor, action, user_id, session, detail, book)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, e.At.UnixMilli(), e.Actor.Kind, e.Action, uid, session, string(e.Detail), book)
 	if err != nil {
 		return 0, err
 	}
@@ -461,11 +483,12 @@ func (l *Ledger) Audit(ctx context.Context, n int) ([]AuditEntry, error) {
 
 // AuditBetween reads the audit rows written in [from, to), newest first.
 func (l *Ledger) AuditBetween(ctx context.Context, from, to time.Time) ([]AuditEntry, error) {
-	return l.audit(ctx, `WHERE at >= ? AND at < ? ORDER BY id DESC`, from.UnixMilli(), to.UnixMilli())
+	return l.audit(ctx, `AND at >= ? AND at < ? ORDER BY id DESC`, from.UnixMilli(), to.UnixMilli())
 }
 
 func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEntry, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, user_id, session, detail FROM trading_audit `+tail, args...)
+	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, user_id, session, detail FROM trading_audit
+		WHERE book = ? `+tail, append([]any{l.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -490,9 +513,10 @@ func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEn
 // RecordSignal appends a signal and returns its id.
 func (l *Ledger) RecordSignal(ctx context.Context, s Signal) (int64, error) {
 	res, err := l.db.ExecContext(ctx, `INSERT INTO trade_signals (sleeve, strategy, version, mode, as_of, symbol, target_kind, target,
-			evidence, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.Sleeve, s.Strategy, s.Version, s.Mode, s.AsOf.UnixMilli(), s.Symbol, s.TargetKind, s.Target, string(s.Evidence), s.CreatedAt.UnixMilli())
+			evidence, created_at, book)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.Sleeve, s.Strategy, s.Version, s.Mode, s.AsOf.UnixMilli(), s.Symbol, s.TargetKind, s.Target, string(s.Evidence),
+		s.CreatedAt.UnixMilli(), l.book)
 	if err != nil {
 		return 0, err
 	}
@@ -502,7 +526,8 @@ func (l *Ledger) RecordSignal(ctx context.Context, s Signal) (int64, error) {
 // Signals reads the signals created in [from, to), oldest first.
 func (l *Ledger) Signals(ctx context.Context, from, to time.Time) ([]Signal, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT id, sleeve, strategy, version, mode, as_of, symbol, target_kind, target, evidence, created_at
-		FROM trade_signals WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id`, from.UnixMilli(), to.UnixMilli())
+		FROM trade_signals WHERE book = ? AND created_at >= ? AND created_at < ? ORDER BY created_at, id`,
+		l.book, from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -536,8 +561,8 @@ func (l *Ledger) RecordIntent(ctx context.Context, in Intent) (int64, error) {
 	if in.RiskPassed {
 		state = StateSubmitting
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM trade_intents WHERE broker = ? AND symbol = ? AND state IN `+inFlight,
-			in.Broker, in.Symbol).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM trade_intents WHERE book = ? AND broker = ? AND symbol = ?
+			AND state IN `+inFlight, l.book, in.Broker, in.Symbol).Scan(&n); err != nil {
 			return 0, err
 		}
 		if n > 0 {
@@ -547,10 +572,12 @@ func (l *Ledger) RecordIntent(ctx context.Context, in Intent) (int64, error) {
 	signal := sql.NullInt64{Int64: in.SignalID, Valid: in.SignalID != 0}
 	limit := sql.NullFloat64{Float64: in.LimitPrice, Valid: in.LimitPrice != 0}
 	res, err := tx.ExecContext(ctx, `INSERT INTO trade_intents (client_order_id, sleeve, signal_id, broker, mode, symbol, market,
-			currency, side, order_type, quantity, limit_price, expected_amount, risk_passed, risk, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			currency, side, order_type, quantity, limit_price, expected_amount, risk_passed, risk, state, created_at, updated_at,
+			book)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.ClientOrderID, in.Sleeve, signal, in.Broker, in.Mode, in.Symbol, in.Market, in.Currency, in.Side, in.OrderType,
-		in.Quantity, limit, in.ExpectedAmount, in.RiskPassed, string(in.Risk), state, in.CreatedAt.UnixMilli(), in.CreatedAt.UnixMilli())
+		in.Quantity, limit, in.ExpectedAmount, in.RiskPassed, string(in.Risk), state, in.CreatedAt.UnixMilli(), in.CreatedAt.UnixMilli(),
+		l.book)
 	if err != nil {
 		return 0, err
 	}
@@ -584,7 +611,8 @@ func scanIntent(row scanner) (Intent, error) {
 }
 
 func (l *Ledger) intents(ctx context.Context, where string, args ...any) ([]Intent, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE `+where+` ORDER BY created_at, id`, args...)
+	rows, err := l.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE book = ? AND `+where+
+		` ORDER BY created_at, id`, append([]any{l.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +630,7 @@ func (l *Ledger) intents(ctx context.Context, where string, args ...any) ([]Inte
 
 // Intent reads one intent; sql.ErrNoRows when there is none.
 func (l *Ledger) Intent(ctx context.Context, id int64) (Intent, error) {
-	return scanIntent(l.db.QueryRowContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE id = ?`, id))
+	return scanIntent(l.db.QueryRowContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE book = ? AND id = ?`, l.book, id))
 }
 
 // Intents reads the intents created in [from, to), oldest first.
@@ -617,7 +645,8 @@ func (l *Ledger) BrokerIntents(ctx context.Context, broker Broker, from, to time
 
 // RecentIntents reads the newest n intents, newest first.
 func (l *Ledger) RecentIntents(ctx context.Context, n int) ([]Intent, error) {
-	out, err := l.intents(ctx, `id IN (SELECT id FROM trade_intents ORDER BY created_at DESC, id DESC LIMIT ?)`, n)
+	out, err := l.intents(ctx, `id IN (SELECT id FROM trade_intents WHERE book = ? ORDER BY created_at DESC, id DESC LIMIT ?)`,
+		l.book, n)
 	slices.Reverse(out)
 	return out, err
 }
@@ -667,7 +696,8 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 	var brokerOrderID sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT state, sleeve, currency, quantity, broker_order_id,
 			(SELECT coalesce(max(filled_quantity), 0) FROM trade_order_events WHERE intent_id = i.id)
-		FROM trade_intents i WHERE id = ?`, e.IntentID).Scan(&state, &sleeve, &currency, &quantity, &brokerOrderID, &filled); err != nil {
+		FROM trade_intents i WHERE book = ? AND id = ?`, l.book, e.IntentID).
+		Scan(&state, &sleeve, &currency, &quantity, &brokerOrderID, &filled); err != nil {
 		return 0, err
 	}
 	next, ok := nextState(state, e.Kind)
@@ -687,11 +717,11 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 		return 0, fmt.Errorf("%w: another broker order id", ErrEvent)
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO trade_order_events (intent_id, sleeve, at, kind, filled_quantity, avg_price, fx,
-			broker_order_id, request_id, error_code)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			broker_order_id, request_id, error_code, book)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.IntentID, sleeve, e.At.UnixMilli(), e.Kind, sql.NullFloat64{Float64: e.FilledQuantity, Valid: e.FilledQuantity != 0},
 		sql.NullFloat64{Float64: e.AvgPrice, Valid: e.AvgPrice != 0}, sql.NullFloat64{Float64: e.FX, Valid: e.FX != 0},
-		nullString(e.BrokerOrderID), nullString(e.RequestID), nullString(e.ErrorCode))
+		nullString(e.BrokerOrderID), nullString(e.RequestID), nullString(e.ErrorCode), l.book)
 	if err != nil {
 		return 0, err
 	}
@@ -712,7 +742,7 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 func (l *Ledger) Events(ctx context.Context, intentID int64) ([]OrderEvent, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT id, intent_id, sleeve, at, kind, filled_quantity, avg_price, fx, broker_order_id,
 			request_id, error_code
-		FROM trade_order_events WHERE intent_id = ? ORDER BY id`, intentID)
+		FROM trade_order_events WHERE book = ? AND intent_id = ? ORDER BY id`, l.book, intentID)
 	if err != nil {
 		return nil, err
 	}
@@ -737,8 +767,8 @@ func (l *Ledger) Events(ctx context.Context, intentID int64) ([]OrderEvent, erro
 // filledOf is an intent's cumulative fills as its events report them.
 func (l *Ledger) filledOf(ctx context.Context, intentID int64) (float64, error) {
 	var filled float64
-	err := l.db.QueryRowContext(ctx, `SELECT coalesce(max(filled_quantity), 0) FROM trade_order_events WHERE intent_id = ?`,
-		intentID).Scan(&filled)
+	err := l.db.QueryRowContext(ctx, `SELECT coalesce(max(filled_quantity), 0) FROM trade_order_events
+		WHERE book = ? AND intent_id = ?`, l.book, intentID).Scan(&filled)
 	return filled, err
 }
 
@@ -749,7 +779,7 @@ func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
 			i.currency, i.side
 		FROM trade_order_events e JOIN trade_intents i ON i.id = e.intent_id
-		WHERE i.broker = ? AND e.filled_quantity > 0 ORDER BY e.id`, broker)
+		WHERE i.book = ? AND i.broker = ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +817,7 @@ type sleeveSymbol struct{ sleeve, symbol string }
 func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymbol]lastIntent, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, symbol, max(CASE WHEN risk_passed = 1 THEN created_at END),
 			max(CASE WHEN risk_passed = 0 THEN created_at END)
-		FROM trade_intents WHERE broker = ? GROUP BY sleeve, symbol`, broker)
+		FROM trade_intents WHERE book = ? AND broker = ? GROUP BY sleeve, symbol`, l.book, broker)
 	if err != nil {
 		return nil, err
 	}
@@ -814,7 +844,7 @@ func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymb
 // passedSince counts broker's intents that passed the risk check from since on, by sleeve.
 func (l *Ledger) passedSince(ctx context.Context, broker Broker, since time.Time) (map[string]int, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, count(*) FROM trade_intents
-		WHERE broker = ? AND risk_passed = 1 AND created_at >= ? GROUP BY sleeve`, broker, since.UnixMilli())
+		WHERE book = ? AND broker = ? AND risk_passed = 1 AND created_at >= ? GROUP BY sleeve`, l.book, broker, since.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -841,17 +871,17 @@ func (l *Ledger) RecordPositions(ctx context.Context, date string, broker Broker
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM trade_positions_daily WHERE date = ? AND broker = ? AND sleeve = ?`,
-		date, broker, sleeve); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM trade_positions_daily WHERE date = ? AND book = ? AND broker = ? AND sleeve = ?`,
+		date, l.book, broker, sleeve); err != nil {
 		return err
 	}
 	for _, p := range ps {
 		if p.Date != date || p.Broker != broker || p.Sleeve != sleeve {
 			return fmt.Errorf("trading: position %s is not of %s %s %s", p.Symbol, date, broker, sleeve)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO trade_positions_daily (date, broker, sleeve, symbol, currency, quantity,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO trade_positions_daily (date, book, broker, sleeve, symbol, currency, quantity,
 				avg_price, cost, close, fx)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Date, p.Broker, p.Sleeve, p.Symbol, p.Currency, p.Quantity, p.AvgPrice,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Date, l.book, p.Broker, p.Sleeve, p.Symbol, p.Currency, p.Quantity, p.AvgPrice,
 			p.Cost, p.Close, p.FX); err != nil {
 			return err
 		}
@@ -862,7 +892,7 @@ func (l *Ledger) RecordPositions(ctx context.Context, date string, broker Broker
 // Positions reads one broker's holdings snapshot of a day, by sleeve and symbol.
 func (l *Ledger) Positions(ctx context.Context, date string, broker Broker) ([]Position, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT date, broker, sleeve, symbol, currency, quantity, avg_price, cost, close, fx
-		FROM trade_positions_daily WHERE date = ? AND broker = ? ORDER BY sleeve, symbol`, date, broker)
+		FROM trade_positions_daily WHERE date = ? AND book = ? AND broker = ? ORDER BY sleeve, symbol`, date, l.book, broker)
 	if err != nil {
 		return nil, err
 	}
@@ -880,11 +910,11 @@ func (l *Ledger) Positions(ctx context.Context, date string, broker Broker) ([]P
 
 // RecordPnL writes one day's profit and loss of a sleeve, replacing an earlier computation of the same day.
 func (l *Ledger) RecordPnL(ctx context.Context, p DailyPnL) error {
-	_, err := l.db.ExecContext(ctx, `INSERT INTO trade_pnl_daily (date, broker, sleeve, realized, unrealized, fees, taxes, capital)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (date, broker, sleeve) DO UPDATE SET realized = excluded.realized, unrealized = excluded.unrealized,
+	_, err := l.db.ExecContext(ctx, `INSERT INTO trade_pnl_daily (date, book, broker, sleeve, realized, unrealized, fees, taxes, capital)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (date, book, broker, sleeve) DO UPDATE SET realized = excluded.realized, unrealized = excluded.unrealized,
 			fees = excluded.fees, taxes = excluded.taxes, capital = excluded.capital`,
-		p.Date, p.Broker, p.Sleeve, p.Realized, p.Unrealized, p.Fees, p.Taxes, p.Capital)
+		p.Date, l.book, p.Broker, p.Sleeve, p.Realized, p.Unrealized, p.Fees, p.Taxes, p.Capital)
 	return err
 }
 
@@ -892,7 +922,7 @@ func (l *Ledger) RecordPnL(ctx context.Context, p DailyPnL) error {
 // oldest first.
 func (l *Ledger) PnL(ctx context.Context, broker Broker, from, to string) ([]DailyPnL, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT date, broker, sleeve, realized, unrealized, fees, taxes, capital
-		FROM trade_pnl_daily WHERE broker = ? AND date >= ? AND date <= ? ORDER BY date, sleeve`, broker, from, to)
+		FROM trade_pnl_daily WHERE book = ? AND broker = ? AND date >= ? AND date <= ? ORDER BY date, sleeve`, l.book, broker, from, to)
 	if err != nil {
 		return nil, err
 	}

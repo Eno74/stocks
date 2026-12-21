@@ -14,17 +14,24 @@ import (
 // broker. Orders fill whole against trades after them (Match): a limit order once a trade goes through
 // its price, at its price; a market order at the trade plus paperSlippage. An order still open when the
 // continuous session it was placed in ends expires (canceled). It holds no cash (the risk check's
-// capital limit bounds the buys) and charges no fees or taxes.
+// capital limit bounds the buys) and charges no fees or taxes. Each book has an account of its own: a
+// broker sees and fills only its book's orders.
 type PaperBroker struct {
-	db  *sql.DB
-	now func() time.Time
+	db   *sql.DB
+	book BookID
+	now  func() time.Time
 }
 
 // paperSlippage is how much worse than the trade a paper market order fills.
 const paperSlippage = 0.001
 
-// NewPaperBroker is the paper broker of the stocks database db.
-func NewPaperBroker(db *sql.DB) *PaperBroker { return &PaperBroker{db: db, now: time.Now} }
+// NewPaperBroker is book A's paper broker of the stocks database db.
+func NewPaperBroker(db *sql.DB) *PaperBroker { return NewBookPaperBroker(db, BookA) }
+
+// NewBookPaperBroker is book's paper broker of the stocks database db.
+func NewBookPaperBroker(db *sql.DB, book BookID) *PaperBroker {
+	return &PaperBroker{db: db, book: book, now: time.Now}
+}
 
 func (p *PaperBroker) Broker() Broker { return BrokerPaper }
 
@@ -62,7 +69,8 @@ func (po paperOrder) status() OrderStatus {
 }
 
 func (p *PaperBroker) orders(ctx context.Context, where string, args ...any) ([]paperOrder, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE `+where+` ORDER BY id`, args...)
+	rows, err := p.db.QueryContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE book = ? AND `+where+` ORDER BY id`,
+		append([]any{p.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +98,9 @@ func (p *PaperBroker) Submit(ctx context.Context, o Order, clientOrderID string)
 		return "", err
 	}
 	defer tx.Rollback()
-	prev, err := scanPaper(tx.QueryRowContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE client_order_id = ?`, clientOrderID))
+	// Another book's order under the key is not answered: the key is unique, so the insert fails.
+	prev, err := scanPaper(tx.QueryRowContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE book = ? AND client_order_id = ?`,
+		p.book, clientOrderID))
 	switch {
 	case err == nil && prev.order == o:
 		return strconv.FormatInt(prev.id, 10), nil
@@ -102,7 +112,8 @@ func (p *PaperBroker) Submit(ctx context.Context, o Order, clientOrderID string)
 	if o.Side == SideSell {
 		var sellable float64
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(CASE side WHEN 'buy' THEN quantity ELSE -quantity END), 0)
-			FROM paper_orders WHERE symbol = ? AND (state = 'filled' OR side = 'sell' AND state = 'open')`, o.Symbol).Scan(&sellable); err != nil {
+			FROM paper_orders WHERE book = ? AND symbol = ? AND (state = 'filled' OR side = 'sell' AND state = 'open')`,
+			p.book, o.Symbol).Scan(&sellable); err != nil {
 			return "", err
 		}
 		if o.Quantity > sellable {
@@ -110,10 +121,10 @@ func (p *PaperBroker) Submit(ctx context.Context, o Order, clientOrderID string)
 		}
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO paper_orders (client_order_id, symbol, market, currency, side, order_type,
-			quantity, limit_price, state, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+			quantity, limit_price, state, created_at, book)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
 		clientOrderID, o.Symbol, o.Market, o.Currency, o.Side, o.OrderType, o.Quantity,
-		sql.NullFloat64{Float64: o.LimitPrice, Valid: o.LimitPrice != 0}, p.now().UnixMilli())
+		sql.NullFloat64{Float64: o.LimitPrice, Valid: o.LimitPrice != 0}, p.now().UnixMilli(), p.book)
 	if err != nil {
 		return "", err
 	}
@@ -138,7 +149,8 @@ func (p *PaperBroker) Cancel(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	res, err := p.db.ExecContext(ctx, `UPDATE paper_orders SET state = 'canceled' WHERE id = ? AND state = 'open'`, n)
+	res, err := p.db.ExecContext(ctx, `UPDATE paper_orders SET state = 'canceled' WHERE book = ? AND id = ? AND state = 'open'`,
+		p.book, n)
 	if err != nil {
 		return err
 	}
@@ -156,7 +168,7 @@ func (p *PaperBroker) Order(ctx context.Context, id string) (OrderStatus, error)
 	if err != nil {
 		return OrderStatus{}, err
 	}
-	po, err := scanPaper(p.db.QueryRowContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE id = ?`, n))
+	po, err := scanPaper(p.db.QueryRowContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE book = ? AND id = ?`, p.book, n))
 	if errors.Is(err, sql.ErrNoRows) {
 		return OrderStatus{}, ErrNoOrder
 	}
@@ -181,7 +193,7 @@ func (p *PaperBroker) OpenOrders(ctx context.Context) ([]OrderStatus, error) {
 // Holdings are the filled paper orders replayed in fill order, by symbol.
 func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT symbol, currency, side, quantity, avg_price, filled_at
-		FROM paper_orders WHERE state = 'filled' ORDER BY filled_at, id`)
+		FROM paper_orders WHERE book = ? AND state = 'filled' ORDER BY filled_at, id`, p.book)
 	if err != nil {
 		return nil, err
 	}

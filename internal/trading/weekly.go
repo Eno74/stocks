@@ -40,6 +40,9 @@ type Week struct {
 	Rejected []WeekCount
 	// Halts are the server's own halts and buy stops (actor auto), by trigger.
 	Halts []WeekCount
+	// AB is book A against book B up to the end of the week (compare.go); nil without a book B or before
+	// both closed a day since it started.
+	AB *Comparison
 }
 
 // WeekBook is the week of one sleeve or the account on its equity curve (equityCurve, the performance
@@ -108,6 +111,9 @@ func (a *API) Week(ctx context.Context, from, to string) (Week, error) {
 	}
 	if w.Benchmark, err = a.weekBenchmark(ctx, first, from, to); err != nil {
 		return Week{}, err
+	}
+	if w.AB, err = a.Compare(ctx, to); err != nil {
+		return Week{}, fmt.Errorf("compare the books: %w", err)
 	}
 	if err := a.weekCounts(ctx, &w, intents, broker); err != nil {
 		return Week{}, err

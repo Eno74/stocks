@@ -141,13 +141,20 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 	for symbol := range demoQuotes {
 		cfg.Universe[symbol] = true
 	}
-	e, err := NewPaperEngine(db, cfg)
+	// Book B beside it: the same mix with the EWMA cut of the momentum sleeve's new buys.
+	trial := cfg
+	trial.Adjuster = NewEWMAAdjuster(cfg.Sleeves, defaultEWMATarget, defaultEWMALambda, defaultEWMADays)
+	e, err := NewPaperBooks(db, cfg, trial)
 	if err != nil {
 		return nil, err
 	}
 	if err := seedDemoLedger(context.Background(), e.ledger, cfg.Sleeves, now); err != nil {
 		return nil, err
 	}
+	if err := seedDemoTrial(context.Background(), e.trial.ledger, cfg.Sleeves, now); err != nil {
+		return nil, err
+	}
+	e.trial.reconciled.Store(true)
 	quotes := map[string]Quote{}
 	for symbol, q := range demoQuotes {
 		q.At = now.Add(-3 * time.Second)
@@ -156,6 +163,26 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 	e.seen.Store(&seenMarket{at: now.Add(-20 * time.Second), mkt: market{quotes: quotes, usdkrw: demoUSDKRW}})
 	e.reconciled.Store(true)
 	return e, nil
+}
+
+// seedDemoTrial writes book B's made-up record to l: started with book A, the same two trading days at
+// closes of its own.
+func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Time) error {
+	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltActive, Reason: "STOCKS_TRADING_BOOK_B"}, Actor{Kind: ActorAuto},
+		AuditMode, now.Add(-74*time.Hour)); err != nil {
+		return err
+	}
+	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {1_400, 2_300}, "drift": {-900, 650}}
+	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
+		for _, s := range sleeves {
+			p := DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Unrealized: unrealized[s.ID][i],
+				Capital: PaperDefaults[LimitCapitalKRW] * s.Weight}
+			if err := l.RecordPnL(ctx, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Time) error {

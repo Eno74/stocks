@@ -151,7 +151,7 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return State{}, "", err
 	}
 	defer tx.Rollback()
-	prev, err := stateOf(ctx, tx)
+	prev, err := stateOf(ctx, tx, l.book)
 	if err != nil {
 		return State{}, "", err
 	}
@@ -163,7 +163,7 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return prev, "", err
 	}
 	next := State{Mode: prev.Mode, Halt: halt, Reason: r.Reason, ChangedAt: at, ChangedBy: r.Actor.Kind}
-	if err := writeState(ctx, tx, prev, next, r.Actor, action, at); err != nil {
+	if err := writeState(ctx, tx, l.book, prev, next, r.Actor, action, at); err != nil {
 		return State{}, "", err
 	}
 	if err := tx.Commit(); err != nil {

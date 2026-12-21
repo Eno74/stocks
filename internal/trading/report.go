@@ -59,6 +59,9 @@ type performanceJSON struct {
 	Account   *curveJSON     `json:"account"`
 	Sleeves   []curveJSON    `json:"sleeves"`
 	Benchmark *benchmarkJSON `json:"benchmark"`
+	// Comparison is book A against book B (compare.go); null without a book B or before both closed a
+	// day since it started.
+	Comparison *Comparison `json:"comparison"`
 }
 
 // benchmarkSymbol is the symbol the account is compared with: the first accumulating sleeve's (the
@@ -92,6 +95,9 @@ func (a *API) performance(ctx context.Context) (performanceJSON, error) {
 	now, broker := a.now(), a.broker()
 	start, today := tradingDay(started), tradingDay(now)
 	out.Start = new(start)
+	if out.Comparison, err = a.Compare(ctx, ""); err != nil {
+		return out, fmt.Errorf("compare the books: %w", err)
+	}
 	st, _, err := a.status(ctx)
 	if err != nil {
 		return out, err

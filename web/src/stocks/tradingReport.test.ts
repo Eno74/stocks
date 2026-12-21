@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TradingCurvePoint, TradingIntent, TradingRiskVerdict, TradingStatus } from '../lib/model.ts';
 import {
   auditText,
+  comparisonVerdict,
   curveStats,
   evidenceText,
   filterIntents,
@@ -43,6 +44,25 @@ describe('yardstick', () => {
   it('fails a deeper drawdown even with more return, and waits for a day to compare', () => {
     expect(yardstick({ returnRate: 0.1, maxDrawdown: 0.09 }, { returnRate: 0.05, maxDrawdown: 0.08 }).meets).toBe(false);
     expect(yardstick({ returnRate: null, maxDrawdown: 0 }, { returnRate: null, maxDrawdown: 0 }).meets).toBeNull();
+  });
+});
+
+describe('comparisonVerdict', () => {
+  const verdict = { drawdownGain: 0.021, returnCost: 0.009, allowed: 0.0105, pass: true };
+
+  it('writes what book B gave and took in points and warns of a short sample', () => {
+    const short = comparisonVerdict({ days: 10, minDays: 126, enough: false, verdict });
+    expect(short.line).toBe('낙폭 +2.10%p 개선 · 연수익 −0.90%p · 양보 한도 1.05%p → 통과');
+    expect(short.warning).toBe('표본 부족: 거래일 10일 / 최소 126일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.');
+    expect(comparisonVerdict({ days: 130, minDays: 126, enough: true, verdict }).warning).toBeNull();
+  });
+
+  it('fails a book that fell deeper and allows it nothing', () => {
+    const worse = comparisonVerdict({ days: 130, minDays: 126, enough: true,
+      verdict: { drawdownGain: -0.01, returnCost: -0.02, allowed: -0.005, pass: false } });
+    expect(worse.pass).toBe(false);
+    expect(worse.line).toContain('악화');
+    expect(worse.line).toContain('양보 한도 0.00%p → 미통과');
   });
 });
 

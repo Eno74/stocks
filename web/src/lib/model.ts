@@ -355,6 +355,41 @@ export interface TradingBenchmark {
   points: TradingCurvePoint[];
 }
 
+/**
+ * One paper book over the compared days, as fractions: the return, that return a year, the deepest fall
+ * from a high, the yearly volatility and half the won traded over the mean equity, a year.
+ */
+export interface TradingBookRecord {
+  book: 'A' | 'B';
+  /** The book's halt state now. */
+  halt: TradingHalt;
+  return: number;
+  cagr: number;
+  maxDrawdown: number;
+  volatility: number;
+  turnover: number;
+  orders: number;
+}
+
+/**
+ * Paper book A (the rules in use) against book B (the trial) over the `days` trading days both closed
+ * since book B started. `enough` is whether `days` reaches `minDays`; before that the verdict is a
+ * reading only. verdict: how much smaller book B's maximum drawdown is, how much lower its yearly
+ * return, the cost that gain pays for (0.5 points a point) and whether it passes. `trial` names book
+ * B's adjuster ("" for none).
+ */
+export interface TradingComparison {
+  from: string;
+  to: string;
+  days: number;
+  minDays: number;
+  enough: boolean;
+  trial: string;
+  a: TradingBookRecord;
+  b: TradingBookRecord;
+  verdict: { drawdownGain: number; returnCost: number; allowed: number; pass: boolean };
+}
+
 /** GET /api/trading/performance */
 export interface TradingPerformance {
   /** The trading day the ledger started; null before. */
@@ -364,6 +399,8 @@ export interface TradingPerformance {
   sleeves: TradingCurve[];
   /** Null without an accumulating sleeve, its closes, or a close before the start. */
   benchmark: TradingBenchmark | null;
+  /** Null without a book B, or before both books closed a day since it started. */
+  comparison: TradingComparison | null;
 }
 
 export interface TradingLimitKey {

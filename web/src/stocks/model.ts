@@ -1285,6 +1285,36 @@ export interface WeeklyTrading {
   held: WeeklyCount[];
   rejected: WeeklyCount[];
   halts: WeeklyCount[];
+  /** Null without a paper book B, before both books closed a day, and in reviews made before there was one. */
+  ab: WeeklyAB | null;
+}
+
+/** One paper book over the compared days (fractions; turnover a year). */
+export interface WeeklyABBook {
+  return: number;
+  cagr: number;
+  maxDrawdown: number;
+  volatility: number;
+  turnover: number;
+}
+
+/**
+ * Paper book A against book B up to the end of the week, over the `days` trading days both closed since
+ * book B started. `enough`: `days` reaches `minDays`. drawdownGain, returnCost and allowed are the
+ * owner's bar (fractions) and `pass` its verdict.
+ */
+export interface WeeklyAB {
+  from: string;
+  to: string;
+  days: number;
+  minDays: number;
+  enough: boolean;
+  a: WeeklyABBook;
+  b: WeeklyABBook;
+  drawdownGain: number;
+  returnCost: number;
+  allowed: number;
+  pass: boolean;
 }
 
 /** An expired thesis of the week: `close` is its deciding close on `date`, null when it had none. */

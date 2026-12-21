@@ -4,6 +4,7 @@
 import { formatFixed, formatKrw, formatSigned, formatUsd, MISSING } from '../lib/format.ts';
 import type {
   TradingAuditEntry,
+  TradingComparison,
   TradingCurvePoint,
   TradingIntent,
   TradingPremium,
@@ -29,6 +30,26 @@ export function priceText(value: number, currency: 'KRW' | 'USD'): string {
 /** A fraction as a percentage with one decimal: 0.1234 → 12.3%. */
 export function percentText(fraction: number): string {
   return `${formatFixed(fraction * 100, 1)}%`;
+}
+
+/**
+ * The owner's bar on the paper books' comparison, as the screens write it: what book B gave and took
+ * against book A in percent points, whether that passes, and the warning of a sample too short to judge
+ * (null with enough days).
+ */
+export function comparisonVerdict(c: Pick<TradingComparison, 'days' | 'minDays' | 'enough' | 'verdict'>): {
+  line: string;
+  pass: boolean;
+  warning: string | null;
+} {
+  const v = c.verdict;
+  const points = (fraction: number) => `${formatSigned(fraction * 100, 2)}%p`;
+  return {
+    line: `낙폭 ${points(v.drawdownGain)} ${v.drawdownGain > 0 ? '개선' : v.drawdownGain < 0 ? '악화' : '변화 없음'} · 연수익 ${
+      points(-v.returnCost)} · 양보 한도 ${formatFixed(Math.max(0, v.allowed) * 100, 2)}%p → ${v.pass ? '통과' : '미통과'}`,
+    pass: v.pass,
+    warning: c.enough ? null : `표본 부족: 거래일 ${c.days}일 / 최소 ${c.minDays}일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.`,
+  };
 }
 
 /** "12. 21. 14:03" in Seoul. */

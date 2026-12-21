@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,8 +83,9 @@ type Costs struct {
 
 // BacktestConfig is one run: the sleeves, the trading capital in won, the Seoul dates From to To
 // (inclusive), the won per dollar of every dollar symbol (no USD/KRW history is stored; 0 refuses them),
-// the costs, the symbol held whole from the start as the yardstick ("" for none), and the thresholds of
-// the market checks (zero fields take their defaults).
+// the costs, the symbol held whole from the start as the yardstick ("" for none), the thresholds of
+// the market checks (zero fields take their defaults), and the adjuster of the sleeves' new buys (nil:
+// none), applied as the engine applies it.
 type BacktestConfig struct {
 	Sleeves   []Sleeve
 	Capital   float64
@@ -92,6 +94,7 @@ type BacktestConfig struct {
 	Costs     Costs
 	Benchmark string
 	Guard     Guard
+	Adjuster  Adjuster
 }
 
 // BacktestResult sums up a run. Amounts are won; returns, drawdowns and the volatility are fractions.
@@ -118,6 +121,21 @@ type BacktestResult struct {
 	Coverage      []BacktestCoverage `json:"coverage"`
 	MarketActions []MarketAction     `json:"marketActions"`
 	Credit        *CreditResult      `json:"credit,omitempty"`
+	Adjust        *AdjustResult      `json:"adjust,omitempty"`
+}
+
+// AdjustResult is what the adjuster of a run's new buys did (nil without one): each signal it gave a
+// multiplier, oldest first.
+type AdjustResult struct {
+	Source  string       `json:"source"`
+	Signals []AdjustSign `json:"signals"`
+}
+
+// AdjustSign is one sleeve's adjustment under one key: the multiplier of its new buys.
+type AdjustSign struct {
+	Sleeve     string  `json:"sleeve"`
+	Key        string  `json:"key"`
+	Multiplier float64 `json:"multiplier"`
 }
 
 // CreditResult is what the dual momentum's credit rule judged over a run (nil without the rule on):
@@ -212,6 +230,8 @@ type backtest struct {
 	bench    *holding
 	halted   string // the trading day a circuit breaker stopped
 	actions  []MarketAction
+	pins     map[sleeveSymbol]adjustPin
+	adjusted *AdjustResult
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -265,7 +285,11 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	cfg.Guard = cfg.Guard.withDefaults()
 	b := &backtest{cfg: cfg, data: data, ledger: l, account: ResolveLimits(nil, PaperDefaults, nil),
 		sessions: map[string]map[string]bool{"KR": {}, "US": {}}, books: map[string]*positions{}, today: map[string]*flows{},
-		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{}}
+		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{},
+		pins: map[sleeveSymbol]adjustPin{}}
+	if cfg.Adjuster != nil {
+		b.adjusted = &AdjustResult{Signals: []AdjustSign{}}
+	}
 	b.account[LimitCapitalKRW] = cfg.Capital
 	for _, ph := range data.Prices {
 		for _, bar := range ph.Bars {
@@ -598,7 +622,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		}
 		d := s.Strategy.Decide(snap)
 		b.rests[s.ID] = d.Rest
-		return ran{index: i, sleeve: s, limits: limits, d: d}
+		return ran{index: i, sleeve: s, limits: limits, d: d, adjust: b.adjustment(s.ID, snap)}
 	}
 	for i, s := range b.cfg.Sleeves {
 		if s.Strategy == nil {
@@ -636,7 +660,12 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			if !ok {
 				continue
 			}
-			if qty := want - b.books[r.sleeve.ID].held(target.Symbol); qty < 0 || qty > 0 && !holdBuys {
+			held := b.books[r.sleeve.ID].held(target.Symbol)
+			if holdBuys && want > held {
+				continue
+			}
+			want = adjustPinned(b.pins, r.adjust, r.sleeve.ID, target.Symbol, want, held)
+			if qty := want - held; qty != 0 {
 				if err := b.fill(ctx, t, r.sleeve, target, q, qty); err != nil {
 					return err
 				}
@@ -652,6 +681,27 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		}
 	}
 	return nil
+}
+
+// adjustment asks the run's adjuster for the adjustment of sleeve's new buys on snap, as the engine
+// does, and keeps each new key's multiplier for the result; nil without an adjuster or an adjustment.
+func (b *backtest) adjustment(sleeve string, snap Snapshot) *AdjustRecord {
+	if b.cfg.Adjuster == nil {
+		return nil
+	}
+	a := b.cfg.Adjuster.Adjust(sleeve, snap)
+	if a == (Adjustment{}) {
+		return nil
+	}
+	rec := checkAdjustment(a)
+	if rec.Fallback != "" {
+		return &rec
+	}
+	b.adjusted.Source = rec.Source
+	if sign := (AdjustSign{sleeve, rec.Key, rec.Multiplier}); !slices.Contains(b.adjusted.Signals, sign) {
+		b.adjusted.Signals = append(b.adjusted.Signals, sign)
+	}
+	return &rec
 }
 
 func (b *backtest) fee(market string) float64 {
@@ -805,7 +855,7 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
 	r := BacktestResult{From: b.days[0], To: b.days[len(b.days)-1], Days: len(b.days), Capital: b.cfg.Capital,
 		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist,
-		MarketActions: b.actions}
+		MarketActions: b.actions, Adjust: b.adjusted}
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
 	mean := 0.0
