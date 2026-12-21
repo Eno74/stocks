@@ -622,6 +622,28 @@ STOCKS_TRADING_SYMBOLS=360750,153130,069500,379800,133690,396500,411060,453850,1
 
 **판정(2026-12-21, 운영 DB 사본, 수치는 11절에 따라 저장소에 남기지 않는다)**: FRED가 이 시리즈를 최근 3년 치만 주므로(2023-12부터) 변화를 잴 수 있는 가장 긴 구간은 2024-01부터다. 2024-12-21부터와 2024-01-02부터 두 구간을 조합 전체와 모멘텀 묶음만으로, 꺼짐과 `CUT=0.5`(기본 기준값)로 돌렸다(11절 `-hy-spread`). **기본 기준값으로는 어느 월말도 위험 상태가 아니었다**: 이 기간 하이일드 스프레드는 5%를 넘지 않았고, 2025년 4월의 급등은 달 중간이라 월말 기준으로는 30일 상승폭이 1%p에 못 미쳤다. 그래서 두 구간 모두 계좌 최대낙폭·연수익·변동성·회전율이 꺼짐과 같았다. 기준(낙폭 1%p 개선마다 연수익 0.5%p 양보까지, 11절 '해석할 때')을 채울 낙폭 개선이 없으므로 **기준 미달: 기본값은 꺼짐이고 환경변수로만 켠다.** 상승폭 기준을 0.5%p로 낮춘 경우(자료를 본 뒤에 고른 값이라 기본값 후보가 아니다)에는 2026-11 월말 하나가 위험 상태였지만 그때 모멘텀 묶음은 이미 칸을 다 채우고 있어 새 매수가 없었고, 결과는 역시 같았다. 이 묶음은 한 후보를 몇 달씩 들고 바꿀 때만 사므로 새 매수만 줄이는 규칙은 걸릴 기회가 적다. 표본에 신용 경색(스프레드 5% 초과)이 한 번도 없어 효과는 아직 판단할 수 없고, 저장본이 쌓이면 다시 본다.
 
+### 이동평균으로 현금 전환 (옵션, 2026-12-21)
+
+듀얼 모멘텀의 절대 모멘텀(고른 후보의 12개월 수익이 현금 종목보다 높아야 그 칸을 채운다) 대신, 또는 그와 함께 이동평균으로 현금 ETF로 돌릴지 본 규칙이다. 근거는 이동평균 전략과 시계열 모멘텀은 수익의 상관이 높지만 이동평균이 먼저 움직여 위험조정 성과가 더 높았다는 국내 연구(이민규 2024, KCI ART003053923)와 10개월 이동평균 규칙(Faber 2007)이다. 기본값은 꺼짐(지금 규칙)이고 `STOCKS_TRADING_MOMENTUM_FILTER`로 켠다.
+
+- **이동평균**: 월말(위와 같은 지난달 KRX 마지막 거래일)의 수정 종가와, 그 달을 포함해 `STOCKS_TRADING_MOMENTUM_MA_MONTHS`개월 동안 달마다의 마지막 수정 종가의 평균이다. 결정 날짜(월말) 뒤의 종가는 읽지 않는다. 엔진이 읽는 일봉(약 14개월)에 맞춰 12개월까지만 받는다.
+- **`ma`**: 순위(12개월 수익 상위 `STOCKS_TRADING_MOMENTUM_TOP`개)는 그대로이고, 고른 후보의 월말 종가가 이동평균보다 **높을 때만** 그 칸을 후보로 채운다. 같거나 낮으면 그 칸은 현금 ETF다. 현금 수익과는 비교하지 않는다(현금 종목의 종가는 지금처럼 있어야 한다).
+- **`both`**: 현금 수익보다 높고 이동평균보다도 높아야 그 칸을 후보로 채운다. 지금 규칙보다 항상 현금 ETF로 더 자주 간다.
+- 고른 후보의 달마다 종가가 하나라도 없으면 아무것도 바꾸지 않고 쉰다(`no month-end close of a pick for its moving average`). 매도·현금 ETF 줄이기·신용 스프레드 규칙은 위 절 그대로다.
+- **기록**: 전략 버전이 `ma`면 4, `both`면 6이고 신용 스프레드 규칙을 같이 켜면 1을 더한다(꺼진 2, 신용 규칙만 켠 3과 신호가 섞이지 않는다). 신호 근거에 고른 후보마다 `ma_gap_<종목>`(월말 종가 ÷ 이동평균 − 1)이 남는다.
+
+| 환경변수 | 기본값 | 뜻 |
+|---|---|---|
+| `STOCKS_TRADING_MOMENTUM_FILTER` | `cash`(꺼짐) | `cash`는 지금 규칙, `ma`는 이동평균만, `both`는 둘 다 |
+| `STOCKS_TRADING_MOMENTUM_MA_MONTHS` | 10 | 이동평균 개월 수(2~12). `ma`·`both`일 때만 읽는다 |
+
+**판정(2026-12-21, 운영 DB 사본, 수치는 11절에 따라 저장소에 남기지 않는다)**: 저장된 069500 야후 이력이 2007-02부터 2009-04까지 비어 있고 현금 종목 153130은 2012-02 상장이라 2008년 금융위기는 넣지 못했다. 그래서 실제 자료만 쓰는 가장 긴 2013-03부터 2026-12까지와, 2012-02 전의 현금 종목을 한국은행 기준금리로 이자가 붙는 가상의 값으로 채운 2010-05부터 2026-12까지 두 자료를 각각 절반(앞 구간은 횡보장, 뒤 구간에 2020년 코로나와 2022년 하락)으로 나눠, 모멘텀 묶음만과 기본 조합으로 지금 규칙, `ma`와 `both`의 6·10·12개월을 돌렸다(11절 '운영 DB 사본으로 돌리기'). 저장된 토스 일봉이 분배금까지 수정된 가격이라(아래 '어떻게 돌리나'는 분할만 반영한 가격으로 보고 분배금을 따로 넣는다) 분배금이 겹치고 토스 이력이 시작하는 날 값이 끊기므로, 이 판정은 사본에서 네 ETF의 토스 일봉을 지우고 야후 가격만으로 돌렸다. 백테스트 자체의 수정은 따로 한다.
+
+- 뒤 구간에서는 여섯 변형 모두 모멘텀 묶음과 계좌의 최대낙폭이 줄고 연수익이 같거나 늘었다.
+- `ma`는 앞 구간에서 세 개월 수 모두 낙폭이 커지고 연수익이 줄었다(횡보장에서 신호가 자주 뒤집혀 사고판다). 주문 수도 늘었다. **기준 미달.**
+- `both`는 앞 구간에서 10·12개월이면 낙폭이 지금 규칙과 같아 기준(낙폭을 줄여야 한다)을 넘지 못했고, 가상 현금 자료의 앞 구간에서는 10개월이 낙폭을 키웠다. 6개월만 두 자료의 두 구간 모두에서 모멘텀 묶음 낙폭을 줄이고 연수익이 늘었으며, 계좌로는 실제 자료의 앞 구간에서 낙폭이 지금 규칙과 거의 같았다(아주 조금 컸고 연수익은 높았다).
+- 그래서 **기본값은 지금 규칙(`cash`)**이다. 기본 10개월은 기준 미달이고, 넘은 6개월은 같은 자료를 보고 고른 값이라 기본값으로 삼지 않는다(11절 '해석할 때'). 켠다면 `both`와 6개월을 장부 B(14절, `STOCKS_TRADING_B_MOMENTUM_FILTER=both`, `STOCKS_TRADING_B_MOMENTUM_MA_MONTHS=6`)에서 먼저 견준다.
+
 ### 실적 발표 뒤 드리프트 (`drift`)
 
 - 후보(`STOCKS_TRADING_DRIFT_SYMBOLS`)마다 저장된 최신 분기 실적(알파 밴티지 `stock_quarterly_eps`)의 발표 EPS가 **발표 전에 저장된** 평균 추정치보다 높으면(추정치 절대값 0.01달러 이상) 발표 뒤 첫 정규장부터 NYSE 20거래일 동안 든다. 장 전 발표(`pre`)는 그날 장부터, 장 후 발표와 시각 모름은 다음 거래일 장부터다.
@@ -681,6 +703,9 @@ STOCKS_TRADING_DCA_START=2027-01
 STOCKS_TRADING_DRIFT_SYMBOLS=
 # 신용 스프레드로 모멘텀 신규 매수 줄이기(옵션, 위 절): 0은 꺼짐, 0.5는 위험 상태에서 후보 칸의 절반만
 STOCKS_TRADING_MOMENTUM_CREDIT_CUT=0
+# 이동평균으로 현금 전환(옵션, 위 절): cash는 지금 규칙, ma는 이동평균만, both는 둘 다
+STOCKS_TRADING_MOMENTUM_FILTER=cash
+STOCKS_TRADING_MOMENTUM_MA_MONTHS=10
 ```
 
 종합 판단 묶음을 켜려면 조합에 그 묶음을 적고, 관심 종목 중 사고팔게 할 개별 주식을 `STOCKS_TRADING_SYMBOLS`에 더한다(관심 종목에 있어도 여기에 없으면 후보가 아니다). 기본 자금에서는 한 주가 100,000원을 넘는 종목은 사지 못한다(위 '매수').
@@ -818,8 +843,9 @@ sudo install -o "$USER" -m 600 /home/apps/stocks/data/backups/stocks-YYYYMMDD.db
 rm -rf /tmp/stocks-bt /tmp/stocks-backtest                # 사본 삭제
 ```
 
+- 이동평균 현금 전환(9절)을 비교하려면 `STOCKS_TRADING_MOMENTUM_FILTER`를 비우고 한 번, `ma`나 `both`(`STOCKS_TRADING_MOMENTUM_MA_MONTHS`로 개월 수)로 한 번 같은 기간으로 돌린다. 기간 앞에 듀얼 모멘텀이 상장하지 않은 후보(379800은 2021-04)나 적립 종목(360750은 2020-08)이 한 봉도 없으면 백테스트가 멈추므로, 그런 구간은 `STOCKS_TRADING_MOMENTUM_SYMBOLS=069500`(그 전에는 어차피 순위에 들지 못한다)과 적립 묶음을 뺀 조합(`STOCKS_TRADING_SLEEVES=cash:0.25,momentum:0.15,drift:0.05`, 적립 종목이 없던 때처럼 그 몫은 원화로 남는다)으로 돌린다.
 - 신용 스프레드 규칙(9절)을 비교하려면 `STOCKS_TRADING_MOMENTUM_CREDIT_CUT`을 비우고 한 번, `0.5`로 한 번 같은 기간으로 돌린다. 저장본은 약 400일 치라 그보다 긴 구간은 FRED의 공개 내려받기(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2`, 키 없음, 최근 3년 치)를 사본 옆 디렉터리에 받아 `-hy-spread`로 준다. 이 파일도 사본과 함께 지운다.
-- 운영에서 묶음 변수(`STOCKS_TRADING_SLEEVES`, `STOCKS_TRADING_*_SYMBOL(S)`, `STOCKS_TRADING_DCA_*`, `STOCKS_TRADING_JUDGMENT_*`, `STOCKS_TRADING_MOMENTUM_CREDIT_*`)를 바꿨다면 같은 값을 환경변수로 주고 돌린다. 비우면 9절의 기본 조합이다. 종합 판단 묶음을 더한 조합과 비교하려면 비우고 한 번, `STOCKS_TRADING_SLEEVES=dca:0.55,cash:0.15,momentum:0.15,drift:0.05,judgment:0.10`으로 한 번, 같은 기간·비용·환율(`-usdkrw`)로 돌린다.
+- 운영에서 묶음 변수(`STOCKS_TRADING_SLEEVES`, `STOCKS_TRADING_*_SYMBOL(S)`, `STOCKS_TRADING_DCA_*`, `STOCKS_TRADING_JUDGMENT_*`, `STOCKS_TRADING_MOMENTUM_CREDIT_*`, `STOCKS_TRADING_MOMENTUM_FILTER`·`_MA_MONTHS`)를 바꿨다면 같은 값을 환경변수로 주고 돌린다. 비우면 9절의 기본 조합이다. 종합 판단 묶음을 더한 조합과 비교하려면 비우고 한 번, `STOCKS_TRADING_SLEEVES=dca:0.55,cash:0.15,momentum:0.15,drift:0.05,judgment:0.10`으로 한 번, 같은 기간·비용·환율(`-usdkrw`)로 돌린다.
 - 출력 끝의 종목별 범위에 `starts after the run needs it`가 있으면 그 종목의 이력이 모자란 것이다. 수집이 아직 안 끝났으면 다음 날 백업으로 다시 돌리고, 상장이 늦은 종목이면 그 기간은 그 전략이 쉰다(아래).
 - 결과(수치, 원장 파일)는 시세에서 나온 것이라 저장소·PR·스크린샷에 넣지 않는다(`architecture.md` 5절).
 
@@ -1053,7 +1079,7 @@ stocks-linux-amd64 replay -db <사본> -from 2027-01-04 -to 2027-01-29 -raw
 |---|---|---|
 | `STOCKS_TRADING_BOOK_B` | 꺼짐 | `on`이면 장부 B를 돌린다(`off`·빈 값이면 끔, 다른 값은 끄고 변수 이름만 로그에 남긴다) |
 | `STOCKS_TRADING_B_SLEEVES` | 장부 A의 `STOCKS_TRADING_SLEEVES` | 장부 B의 묶음 비중(형식은 9절 '운영에서 켜기') |
-| `STOCKS_TRADING_B_<이름>` | 장부 A의 `STOCKS_TRADING_<이름>` | 묶음 변수(`DCA_*`, `CASH_SYMBOL`, `MOMENTUM_SYMBOLS`·`MOMENTUM_TOP`·`MOMENTUM_CREDIT_*`, `DRIFT_SYMBOLS`, `JUDGMENT_*`)의 장부 B 값. 비우면 장부 A의 값이다. 옵션 규칙을 장부 B에서만 켜려면 예를 들어 `STOCKS_TRADING_B_MOMENTUM_CREDIT_CUT=0.5` |
+| `STOCKS_TRADING_B_<이름>` | 장부 A의 `STOCKS_TRADING_<이름>` | 묶음 변수(`DCA_*`, `CASH_SYMBOL`, `MOMENTUM_SYMBOLS`·`MOMENTUM_TOP`·`MOMENTUM_CREDIT_*`·`MOMENTUM_FILTER`·`MOMENTUM_MA_MONTHS`, `DRIFT_SYMBOLS`, `JUDGMENT_*`)의 장부 B 값. 비우면 장부 A의 값이다. 옵션 규칙을 장부 B에서만 켜려면 예를 들어 `STOCKS_TRADING_B_MOMENTUM_CREDIT_CUT=0.5` |
 | `STOCKS_TRADING_B_ADJUST` | `ewma` | 장부 B의 보정 훅: `ewma`(아래) 또는 `off` |
 | `STOCKS_TRADING_B_EWMA_TARGET` | 0.15 | EWMA 축소의 목표 연 변동성(0.01~2) |
 | `STOCKS_TRADING_B_EWMA_LAMBDA` | 0.94 | 하루 감쇠(0.5~0.999) |
