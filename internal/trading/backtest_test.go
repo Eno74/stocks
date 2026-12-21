@@ -472,6 +472,66 @@ func TestBacktestCosts(t *testing.T) {
 	near("ETF taxes", res.Taxes, 100)
 }
 
+// A stand-in history takes the whole time up to its last date and the stored bars and closes the time
+// after it: a stored island before a gap gives way, the strategy sees stand-in prices and closes before
+// the cutover and stored ones from it, the result names the span, and the caller's data stays as given.
+func TestBacktestStandIns(t *testing.T) {
+	data := madeUpData(t, "2022-03-01", "2022-06-30", madeUpSymbol{"9S0001", "KR", 20_000, 0.0002})
+	stored := data.Prices["9S0001"]
+	island := []Bar{}
+	for _, d := range []string{"2022-01-03", "2022-01-04", "2022-01-05", "2022-01-06", "2022-01-07"} {
+		island = append(island, Bar{Date: d, Open: 30_000, Close: 30_000})
+		data.Daily["9S0001"] = append([]Close{{Date: d, Close: 30_000}}, data.Daily["9S0001"]...)
+	}
+	stored.Bars = append(island, stored.Bars...)
+	data.Prices["9S0001"] = stored
+	stand := Synthetic{Source: "made up", Market: "KR", Currency: "KRW"}
+	for d := time.Date(2021, 12, 1, 0, 0, 0, 0, shared.Seoul); d.Month() != 3; d = d.AddDate(0, 0, 1) {
+		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		date := d.Format(shared.DateLayout)
+		stand.Bars = append(stand.Bars, Bar{Date: date, Open: 499, Close: 500})
+		stand.Closes = append(stand.Closes, Close{Date: date, Close: 400})
+	}
+	data.Synthetic = map[string]Synthetic{"9S0001": stand}
+	var seen []Snapshot
+	cfg := BacktestConfig{Sleeves: []Sleeve{{ID: "cash", Weight: 1, PositionWeight: 1,
+		Strategy: spied{Park{Symbol: "9S0001"}, &seen}}}, Capital: 1_000_000, From: "2022-01-03", To: "2022-04-29"}
+	res, err := Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SyntheticSpan{{Symbol: "9S0001", Source: "made up", From: "2021-12-01", To: "2022-02-28", Replaced: 5, Days: 41}}
+	if !reflect.DeepEqual(res.Synthetic, want) {
+		t.Errorf("spans %+v, want %+v", res.Synthetic, want)
+	}
+	for _, s := range seen {
+		today := s.Now.In(shared.Seoul).Format(shared.DateLayout)
+		q := s.Quotes["9S0001"]
+		if stand := today <= "2022-02-28"; stand != (q.Price < 1_000) {
+			t.Fatalf("on %s the quote is %v", today, q.Price)
+		}
+		for _, c := range s.Daily["9S0001"] {
+			if stand := c.Date <= "2022-02-28"; stand != (c.Close == 400) {
+				t.Fatalf("on %s the close of %s is %v", today, c.Date, c.Close)
+			}
+		}
+	}
+	if len(seen) == 0 || seen[len(seen)-1].Daily["9S0001"][0].Date != "2021-12-01" {
+		t.Fatal("the stand-in closes do not reach back before the cutover")
+	}
+	if got := data.Prices["9S0001"].Bars; len(got) != len(stored.Bars) || got[0].Date != "2022-01-03" {
+		t.Errorf("the caller's bars changed: %d from %s", len(got), got[0].Date)
+	}
+
+	stand.Market = "US"
+	data.Synthetic["9S0001"] = stand
+	if _, err := Backtest(context.Background(), backtestLedger(t), cfg, data); !errors.Is(err, ErrBacktest) {
+		t.Errorf("a stand-in of another market: %v", err)
+	}
+}
+
 // A run refuses a span, capital or symbol it cannot replay.
 func TestBacktestRefuses(t *testing.T) {
 	data := madeUpData(t, "2023-01-02", "2023-03-31", madeUpSymbol{"9C0001", "KR", 10_000, 0}, madeUpSymbol{"CUS", "US", 10, 0})

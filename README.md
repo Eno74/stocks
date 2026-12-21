@@ -139,7 +139,7 @@ flowchart LR
 
 | 경로 | 맡은 일 |
 |---|---|
-| `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트(등급, `-strategy`면 자동투자 전략)만 돌리고, `server replay …`는 자동투자 결정 원장을 같은 코드나 다른 설정으로 다시 돌리며, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
+| `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트(등급, `-strategy`면 자동투자 전략)만 돌리고, `server synthetic …`은 그 백테스트가 이력 없는 때에 쓸 가상 가격 파일을 만들며, `server replay …`는 자동투자 결정 원장을 같은 코드나 다른 설정으로 다시 돌리며, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
 | `internal/auth` | `tailscale serve`가 붙이는 tailnet 로그인 확인과 소유자 계정 잇기, CSRF·응답 보안 헤더, 요약 API의 토큰 검사, 디스코드 명령의 서명 검사 |
 | `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산, 디스코드 아침 요약과 가격·가설·중요 공시·속보 알림, 공시 AI 요약, 주간 회고 |
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST), 소유자의 슬래시 명령에 답하기와 등록 |
