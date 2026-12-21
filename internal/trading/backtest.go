@@ -31,6 +31,7 @@ var backtestRisk = json.RawMessage(`{"backtest":true}`)
 type Bar struct {
 	Date        string
 	Open, Close float64
+	Volume      float64
 }
 
 // PriceHistory is a symbol's market ("KR" or "US"), its currency and its bars, oldest first.
@@ -65,6 +66,9 @@ type BacktestData struct {
 	Notices   []Notice
 	Filings   map[string]FilingCover
 	HighYield []Observation
+	// Pool are the stocks a judgment sleeve whose candidates a rule picks picks from each week (their
+	// bars, grades, notices and filings in the fields above).
+	Pool []string
 }
 
 // backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
@@ -111,6 +115,9 @@ type BacktestResult struct {
 	CAGR          float64            `json:"cagr"`
 	MaxDrawdown   float64            `json:"maxDrawdown"`
 	Volatility    float64            `json:"volatility"`
+	Sharpe        float64            `json:"sharpe"`
+	Sortino       float64            `json:"sortino"`
+	Calmar        float64            `json:"calmar"`
 	Turnover      float64            `json:"turnover"`
 	Fees          float64            `json:"fees"`
 	Taxes         float64            `json:"taxes"`
@@ -122,6 +129,15 @@ type BacktestResult struct {
 	MarketActions []MarketAction     `json:"marketActions"`
 	Credit        *CreditResult      `json:"credit,omitempty"`
 	Adjust        *AdjustResult      `json:"adjust,omitempty"`
+	Universe      *UniverseResult    `json:"universe,omitempty"`
+}
+
+// UniverseResult is what a rule picked for a judgment sleeve over a backtest: how many weeks it picked
+// on, the picks a week on average, and how many weeks each stock was picked.
+type UniverseResult struct {
+	Weeks     int            `json:"weeks"`
+	MeanPicks float64        `json:"meanPicks"`
+	Picked    map[string]int `json:"picked"`
 }
 
 // AdjustResult is what the adjuster of a run's new buys did (nil without one): each signal it gave a
@@ -187,6 +203,9 @@ type BenchmarkResult struct {
 	CAGR        float64 `json:"cagr"`
 	MaxDrawdown float64 `json:"maxDrawdown"`
 	Volatility  float64 `json:"volatility"`
+	Sharpe      float64 `json:"sharpe"`
+	Sortino     float64 `json:"sortino"`
+	Calmar      float64 `json:"calmar"`
 }
 
 // BacktestCoverage is the stored span of a symbol the run reads: its bars and its total-return closes
@@ -232,6 +251,9 @@ type backtest struct {
 	actions  []MarketAction
 	pins     map[sleeveSymbol]adjustPin
 	adjusted *AdjustResult
+	week     string              // the week of the latest pick of the rule-picked judgment sleeves
+	picks    map[string][]string // that pick, by sleeve
+	universe *UniverseResult
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -258,6 +280,8 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	if err := checkSleeves(cfg.Sleeves); err != nil {
 		return BacktestResult{}, fmt.Errorf("%w: %v", ErrBacktest, err)
 	}
+	// A rule-picked judgment sleeve's candidates change each week (repick): the caller's sleeves stay.
+	cfg.Sleeves = slices.Clone(cfg.Sleeves)
 	symbols := SleeveSymbols(cfg.Sleeves)
 	if cfg.Benchmark != "" && !containsString(symbols, cfg.Benchmark) {
 		symbols = append(symbols, cfg.Benchmark)
@@ -289,6 +313,9 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 		pins: map[sleeveSymbol]adjustPin{}}
 	if cfg.Adjuster != nil {
 		b.adjusted = &AdjustResult{Signals: []AdjustSign{}}
+	}
+	if _, ok := PoolJudgment(cfg.Sleeves); ok {
+		b.universe = &UniverseResult{Picked: map[string]int{}}
 	}
 	b.account[LimitCapitalKRW] = cfg.Capital
 	for _, ph := range data.Prices {
@@ -602,6 +629,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	}
 	daily, earnings, cal, grades, spread := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t), b.highYield(t)
 	notices, filings := b.notices(t)
+	b.repick(t, grades, notices, filings)
 	var runs []ran
 	leftover, partial, sweep := 0.0, false, -1
 	run := func(i int, s Sleeve, extra float64) ran {
@@ -681,6 +709,54 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		}
 	}
 	return nil
+}
+
+// repick sets the candidates of each judgment sleeve whose candidates a rule picks: at the first tick
+// of a week (the engine's selector picks once the week's first trading day starts) the rule picks from
+// the pool on what was known at t, and every tick the sleeve's candidates are that pick with the stocks
+// it holds (UniverseView.candidates; no overrides or reviews in a backtest).
+func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Notice, filings map[string]FilingCover) {
+	if b.universe == nil {
+		return
+	}
+	if week := weekOf(t); week != b.week {
+		b.week, b.picks = week, map[string][]string{}
+		pool := make(map[string]PriceHistory, len(b.data.Pool))
+		for _, symbol := range b.data.Pool {
+			if ph, ok := b.data.Prices[symbol]; ok {
+				pool[symbol] = ph
+			}
+		}
+		for _, s := range b.cfg.Sleeves {
+			j, ok := s.Strategy.(Judgment)
+			if !ok || j.Pool == nil {
+				continue
+			}
+			for _, p := range SelectUniverse(*j.Pool, j.MinGrade, j.VetoDays, t, pool, grades, notices, filings, b.cfg.USDKRW) {
+				if p.Picked {
+					b.picks[s.ID] = append(b.picks[s.ID], p.Symbol)
+					b.universe.Picked[p.Symbol]++
+				}
+			}
+			n := float64(b.universe.Weeks)
+			b.universe.MeanPicks = (b.universe.MeanPicks*n + float64(len(b.picks[s.ID]))) / (n + 1)
+			b.universe.Weeks++
+		}
+	}
+	for i, s := range b.cfg.Sleeves {
+		j, ok := s.Strategy.(Judgment)
+		if !ok || j.Pool == nil {
+			continue
+		}
+		var held []string
+		for symbol, l := range b.books[s.ID].lots {
+			if l.qty != 0 {
+				held = append(held, symbol)
+			}
+		}
+		j.Candidates = UniverseView{Picks: b.picks[s.ID]}.candidates(*j.Pool, held)
+		b.cfg.Sleeves[i].Strategy = j
+	}
 }
 
 // adjustment asks the run's adjuster for the adjustment of sleeve's new buys on snap, as the engine
@@ -849,6 +925,47 @@ func curve(start float64, equity []float64, years float64) (cagr, drawdown, vola
 	return cagr, drawdown, volatility
 }
 
+// ratios are the yearly Sharpe ratio (the mean daily return over its standard deviation, both made
+// yearly, against no risk-free return), the Sortino ratio (the same mean over the downside deviation:
+// the root mean square of the daily returns below zero) and the Calmar ratio (cagr over drawdown) of the
+// day-end equity series from start over years; 0 where a ratio has no denominator.
+func ratios(start float64, equity []float64, years, cagr, drawdown float64) (sharpe, sortino, calmar float64) {
+	if drawdown > 0 {
+		calmar = cagr / drawdown
+	}
+	prev := start
+	var returns []float64
+	for _, e := range equity {
+		if prev > 0 {
+			returns = append(returns, e/prev-1)
+		}
+		prev = e
+	}
+	if len(returns) < 2 || !(years > 0) {
+		return 0, 0, calmar
+	}
+	n := float64(len(returns))
+	perYear := n / years
+	mean, down := 0.0, 0.0
+	for _, r := range returns {
+		mean += r / n
+		if r < 0 {
+			down += r * r / n
+		}
+	}
+	ss := 0.0
+	for _, r := range returns {
+		ss += (r - mean) * (r - mean)
+	}
+	if sd := math.Sqrt(ss / (n - 1)); sd > 0 {
+		sharpe = mean / sd * math.Sqrt(perYear)
+	}
+	if down > 0 {
+		sortino = mean / math.Sqrt(down) * math.Sqrt(perYear)
+	}
+	return sharpe, sortino, calmar
+}
+
 func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	first, _ := time.ParseInLocation(shared.DateLayout, b.days[0], shared.Seoul)
 	last, _ := time.ParseInLocation(shared.DateLayout, b.days[len(b.days)-1], shared.Seoul)
@@ -858,6 +975,8 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 		MarketActions: b.actions, Adjust: b.adjusted}
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
+	r.Sharpe, r.Sortino, r.Calmar = ratios(r.Capital, b.equity, years, r.CAGR, r.MaxDrawdown)
+	r.Universe = b.universe
 	mean := 0.0
 	for _, e := range b.equity {
 		mean += e / float64(len(b.equity))
@@ -903,6 +1022,7 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 		br := &BenchmarkResult{Symbol: b.bench.symbol, Equity: b.bench.equity[len(b.bench.equity)-1]}
 		br.Return = br.Equity/b.cfg.Capital - 1
 		br.CAGR, br.MaxDrawdown, br.Volatility = curve(b.cfg.Capital, b.bench.equity, years)
+		br.Sharpe, br.Sortino, br.Calmar = ratios(b.cfg.Capital, b.bench.equity, years, br.CAGR, br.MaxDrawdown)
 		r.Benchmark = br
 	}
 	lookback := from.Add(-dailySpan).Format(shared.DateLayout)

@@ -47,6 +47,10 @@ type API struct {
 	// MinDays is how many trading days the books' comparison needs before it is judged
 	// (STOCKS_TRADING_AB_MIN_DAYS; 0: the default).
 	MinDays int
+	// Universe is the rule selection of the judgment sleeve's candidates (nil: none picks by rule),
+	// Questions the owner's Discord questions to the outside reviewer (nil: none).
+	Universe  *Selector
+	Questions *Questions
 }
 
 // NewAPI serves the ledger of db and engine (nil when trading is off). ref reads the audit reference
@@ -74,6 +78,8 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("GET /api/trading/log", authed(a.getLog))
 	mux.HandleFunc("GET /api/trading/limits", authed(a.getLimits))
 	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
+	mux.HandleFunc("GET /api/trading/universe", authed(a.getUniverse))
+	mux.HandleFunc("PUT /api/trading/universe/overrides", authed(a.putOverride))
 }
 
 // broker is the broker whose ledger the API shows: the engine's, else the paper broker.
@@ -89,7 +95,7 @@ func (a *API) config() ([]Sleeve, map[string]float64, map[string]float64) {
 	if a.engine == nil {
 		return nil, nil, nil
 	}
-	return a.engine.cfg.Sleeves, a.engine.cfg.Caps, a.engine.defaults
+	return a.engine.Sleeves(), a.engine.cfg.Caps, a.engine.defaults
 }
 
 // ---- JSON ----
@@ -499,7 +505,12 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 // decodeBody decodes one JSON object into v, refusing unknown fields and trailing data. An empty body
 // leaves v as it is.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAPIBody))
+	return decodeUpTo(w, r, v, maxAPIBody)
+}
+
+// decodeUpTo is decodeBody for a body of at most limit bytes.
+func decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); errors.Is(err, io.EOF) {
 		return true

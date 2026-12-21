@@ -28,9 +28,10 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 
 // newTrading is the auto-trading engine of STOCKS_TRADING_MODE (tradingEngine) and its alerts, and
 // whether the engine runs: it does whenever there is one. Only this build can run it in live mode.
-func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts, bool) {
-	engine, alerts := tradingEngine(db, tc, market, publicURL, armLive)
-	return engine, alerts, engine != nil
+func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string,
+	hook *trading.ReviewHook) (*trading.Engine, *trading.Alerts, *trading.Selector, bool) {
+	engine, alerts, selector := tradingEngine(db, tc, market, publicURL, armLive, hook)
+	return engine, alerts, selector, engine != nil
 }
 
 // armLive checks TOSS_ACCOUNT_SEQ, the one account live orders go to, and returns what builds the live

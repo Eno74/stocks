@@ -40,7 +40,7 @@ type server struct {
 // routes is the page and the API, served on the Unix socket tailscale serve proxies to
 // (STOCKS_TAILNET_SOCKET): every request, the page's files included, needs the allowed tailnet login,
 // except the summary, which its token opens (summaryRoute) for the dashboard server at the tailnet
-// address.
+// address, and the outside reviewer's routes, which the review key opens (reviewRoutes).
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -62,14 +62,29 @@ func (s *server) routes() http.Handler {
 	// An unknown API path is a 404, never the page.
 	mux.HandleFunc("/api/", http.NotFound)
 
-	page, summary := s.auth.Gate(mux), s.summaryRoute()
+	page, summary, reviewer := s.auth.Gate(mux), s.summaryRoute(), s.reviewRoutes()
 	return s.auth.Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == summaryPath {
+		switch r.URL.Path {
+		case summaryPath:
 			summary.ServeHTTP(w, r)
-			return
+		case auth.ReviewPath, auth.AnswerPath:
+			reviewer.ServeHTTP(w, r)
+		default:
+			page.ServeHTTP(w, r)
 		}
-		page.ServeHTTP(w, r)
 	}))
+}
+
+// reviewRoutes are the outside reviewer's routes (docs/trading.md 9 '평가 거부권'): its verdicts on a
+// week's candidates and its answers to the owner's Discord questions, behind the review key instead of
+// a tailnet login. Nothing else opens with that key.
+func (s *server) reviewRoutes() http.Handler {
+	limit := ratelimit.New(60, time.Minute)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+auth.ReviewPath, s.auth.Reviewer(limit, s.trading.PostReviews))
+	mux.HandleFunc("POST "+auth.AnswerPath, s.auth.Reviewer(limit, s.trading.PostAnswer))
+	mux.HandleFunc("/", http.NotFound)
+	return mux
 }
 
 // summaryPath is the one route another server reads: the dashboard server's summary card.
@@ -181,6 +196,8 @@ func run() error {
 		Login:        os.Getenv("STOCKS_TAILNET_LOGIN"),
 		Account:      os.Getenv("STOCKS_OWNER_EMAIL"),
 		SummaryToken: os.Getenv("STOCKS_SUMMARY_TOKEN"),
+		// The outside reviewer's routes and the signature of its webhook (docs/trading.md 9).
+		ReviewKey: os.Getenv("STOCKS_TRADING_REVIEW_KEY"),
 		// The Discord slash commands' route, the one public path (through the Cloudflare tunnel).
 		DiscordPublicKey: os.Getenv("STOCKS_DISCORD_PUBLIC_KEY"),
 	})
@@ -198,7 +215,8 @@ func run() error {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
-	engine, alerts, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"))
+	hook := reviewHook(os.Getenv("STOCKS_PUBLIC_URL"))
+	engine, alerts, selector, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"), hook)
 	holidays := marketCalendar(db, clients.toss, alerts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -211,11 +229,15 @@ func run() error {
 	// The API takes book B's daily summary before the engine checks.
 	api := trading.NewAPI(db, engine, alerts, webIdentity)
 	api.MinDays = abMinDays()
+	api.Universe, api.Questions = selector, trading.NewQuestions(db, hook, alerts)
 	if alerts != nil {
 		go alerts.Run(ctx)
 	}
 	if runEngine {
 		go engine.Run(ctx)
+		if selector != nil {
+			go selector.Run(ctx)
+		}
 	}
 	if holidays != nil {
 		go holidays.Run(ctx)
@@ -225,7 +247,7 @@ func run() error {
 		go weekly(ctx)
 	}
 	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: access, stocks: market, trading: api,
-		discord: discordCommands(ctx, access, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
+		discord: discordCommands(ctx, access, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))), api.Questions)}
 
 	local, err := net.Listen("tcp", addr)
 	if err != nil {

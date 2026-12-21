@@ -120,7 +120,7 @@ func demoPremiumWatch(now time.Time) *PremiumWatch {
 // ledger of made-up orders, halts and limits over the three days before now. It is never run, so it
 // reads no quote and orders nothing; its latest quotes are made up and it counts as reconciled, so the
 // page can halt and resume it.
-func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
+func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	cfg := Config{
 		Sleeves: []Sleeve{
 			{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: Accumulate{Symbol: "0DTF01", Day: 1, Months: defaultDCAMonths}},
@@ -146,13 +146,17 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 	trial.Adjuster = NewEWMAAdjuster(cfg.Sleeves, defaultEWMATarget, defaultEWMALambda, defaultEWMADays)
 	e, err := NewPaperBooks(db, cfg, trial)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := seedDemoLedger(context.Background(), e.ledger, cfg.Sleeves, now); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := seedDemoTrial(context.Background(), e.trial.ledger, cfg.Sleeves, now); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	selector, err := demoSelector(context.Background(), db, now)
+	if err != nil {
+		return nil, nil, err
 	}
 	e.trial.reconciled.Store(true)
 	quotes := map[string]Quote{}
@@ -162,7 +166,58 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, error) {
 	}
 	e.seen.Store(&seenMarket{at: now.Add(-20 * time.Second), mkt: market{quotes: quotes, usdkrw: demoUSDKRW}})
 	e.reconciled.Store(true)
-	return e, nil
+	return e, selector, nil
+}
+
+// demoSelector is a rule selection of made-up stocks for the page: this week's pick, reviewed, and two
+// overrides of the owner. It is never run, so it picks and asks nothing.
+func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, error) {
+	j := Judgment{Max: defaultJudgmentMax, MinGrade: defaultJudgmentMinGrade, VetoDays: defaultJudgmentVetoDays,
+		Pool: &UniverseRule{Size: 4, MinTurnover: defaultUniverseTurnover, MaxPrice: 100_000, Review: true}}
+	s := NewSelector(db, j, PoolSource{}, &ReviewHook{URL: "http://127.0.0.1:9/review", Key: "made-up review key"}, nil)
+	week, created := weekOf(now), now.Add(-3*time.Hour)
+	if _, err := db.ExecContext(ctx, `INSERT INTO trading_universe_runs (week, created_at, rule, review_due, closed_at)
+		VALUES (?, ?, '{}', ?, ?)`, week, created.UnixMilli(), created.Add(reviewWindow).UnixMilli(),
+		created.Add(40*time.Minute).UnixMilli()); err != nil {
+		return nil, err
+	}
+	for i, p := range []PoolPick{
+		{Symbol: "ACM1", Market: "US", Grade: 2, Score: 0.95, Price: 62_400, Turnover: 85e9, Picked: true},
+		{Symbol: "0DST01", Market: "KR", Grade: 2, Score: 0.91, Price: 48_550, Turnover: 31e9, Picked: true},
+		{Symbol: "ACM2", Market: "US", Grade: 1, Score: 0.84, Price: 91_000, Turnover: 120e9, Picked: true},
+		{Symbol: "0DST02", Market: "KR", Grade: 1, Score: 0.79, Price: 23_400, Turnover: 12e9, Picked: true},
+		{Symbol: "ACM3", Market: "US", Grade: 1, Score: 0.76, Price: 152_000, Turnover: 64e9, Why: poolPrice},
+		{Symbol: "0DST03", Market: "KR", Grade: 1, Score: 0.72, Price: 8_900, Turnover: 4e9, Why: poolTurnover},
+		{Symbol: "0DST04", Market: "KR", Grade: 1, Score: 0.70, Price: 31_200, Turnover: 22e9, Why: poolFiling},
+		{Symbol: "ACM4", Market: "US", Grade: 1, Score: 0.66, Price: 77_000, Turnover: 40e9, Why: poolBeyondTop},
+		{Symbol: "0DST05", Market: "KR", Grade: 0, Score: 0.52, Price: 54_000, Turnover: 18e9, Why: poolGrade},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO trading_universe_picks
+			(week, symbol, market, rank, grade, score, price_krw, turnover_krw, picked, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			week, p.Symbol, p.Market, i+1, p.Grade, p.Score, p.Price, p.Turnover, p.Picked, p.Why); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range []UniverseReview{
+		{Symbol: "ACM1", Verdict: verdictPass, Reason: "등급과 거래대금 모두 안정적, 실적 발표는 다음 달"},
+		{Symbol: "0DST01", Verdict: verdictHold, Reason: "유상증자 검토 보도가 나와 공시 확인 전까지 보류"},
+		{Symbol: "ACM2", Verdict: verdictPass, Reason: "특이 사항 없음"},
+		{Symbol: "0DST02", Verdict: verdictPass, Reason: "업황 회복 기대, 변동성은 큰 편"},
+		{Symbol: "0DST06", Verdict: verdictPass, Reason: "직접 포함 종목, 특이 사항 없음"},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO trading_universe_reviews (week, symbol, verdict, reason, at) VALUES (?, ?, ?, ?, ?)`,
+			week, r.Symbol, r.Verdict, r.Reason, created.Add(20*time.Minute).UnixMilli()); err != nil {
+			return nil, err
+		}
+	}
+	owner := Actor{Kind: ActorWeb, UserID: 1, Session: IdentityRef("demo login")}
+	if err := s.SetOverride(ctx, "0DST06", overrideInclude, "직접 보는 종목", owner, now.Add(-30*time.Hour)); err != nil {
+		return nil, err
+	}
+	if err := s.SetOverride(ctx, "ACM4", overrideExclude, "같은 업종 종목을 이미 들고 있음", owner, now.Add(-26*time.Hour)); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // seedDemoTrial writes book B's made-up record to l: started with book A, the same two trading days at

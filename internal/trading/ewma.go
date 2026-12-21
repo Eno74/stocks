@@ -167,6 +167,7 @@ func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems [
 	if n := KeepCandidates(trial.Sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
 	}
+	PricePools(trial.Sleeves, poolCapital(cfg.Caps))
 	outside := 0
 	for _, s := range SleeveSymbols(trial.Sleeves) {
 		if !cfg.Universe[s] {
