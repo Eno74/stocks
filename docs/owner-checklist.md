@@ -1,5 +1,7 @@
 # 소유자 체크리스트: stocks를 ser8 운영에 올리기
 
+> **2026-12-21부터 stocks는 tailnet 안에서만 열린다.** 공개 주소(`stocks.eno74.party`, Cloudflare 터널)와 Google 로그인은 없어졌다(`design.md` 4절, `container-cutover.md` 'tailnet'). 이 문서의 Google OAuth·터널·로그인·401 확인 단계는 그 전의 기록이다.
+
 위에서부터 순서대로 한다. 각 단계는 **할 일 → 확인**이다. 확인이 맞지 않으면 다음 단계로 가지 않는다. 배경과 이유는 `migration-plan.md`, 설치·배포의 자세한 내용은 `deploy.md`, 대시보드 정리는 `dashboard-cleanup.md`.
 
 - `<저장소>`는 ser8에 받아 둔 이 저장소(`git clone https://github.com/Eno74/stocks.git`)의 경로다.
@@ -225,6 +227,16 @@ STOCKS_13F_MANAGERS=1067983,<다른 기관 CIK>
 ## 14. 자동투자 실주문 (켜지 않는다, 별도 단계)
 
 운영의 자동투자는 `paper`(모의 체결)다. 실주문은 `trading.md` 12절 '켜기 전에 남은 것'을 정한 뒤 그 절의 절차로만 켠다. 켠 뒤 서버에 들어갈 수 없는데 멈춰야 하면: 토스 WTS의 설정 > Open API에서 키를 삭제하거나 허용 IP를 지우고(서버의 모든 토스 호출이 막힌다), 미체결 주문은 토스 앱에서 직접 취소한다.
+
+## 15. tailnet으로 바꾸기 (2026-12-21)
+
+stocks를 공개 주소에서 내리고 tailnet 안에서만 연다. 서버 쪽(컨테이너, 소켓, `STOCKS_TAILNET_LOGIN`)은 배포로 끝나 있다(`container-cutover.md` 'tailnet'). 소유자가 할 것:
+
+1. **tailscale serve**(ser8, root 또는 tailscale operator, 한 번): `sudo tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock`. 확인: `tailscale serve status`에 `:10000`이 보이고, tailnet 기기의 브라우저에서 `https://ser8.<tailnet>.ts.net:10000`이 로그인 없이 열린다.
+2. **대시보드 링크와 요약 카드**: 대시보드 `server.env`의 `DASHBOARD_STOCKS_URL`을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다. 확인: 대시보드의 주식 카드에 요약이 나오고 링크가 tailnet 주소로 간다.
+3. **Cloudflare**(2를 한 뒤): <https://one.dash.cloudflare.com/> → **Networks → Tunnels** → 대시보드 터널 → **Public Hostname**(Published application routes)에서 `stocks.eno74.party` 줄 삭제. 그다음 <https://dash.cloudflare.com/> → `eno74.party` → **DNS → Records**에서 `stocks`의 CNAME(`<터널 ID>.cfargotunnel.com`) 삭제. 확인: `curl -s -o /dev/null -w '%{http_code}\n' --max-time 10 https://stocks.eno74.party/`가 `000`(이름 없음)이나 530.
+4. **Google OAuth 클라이언트**: Google Cloud 콘솔 → **API 및 서비스 → 사용자 인증 정보**에서 stocks 전용 "웹 애플리케이션" 클라이언트(리디렉션 URI `https://stocks.eno74.party/api/auth/callback`)를 삭제한다. 서버는 더 읽지 않는다. `server.env`의 `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`STOCKS_DISCORD_PUBLIC_KEY` 줄은 지워도 된다(남아 있어도 읽지 않는다).
+5. **디스코드**: 할 일 없음. 서버가 뜰 때 주식 봇 애플리케이션의 Interactions Endpoint URL을 비우고 gateway로 명령을 받는다. 로그에 `Interactions Endpoint URL not removed`가 있으면 개발자 포털 → General Information에서 그 칸을 비우고 저장한다.
 
 ## 되돌리기 한눈에
 

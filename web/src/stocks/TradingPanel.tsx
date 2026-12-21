@@ -1,6 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
-import { LOGIN_PATH } from '../lib/api.ts';
 import type { TradingStatus } from '../lib/model.ts';
 import { HOME_HASH, TRADING_HASH } from '../lib/route.ts';
 import {
@@ -33,8 +32,8 @@ function whenLabel(at: string | null): string {
 /**
  * The trading panel, a drawer at the end edge while it is asked for (lib/trading.ts openTradingPanel):
  * the state the server saved and why, and the owner's halt and resume, each behind a reason and a
- * confirmation. A resume the server refuses for an old sign-in shows the server's reason and a link to
- * sign in again. The address TRADING_HASH (the Discord /상태 reply links it) opens it.
+ * confirmation (a resume's reason is required: the server takes a resume only with both). A refused
+ * change shows the server's reason. The address TRADING_HASH (the Discord /상태 reply links it) opens it.
  */
 export function TradingPanel() {
   const panel = useTradingPanel();
@@ -127,14 +126,16 @@ const CHANGES = {
     note: '새 주문을 멈추고, 진행 중인 주문은 다음 확인(1분 안)부터 취소를 요청합니다.',
     button: 'pill pill-danger',
     question: '지금 자동투자를 정지할까요?',
+    reasonRequired: false,
     send: haltTrading,
     done: (changed: boolean) => (changed ? '정지했습니다.' : '이미 정지 상태입니다.'),
   },
   resume: {
     title: '재개',
-    note: '정지 원인을 확인한 뒤 재개하세요. 재개는 로그인한 지 15분 안에만 되고, 디스코드에서는 할 수 없습니다.',
+    note: '정지 원인을 확인한 뒤 재개하세요. 재개는 사유를 적고 확인해야 되고, 디스코드에서는 할 수 없습니다.',
     button: 'pill',
     question: '재개하면 전략이 다시 주문합니다. 재개할까요?',
+    reasonRequired: true,
     send: resumeTrading,
     done: (changed: boolean) => (changed ? '재개했습니다.' : '이미 정상 상태입니다.'),
   },
@@ -145,13 +146,12 @@ function Failure({ failure }: { failure: TradingFailure }) {
     <div className="trading-failure" role="alert">
       <p>{failure.message}</p>
       {failure.reason !== null && <p className="trading-reason">서버: <code>{failure.reason}</code></p>}
-      {failure.signIn && <a className="pill pill-primary" href={LOGIN_PATH}>다시 로그인</a>}
     </div>
   );
 }
 
 /**
- * One change of the halt state: an optional reason, then a confirmation, then the server's answer.
+ * One change of the halt state: a reason (required for a resume), then a confirmation, then the server's answer.
  * `confirming` opens it at the confirmation (긴급 정지); `blocked` says why it cannot be sent now.
  */
 function ChangeForm({ action, confirming = false, blocked = null, onDone }: {
@@ -187,14 +187,21 @@ function ChangeForm({ action, confirming = false, blocked = null, onDone }: {
       {blocked !== null && <p className="trading-note">{blocked}</p>}
       <form onSubmit={confirm}>
         <label>
-          <span>사유(선택)</span>
-          <input type="text" value={reason} maxLength={200} disabled={step.kind === 'sending'} onChange={(event) => setReason(event.target.value)} />
+          <span>{change.reasonRequired ? '사유' : '사유(선택)'}</span>
+          <input type="text" value={reason} maxLength={200} required={change.reasonRequired}
+            disabled={step.kind === 'sending' || (change.reasonRequired && asking)}
+            onChange={(event) => setReason(event.target.value)} />
         </label>
-        {!asking && <button type="submit" className={change.button} disabled={blocked !== null}>{change.title}…</button>}
+        {!asking && (
+          <button type="submit" className={change.button} disabled={blocked !== null || (change.reasonRequired && reason.trim() === '')}>
+            {change.title}…
+          </button>
+        )}
       </form>
       {asking && (
         <fieldset className="trading-confirm">
           <legend>{change.question}</legend>
+          {change.reasonRequired && <p className="trading-note">사유: {reason.trim()}</p>}
           <div className="actions">
             <button type="button" className="pill pill-primary" disabled={step.kind === 'sending'} onClick={() => void send()}>
               {change.title} 확정

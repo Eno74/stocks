@@ -106,7 +106,7 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 	p := newBooksRig(t, core, core, half)
 	p.cfg.Alerts = alerts
 	p.restartBooks(core, half)
-	api := NewAPI(p.db, p.e, alerts, func(*http.Request) WebSession { return WebSession{} })
+	api := NewAPI(p.db, p.e, alerts, func(*http.Request) []byte { return nil })
 	api.now = func() time.Time { return p.clock }
 
 	p.step("2026-12-21 10:00:00", 10_000)

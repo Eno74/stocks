@@ -27,7 +27,7 @@ COPY internal/ internal/
 # Without the dev tag, like scripts/deploy.sh; a binary that holds dev-only code (the markers CI
 # looks for) fails the build.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/stocks ./cmd/server \
- && for marker in "api/dev/login" "STOCKS_DEMO" "demo@example.com"; do \
+ && for marker in "DEV BUILD" "STOCKS_DEMO" "demo@example.com"; do \
       if grep -a -q "$marker" /out/stocks; then echo "dev build ($marker): refusing to package it" >&2; exit 1; fi; \
     done
 
@@ -38,6 +38,7 @@ COPY --from=web /src/web/dist /app/web/dist
 # Paths inside the container. The Quadlet unit sets the same values after server.env, so a host
 # path left in that file cannot point the server elsewhere.
 ENV STOCKS_ADDR=0.0.0.0:8092 \
+    STOCKS_TAILNET_SOCKET=/run/stocks/stocks.sock \
     STOCKS_DB=/data/stocks.db \
     STOCKS_BACKUP_DIR=/data/backups \
     STOCKS_WEB_DIR=/app/web/dist \

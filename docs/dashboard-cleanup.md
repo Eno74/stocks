@@ -1,5 +1,7 @@
 # 대시보드 정리 계획
 
+> **2026-12-21부터 stocks는 tailnet 안에서만 열린다.** 공개 주소(`stocks.eno74.party`, Cloudflare 터널)와 Google 로그인은 없어졌다(`design.md` 4절, `container-cutover.md` 'tailnet'). 이 문서의 Google OAuth·터널·로그인·401 확인 단계는 그 전의 기록이다.
+
 대시보드(`Eno74/dashboard`)에서 주식 기능을 빼고 링크와 요약 카드만 남기는 순서다. 이 저장소에서는 대시보드 코드를 바꾸지 않는다. 아래 '지울 것'의 파일·심볼 이름은 분리 당시(대시보드 `main`의 `e2e91c8`)의 것이고, 대시보드 저장소에서 작업할 때 다시 확인한다. 전체 이전 순서는 `migration-plan.md`, 소유자의 손이 드는 단계는 `owner-checklist.md`.
 
 소유자 결정(2026-11-29): 대시보드에는 **링크와 요약 카드**를 남긴다. 이 부분은 끝났다: 전환 스위치·링크·요약 카드가 dashboard #107로 들어가 배포됐고(2026-11-30), 요약 API(`design.md` 7절의 `GET /api/summary`)는 이 저장소에 배포돼 있다. 남은 것은 스위치를 켜는 일(`owner-checklist.md` 9단계)과 그 뒤의 제거다.

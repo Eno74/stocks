@@ -4,7 +4,7 @@
 
 관심 종목을 고르면 시세·차트 옆에 "지금 이 종목이 어떤 상태인가"를 모아 보여 주는 **개인용** 주식 리서치 서비스다. 소유자 한 사람만 쓴다. Go 서버 하나가 증권사·공공 API에서 자료를 모아 SQLite에 쌓고, 등급과 예상 범위를 계산해 React 화면에 준다. 운영은 조회 전용이다(주문·계좌·잔고 경로를 부르지 않는다). 자동투자는 준비 중이며(운영은 서버 안의 가상 계좌로 모의 체결하는 페이퍼 모드, 토스 주문 어댑터와 실주문 모드는 잠긴 채 들어와 있다), 주문은 거래 게이트(모드·위험 한도·긴급 정지) 뒤에서만 내고 실주문은 소유자 승인 후 소유자가 직접 켠다(`docs/trading.md` 12절).
 
-- **개인용이다. 소유자 한 사람만 쓴다.** 가입이 없고, 운영 서버는 소유자의 Google 계정 하나만 로그인한다. 공개한 것은 코드이고 서비스가 아니다.
+- **개인용이다. 소유자 한 사람만 쓴다.** 가입도 로그인도 없고, 운영 서버는 소유자의 tailnet 안에서만 열리며 소유자의 tailnet 계정 하나만 받는다. 공개한 것은 코드이고 서비스가 아니다.
 - **시세를 공개하거나 재배포하지 않는다.** 증권사 Open API 약관이 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 소유자 키로 받은 시세는 소유자에게만 보이고, 다른 계정에 보여 주는 기능은 없다. 이 저장소의 화면과 테스트 자료는 모두 지어낸 예시 데이터이고 실제 시세는 들어 있지 않다.
 - **투자 권유가 아니다.** 등급, 예상 범위, 백테스트는 참고용 계산이다.
 
@@ -110,8 +110,8 @@
 flowchart LR
   browser["브라우저<br/>React 화면 (같은 origin)"]
   dash["대시보드 서버<br/>(요약 카드)"]
-  subgraph server["Go 서버: 실행 파일 하나, 루프백에서 대기"]
-    auth["internal/auth<br/>Google 로그인, 세션, CSRF, 응답 보안 헤더"]
+  subgraph server["Go 서버: 실행 파일 하나, Unix 소켓과 루프백에서 대기"]
+    auth["internal/auth<br/>tailnet 로그인 확인, CSRF, 응답 보안 헤더"]
     api["internal/stocks<br/>/api/stocks/*, 등급, 백테스트, 예상 범위"]
     collect["수집기<br/>일봉, 컨센서스, 재무, 수급, 공시, 일정, 뉴스, 거시 지표"]
     live["실시간 허브<br/>웹소켓 하나를 SSE로 중계"]
@@ -120,8 +120,8 @@ flowchart LR
   providers["토스증권, 한국투자증권, OpenDART, SEC EDGAR,<br/>공공데이터포털, Alpha Vantage, FRED, ECOS, FINRA, 야후(보조)"]
   discordch["디스코드 채널<br/>(아침 요약, 알림)"]
 
-  browser -- "HTTPS (터널)" --> auth
-  dash -- "GET /api/summary, Bearer 토큰" --> auth
+  browser -- "HTTPS (tailscale serve, tailnet 안)" --> auth
+  dash -- "GET /api/summary, Bearer 토큰 (루프백)" --> auth
   auth --> api
   api --> db
   api --> live
@@ -130,20 +130,21 @@ flowchart LR
   collect -- "조회만" --> providers
   live -- "조회만" --> providers
   api -- "보내기만, 봇 토큰" --> discordch
+  discordch -- "슬래시 명령 (봇의 gateway 연결)" --> api
 ```
 
 | 경로 | 맡은 일 |
 |---|---|
 | `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트(등급, `-strategy`면 자동투자 전략)만 돌리고, `server replay …`는 자동투자 결정 원장을 같은 코드나 다른 설정으로 다시 돌리며, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
-| `internal/auth` | Google 로그인, 서버 세션, 허용 목록, CSRF·응답 보안 헤더, 요약 API의 토큰 검사, 디스코드 명령의 서명 검사 |
+| `internal/auth` | `tailscale serve`가 붙이는 tailnet 로그인 확인과 소유자 계정 잇기, CSRF·응답 보안 헤더, 요약 API의 토큰 검사 |
 | `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산, 디스코드 아침 요약과 가격·가설·중요 공시·속보 알림, 공시 AI 요약, 주간 회고 |
-| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST), 소유자의 슬래시 명령에 답하기와 등록 |
+| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST), 봇의 gateway 연결로 소유자의 슬래시 명령 받기·답하기와 등록 |
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `internal/trading` | 자동투자: 원장, 위험 검사·긴급 정지·주문용 장 시간 판정, 데이터 이상·시장 조치(서킷브레이커·사이드카·VI·투자경고·관리종목)의 자동 정지와 종목 주문 금지, 묶음별 엔진과 서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`), 잠긴 채의 토스 실주문 어댑터(`live`, `docs/trading.md` 5절 '실주문 잠금'), 첫 묶음 조합의 전략(정기 적립·현금·듀얼 모멘텀·실적 드리프트)과 관심 종목의 개별 주식을 저장된 종합 등급으로 고르는 종합 판단 묶음, `/api/trading/*`(상태·정지·재개·원장 로그·한도 조이기), 디스코드 거래 알림과 명령(`/정지`·`/상태`·`/오늘`, 재개는 웹만), 저장된 일봉으로 같은 전략을 돌리는 백테스트, 결정마다의 입력·설정·출력을 남기는 결정 원장과 재생기, 신규 매수 보정 훅(기본 없음) |
 | `web/` | Vite + React + TypeScript 화면. `src/stocks`에 화면·요청·타입·계산과 테스트 |
-| `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), systemd 유닛(서비스·터널), 환경 파일 틀, 배포 스크립트 |
-| `docs/` | `design.md`(분리 설계와 로그인), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트), `trading.md`(자동투자 방침과 설계), `account-tax.md`(계좌 세금 비교 계산기의 규칙과 출처) |
+| `deploy/`, `scripts/deploy*.sh` | 운영 기계(문서의 `ser8`)용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), Podman Quadlet 유닛과 옛 systemd 유닛, 환경 파일 틀, 배포 스크립트 |
+| `docs/` | `design.md`(분리 설계와 tailnet 접근), `architecture.md`(모듈, 수집기, API, 환경변수, 시세 약관), `data-model.md`, `grade-backtest-analysis.md`, `migration-plan.md`(이전 순서와 공개 전 점검), `deploy.md`(설치·배포), `owner-checklist.md`(소유자가 할 일), `dashboard-cleanup.md`(대시보드 정리), `discord-summary.md`(디스코드 아침 요약과 그 체크리스트), `trading.md`(자동투자 방침과 설계), `account-tax.md`(계좌 세금 비교 계산기의 규칙과 출처) |
 
 기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome, 글꼴 IBM Plex Sans KR(SIL OFL 1.1). 의존성은 이것뿐이다.
 
@@ -151,25 +152,25 @@ flowchart LR
 
 - **Go 표준 `net/http`, 프레임워크 없음.** 라우트가 서른 개 남짓이고 Go 1.22부터 표준 라우터가 메서드와 경로 값을 받는다. 직접 의존하는 모듈은 SQLite 드라이버와 웹소켓 클라이언트 둘이다.
 - **SQLite, cgo 없는 드라이버.** 쓰는 사람이 한 명이고 쓰기는 대부분 수집기가 한다. `CGO_ENABLED=0`으로 정적 실행 파일 하나가 나오고, 배포는 실행 파일과 화면 디렉터리를 바꾸는 일이며, 백업은 `VACUUM INTO` 한 줄이다. 서버를 여러 대로 늘릴 수 없다는 것이 대가다.
-- **로그인은 `internal/auth` 한 패키지에 직접 썼다.** 필요한 것은 "소유자의 Google 계정인가" 하나다. 인가 코드와 PKCE, 서버에 둔 세션, 출처 검사와 세션에 묶인 CSRF 토큰까지 500줄이 안 돼 전부 읽고 테스트할 수 있다(`docs/design.md` 4절에 선택마다 이유).
+- **로그인이 없다.** 필요한 것은 "소유자의 기기인가" 하나이고, 그것은 `tailscale serve`가 요청마다 붙이는 tailnet 로그인이 답한다. 서버는 그 헤더를 tailscale serve만 닿는 Unix 소켓에서만 믿는다. 신원 확인, 출처 검사와 CSRF 토큰이 `internal/auth` 한 패키지에 300줄이 안 돼 전부 읽고 테스트할 수 있다(`docs/design.md` 4절에 선택마다 이유).
 - **실시간 시세는 서버가 중계한다.** 서버가 증권사 웹소켓 연결 하나를 유지하고 브라우저에는 SSE로 나눠 준다. 키와 토큰이 브라우저로 가지 않고, 탭을 몇 개 열어도 상위 연결은 하나다.
-- **개발용 코드는 빌드 태그로 뺀다.** 테스트 로그인과 예시 데이터는 `-tags dev`에서만 컴파일된다. 설정으로 켜는 길이 없고, CI가 배포용 실행 파일에 그 코드의 흔적이 없는지 확인한다.
+- **개발용 코드는 빌드 태그로 뺀다.** 로컬 브라우저에 로그인을 붙여 주는 코드와 예시 데이터는 `-tags dev`에서만 컴파일된다. 설정으로 켜는 길이 없고, CI가 배포용 실행 파일에 그 코드의 흔적이 없는지 확인한다.
 - **화면은 React와 TypeScript뿐이다.** 차트(봉, 이동평균, 일목균형표, 예상 범위, 거래량, RSI)는 SVG로 직접 그린다. 차트·UI 라이브러리를 쓰지 않아 CSP를 `default-src 'self'`로 둘 수 있다.
 - **색·간격·글자 크기는 피그마 변수와 같은 토큰이다.** `web/src/styles/tokens.css`가 피그마 파일 'stocks D안'의 변수(밝은·어두운 색, 간격, 둥글기, 글자)를 같은 이름과 값으로 옮긴 것이고, 화면은 시스템의 밝은·어두운 설정을 따르고 상단 바에서 바꿀 수 있다. 색은 데이터에만 쓴다(상승 빨강, 하락 파랑, 주의 호박색). 글자 색은 밝은·어두운 테마 모두 바탕 대비 4.5:1(WCAG AA) 이상이다. 그래서 가장 옅은 글자색 `ink3`은 시안 값(밝게 `#878f99`, 어둡게 `#7f8792`)보다 진한 `#666e78`·`#8e96a1`을 쓴다.
 - **글꼴은 저장소에 들어 있다.** IBM Plex Sans KR을 화면에 쓰는 글자(한글 2,350자, 라틴, 기호)만 남긴 woff2 네 굵기로, 다른 서버에서 받지 않아 CSP가 그대로다. OFL의 예약 글꼴 이름("Plex") 조건에 따라 줄인 글꼴은 'Stocks Sans KR'로 이름을 바꿨고, `scripts/subset-fonts.py`가 원본에서 다시 만든다. 라이선스는 `web/src/assets/fonts/OFL.txt`와 `THIRD_PARTY_NOTICES.txt`에 있다.
 - **백테스트는 숫자보다 판정을 먼저 보여 준다.** 등급이 수익률을 가르는지를 순위 상관과 Newey-West t, 블록 부트스트랩으로 판정하고, 가르지 못하면 화면에 그렇게 적는다.
 
-### 로그인과 요청 보호
+### 접근과 요청 보호
 
-- 전용 Google OAuth 클라이언트(인가 코드, state·PKCE). 범위는 `openid email`뿐이고 Google 토큰은 저장하지 않는다.
-- 로그인하는 계정은 소유자(`STOCKS_OWNER_EMAIL`) 하나다. 요청마다 다시 확인하므로 주소를 바꾸면 이전 계정은 바로 접근을 잃는다.
-- 세션은 서버에 있다(쿠키 값의 SHA-256만 저장). 쿠키는 `__Host-stocks_session`, `Secure`·`HttpOnly`·`SameSite=Lax`, 30일(쓰는 동안 연장, 최대 90일).
-- 상태를 바꾸는 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 `Sec-Fetch-Site: same-origin`이고 ② 세션에 묶인 `X-CSRF-Token`이 맞아야 한다.
+- 공개 주소가 없다. 화면은 `tailscale serve`(`https://<기기>.<tailnet>.ts.net:10000`)로만 열리고, 서버는 tailscale serve가 프록시하는 Unix 소켓에서만 화면과 API를 답한다. 소켓 디렉터리는 서버 계정만 들어갈 수 있어, 연결할 수 있는 것은 그 계정과 tailscaled(root)뿐이다.
+- 누가 쓰는지는 tailscale serve가 붙이는 `Tailscale-User-Login`이 정한다(요청이 보낸 같은 헤더는 tailscale serve가 지운다). 그 값이 소유자 tailnet 로그인(`STOCKS_TAILNET_LOGIN`) 하나와 같을 때만 답하고, 아니면 정적 파일까지 403이다. 그 로그인은 소유자 계정(`STOCKS_OWNER_EMAIL`)의 자료를 쓴다.
+- tailnet 신원은 어느 사이트가 일으킨 요청에도 실리므로, 상태를 바꾸는 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 `Sec-Fetch-Site: same-origin`이고 ② `X-CSRF-Token`이 맞아야 하며, 다른 사이트에서 온 API 읽기는 링크 이동이 아니면 거절한다.
+- 자동투자의 재개와 실주문 허용은 그 순간의 명시적 확인(확인창에 사유를 적고 확인)을 요구한다(`docs/trading.md` 6절).
 - 모든 응답에 CSP(`default-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS.
-- 다른 서버가 읽는 경로는 `GET /api/summary` 하나다. 세션 대신 32자 이상의 Bearer 토큰으로 열리고(없으면 꺼져 있다), 그 토큰은 다른 경로를 열지 못한다.
-- 디스코드가 보내는 슬래시 명령(`POST /api/discord/interactions`)은 세션 대신 애플리케이션 키의 Ed25519 서명과 5분 안의 시각으로 검사하고, 소유자의 디스코드 사용자 ID만 받는다. 할 수 있는 쓰기는 정지 하나이고 재개는 웹에서만 한다(`docs/trading.md` 6절).
+- 다른 서버가 읽는 경로는 `GET /api/summary` 하나다. tailnet 로그인 대신 32자 이상의 Bearer 토큰으로 열리고(없으면 꺼져 있다), 그 토큰은 다른 경로를 열지 못한다. 같은 기계의 루프백 포트는 이 경로 말고는 답하지 않는다.
+- 디스코드 슬래시 명령은 봇이 붙어 있는 gateway 연결(나가는 웹소켓)로 받고 소유자의 디스코드 사용자 ID만 받는다. 할 수 있는 쓰기는 정지 하나이고 재개는 웹에서만 한다(`docs/trading.md` 6절).
 - 증권사 키는 서버 환경변수로만 읽는다. 지금은 시세 조회에만 쓰고, 주문은 앞으로도 거래 게이트 뒤에서만 낸다(`docs/trading.md`). 키·토큰·상위 응답 본문은 로그에 남기지 않는다.
-- 운영은 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돈다(옮기는 절차: `docs/container-cutover.md`): 실행 파일과 화면만 든 distroless 이미지, 읽기 전용 루트에 `data/`만 쓰고, 권한 없이 메모리·프로세스 한도 안에서, 루프백 포트 하나로만 열린다. 사설 대역으로 나가는 연결은 apps 계정 전체에 거는 nftables 규칙이 막는다. 옮기기 전의 system 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고 같은 대역을 커널에서 막았다.
+- 운영은 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돈다(옮기는 절차: `docs/container-cutover.md`): 실행 파일과 화면만 든 distroless 이미지, 읽기 전용 루트에 `data/`만 쓰고, 권한 없이 메모리·프로세스 한도 안에서, tailscale serve가 닿는 소켓과 요약 경로만 답하는 루프백 포트로만 열린다. 사설 대역으로 나가는 연결은 apps 계정 전체에 거는 nftables 규칙이 막는다. 옮기기 전의 system 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고 같은 대역을 커널에서 막았다.
 
 이유와 대시보드와의 차이는 `docs/design.md` 4절에 있다.
 
@@ -181,14 +182,13 @@ Go 1.27 이상(`go.mod`의 버전보다 낮으면 `go` 명령이 맞는 도구�
 npm --prefix web ci
 npm --prefix web run build
 STOCKS_DEMO=1 go run -tags dev ./cmd/server
-# http://localhost:8092/dev 에서 "Sign in as the dev account"
+# http://localhost:8092 를 연다
 ```
 
-- `-tags dev` 빌드는 루프백 주소에서만 뜨고, Google 없이 들어가는 테스트 로그인(`/dev`)이 생긴다. 이 코드는 배포용 빌드에 컴파일되지 않는다.
+- `-tags dev` 빌드는 루프백 주소에서만 뜨고, 같은 기계의 브라우저가 서버에 직접 보낸 요청에 tailnet 로그인(`STOCKS_TAILNET_LOGIN`, 없으면 `dev@example.com`)을 붙여 준다. tailscale serve도 로그인도 필요 없다. 이 코드는 배포용 빌드에 컴파일되지 않는다.
 - `STOCKS_DEMO=1`이면 같은 프로세스 안의 가짜 상위 서버와 미리 채운 표로 돈다. 어떤 제공자도 부르지 않고, DB는 임시 디렉터리에 매번 새로 만든다. 시작하고 몇 초 뒤 일봉 수집과 등급 계산이 끝난다.
-- 세션 쿠키가 `Secure`라서 `http://localhost`에서 그것을 받는 브라우저(Chrome, Firefox)로 연다. Safari는 받지 않는다.
 - 포트를 바꾸려면 `STOCKS_ADDR=127.0.0.1:<포트>`.
-- 화면을 고치면서 볼 때는 `npm --prefix web run dev`를 같이 띄운다. `/api`를 `http://localhost:8092`로 넘긴다(`STOCKS_API_PROXY`로 바꿈). 로그인은 서버 주소의 `/dev`에서 하고(쿠키는 포트와 무관하게 `localhost`에 붙는다) 화면은 Vite 주소로 연다.
+- 화면을 고치면서 볼 때는 `npm --prefix web run dev`를 같이 띄운다. `/api`를 `http://localhost:8092`로 넘긴다(`STOCKS_API_PROXY`로 바꿈). 화면은 Vite 주소로 연다.
 
 ## 검증
 
@@ -204,13 +204,13 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 
 ## 실제 자료로 돌리기
 
-`deploy/server.env.example`의 변수를 채워 배포용 빌드(`go build ./cmd/server`)를 띄운다. 필수는 `STOCKS_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STOCKS_OWNER_EMAIL`이고, 제공자 키는 있는 만큼만 그 기능이 켜진다(없는 출처의 카드는 "설정되지 않음"으로 나온다). 변수 목록은 `docs/architecture.md` 4절, 운영 기계에 올리는 절차는 `docs/owner-checklist.md`와 `docs/deploy.md`. `server import …`는 대시보드 백업의 주식 자료를 새 DB로 옮긴다(`docs/migration-plan.md` 2절).
+`deploy/server.env.example`의 변수를 채워 배포용 빌드(`go build ./cmd/server`)를 띄운다. 필수는 `STOCKS_PUBLIC_URL`(tailscale serve 주소), `STOCKS_TAILNET_LOGIN`, `STOCKS_TAILNET_SOCKET`, `STOCKS_OWNER_EMAIL`이고, 제공자 키는 있는 만큼만 그 기능이 켜진다(없는 출처의 카드는 "설정되지 않음"으로 나온다). 변수 목록은 `docs/architecture.md` 4절, 운영 기계에 올리는 절차는 `docs/owner-checklist.md`와 `docs/deploy.md`. `server import …`는 대시보드 백업의 주식 자료를 새 DB로 옮긴다(`docs/migration-plan.md` 2절).
 
 키는 각자 자기 이름으로 발급받아야 하고, 약관은 그 키로 받은 시세를 본인만 쓰게 한다(아래 '한계'와 '데이터 출처'). 그래서 이 코드를 공개 서비스로 열 수는 없다.
 
 ## 한계
 
-- **시세 약관, 그래서 한 사람.** 토스증권과 한국투자증권의 Open API 약관은 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 그래서 로그인하는 계정은 소유자 하나이고, 시세를 다른 사람에게 보여 주는 길은 두지 않았다. 여러 사람이 쓰게 하려면 정보이용 계약을 맺은 시세 출처가 필요하고, 그 계약은 법인을 대상으로 한다. 바꿀 곳과 약관 문언은 `docs/architecture.md` 5절(법률 자문 아님).
+- **시세 약관, 그래서 한 사람.** 토스증권과 한국투자증권의 Open API 약관은 시세를 본인만 쓰게 하고 제3자 제공·배포를 금지한다. 그래서 쓰는 계정은 소유자 하나이고, 시세를 다른 사람에게 보여 주는 길은 두지 않았다. 여러 사람이 쓰게 하려면 정보이용 계약을 맺은 시세 출처가 필요하고, 그 계약은 법인을 대상으로 한다. 바꿀 곳과 약관 문언은 `docs/architecture.md` 5절(법률 자문 아님).
 - **등급의 근거가 약하다.** 저장된 일봉으로 한 백테스트에서 등급은 국내에서는 양 끝 등급만 갈랐고 미국에서는 가르지 못했다(`docs/architecture.md` 2절, `docs/grade-backtest-analysis.md`). 지금 상장된 종목만 보므로 생존 편향이 있다. 컨센서스·재무·수급은 수집을 시작한 뒤의 기록만 있다.
 - **한 대, 한 프로세스.** SQLite 파일 하나와 메모리 캐시를 쓴다. 수평 확장과 무중단 배포는 없다(배포는 서비스를 다시 시작한다).
 - **상위 API에 묶여 있다.** 토스증권은 허용 IP를 등록한 곳에서만 받고, 무료 키의 호출 한도(Alpha Vantage 하루 한도, 한투 초당 호출 수) 안에서만 모은다. 미국 풋/콜 비율처럼 무료 출처가 없는 지표는 없다.

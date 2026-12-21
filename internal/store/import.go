@@ -75,7 +75,7 @@ type ImportReport struct {
 // The source is opened read-only and immutable, so SQLite writes nothing next to it; a file with a
 // -wal beside it is refused, because that is a live database, not a daily backup. users rows of the
 // chosen accounts (matched by email, case-insensitively) keep their id and google_sub, so per-account
-// rows still point at them and a first sign-in with the same Google account continues them.
+// rows still point at them and the owner's account (found by STOCKS_OWNER_EMAIL) continues them.
 // Per-account tables bring only those accounts' rows, market tables every row.
 //
 // It is safe to run again: rows are merged by primary key (source values win, rows only the target

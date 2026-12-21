@@ -638,8 +638,8 @@ html:has(.drawer[open]) { overflow: hidden; }
 .trading-reason { color: var(--ink2); font-size: var(--size-aux); }
 .trading-reason code { overflow-wrap: anywhere; }
 
-/* ---- Sign-in card (ui/LoginPanel.tsx) ---- */
-.login-card {
+/* ---- Access card (ui/AccessPanel.tsx) ---- */
+.access-card {
   width: 100%;
   max-width: 30rem;
   margin: 12vh auto 0;

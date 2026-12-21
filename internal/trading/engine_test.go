@@ -130,7 +130,7 @@ func (r *rig) tick() {
 	}
 }
 
-var resume = HaltRequest{Actor: webActor, To: HaltActive, RecentLogin: true}
+var resume = HaltRequest{Actor: webActor, To: HaltActive, Confirmed: true}
 
 func (r *rig) resume() {
 	r.t.Helper()

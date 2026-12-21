@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -15,12 +14,13 @@ const (
 	testApp   = "300000000000000003"
 	testGuild = "400000000000000004"
 	testIntTk = "made-up-interaction-token"
+	testInt   = "600000000000000006"
 )
 
 // commandRig answers interactions for testOwner with one /정지 command that records its option.
 func commandRig(t *testing.T, owner string) (*Commands, *[]*http.Request, *[]string, *[]string) {
 	t.Helper()
-	c, _, reqs, bodies := fakeDiscord(t, status(http.StatusOK, `{"id":"1"}`))
+	c, _, reqs, bodies := fakeDiscord(t, status(http.StatusOK, `{}`))
 	var ran []string
 	cmds := NewCommands(context.Background(), c, owner, []Command{{
 		Name: "정지", Description: "made-up", Option: &Option{Name: "사유", Description: "made-up", MaxLength: 200},
@@ -29,36 +29,40 @@ func commandRig(t *testing.T, owner string) (*Commands, *[]*http.Request, *[]str
 	return cmds, reqs, bodies, &ran
 }
 
-// post sends one interaction and decodes the answer.
-func post(t *testing.T, h http.Handler, body string) (int, response) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discord/interactions", strings.NewReader(body)))
-	var got response
-	if rec.Code == http.StatusOK {
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-			t.Fatalf("answer %q: %v", rec.Body.String(), err)
-		}
-	}
-	return rec.Code, got
-}
-
 func command(user, name, option string) string {
-	return `{"type":2,"application_id":"` + testApp + `","token":"` + testIntTk + `","member":{"user":{"id":"` + user + `"}},` +
+	return `{"id":"` + testInt + `","type":2,"application_id":"` + testApp + `","token":"` + testIntTk + `","member":{"user":{"id":"` + user + `"}},` +
 		`"data":{"name":"` + name + `","options":[{"name":"사유","type":3,"value":"` + option + `"}]}}`
 }
 
-func TestCommandsAnswerThePing(t *testing.T) {
+// callback is the answer posted for the interaction of the i-th call to Discord.
+func callback(t *testing.T, reqs *[]*http.Request, bodies *[]string, i int) response {
+	t.Helper()
+	if len(*reqs) <= i {
+		t.Fatalf("%d calls to Discord, want more than %d", len(*reqs), i)
+	}
+	r := (*reqs)[i]
+	if r.Method != http.MethodPost || r.URL.Path != "/interactions/"+testInt+"/"+testIntTk+"/callback" || r.Header.Get("Authorization") != "" {
+		t.Fatalf("answer sent as %s %s (Authorization %q)", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+	}
+	var got response
+	if err := json.Unmarshal([]byte((*bodies)[i]), &got); err != nil {
+		t.Fatalf("answer %q: %v", (*bodies)[i], err)
+	}
+	return got
+}
+
+func TestCommandsIgnoreWhatTheyDoNotAnswer(t *testing.T) {
 	cmds, reqs, _, _ := commandRig(t, testOwner)
-	if code, got := post(t, cmds, `{"type":1}`); code != http.StatusOK || got.Type != responsePong {
-		t.Fatalf("ping = %d %+v", code, got)
+	for _, raw := range []string{
+		`not json`,
+		`{"id":"` + testInt + `","type":3,"token":"` + testIntTk + `"}`, // a button
+		strings.Replace(command(testOwner, "정지", ""), testIntTk, "../../channels/1", 1),
+		strings.Replace(command(testOwner, "정지", ""), testInt, "../1", 1),
+		strings.Replace(command(testOwner, "정지", ""), testApp, "app", 1),
+	} {
+		cmds.interact(json.RawMessage(raw))
 	}
-	if code, _ := post(t, cmds, `{"type":3}`); code != http.StatusBadRequest {
-		t.Fatalf("a component interaction = %d", code)
-	}
-	if code, _ := post(t, cmds, `not json`); code != http.StatusBadRequest {
-		t.Fatalf("garbage = %d", code)
-	}
+	cmds.wg.Wait()
 	if len(*reqs) != 0 {
 		t.Fatalf("%d calls to Discord", len(*reqs))
 	}
@@ -70,20 +74,21 @@ func TestCommandsRefuseAnyoneButTheOwner(t *testing.T) {
 		{"no owner set", "", testOwner},
 		{"no user", testOwner, ""},
 	} {
-		cmds, reqs, _, ran := commandRig(t, tc.owner)
-		code, got := post(t, cmds, command(tc.user, "정지", "x"))
+		cmds, reqs, bodies, ran := commandRig(t, tc.owner)
+		cmds.interact(json.RawMessage(command(tc.user, "정지", "x")))
 		cmds.wg.Wait()
-		if code != http.StatusOK || got.Type != responseMessage || got.Data == nil || got.Data.Flags != flagEphemeral ||
-			!strings.Contains(got.Data.Content, "소유자만") {
-			t.Errorf("%s: answer %d %+v", tc.name, code, got)
+		got := callback(t, reqs, bodies, 0)
+		if got.Type != responseMessage || got.Data == nil || got.Data.Flags != flagEphemeral || !strings.Contains(got.Data.Content, "소유자만") {
+			t.Errorf("%s: answer %+v", tc.name, got)
 		}
-		if len(*ran) != 0 || len(*reqs) != 0 {
+		if len(*ran) != 0 || len(*reqs) != 1 {
 			t.Errorf("%s: ran %q, %d calls to Discord", tc.name, *ran, len(*reqs))
 		}
 	}
 	// A user field (a direct message) is checked the same way.
 	cmds, _, _, ran := commandRig(t, testOwner)
-	post(t, cmds, `{"type":2,"application_id":"`+testApp+`","token":"`+testIntTk+`","user":{"id":"500000000000000005"},"data":{"name":"정지"}}`)
+	cmds.interact(json.RawMessage(`{"id":"` + testInt + `","type":2,"application_id":"` + testApp + `","token":"` + testIntTk +
+		`","user":{"id":"500000000000000005"},"data":{"name":"정지"}}`))
 	cmds.wg.Wait()
 	if len(*ran) != 0 {
 		t.Fatalf("ran %q for another user", *ran)
@@ -92,35 +97,32 @@ func TestCommandsRefuseAnyoneButTheOwner(t *testing.T) {
 
 func TestOwnerCommandDefersThenEditsTheReply(t *testing.T) {
 	cmds, reqs, bodies, ran := commandRig(t, testOwner)
-	code, got := post(t, cmds, command(testOwner, "정지", "  점검  "))
-	if code != http.StatusOK || got.Type != responseDeferred || got.Data == nil || got.Data.Flags != flagEphemeral {
-		t.Fatalf("answer %d %+v", code, got)
-	}
+	cmds.interact(json.RawMessage(command(testOwner, "정지", "  점검  ")))
 	cmds.wg.Wait()
+	if got := callback(t, reqs, bodies, 0); got.Type != responseDeferred || got.Data == nil || got.Data.Flags != flagEphemeral {
+		t.Fatalf("answer %+v", got)
+	}
 	if len(*ran) != 1 || (*ran)[0] != "점검" {
 		t.Fatalf("ran %q", *ran)
 	}
-	if len(*reqs) != 1 {
+	if len(*reqs) != 2 {
 		t.Fatalf("%d calls to Discord", len(*reqs))
 	}
-	r := (*reqs)[0]
+	r := (*reqs)[1]
 	if r.Method != http.MethodPatch || r.URL.Path != "/webhooks/"+testApp+"/"+testIntTk+"/messages/@original" || r.Header.Get("Authorization") != "" {
 		t.Fatalf("reply sent as %s %s (Authorization %q)", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 	}
 	var m message
-	if err := json.Unmarshal([]byte((*bodies)[0]), &m); err != nil || m.Content != "정지했습니다" || m.AllowedMentions.Parse == nil {
-		t.Fatalf("reply body %q", (*bodies)[0])
+	if err := json.Unmarshal([]byte((*bodies)[1]), &m); err != nil || m.Content != "정지했습니다" || m.AllowedMentions.Parse == nil {
+		t.Fatalf("reply body %q", (*bodies)[1])
 	}
 
-	// An unknown command is answered at once; a token that could leave the path is refused.
-	if _, got := post(t, cmds, command(testOwner, "재개", "")); got.Type != responseMessage || !strings.Contains(got.Data.Content, "모르는 명령") {
+	// An unknown command is answered at once.
+	cmds.interact(json.RawMessage(command(testOwner, "재개", "")))
+	cmds.wg.Wait()
+	if got := callback(t, reqs, bodies, 2); got.Type != responseMessage || !strings.Contains(got.Data.Content, "모르는 명령") {
 		t.Fatalf("unknown command = %+v", got)
 	}
-	bad := strings.Replace(command(testOwner, "정지", ""), testIntTk, "../../channels/1", 1)
-	if code, _ := post(t, cmds, bad); code != http.StatusBadRequest {
-		t.Fatalf("a token with a path = %d", code)
-	}
-	cmds.wg.Wait()
 	if len(*ran) != 1 {
 		t.Fatalf("ran %q", *ran)
 	}

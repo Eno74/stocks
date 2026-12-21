@@ -61,7 +61,7 @@ cmd/server ─┬─> internal/stocks  ──┐
   - `toss.Client.Market()`: 지금의 시세 경로 허용 목록, GET만. `internal/stocks`는 이것만 받는다.
   - `toss.Client.Trader(accountSeq)`(`trader.go`): 주문 허용 목록(메서드와 경로), 계좌 헤더를 붙이는 유일한 곳이고 만들 때 받은 계좌 하나만 보낸다. 배포 빌드의 `cmd/server`만 만들 수 있고, 실주문 잠금(5절)이 모두 풀린 뒤 실주문 엔진이 처음 부를 때 만들어진다. `off`와 `paper`에서는 만들지 않는다.
 - `internal/trading`은 `internal/stocks`를 import하지 않는다. 시세·일봉·캘린더는 `cmd/server`가 함수 값으로 넘긴다(디스코드 `post`, 알림 `quotes`를 넘기는 지금 방식). 엔진의 시세는 모드와 관계없이 `cmd/server`가 `internal/stocks`에 준 것과 같은 토스 클라이언트의 `Market()`으로 읽는다: `trading.TossQuotes`(`/api/v1/prices`의 마지막 체결과 시각, `/api/v1/stocks`의 상장 상태·KRX 거래 정지·정리매매), `trading.TossUSDKRW`(`/api/v1/exchange-rate`의 원/달러 중간값, 화면의 환율과 같은 값), `trading.TossCalendar`(`/api/v1/market-calendar/KR`·`US`의 그날 정규장, 7절), `trading.TossIndices`(`/api/v1/market-indicators/prices`와 그 일봉의 코스피·코스닥, `/api/v1/prices`와 `/api/v1/candles`의 SPY, 6절 '데이터 이상과 시장 조치'), `trading.TossWarnings`(`/api/v1/stocks/{symbol}/warnings`의 매수 유의사항·VI), `trading.TossOrderbook`(`/api/v1/orderbook`의 최우선 호가와 잔량, 7절 '주문 전 호가 확인'). 이 읽기에는 주문 권한 객체가 필요 없다. 국내 종목의 관리종목·투자경고·임시 정지는 `cmd/server`가 `internal/stocks`의 한투 현재가 시세 읽기(`Server.SymbolStatus`, 한투 키가 있을 때)를 함수 값(`Config.Status`)으로 넘기고, 일봉 수집 밀림은 저장된 최근 일봉 날짜(`Server.CollectedThrough`, `Config.Collected`)로 본다. 전략의 일봉과 실적은 `cmd/server`가 `internal/stocks`의 저장값 읽기(`Server.TotalReturnCloses`: 야후 수정 종가, `Server.EarningsReports`: 저장된 알파 밴티지 실적)를 함수 값(`Config.Daily`, `Config.Earnings`)으로 넘기고, 묶음이 읽는 종목은 모드와 관계없이(백테스트가 읽도록, 11절) `Server.CollectAlso`로 일봉 수집 대상(토스 일봉, 야후 이력)에 넣는다. 종합 판단 묶음(9절)은 후보(소유자의 관심 종목, `Server.OwnerWatchlist`), 저장된 종합 등급(`Server.StoredGrades`: `stock_grades`, `Config.Grades`), 저장된 공시에서 읽은 악재 공시·실적 발표일과 그 저장본이 닿는 범위(`Server.FilingNotices`: `stock_disclosure_fetches`, `Config.Notices`)도 같은 방식으로 받는다. 이 읽기들은 외부 API를 부르지 않는다. 그 후보의 공시 저장본은 `internal/stocks`가 `Server.KeepFilings`로 받은 목록을 3시간마다 다시 받아 둔다(DART·EDGAR 공시 조회, `stock_disclosures.go`의 수집 그대로).
-- 라우트는 `/api/trading/*`이다. 예전에 거둬들인 `/api/stocks/portfolio`·`trades`·`accounts`·`rules`와 겹치지 않는다(`TestWithdrawnStockRoutesAreGone`는 그대로 둔다). 모두 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 세션 필요 목록에 넣는다.
+- 라우트는 `/api/trading/*`이다. 예전에 거둬들인 `/api/stocks/portfolio`·`trades`·`accounts`·`rules`와 겹치지 않는다(`TestWithdrawnStockRoutesAreGone`는 그대로 둔다). 모두 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 tailnet 로그인 필요 목록(`tailnetRoutes`)에 넣는다.
 
 ### 허용 목록
 
@@ -162,8 +162,8 @@ type Adapter interface {
 2. `STOCKS_TRADING_MODE=live`(환경변수, 재시작 필요).
 3. `STOCKS_TRADING_LIVE_ACK=<날짜>`: 소유자가 이 서버의 실주문을 확인한 서울 날짜(`YYYY-MM-DD`). 미래 날짜이거나 서버가 뜨는 날보다 30일 넘게 오래됐으면 받지 않는다. 오래된 환경 파일을 그대로 든 서버(다른 기계로 옮긴 것, 복구한 것)가 실주문으로 뜨지 않게 하려는 것이라, 실주문을 이어 가려면 한 달 안에 새 날짜로 고쳐야 다음 재시작에도 `live`로 뜬다.
 4. `TOSS_ACCOUNT_SEQ`(주문이 나갈 계좌 하나, 숫자)와 토스 키.
-5. 웹의 '실주문 허용'(`POST /api/trading/live`, 로그인한 지 15분 안의 세션과 CSRF). 저장된 모드를 `live`, 정지 상태를 `HALTED`로 저장한다(감사 `mode`, 디스코드 알림). 그다음 확인에서 엔진이 주문 권한 객체를 만들고 주문 이벤트 연결을 열고 증권사와 대사한다. 허용 전의 실주문 엔진은 토스를 한 번도 부르지 않는다.
-6. 웹 '재개'(6절: 최근 로그인, 대사 통과). 허용은 재개가 아니다.
+5. 웹의 '실주문 허용'(`POST /api/trading/live`, 소유자의 명시적 확인(`{"reason", "confirm": true}`, 사유 필수)과 CSRF). 저장된 모드를 `live`, 정지 상태를 `HALTED`로 저장한다(감사 `mode`, 디스코드 알림). 그다음 확인에서 엔진이 주문 권한 객체를 만들고 주문 이벤트 연결을 열고 증권사와 대사한다. 허용 전의 실주문 엔진은 토스를 한 번도 부르지 않는다.
+6. 웹 '재개'(6절: 확인창에서 사유를 적고 확인, 대사 통과). 허용은 재개가 아니다.
 
 - 환경변수의 모드는 **상한**이다. 웹은 그 안에서 `live`를 허용할 뿐이라, 실주문 모드로 뜨지 않은 서버에서는 허용할 수 없다(409).
 - 실주문 모드로 뜨지 않은 서버(모드가 다르거나 1~4가 빠진 것)는 시작할 때 저장된 `live`를 `paper`·`HALTED`로 되돌린다(`Ledger.RevokeLive`, `auto`, 감사 `mode`). 다시 `live`로 뜨면 웹 허용부터 다시 해야 한다. 실주문 모드로 다시 뜬 서버는 저장된 허용과 정지 상태를 그대로 따른다(대사 뒤).
@@ -220,7 +220,7 @@ type Adapter interface {
 
 | 거는 방법 | 어디서 | 풀기 |
 |---|---|---|
-| 웹 '정지' | 상단 바 '긴급 정지'나 시장 띠의 자동투자 상태가 여는 거래 패널(`POST /api/trading/halt`, 세션과 CSRF) | 웹 '재개'(같은 패널, `POST /api/trading/resume`): 로그인한 지 15분 안의 세션(`auth.RecentLogin`), CSRF, 대사 통과 |
+| 웹 '정지' | 상단 바 '긴급 정지'나 시장 띠의 자동투자 상태가 여는 거래 패널(`POST /api/trading/halt`, tailnet 로그인과 CSRF) | 웹 '재개'(같은 패널, `POST /api/trading/resume`): 그 순간의 명시적 확인(확인창에 사유를 적고 확인, `confirm: true`), CSRF, 대사 통과 |
 | 디스코드 `/정지 [사유]` | 주식 봇의 슬래시 명령(아래 '디스코드 명령'). HTTP 인터랙션 엔드포인트, Ed25519 서명 검사(표준 `crypto/ed25519`), 소유자의 디스코드 사용자 ID만. 정지만 할 수 있다 | 웹만 |
 | 자동 | 손실 한도, 대사 불일치, 결과 모르는 주문, 증권사 오류 연속, 토큰 폐기 반복, 시계 어긋남, 데이터 이상과 서킷브레이커(아래 '데이터 이상과 시장 조치') | 웹만(원인 확인 후) |
 | 서버 시작 | 서버는 늘 `HALTED`로 뜬다 | 대사가 통과하면 저장된 상태로 돌아감(정지였으면 정지 그대로) |
@@ -233,7 +233,7 @@ type Adapter interface {
 전이 규칙은 `internal/trading/halt.go`의 순수 함수 `NextHalt`이고, `Ledger.ApplyHalt`가 저장된 상태를 읽고 규칙대로 바꾼 뒤 같은 트랜잭션에서 감사 행을 더한다(모드는 그대로).
 
 - **조이기**(`ACTIVE` → `REDUCING` → `HALTED` 쪽): 웹과 서버 자신(`auto`)은 어느 쪽으로든, 디스코드는 `HALTED`로만. 감사 동작은 `HALTED`면 `halt`, `REDUCING`이면 `reduce`.
-- **풀기**(재개): 웹만, 최근 로그인 세션이고 마지막 대사가 통과했을 때만. `HALTED`에서 `REDUCING`으로 푸는 것도 재개다. 감사 동작은 `resume`.
+- **풀기**(재개): 웹만, 소유자가 확인창에서 사유를 적고 확인했고 마지막 대사가 통과했을 때만(`HaltRequest.Confirmed`). `HALTED`에서 `REDUCING`으로 푸는 것도 재개다. 감사 동작은 `resume`.
 - 같은 상태로의 요청은 아무것도 쓰지 않는다(같은 자동 사유가 되풀이돼도 감사 행이 쌓이지 않는다). 허용되지 않는 요청은 `ErrHalt`.
 - 자동 사유(`HaltTrigger`)와 요구 상태: 일 손실(`daily_loss`), 일 주문 수(`daily_orders`), 시세 오래됨(`stale_quotes`)은 `REDUCING`; 기간 손실(`drawdown`), 대사 불일치(`reconcile_mismatch`), 결과 모르는 주문(`unknown_order`), 증권사 오류 연속(`broker_errors`), 토큰 폐기 반복(`token_revoked`), 시계 어긋남(`clock_skew`)과 아래 '데이터 이상과 시장 조치'의 사유(`feed_down`, `quote_stall`, `price_jump`, `price_invalid`, `fx_missing`, `daily_stale`, `kr_circuit_breaker`, `us_circuit_breaker`)는 `HALTED`. 자동 사유의 이름이 `reason`에 남는다.
 - `StartupHalt(저장된 상태, 대사 통과)`: 서버가 뜬 뒤 쓰는 상태. 대사가 통과하기 전에는 `HALTED`, 통과하면 저장된 상태. DB에는 쓰지 않는다.
@@ -252,12 +252,12 @@ type Adapter interface {
 | `/상태` | 엔진 모드(페이퍼·실주문 잠김, 실주문 허용 전, 실주문, 꺼짐), 정지 상태와 이유·주체·시각, 대사, 마지막 시세 시각, 묶음과 계좌의 평가액·오늘 손익·오늘 주문 수, S&P 500 합산 노출 한 줄(9절 '고른 종목과 이유'), 미체결(진행 중 의도), 자동 정지 감시(마지막 확인 시각, 실패가 이어지는 입력과 그 시작 시각·정지 기준, 신규 매수 보류 시장, 주문을 막은 종목과 사유, 꺼진 확인), 거래 알림 상태. 정상이 아니면 웹 재개 화면 링크(`STOCKS_PUBLIC_URL` + `/#trading`) |
 | `/오늘` | 오늘 거래일(서울 07:00부터)의 판단(전략 신호 수, 묶음별), 만든 주문 의도의 상태별 수, 체결(종목·방향·수량·평균가), 거절(위험 검사의 걸린 검사, 증권사 오류 코드), 취소, 진행 중. 목록은 10건까지 |
 
-- **재개는 디스코드에 없다.** 웹의 거래 패널에서만, 로그인한 지 15분 안의 세션으로 한다. `NextHalt`도 `discord` 주체의 풀기를 거절한다.
+- **재개는 디스코드에 없다.** 웹의 거래 패널에서만, 확인창에 사유를 적고 확인해서 한다. `NextHalt`도 `discord` 주체의 풀기를 거절한다.
 - **소유자만.** `STOCKS_DISCORD_OWNER_ID`(소유자의 디스코드 사용자 ID)와 명령을 보낸 사람이 같아야 한다. 비었거나 숫자가 아니면 모든 명령을 거절한다(뜰 때 변수 이름만 로그에 남긴다). 거절과 모든 답은 명령을 보낸 사람에게만 보이는 메시지(ephemeral)다. 그래서 `/상태`의 원화 금액은 채널에 남지 않는다(채널 알림에는 원화 합계를 보내지 않는다, 8절 '알림').
-- **요청 검사**(`internal/auth/discord.go`): `POST /api/discord/interactions`는 세션·쿠키·CSRF 대신 Discord가 애플리케이션 키로 붙인 Ed25519 서명(`X-Signature-Ed25519`, `X-Signature-Timestamp` + 본문)과 지금에서 5분 안의 시각을 본다. `Guard`의 같은 출처 검사는 이 경로의 POST만 건너뛴다. 서명이 틀리면 401, 키가 없거나 형식이 틀리면 503(꺼짐), 클라이언트별 분당 60회. 본문은 64KB까지이고 로그에 남기지 않는다.
-- **답하는 방식**(`internal/discord/commands.go`): 명령을 받으면 바로 '생각 중' 답(지연 응답)을 돌려주고, 명령을 돌린 뒤 그 인터랙션의 웹훅(`PATCH /webhooks/{앱}/{토큰}/messages/@original`, 봇 토큰 없음)으로 내용을 채운다. 정지가 엔진 확인을 기다려 3초를 넘겨도 된다. 인터랙션 토큰은 로그·오류에 쓰지 않는다. 멘션은 누구도 부르지 않는다.
+- **받는 길**(`internal/discord/gateway.go`): 공개 주소가 없으므로 디스코드가 HTTP로 보내는 Interactions Endpoint를 쓰지 않는다. 봇이 gateway(나가는 웹소켓, 인텐트 없음)에 붙어 `INTERACTION_CREATE`를 받고, 하트비트·세션 재개·재연결(1초부터 2분까지 늘리는 대기)을 스스로 한다. 서버가 뜰 때 `PATCH /applications/@me`로 애플리케이션의 Interactions Endpoint URL을 비운다(남아 있으면 디스코드가 gateway로 보내지 않는다. 실패하면 로그에 남기고 개발자 포털에서 지우라고 안내한다). 토큰이 거절되면(4004) 다시 붙지 않는다. 한 번에 답하는 인터랙션은 8개까지이고 본문은 로그에 남기지 않는다.
+- **답하는 방식**(`internal/discord/commands.go`): 명령을 받으면 바로 인터랙션 콜백(`POST /interactions/{id}/{토큰}/callback`, 봇 토큰 없음)으로 '생각 중' 답(지연 응답)을 보내고, 명령을 돌린 뒤 그 인터랙션의 웹훅(`PATCH /webhooks/{앱}/{토큰}/messages/@original`, 봇 토큰 없음)으로 내용을 채운다. 정지가 엔진 확인을 기다려 3초를 넘겨도 된다. 인터랙션 토큰은 로그·오류에 쓰지 않는다. 멘션은 누구도 부르지 않는다.
 - **명령 등록**: 서버가 뜰 때마다 백그라운드에서 봇의 애플리케이션(`GET /applications/@me`)과 거래 채널의 서버(`GET /channels/{id}`)를 읽고 세 명령을 그 서버의 명령으로 덮어쓴다(`PUT /applications/{앱}/guilds/{서버}/commands`, 같은 목록이면 바뀌는 것이 없다). 서버 안에서만 쓰이고 DM에는 없다. 실패하면 로그에 HTTP 상태와 디스코드 오류 코드만 남는다(`50001`이면 봇을 `applications.commands` 범위로 다시 초대한다).
-- **켜기**(소유자, 운영 env 변경): 개발자 포털 → 주식 봇 애플리케이션 → General Information의 **Public Key**를 `STOCKS_DISCORD_PUBLIC_KEY`에, 디스코드 설정 → 고급 → 개발자 모드를 켜고 자기 프로필의 **사용자 ID 복사**를 `STOCKS_DISCORD_OWNER_ID`에 넣고 재시작한다. 로그에 `Discord commands /정지 /상태 /오늘 registered`가 남으면 같은 General Information의 **Interactions Endpoint URL**에 `https://<공개 주소>/api/discord/interactions`를 넣고 저장한다(디스코드가 서명한 PING과 틀린 서명을 보내 확인한다). 봇을 처음 초대할 때 `applications.commands` 범위를 넣지 않았다면 OAuth2 URL Generator에서 `bot`과 `applications.commands`로 다시 초대한다. 끄려면 Interactions Endpoint URL을 지우거나 `STOCKS_DISCORD_PUBLIC_KEY`를 비운다.
+- **켜기**(소유자, 운영 env 변경): 디스코드 설정 → 고급 → 개발자 모드를 켜고 자기 프로필의 **사용자 ID 복사**를 `STOCKS_DISCORD_OWNER_ID`에 넣고 재시작한다(봇 토큰과 거래 채널은 거래 알림의 것을 그대로 쓴다). 로그에 `Discord commands /정지 /상태 /오늘 registered`와 `discord gateway: ready`가 남으면 된다. 봇을 처음 초대할 때 `applications.commands` 범위를 넣지 않았다면 OAuth2 URL Generator에서 `bot`과 `applications.commands`로 다시 초대한다.
 
 ### 데이터 이상과 시장 조치
 
@@ -426,7 +426,7 @@ type Adapter interface {
 | `trade_positions_daily` | 거래일이 끝날 때 묶음별 스냅샷: 종목별 수량·평균단가·원화 원가·마지막 체결가·환율 |
 | `trade_pnl_daily` | 거래일·묶음별 원화 실현·평가 손익, 수수료, 세금, 묶음 자금 |
 | `paper_orders` | 페이퍼 브로커의 가상 계좌(4절): 키, 주문 조건, 상태, 체결가와 체결 시각 |
-| `trading_audit` | 추가만: 모드·한도·정지·재개·`stuck` 풀기, 주체(웹·디스코드·자동), 웹이면 계정과 세션 ID 해시 |
+| `trading_audit` | 추가만: 모드·한도·정지·재개·`stuck` 풀기, 주체(웹·디스코드·자동), 웹이면 계정과 tailnet 로그인의 해시(예전 행은 세션 해시) |
 | `trade_decisions`, `trade_decision_inputs`, `trade_decision_configs` | 결정 원장(13절): 확인마다 묶음의 결정 기록, 내용 해시로 한 번만 두는 저장 입력과 설정. 보관 기간·용량을 넘으면 지운다 |
 
 - 신호·의도·이벤트·감사는 지우지 않는다(트리거). 의도는 상태와 증권사 주문 ID만 바뀌고, 끝 상태(`filled`·`canceled`·`rejected`)는 더 바뀌지 않는다.
@@ -474,8 +474,8 @@ type Adapter interface {
 화면은 상단 바의 '긴급 정지'와 시장 띠 끝의 자동투자 상태가 여는 거래 패널(`web/src/stocks/TradingPanel.tsx`, 9절 '웹에서 재개하기')과, 시장 띠 끝의 링크가 여는 기록 화면 셋(`web/src/stocks/TradingScreen.tsx`: 계좌·보유, 전략, 주문 내역·로그)이다. 경로와 응답은 `architecture.md` 3절 API 표, 웹 타입은 `web/src/lib/model.ts`의 `Trading*`이다. 모두 세션이 필요하고 쓰기는 CSRF가 필요하다. 응답은 원장과 엔진이 마지막 확인에서 읽은 시세만 쓰고 증권사를 부르지 않는다.
 
 - `GET /api/trading/status`: 저장된 모드·정지 상태와 이유, 이 서버가 뜬 모드(`engineMode`, 엔진이 없으면 `off`), 엔진이 도는지와 대사 통과 여부, 묶음별(설정 순서, 설정에서 빠졌지만 체결이 있는 묶음은 뒤) 자금·현금(자금 + 실현 손익 − 보유 원가. 잔액을 받는 현금 묶음은 다른 묶음의 잔액으로 사므로 0보다 작을 수 있다)·투입액·평가액·실현·평가 손익·오늘 손익·고점 대비 손실·오늘 주문 수·보유(보유마다 ETF 종류 `fund`: `config.go`의 `fundTypes`에 있는 국내주식형·해외주식형·채권형·금, 없으면 빈 값. 계좌 세금 비교의 '페이퍼 조합 불러오기'가 쓴다, `account-tax.md`. 감시하는 국내 ETF면 마지막으로 읽은 괴리율 `premium`, 7절 'ETF 괴리율 기록'), 계좌 합계, 최근 주문 의도 20건, 알림 상태, S&P 500 합산 노출(`sp500`: 비중·평가액과 종목별 몫, 9절 '고른 종목과 이유'). 거래 패널은 노출을 'S&P 500 노출' 한 줄로 보인다. `engineMode`가 `live`인데 저장된 `mode`가 `live`가 아니면 웹 허용을 기다리는 중이다.
-- `POST /api/trading/live`(`{reason?}`): 실주문 허용(5절 '실주문 잠금'). 로그인한 지 15분 안의 세션(아니면 403), 도는 엔진(아니면 503), 실주문 모드로 뜬 서버(아니면 409)가 있어야 한다. 저장된 모드를 `live`, 정지 상태를 `HALTED`로 바꾸고 `{changed, state}`를 돌려준다. 이미 허용돼 있으면 아무것도 바꾸지 않는다.
-- `POST /api/trading/halt`(`{to?: halted|reducing, reason?}`, 기본 `halted`): 조이기만 한다. `POST /api/trading/resume`(`{to?: active|reducing, reason?}`, 기본 `active`): 풀기만 하고, 로그인한 지 15분 안의 세션(아니면 403), 도는 엔진(아니면 503), 뜬 뒤 통과한 대사(아니면 409)가 있어야 한다. 반대 방향 요청은 409.
+- `POST /api/trading/live`(`{reason, confirm: true}`): 실주문 허용(5절 '실주문 잠금'). 소유자의 명시적 확인(`confirm: true`와 공백이 아닌 사유, 아니면 400), 도는 엔진(아니면 503), 실주문 모드로 뜬 서버(아니면 409)가 있어야 한다. 저장된 모드를 `live`, 정지 상태를 `HALTED`로 바꾸고 `{changed, state}`를 돌려준다. 이미 허용돼 있으면 아무것도 바꾸지 않는다.
+- `POST /api/trading/halt`(`{to?: halted|reducing, reason?}`, 기본 `halted`): 조이기만 한다. `POST /api/trading/resume`(`{to?: active|reducing, reason, confirm: true}`, 기본 `active`): 풀기만 하고, 소유자의 명시적 확인(`confirm: true`와 공백이 아닌 사유, 아니면 400), 도는 엔진(아니면 503), 뜬 뒤 통과한 대사(아니면 409)가 있어야 한다. 반대 방향 요청은 409.
 - 로그(원장 읽기): `GET /api/trading/intents?date=`(그 거래일의 의도와 이벤트), `GET /api/trading/signals?date=`, `GET /api/trading/pnl?from=&to=`(일일 손익 행), `GET /api/trading/audit?limit=`(감사, 계정과 세션은 빼고).
 - 기록 화면(읽기만): `GET /api/trading/performance`는 원장이 시작한 거래일부터 계좌와 묶음의 자산 곡선(시작, 끝난 거래일마다의 일일 손익 행, 지금 시세)과 비교 곡선이다. 비교 대상은 첫 정기 적립 묶음의 종목(기본 360750, 백테스트의 기본 비교 대상과 같다)을 시작 거래일 전 마지막 수정 종가(분배금 재투자)에 계좌 자금 전체로 사서 든 것이고, 그 종목의 통화 그대로의 가격 수익이다. 화면은 두 곡선의 누적 수익과 최대 낙폭(시작 금액부터의 고점 대비)을 11절 '해석할 때'의 기준(낙폭 1%p 개선당 연수익 0.5%p 양보)과 함께 보이되, 끝난 거래일이 60일이 안 되면 참고로만 적는다. `GET /api/trading/log?from=&to=`(최대 92일)는 주문 의도마다 신호·위험 검사·호가(`risk.book`: 보류·건너뜀)·괴리율(`risk.premium`)·이벤트를 붙이고 그 기간의 감사 행을 같이 준다. 쿨다운·호가 대기(`wait`)는 원장에 남지 않으므로 타임라인에도 없다. 계좌·보유 화면은 상태의 S&P 500 합산 노출(`sp500`)을 종목별 몫과 함께, 보유마다 마지막 괴리율(기준을 넘으면 '경고')을 보인다.
 - `GET /api/trading/limits`: 키마다 상한·기본값·계좌 행·지금 값, 묶음마다 행과 지금 값. `PUT /api/trading/limits`(`{sleeve?, key, value}`): 상한 안(`CheckLimit`)이면서 지금 값보다 조이는 값만 저장한다. 같은 값은 그대로 저장되고, 느슨하게 되돌리는 경로는 웹에 없다(상한이 없는 키를 풀려면 행을 손으로 지운다).
@@ -678,12 +678,12 @@ STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER=3
 ### 웹에서 재개하기
 
 1. 서버가 뜬 뒤 첫 확인(1분 안)이 대사를 마치면 로그에 `trading: reconciled with the paper broker`가 남는다.
-2. 서비스에 다시 로그인한다. 재개는 로그인한 지 15분 안의 세션만 받는다.
+2. 소유자 tailnet 계정의 기기에서 서비스(`STOCKS_PUBLIC_URL`)를 연다. 로그인은 없다.
 3. 상단 바의 '정지됨'이나 시장 띠 끝의 '자동투자 … 정지'를 누르면(디스코드 `/상태`의 링크 `/#trading`도 같다) 오른쪽에 거래 패널이 열린다. 모드, 정지 상태와 이유·주체·시각, 대사, 마지막 시세, 오늘 주문 수가 보인다.
-4. '재개' 아래 사유를 적고(선택) '재개…' → '재개 확정'. 대사 전이면 단추가 잠기고 이유가 보인다.
-5. 로그인한 지 15분이 지났으면 서버의 403 사유(`resume needs a recent sign-in`)를 그대로 보이고 '다시 로그인'을 안내한다. 다시 로그인한 뒤 패널을 열어 재개한다. 서버의 오류 본문은 JSON이 아니라 `text/plain` 한 줄이고(`http.Error`), 패널은 거래 쓰기의 거절에서만 그 줄을 읽는다(`lib/api.ts`의 `withReason`).
+4. '재개' 아래 사유를 적고(필수) '재개…' → '재개 확정'. 대사 전이면 단추가 잠기고 이유가 보인다.
+5. 확인창에 적은 사유가 다시 보인다. '재개 확정'을 누른 그 요청만 `confirm: true`와 사유를 싣고, 서버는 그 둘이 없는 재개를 400으로 거절한다. 거절되면 서버의 사유를 그대로 보인다. 서버의 오류 본문은 JSON이 아니라 `text/plain` 한 줄이고(`http.Error`), 패널은 거래 쓰기의 거절에서만 그 줄을 보인다(`lib/api.ts`의 `withReason`). CSRF 토큰이 거절되면(서버가 다시 떴을 때) 화면이 새 토큰으로 한 번만 다시 보낸다.
 
-멈출 때는 상단 바 '긴급 정지' → '정지 확정'(최근 로그인은 필요 없다), 또는 디스코드 `/정지`다.
+멈출 때는 상단 바 '긴급 정지' → '정지 확정'(사유와 확인 요구 없음), 또는 디스코드 `/정지`다.
 
 ## 10. 진행 순서와 정할 것
 
@@ -855,13 +855,13 @@ STOCKS_TRADING_MAX_WINDOW_CLOSE_MIN=
 ```
 
 4. 서비스를 재시작하고 로그를 본다. `LIVE trading: N sleeves; no order capability until live orders are allowed on the web …`이면 환경변수 잠금이 풀린 것이다. `… : auto-trading is off`가 나오면 그 줄이 이름을 댄 변수를 고친다(`STOCKS_TRADING_LIVE_ACK is in the future or more than 30 days old`, `TOSS_ACCOUNT_SEQ is empty or not an account sequence number` 등). 이때까지 서버는 계좌·주문 경로를 부르지 않는다.
-5. 서비스에 다시 로그인하고(허용과 재개는 로그인한 지 15분 안의 세션만 받는다) 그 탭의 개발자 도구 콘솔에서 실주문을 허용한다.
+5. 소유자 tailnet 계정의 기기에서 서비스를 열고 그 탭의 개발자 도구 콘솔에서 실주문을 허용한다. 요청에 사유와 `confirm: true`를 적는 것이 그 순간의 확인이다(없으면 400).
 
 ```js
 const { csrf } = await (await fetch('/api/auth/me')).json();
 (await (await fetch('/api/trading/status')).json()).engineMode; // 'live'여야 한다
 await (await fetch('/api/trading/live', { method: 'POST', headers: { 'X-CSRF-Token': csrf },
-  body: JSON.stringify({ reason: '실주문 허용' }) })).json(); // { changed: true, state: { mode: 'live', halt: 'halted', … } }
+  body: JSON.stringify({ reason: '실주문 허용', confirm: true }) })).json(); // { changed: true, state: { mode: 'live', halt: 'halted', … } }
 ```
 
 6. 1분 안에 로그에 `trading: the toss order capability is built`와 `trading: reconciled with the toss broker`가 남고 상태의 `reconciled`가 `true`가 된다. `… does not match the ledger`면 계좌에 원장이 모르는 미체결 주문이 있다(전용 계좌가 아니면 먼저 정리한다). 이 단계에서 서버는 미체결 주문과 보유를 읽기만 한다.
@@ -872,7 +872,7 @@ await (await fetch('/api/trading/live', { method: 'POST', headers: { 'X-CSRF-Tok
 
 빠른 것부터. 급하면 1만 해도 새 주문은 멈춘다.
 
-1. **웹 정지**: 상단 바 '긴급 정지'(`POST /api/trading/halt`, 최근 로그인은 필요 없다), 또는 디스코드 `/정지`. 진행 중인 확인이 끝난 뒤부터 새 주문이 나가지 않고, 1분 안에 미체결 주문의 취소를 토스에 요청한다. 다음 확인이 취소 결과를 원장에 적는다.
+1. **웹 정지**: 상단 바 '긴급 정지'(`POST /api/trading/halt`, 확인 사유는 필요 없다), 또는 디스코드 `/정지`. 진행 중인 확인이 끝난 뒤부터 새 주문이 나가지 않고, 1분 안에 미체결 주문의 취소를 토스에 요청한다. 다음 확인이 취소 결과를 원장에 적는다.
 2. **환경변수**: `STOCKS_TRADING_MODE`를 `paper`나 `off`로 바꾸거나 `STOCKS_TRADING_LIVE_ACK`를 비우고 재시작한다. 주문 권한 객체가 만들어지지 않고, 저장된 실주문 허용도 거둬진다(다시 켜려면 '켜는 절차'의 5부터). 재시작은 미체결 주문을 취소하지 않으므로 1을 먼저 하고 취소가 원장에 적힌 것을 본 뒤에 한다. 실주문 모드가 꺼진 서버는 토스의 주문·보유를 더 읽지 않는다.
 3. **서버에 들어갈 수 없을 때**: 토스 WTS의 설정 > Open API에서 키를 삭제(또는 재발급)하거나 허용 IP를 지운다. 그 뒤 서버의 모든 토스 호출이 401·403을 받는다. 미체결 주문은 토스 앱에서 직접 취소한다. 시세도 같이 끊기므로, 다시 쓸 때 키·IP를 되돌리고 환경 파일을 맞춘다.
 4. **서비스 정지**: `ssh apps@localhost systemctl --user stop stocks`. 2와 같이 미체결 주문은 그대로 남는다.

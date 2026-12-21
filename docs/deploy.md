@@ -1,6 +1,6 @@
 # ser8 배포
 
-**컨테이너로 옮긴 뒤(`container-cutover.md`)에는 stocks가 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돌고, 배포는 `deploy/podman/deploy.sh`로 한다.** 옮기는 것은 `deploy/podman/cutover.sh` 한 번이다. 이 문서의 system 유닛 방식(`/home/stocks/stocks`, `scripts/deploy.sh`)은 옮기기 전과 되돌린 뒤에만 쓰고, 정리(`container-cutover.md` 끝)가 끝나면 없어진다.
+**컨테이너로 옮긴 뒤(`container-cutover.md`)에는 stocks가 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돌고, 배포는 `deploy/podman/deploy.sh`로 한다. 2026-12-21부터는 공개 주소(터널)와 Google 로그인이 없고 tailnet 안에서만 열린다(`container-cutover.md` 'tailnet'). 아래의 터널·Google 로그인·401 확인은 그 전의 기록이다.** 옮기는 것은 `deploy/podman/cutover.sh` 한 번이다. 이 문서의 system 유닛 방식(`/home/stocks/stocks`, `scripts/deploy.sh`)은 옮기기 전과 되돌린 뒤에만 쓰고, 정리(`container-cutover.md` 끝)가 끝나면 없어진다.
 
 stocks를 ser8에 설치하고 새 버전을 올리는 방법이다. 한 번만 하는 root 작업은 `deploy/install-ser8.sh` 하나에, 매번 하는 배포는 `scripts/deploy.sh`에, 대시보드에서 넘겨받는 전환은 `deploy/switch-over.sh`에 있다. 소유자가 처음 올릴 때의 전체 순서(Google, Cloudflare, 데이터 이전, 키 전환)는 `owner-checklist.md`다.
 

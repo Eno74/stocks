@@ -86,7 +86,7 @@ func TestImportCopiesTheChosenAccountsAndTheMarketData(t *testing.T) {
 	if r.Integrity != "ok" || len(r.Accounts) != 2 || r.Accounts[0] != 3 || r.Accounts[1] != 7 {
 		t.Fatalf("report = %+v", r)
 	}
-	// Ids and Google subjects are kept, so per-account rows and the next sign-in line up.
+	// Ids and Google subjects are kept, so per-account rows and the owner's account line up.
 	if n := count(t, db, `SELECT count(*) FROM users WHERE (id, google_sub, created_at) IN (VALUES (3, 'sub-owner', 100), (7, 'sub-second', 300))`); n != 2 {
 		t.Fatalf("users kept = %d, want 2", n)
 	}
@@ -101,10 +101,7 @@ func TestImportCopiesTheChosenAccountsAndTheMarketData(t *testing.T) {
 	if n := count(t, db, `SELECT count(*) FROM stock_watchlist WHERE user_id = 7`); n != 2 {
 		t.Fatalf("second account's watchlist = %d rows, want 2", n)
 	}
-	if n := count(t, db, `SELECT count(*) FROM sessions`); n != 0 {
-		t.Fatalf("sessions = %d, want 0: everyone signs in anew", n)
-	}
-	if n := count(t, db, `SELECT count(*) FROM sqlite_schema WHERE name IN ('google_tokens', 'stock_accounts', 'stock_broker_links')`); n != 0 {
+	if n := count(t, db, `SELECT count(*) FROM sqlite_schema WHERE name IN ('sessions', 'google_tokens', 'stock_accounts', 'stock_broker_links')`); n != 0 {
 		t.Fatal("a table outside the stock data came over")
 	}
 	// Values arrive exactly, the odd close and NULLs included.

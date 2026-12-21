@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	webActor     = Actor{Kind: ActorWeb, UserID: 3, Session: SessionRef([]byte("made-up token hash"))}
+	webActor     = Actor{Kind: ActorWeb, UserID: 3, Session: IdentityRef("owner@example.com")}
 	autoActor    = Actor{Kind: ActorAuto}
 	discordActor = Actor{Kind: ActorDiscord}
 )
@@ -31,11 +31,11 @@ func TestNextHalt(t *testing.T) {
 		{"same state is no change", HaltReducing, HaltRequest{Actor: autoActor, To: HaltReducing}, HaltReducing, "", false},
 		{"discord halts", HaltActive, HaltRequest{Actor: discordActor, To: HaltHalted}, HaltHalted, AuditHalt, false},
 		{"discord cannot reduce", HaltActive, HaltRequest{Actor: discordActor, To: HaltReducing}, HaltActive, "", true},
-		{"discord cannot resume", HaltHalted, HaltRequest{Actor: discordActor, To: HaltActive, RecentLogin: true, Reconciled: true}, HaltHalted, "", true},
-		{"web resumes", HaltHalted, HaltRequest{Actor: webActor, To: HaltActive, RecentLogin: true, Reconciled: true}, HaltActive, AuditResume, false},
-		{"web resumes to reducing", HaltHalted, HaltRequest{Actor: webActor, To: HaltReducing, RecentLogin: true, Reconciled: true}, HaltReducing, AuditResume, false},
-		{"resume needs a recent login", HaltReducing, HaltRequest{Actor: webActor, To: HaltActive, Reconciled: true}, HaltReducing, "", true},
-		{"resume needs a reconciliation", HaltHalted, HaltRequest{Actor: webActor, To: HaltActive, RecentLogin: true}, HaltHalted, "", true},
+		{"discord cannot resume", HaltHalted, HaltRequest{Actor: discordActor, To: HaltActive, Confirmed: true, Reconciled: true}, HaltHalted, "", true},
+		{"web resumes", HaltHalted, HaltRequest{Actor: webActor, To: HaltActive, Confirmed: true, Reconciled: true}, HaltActive, AuditResume, false},
+		{"web resumes to reducing", HaltHalted, HaltRequest{Actor: webActor, To: HaltReducing, Confirmed: true, Reconciled: true}, HaltReducing, AuditResume, false},
+		{"resume needs the owner's confirmation", HaltReducing, HaltRequest{Actor: webActor, To: HaltActive, Reconciled: true}, HaltReducing, "", true},
+		{"resume needs a reconciliation", HaltHalted, HaltRequest{Actor: webActor, To: HaltActive, Confirmed: true}, HaltHalted, "", true},
 		{"unknown target", HaltActive, HaltRequest{Actor: webActor, To: "paused"}, HaltActive, "", true},
 		{"unknown actor", HaltActive, HaltRequest{Actor: Actor{Kind: "cron"}, To: HaltHalted}, HaltActive, "", true},
 	} {
@@ -109,12 +109,12 @@ func TestApplyHalt(t *testing.T) {
 		t.Fatalf("repeat = %+v %v %v", st, changed, err)
 	}
 	if _, _, err := l.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltActive, Reconciled: true}, at(3)); !errors.Is(err, ErrHalt) {
-		t.Fatalf("resume without a recent login: %v", err)
+		t.Fatalf("resume without the owner's confirmation: %v", err)
 	}
 	if _, changed, err := l.ApplyHalt(ctx, HaltRequest{Actor: discordActor, To: HaltHalted, Reason: "owner"}, at(4)); err != nil || !changed {
 		t.Fatalf("discord halt: %v %v", changed, err)
 	}
-	if _, changed, err := l.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltActive, Reason: "checked", RecentLogin: true, Reconciled: true}, at(5)); err != nil || !changed {
+	if _, changed, err := l.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltActive, Reason: "checked", Confirmed: true, Reconciled: true}, at(5)); err != nil || !changed {
 		t.Fatalf("web resume: %v %v", changed, err)
 	}
 

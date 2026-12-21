@@ -186,7 +186,7 @@ func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Ti
 }
 
 func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Time) error {
-	owner := Actor{Kind: ActorWeb, UserID: 1, Session: SessionRef([]byte("demo session"))}
+	owner := Actor{Kind: ActorWeb, UserID: 1, Session: IdentityRef("demo login")}
 	start := now.Add(-74 * time.Hour)
 	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltHalted, Reason: "STOCKS_TRADING_MODE"}, Actor{Kind: ActorAuto}, AuditMode, start); err != nil {
 		return err
@@ -203,7 +203,7 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 		{now.Add(-25 * time.Hour), HaltHalted, "점검"},
 		{now.Add(-24 * time.Hour), HaltActive, "점검 끝"},
 	} {
-		r := HaltRequest{Actor: owner, To: h.to, Reason: h.reason, RecentLogin: true, Reconciled: true}
+		r := HaltRequest{Actor: owner, To: h.to, Reason: h.reason, Confirmed: true, Reconciled: true}
 		if _, _, err := l.ApplyHalt(ctx, r, h.at); err != nil {
 			return err
 		}

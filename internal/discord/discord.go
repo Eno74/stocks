@@ -1,7 +1,7 @@
 // Package discord posts messages to one Discord channel through the REST API with a bot token
-// (POST /channels/{id}/messages) and answers the owner's slash commands that Discord delivers to the
-// interactions endpoint (commands.go). There is no gateway connection. Of an answer to a send only its
-// status and Discord's numeric error code are read. The token is never logged or put in an error.
+// (POST /channels/{id}/messages) and answers the owner's slash commands that Discord sends on the
+// bot's gateway connection (commands.go, gateway.go). Of an answer to a send only its status and
+// Discord's numeric error code are read. The token is never logged or put in an error.
 package discord
 
 import (

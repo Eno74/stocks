@@ -9,12 +9,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"stocks/internal/auth"
 	"stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 	"stocks/internal/stocks"
@@ -22,13 +21,15 @@ import (
 )
 
 // This file exists only in a build made with -tags dev (see also internal/auth/dev.go and
-// internal/stocks/demo_dev.go). It adds a login that needs no Google client and, with STOCKS_DEMO=1,
-// a market made of made-up data, so the whole page can be driven on a developer's machine.
+// internal/stocks/demo_dev.go). It serves the page on the local port to a browser on the same machine
+// as the tailnet login, without tailscale serve, and with STOCKS_DEMO=1 a market made of made-up data,
+// so the whole page can be driven on a developer's machine.
 
 func demo() bool { return os.Getenv("STOCKS_DEMO") != "" }
 
 // prepareBuild keeps a dev build on the loopback interface and fills in what a local run does not
-// set: the public URL of the listening port and, in demo mode, a database of its own that starts empty.
+// set: the public URL of the listening port, a tailnet login and, in demo mode, a database of its own
+// that starts empty.
 func prepareBuild(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -38,9 +39,11 @@ func prepareBuild(addr string) error {
 		return errors.New("a dev build listens on loopback only; set STOCKS_ADDR to 127.0.0.1:<port>")
 	}
 	log.Print("DEV BUILD: never deploy this binary.")
-	if os.Getenv("STOCKS_PUBLIC_URL") == "" {
-		if err := os.Setenv("STOCKS_PUBLIC_URL", "http://localhost:"+port); err != nil {
-			return err
+	for key, value := range map[string]string{"STOCKS_PUBLIC_URL": "http://localhost:" + port, "STOCKS_TAILNET_LOGIN": "dev@example.com"} {
+		if os.Getenv(key) == "" {
+			if err := os.Setenv(key, value); err != nil {
+				return err
+			}
 		}
 	}
 	if demo() && os.Getenv("STOCKS_DB") == "" {
@@ -61,7 +64,7 @@ func prepareBuild(addr string) error {
 }
 
 // newMarket is the demo market with STOCKS_DEMO=1, the real providers otherwise. Either way the
-// dev login signs in as the owner. The demo hands out no broker client, so nothing else reaches a
+// local browser uses the owner's account. The demo hands out no broker client, so nothing else reaches a
 // provider (paper trading stays off).
 func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients, error) {
 	if demo() {
@@ -70,10 +73,8 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 		if err != nil {
 			return nil, nil, brokerClients{}, fmt.Errorf("demo: %w", err)
 		}
-		auth.DevAccount = stocks.DemoAccount
 		return market, market.StartDemo, brokerClients{}, nil
 	}
-	auth.DevAccount = strings.TrimSpace(os.Getenv("STOCKS_OWNER_EMAIL"))
 	clients := newBrokerClients()
 	market := stocks.New(db, clients.market())
 	return market, market.Start, clients, nil
@@ -95,5 +96,10 @@ func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL st
 	return engine, alerts, engine != nil
 }
 
-// checkBuild lets a dev build start without a Google client; the dev login replaces it.
-func checkBuild(*auth.Server) error { return nil }
+// checkBuild lets a dev build start without the tailnet socket: the local port serves the page.
+func checkBuild(string) error { return nil }
+
+// localHandler is what the local port serves in a dev build: the page, the API and the summary, as on
+// the tailnet socket, with the tailnet login added to a browser on the same machine
+// (auth.Server.DevIdentity).
+func localHandler(s *server) http.Handler { return s.auth.DevIdentity(s.routes()) }

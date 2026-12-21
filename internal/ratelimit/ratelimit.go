@@ -1,4 +1,4 @@
-// Package ratelimit limits public endpoints per client.
+// Package ratelimit limits a route per client: per address of the connection.
 package ratelimit
 
 import (
@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-
-	"stocks/internal/shared"
 )
 
 // rateLimiterMaxKeys bounds memory; when reached, expired windows are dropped first.
@@ -80,18 +78,12 @@ func (l *Limiter) Wrap(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// clientIP is the address requests are limited by. The server listens on loopback behind a
-// tunnel (cloudflared) on the same host, so the tunnel's CF-Connecting-IP is trusted only on
-// connections from loopback; any other peer is identified by its socket address.
+// clientIP is the address requests are limited by: the connection's. No header picks it; nothing
+// relays requests to this server with the client's address in one.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
-	}
-	if cf := r.Header.Get("CF-Connecting-IP"); cf != "" && shared.IsLoopback(host) {
-		if ip := net.ParseIP(cf); ip != nil {
-			return ip.String()
-		}
+		return r.RemoteAddr
 	}
 	return host
 }

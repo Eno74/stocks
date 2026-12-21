@@ -110,7 +110,7 @@ func (a *API) trialAPI() *API {
 	if b == nil {
 		return nil
 	}
-	return &API{ledger: b.ledger, engine: b, session: a.session, now: a.now}
+	return &API{ledger: b.ledger, engine: b, ref: a.ref, now: a.now}
 }
 
 // Compare is the comparison of the books up to the trading day to ("" for every day); nil without a

@@ -99,7 +99,7 @@ func TestWeekMeasuresTheWeekAndCountsItsDecisions(t *testing.T) {
 		}
 		actor := Actor{Kind: h.actor}
 		if h.actor == ActorWeb {
-			actor.UserID, actor.Session = 7, SessionRef([]byte("made-up token hash"))
+			actor.UserID, actor.Session = 7, IdentityRef("owner@example.com")
 		}
 		if err := l.SetState(ctx, State{Mode: ModePaper, Halt: h.halt, Reason: h.reason}, actor, action, when(h.at)); err != nil {
 			t.Fatal(err)

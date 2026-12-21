@@ -29,6 +29,8 @@ func DashboardBackup(t *testing.T, schema string, drop ...string) string {
 		name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL) STRICT`)
 	mustExec(t, db, schema)
 	mustExec(t, db, `ALTER TABLE stock_news ADD COLUMN url TEXT`)
+	mustExec(t, db, `CREATE TABLE sessions (token_hash BLOB PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+		created_at INTEGER NOT NULL DEFAULT 0) STRICT`)
 	mustExec(t, db, `CREATE TABLE google_tokens (user_id INTEGER PRIMARY KEY, sealed BLOB NOT NULL) STRICT`)
 	mustExec(t, db, `CREATE TABLE stock_accounts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL) STRICT`)
 	mustExec(t, db, `CREATE TABLE stock_broker_links (user_id INTEGER PRIMARY KEY, sealed BLOB NOT NULL) STRICT`)

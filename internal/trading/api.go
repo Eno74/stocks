@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -32,33 +33,27 @@ var limitOrder = []string{LimitCapitalKRW, LimitOrderAmountKRW, LimitPositionWei
 	LimitDrawdown, LimitDailyOrders, LimitCooldownMin, LimitQuoteAgeSec, LimitMarketOrders, LimitWindowOpenMin,
 	LimitWindowCloseMin}
 
-// WebSession is what the API knows of the signed-in session of a request: its reference in the audit
-// (SessionRef of its token hash) and whether it signed in recently, which a resume needs.
-type WebSession struct {
-	Ref    []byte
-	Recent bool
-}
-
 // API is /api/trading/* (docs/architecture.md 3): the trading state with each sleeve's capital,
 // holdings and profit, the owner's halt and resume, the ledger's log and the risk limits, which the
 // owner may only tighten. It reads the ledger and the engine's latest quotes; nothing it serves calls a
 // broker.
 type API struct {
-	ledger  *Ledger
-	engine  *Engine // nil while trading is off in this process
-	alerts  *Alerts // nil without the trading channel
-	session func(*http.Request) WebSession
-	now     func() time.Time
+	ledger *Ledger
+	engine *Engine // nil while trading is off in this process
+	alerts *Alerts // nil without the trading channel
+	// ref is the audit reference of a request's web identity (IdentityRef).
+	ref func(*http.Request) []byte
+	now func() time.Time
 	// MinDays is how many trading days the books' comparison needs before it is judged
 	// (STOCKS_TRADING_AB_MIN_DAYS; 0: the default).
 	MinDays int
 }
 
-// NewAPI serves the ledger of db and engine (nil when trading is off). session reads the session of a
-// request that passed the session check. With a book B beside engine (NewPaperBooks) it posts that
+// NewAPI serves the ledger of db and engine (nil when trading is off). ref reads the audit reference
+// of a request that passed the identity check. With a book B beside engine (NewPaperBooks) it posts that
 // book's daily summary to alerts: call it before the engine runs.
-func NewAPI(db *sql.DB, engine *Engine, alerts *Alerts, session func(*http.Request) WebSession) *API {
-	a := &API{ledger: NewLedger(db), engine: engine, alerts: alerts, session: session, now: time.Now}
+func NewAPI(db *sql.DB, engine *Engine, alerts *Alerts, ref func(*http.Request) []byte) *API {
+	a := &API{ledger: NewLedger(db), engine: engine, alerts: alerts, ref: ref, now: time.Now}
 	if b := engine.Trial(); b != nil {
 		b.onClose = a.trialSummary
 	}
@@ -519,7 +514,7 @@ type haltBody struct {
 }
 
 func (a *API) actor(r *http.Request, uid int64) Actor {
-	return Actor{Kind: ActorWeb, UserID: uid, Session: a.session(r).Ref}
+	return Actor{Kind: ActorWeb, UserID: uid, Session: a.ref(r)}
 }
 
 // changeHalt applies req the way way allows, through the engine when it runs (which waits for its tick
@@ -566,47 +561,56 @@ func (a *API) postHalt(w http.ResponseWriter, r *http.Request, uid int64) {
 	writeHalt(w, st, action, err)
 }
 
-// postResume loosens the halt state: to active (the default) or reducing. It needs a session that
-// signed in recently and an engine whose broker reconciled with the ledger since the start.
+// confirmBody is a resume or an allowing of live orders: the owner's explicit confirmation of this
+// change, made on the page right before it, with the reason written there.
+type confirmBody struct {
+	To      Halt   `json:"to"`
+	Reason  string `json:"reason"`
+	Confirm bool   `json:"confirm"`
+}
+
+// confirmed reports whether in carries the owner's confirmation and a reason.
+func (in confirmBody) confirmed() bool { return in.Confirm && strings.TrimSpace(in.Reason) != "" }
+
+// postResume loosens the halt state: to active (the default) or reducing. It needs the owner's
+// confirmation with a reason and an engine whose broker reconciled with the ledger since the start.
 func (a *API) postResume(w http.ResponseWriter, r *http.Request, uid int64) {
-	in := haltBody{To: HaltActive}
+	in := confirmBody{To: HaltActive}
 	if !decodeBody(w, r, &in) || in.To != HaltActive && in.To != HaltReducing || utf8.RuneCountInString(in.Reason) > maxReason {
 		http.Error(w, "bad resume request", http.StatusBadRequest)
 		return
 	}
-	if !a.session(r).Recent {
-		http.Error(w, "resume needs a recent sign-in", http.StatusForbidden)
+	if !in.confirmed() {
+		http.Error(w, "resume needs the owner's confirmation and a reason", http.StatusBadRequest)
 		return
 	}
 	if a.engine == nil {
 		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
 		return
 	}
-	req := HaltRequest{Actor: a.actor(r, uid), To: in.To, Reason: in.Reason, RecentLogin: true}
+	req := HaltRequest{Actor: a.actor(r, uid), To: in.To, Reason: in.Reason, Confirmed: true}
 	st, action, err := a.changeHalt(r.Context(), req, loosenOnly)
 	writeHalt(w, st, action, err)
 }
 
 // postLive is the web half of the live lock (docs/trading.md 5): it saves the mode live, halted. It
-// needs a session that signed in recently and an engine this process started in live mode. Orders
-// still wait for the reconciliation with the broker and a resume.
+// needs the owner's confirmation with a reason and an engine this process started in live mode.
+// Orders still wait for the reconciliation with the broker and a resume.
 func (a *API) postLive(w http.ResponseWriter, r *http.Request, uid int64) {
-	var in struct {
-		Reason string `json:"reason"`
-	}
-	if !decodeBody(w, r, &in) || utf8.RuneCountInString(in.Reason) > maxReason {
+	var in confirmBody
+	if !decodeBody(w, r, &in) || in.To != "" || utf8.RuneCountInString(in.Reason) > maxReason {
 		http.Error(w, "bad live request", http.StatusBadRequest)
 		return
 	}
-	if !a.session(r).Recent {
-		http.Error(w, "allowing live orders needs a recent sign-in", http.StatusForbidden)
+	if !in.confirmed() {
+		http.Error(w, "allowing live orders needs the owner's confirmation and a reason", http.StatusBadRequest)
 		return
 	}
 	if a.engine == nil {
 		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
 		return
 	}
-	st, changed, err := a.engine.AllowLive(r.Context(), LiveRequest{Actor: a.actor(r, uid), Reason: in.Reason, RecentLogin: true}, a.now())
+	st, changed, err := a.engine.AllowLive(r.Context(), LiveRequest{Actor: a.actor(r, uid), Reason: in.Reason, Confirmed: true}, a.now())
 	switch {
 	case errors.Is(err, ErrLive):
 		http.Error(w, "this server is not started in live mode", http.StatusConflict)

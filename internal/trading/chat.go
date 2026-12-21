@@ -21,7 +21,7 @@ const chatListMax = 10
 // Chat answers the owner's chat commands, the Discord slash commands of docs/trading.md 6: a halt, the
 // trading state and today's log, as text. It reads what the screen API reads and changes the halt
 // state only by tightening it, as ActorDiscord, which NextHalt allows to halt and nothing else.
-// Resuming stays on the web, behind a recent sign-in.
+// Resuming stays on the web, behind the owner's confirmation there.
 type Chat struct {
 	api  *API
 	link string // the page the owner resumes on; "" for none
@@ -34,9 +34,9 @@ func (a *API) Chat(link string) *Chat { return &Chat{api: a, link: link} }
 // resumeLine points to the web for a resume.
 func (c *Chat) resumeLine() string {
 	if c.link == "" {
-		return "재개는 웹에서만 합니다(로그인한 지 15분 안)."
+		return "재개는 웹에서만 합니다(확인창에 사유를 적고 확인)."
 	}
-	return "재개는 웹에서만 합니다(로그인한 지 15분 안): " + c.link
+	return "재개는 웹에서만 합니다(확인창에 사유를 적고 확인): " + c.link
 }
 
 // Halt halts trading for the owner's reason (cut to maxReason), waiting for an engine check in

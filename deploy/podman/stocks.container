@@ -6,7 +6,8 @@
 #
 # Host files, owned by apps and readable by nobody else:
 #   %h/stocks/server.env   secrets and the owner account (podman --env-file: KEY=VALUE, no quotes)
-#   %h/stocks/data/        stocks.db and backups/, the only writable path
+#   %h/stocks/data/        stocks.db and backups/
+#   %h/stocks/run/         (700) the socket tailscale serve proxies the page to
 
 [Unit]
 Description=stocks: personal stock research service (rootless container)
@@ -19,11 +20,15 @@ ContainerName=stocks
 Image=localhost/stocks:current
 Pull=never
 
-# Loopback only, the same port as the system unit, so the tunnel and the dashboard's summary card
-# stay as they are. pasta, not podman 4.9's default slirp4netns: through pasta a connection from
-# the tunnel arrives from 127.0.0.1, and the server trusts CF-Connecting-IP (the sign-in and
-# summary rate-limit key) only from loopback. pasta leaves the host's loopback out of reach; the
-# LAN and the tailnet are closed by the apps-egress rule of the harness repository.
+# The page: `tailscale serve --bg --https=10000 unix:%h/stocks/run/stocks.sock` (root, once)
+# proxies https://<host>.<tailnet>.ts.net:10000 (STOCKS_PUBLIC_URL, in server.env) to this socket and
+# adds the tailnet login of the device. Only apps and root (tailscaled) can connect to it (the
+# directory is apps' alone), so the server takes the Tailscale-User-Login header from it and from
+# nothing else.
+Volume=%h/stocks/run:/run/stocks
+# The local port serves the dashboard's summary card (GET /api/summary with its token) and nothing
+# else: no login is taken from a TCP connection. Loopback only. pasta leaves the host's loopback out of
+# reach; the LAN and the tailnet are closed by the apps-egress rule of the harness repository.
 Network=pasta
 PublishPort=127.0.0.1:8092:8092
 
@@ -36,7 +41,7 @@ EnvironmentFile=%h/stocks/server.env
 # Set after server.env and taking precedence over it: the settings the system unit had in
 # Environment=, with the container's own paths. TZ: the system unit ran in the host's zone
 # (Asia/Seoul); the names of the daily backups and the log times are in local time.
-Environment=STOCKS_PUBLIC_URL=https://stocks.eno74.party STOCKS_ADDR=0.0.0.0:8092 STOCKS_DB=/data/stocks.db STOCKS_BACKUP_DIR=/data/backups STOCKS_WEB_DIR=/app/web/dist TZ=Asia/Seoul
+Environment=STOCKS_TAILNET_SOCKET=/run/stocks/stocks.sock STOCKS_ADDR=0.0.0.0:8092 STOCKS_DB=/data/stocks.db STOCKS_BACKUP_DIR=/data/backups STOCKS_WEB_DIR=/app/web/dist TZ=Asia/Seoul
 
 ReadOnly=true
 DropCapability=ALL

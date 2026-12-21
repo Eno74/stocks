@@ -44,14 +44,12 @@ func TestChatHaltsButNeverResumes(t *testing.T) {
 	}
 
 	// Discord has no way to resume, and the rules refuse it if one tried.
-	if _, _, err := a.e.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorDiscord}, To: HaltActive, RecentLogin: true}, a.clock); err == nil {
+	if _, _, err := a.e.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorDiscord}, To: HaltActive, Confirmed: true}, a.clock); err == nil {
 		t.Fatal("a resume from Discord was allowed")
 	}
-	// The web resumes only from a recent sign-in.
-	a.recent = false
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusForbidden, nil)
-	a.recent = true
-	a.call("POST", "/api/trading/resume", `{"reason":"checked"}`, http.StatusOK, nil)
+	// The web resumes only with the owner's confirmation.
+	a.call("POST", "/api/trading/resume", `{"reason":"checked"}`, http.StatusBadRequest, nil)
+	a.call("POST", "/api/trading/resume", `{"reason":"checked","confirm":true}`, http.StatusOK, nil)
 	if st := a.state(); st.Halt != HaltActive || st.ChangedBy != ActorWeb {
 		t.Fatalf("state after the web resume = %+v", st)
 	}
@@ -66,11 +64,11 @@ func TestChatHaltsButNeverResumes(t *testing.T) {
 
 func TestChatHaltWithoutAnEngineSavesTheState(t *testing.T) {
 	l, db := newLedger(t)
-	api := NewAPI(db, nil, nil, func(*http.Request) WebSession { return WebSession{} })
+	api := NewAPI(db, nil, nil, func(*http.Request) []byte { return nil })
 	if got := api.Chat("").Halt(context.Background(), ""); !strings.Contains(got, "이미 정지(HALTED) 상태입니다") {
 		t.Fatalf("reply before any saved state = %q", got)
 	}
-	web := HaltRequest{Actor: Actor{Kind: ActorWeb, UserID: 7, Session: SessionRef([]byte("made-up"))}, To: HaltActive, RecentLogin: true, Reconciled: true}
+	web := HaltRequest{Actor: Actor{Kind: ActorWeb, UserID: 7, Session: IdentityRef("owner@example.com")}, To: HaltActive, Confirmed: true, Reconciled: true}
 	if _, _, err := l.ApplyHalt(context.Background(), web, time.Now()); err != nil {
 		t.Fatal(err)
 	}

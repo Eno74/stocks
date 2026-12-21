@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"stocks/internal/auth"
-	"stocks/internal/shared"
 	"stocks/internal/stocks"
 	"stocks/internal/store"
 	"stocks/internal/trading"
@@ -23,8 +21,11 @@ import (
 
 const testOrigin = "https://stocks.test"
 
-// newTestServer assembles the server as run does, with a@example.com as the stocks owner, on a
-// fresh database. No upstream key is set, so nothing is fetched.
+// testLogin is the allowed tailnet login of the test servers (made-up).
+const testLogin = "owner@example.com"
+
+// newTestServer assembles the server as run does, with testLogin allowed and a@example.com as the
+// stocks owner, on a fresh database. No upstream key is set, so nothing is fetched.
 func newTestServer(t *testing.T, webDir string) (*server, *sql.DB) {
 	t.Helper()
 	return newTestServerWithSummaryToken(t, webDir, testSummaryToken)
@@ -45,47 +46,27 @@ func newTestServerWithSummaryToken(t *testing.T, webDir, summaryToken string) (*
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	market := stocks.New(db, newBrokerClients().market())
-	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: market.Allowed, SummaryToken: summaryToken})
+	access, err := auth.New(db, auth.Config{PublicURL: testOrigin, Login: testLogin, Account: "a@example.com", SummaryToken: summaryToken})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &server{webDir: webDir, auth: signIn, stocks: market, trading: trading.NewAPI(db, nil, nil, webSession)}, db
+	return &server{webDir: webDir, auth: access, stocks: market, trading: trading.NewAPI(db, nil, nil, webIdentity)}, db
 }
 
-// session stores an account and a session of it the way a sign-in does and returns the cookie value.
-func session(t *testing.T, db *sql.DB, sub, email string) string {
+// account stores an account the way the former Google sign-in did and returns its id.
+func account(t *testing.T, db *sql.DB, sub, email string) int64 {
 	t.Helper()
 	var uid int64
 	if err := db.QueryRow(`INSERT INTO users (google_sub, email, created_at) VALUES (?, ?, 0) RETURNING id`, sub, email).Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
-	token := "session-of-" + sub
-	hash := sha256.Sum256([]byte(token))
-	now := shared.NowMillis()
-	if _, err := db.Exec(`INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
-		hash[:], uid, now+time.Hour.Milliseconds(), now); err != nil {
-		t.Fatal(err)
-	}
-	return token
+	return uid
 }
 
-// secondSession stores another session of the account sub, as a sign-in from a second browser does.
-func secondSession(t *testing.T, db *sql.DB, sub string) string {
+// csrfOf returns the CSRF token /api/auth/me hands the allowed login.
+func csrfOf(t *testing.T, h http.Handler) string {
 	t.Helper()
-	token := "second-session-of-" + sub
-	hash := sha256.Sum256([]byte(token))
-	now := shared.NowMillis()
-	if _, err := db.Exec(`INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
-		SELECT ?, id, ?, ? FROM users WHERE google_sub = ?`, hash[:], now+time.Hour.Milliseconds(), now, sub); err != nil {
-		t.Fatal(err)
-	}
-	return token
-}
-
-// csrfOf returns the CSRF token /api/auth/me hands the session token.
-func csrfOf(t *testing.T, h http.Handler, token string) string {
-	t.Helper()
-	rec := do(h, "GET", "/api/auth/me", "", token, "")
+	rec := do(h, "GET", "/api/auth/me", "", testLogin, "")
 	expect(t, rec, http.StatusOK)
 	var me struct{ CSRF string }
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me.CSRF == "" {
@@ -94,15 +75,15 @@ func csrfOf(t *testing.T, h http.Handler, token string) string {
 	return me.CSRF
 }
 
-// do sends one request as the service's own page would: its Origin on writes, and the session
-// cookie and CSRF token when given.
-func do(h http.Handler, method, target, body, token, csrf string) *httptest.ResponseRecorder {
+// do sends one request as the service's own page would through tailscale serve: its Origin on
+// writes, and the tailnet login and CSRF token when given.
+func do(h http.Handler, method, target, body, login, csrf string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("Origin", testOrigin)
 	}
-	if token != "" {
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: token})
+	if login != "" {
+		req.Header.Set(auth.LoginHeader, login)
 	}
 	if csrf != "" {
 		req.Header.Set(auth.CSRFHeader, csrf)
@@ -119,8 +100,8 @@ func expect(t *testing.T, rec *httptest.ResponseRecorder, status int) {
 	}
 }
 
-// sessionRoutes is every API route that needs a session.
-var sessionRoutes = []struct{ method, path string }{
+// tailnetRoutes is every API route, each of which needs the tailnet login.
+var tailnetRoutes = []struct{ method, path string }{
 	{"GET", "/api/auth/me"},
 	{"GET", "/api/stocks/watchlist"}, {"PUT", "/api/stocks/watchlist"}, {"GET", "/api/stocks/search?q=a"},
 	{"GET", "/api/stocks/watchlist/figures"}, {"GET", "/api/stocks/recent-filings"},
@@ -150,46 +131,63 @@ var sessionRoutes = []struct{ method, path string }{
 	{"GET", "/api/trading/limits"}, {"PUT", "/api/trading/limits"},
 }
 
-func TestEveryAPIRouteNeedsASession(t *testing.T) {
+func TestEveryRouteNeedsTheTailnetLogin(t *testing.T) {
+	s, db := newTestServer(t, newWebDir(t))
+	h := s.routes()
+	for _, login := range []string{"", "b@example.com"} {
+		for _, tc := range append(tailnetRoutes, struct{ method, path string }{"GET", "/"}, struct{ method, path string }{"GET", "/assets/app.js"}) {
+			rec := do(h, tc.method, tc.path, `[]`, login, "")
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s %s as %q = %d (Cache-Control %q), want 403 no-store", tc.method, tc.path, login, rec.Code, rec.Header().Get("Cache-Control"))
+			}
+		}
+	}
+	expect(t, do(h, "GET", "/api/nothing", "", testLogin, ""), http.StatusNotFound)
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("refused requests made %d accounts (%v)", n, err)
+	}
+}
+
+// The local port serves the summary route and nothing else: a TCP connection never carries a
+// tailnet login, whatever its headers say.
+func TestLocalPortServesOnlyTheSummary(t *testing.T) {
+	s, _ := newTestServer(t, newWebDir(t))
+	h := s.summaryRoutes()
+	for _, tc := range append(tailnetRoutes, struct{ method, path string }{"GET", "/"}, struct{ method, path string }{"GET", "/index.html"}) {
+		rec := do(h, tc.method, tc.path, `[]`, testLogin, "")
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "<title>") {
+			t.Errorf("%s %s on the local port = %d", tc.method, tc.path, rec.Code)
+		}
+	}
+	expect(t, summary(h, "Bearer "+testSummaryToken), http.StatusOK)
+}
+
+func TestWritesNeedTheCSRFToken(t *testing.T) {
 	s, _ := newTestServer(t, "")
 	h := s.routes()
-	for _, tc := range sessionRoutes {
-		rec := do(h, tc.method, tc.path, `[]`, "", "")
-		if rec.Code != http.StatusUnauthorized || rec.Header().Get("Cache-Control") != "no-store" {
-			t.Errorf("%s %s without a session = %d (Cache-Control %q), want 401 no-store", tc.method, tc.path, rec.Code, rec.Header().Get("Cache-Control"))
-		}
-	}
-	expect(t, do(h, "GET", "/api/nothing", "", "", ""), http.StatusNotFound)
-}
+	csrf := csrfOf(t, h)
 
-func TestWatchlistWritesNeedTheTokenOfTheirOwnSession(t *testing.T) {
-	s, db := newTestServer(t, "")
-	h := s.routes()
-	phone := session(t, db, "sub-a", "a@example.com")
-	laptop := secondSession(t, db, "sub-a")
-	phoneCSRF := csrfOf(t, h, phone)
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, testLogin, "made-up"), http.StatusForbidden)
+	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930","AAPL"]`, testLogin, csrf), http.StatusNoContent)
 
-	// A write needs the CSRF token of its own session, not that of another session of the same account.
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, phone, ""), http.StatusForbidden)
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930"]`, laptop, phoneCSRF), http.StatusForbidden)
-	expect(t, do(h, "PUT", "/api/stocks/watchlist", `["005930","AAPL"]`, phone, phoneCSRF), http.StatusNoContent)
-
-	for _, token := range []string{phone, laptop} {
-		rec := do(h, "GET", "/api/stocks/watchlist", "", token, "")
-		expect(t, rec, http.StatusOK)
-		if got := strings.TrimSpace(rec.Body.String()); got != `["005930","AAPL"]` {
-			t.Errorf("watchlist = %s", got)
-		}
+	rec := do(h, "GET", "/api/stocks/watchlist", "", testLogin, "")
+	expect(t, rec, http.StatusOK)
+	if got := strings.TrimSpace(rec.Body.String()); got != `["005930","AAPL"]` {
+		t.Errorf("watchlist = %s", got)
 	}
 }
 
-func TestThesisWritesNeedTheirOwnSessionAndAccount(t *testing.T) {
+// The tailnet login uses the owner's account, the one the former Google sign-in made, and sees only
+// its data.
+func TestTheLoginUsesTheOwnersAccount(t *testing.T) {
 	s, db := newTestServer(t, "")
 	h := s.routes()
-	owner, laptop := session(t, db, "sub-a", "a@example.com"), secondSession(t, db, "sub-a")
-	ownerCSRF, laptopCSRF := csrfOf(t, h, owner), csrfOf(t, h, laptop)
 	// An account that is not the owner (a former owner's, say) is still in the database.
-	session(t, db, "sub-z", "z@example.com")
+	account(t, db, "sub-z", "z@example.com")
+	account(t, db, "sub-a", "A@example.com")
+	csrf := csrfOf(t, h)
 	// Theses stored as a write would (writing one needs a Toss quote, which this server lacks).
 	addThesis := func(sub, note string) string {
 		t.Helper()
@@ -204,36 +202,39 @@ func TestThesisWritesNeedTheirOwnSessionAndAccount(t *testing.T) {
 	}
 	path, theirs := addThesis("sub-a", "mine"), addThesis("sub-z", "theirs")
 
-	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, ""), http.StatusForbidden)
-	expect(t, do(h, "PATCH", path, `{"note":"x"}`, owner, laptopCSRF), http.StatusForbidden)
-	expect(t, do(h, "POST", path+"/cancel", "", owner, ""), http.StatusForbidden)
-	expect(t, do(h, "POST", "/api/stocks/theses", `{}`, owner, ""), http.StatusForbidden)
+	expect(t, do(h, "PATCH", path, `{"note":"x"}`, testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", path+"/cancel", "", testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/stocks/theses", `{}`, testLogin, ""), http.StatusForbidden)
 	// Another account's thesis does not exist for the owner, with a valid token.
-	expect(t, do(h, "PATCH", theirs, `{"note":"x"}`, owner, ownerCSRF), http.StatusNotFound)
-	expect(t, do(h, "POST", theirs+"/cancel", "", owner, ownerCSRF), http.StatusNotFound)
+	expect(t, do(h, "PATCH", theirs, `{"note":"x"}`, testLogin, csrf), http.StatusNotFound)
+	expect(t, do(h, "POST", theirs+"/cancel", "", testLogin, csrf), http.StatusNotFound)
 
-	expect(t, do(h, "PATCH", path, `{"note":"edited"}`, owner, ownerCSRF), http.StatusOK)
-	rec := do(h, "GET", "/api/stocks/theses", "", owner, "")
+	expect(t, do(h, "PATCH", path, `{"note":"edited"}`, testLogin, csrf), http.StatusOK)
+	rec := do(h, "GET", "/api/stocks/theses", "", testLogin, "")
 	var list []stocks.StockThesis
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].Note != "edited" || list[0].Status != "open" {
 		t.Fatalf("owner's theses = %s", rec.Body.String())
 	}
+	var users int
+	if err := db.QueryRow(`SELECT count(*) FROM users`).Scan(&users); err != nil || users != 2 {
+		t.Fatalf("%d accounts after the owner's requests (%v)", users, err)
+	}
 }
 
-// Only the owner signs in, also when the environment file still lists accounts in the key the
-// server read before.
-func TestAccountOtherThanTheOwnerIsRefused(t *testing.T) {
+// Only the owner's account is used, also when the environment file still lists accounts in the key
+// the server read before.
+func TestAccountOtherThanTheOwnerIsNeverUsed(t *testing.T) {
 	t.Setenv("STOCKS_MEMBER_EMAILS", "b@example.com")
-	s, db := newTestServer(t, "")
+	s, _ := newTestServer(t, "")
 	if s.stocks.Allowed("b@example.com") || !s.stocks.Allowed("a@example.com") {
 		t.Fatal("allowlist is not the owner alone")
 	}
-	for _, token := range []string{session(t, db, "sub-b", "b@example.com"), session(t, db, "sub-z", "z@example.com")} {
+	for _, login := range []string{"b@example.com", "a@example.com", "z@example.com"} {
 		for _, path := range []string{"/api/auth/me", "/api/stocks/watchlist", "/api/economy/indicators"} {
-			expect(t, do(s.routes(), "GET", path, "", token, ""), http.StatusUnauthorized)
+			expect(t, do(s.routes(), "GET", path, "", login, ""), http.StatusForbidden)
 		}
 	}
-	expect(t, do(s.routes(), "GET", "/api/stocks/watchlist", "", session(t, db, "sub-a", "A@example.com"), ""), http.StatusOK)
+	expect(t, do(s.routes(), "GET", "/api/stocks/watchlist", "", "OWNER@example.com", ""), http.StatusOK)
 }
 
 // newWebDir builds a directory with the layout of a Vite build plus a secret file beside it.
@@ -266,6 +267,9 @@ func newWebDir(t *testing.T) string {
 func TestStaticServesThePageAndItsFiles(t *testing.T) {
 	s, _ := newTestServer(t, newWebDir(t))
 	h := s.routes()
+	do := func(h http.Handler, method, target, body, _, _ string) *httptest.ResponseRecorder {
+		return do(h, method, target, body, testLogin, "")
+	}
 	for _, tc := range []struct{ target, typ, body string }{
 		{"/", "text/html; charset=utf-8", "<title>home</title>"},
 		{"/index.html", "text/html; charset=utf-8", "<title>home</title>"},
@@ -297,6 +301,9 @@ func TestStaticServesThePageAndItsFiles(t *testing.T) {
 func TestStaticMissingAndUnsafePathsAre404(t *testing.T) {
 	s, _ := newTestServer(t, newWebDir(t))
 	h := s.routes()
+	do := func(h http.Handler, method, target, body, _, _ string) *httptest.ResponseRecorder {
+		return do(h, method, target, body, testLogin, "")
+	}
 	for _, target := range []string{
 		"/missing.js", "/assets", "/assets/", "/.env", "/%2e%2eenv", "/../secret.txt", "/..%2fsecret.txt",
 		"/%2e%2e/secret.txt", "/assets/..%2f..%2fsecret.txt", "/assets/%2e%2e/%2e%2e/secret.txt",
@@ -315,14 +322,14 @@ func TestStaticMissingAndUnsafePathsAre404(t *testing.T) {
 }
 
 func TestAbsentWebDirKeepsTheAPIWorking(t *testing.T) {
-	s, db := newTestServer(t, filepath.Join(t.TempDir(), "does-not-exist"))
-	expect(t, do(s.routes(), "GET", "/", "", "", ""), http.StatusNotFound)
-	expect(t, do(s.routes(), "GET", "/api/stocks/watchlist", "", session(t, db, "sub-a", "a@example.com"), ""), http.StatusOK)
+	s, _ := newTestServer(t, filepath.Join(t.TempDir(), "does-not-exist"))
+	expect(t, do(s.routes(), "GET", "/", "", testLogin, ""), http.StatusNotFound)
+	expect(t, do(s.routes(), "GET", "/api/stocks/watchlist", "", testLogin, ""), http.StatusOK)
 }
 
 func TestBackupKeepsNewestFive(t *testing.T) {
 	_, db := newTestServer(t, "")
-	session(t, db, "sub-a", "a@example.com")
+	account(t, db, "sub-a", "a@example.com")
 	dir := filepath.Join(t.TempDir(), "backups")
 	day := time.Date(2026, 11, 1, 3, 0, 0, 0, time.UTC)
 	for i := range 7 {

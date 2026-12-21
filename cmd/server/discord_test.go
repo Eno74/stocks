@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/hex"
 	"io"
 	"log"
 	"net/http"
@@ -14,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"stocks/internal/auth"
 	"stocks/internal/stocks"
+
+	"github.com/coder/websocket"
 )
 
 func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
@@ -105,17 +104,6 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	}
 }
 
-// discordPost posts body to the interactions route as Discord's servers do: no Origin, signed by priv.
-func discordPost(h http.Handler, priv ed25519.PrivateKey, body string) *httptest.ResponseRecorder {
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
-	req := httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(body))
-	req.Header.Set("X-Signature-Timestamp", stamp)
-	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(ed25519.Sign(priv, []byte(stamp+body))))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
 // lockedBuffer is a log output read while a background registration may still write to it.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -140,38 +128,78 @@ func (b *lockedBuffer) Reset() {
 	b.buf.Reset()
 }
 
-func TestDiscordCommandsRoute(t *testing.T) {
+// fakeGateway is a Discord gateway that sends each interaction pushed to its channel to the bot
+// connected to it last. It signals each connection that identified.
+func fakeGateway(t *testing.T) (chan<- string, <-chan struct{}) {
+	t.Helper()
+	interactions, connected := make(chan string, 4), make(chan struct{}, 4)
+	var latest atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := r.Context()
+		write := func(p string) error { return conn.Write(ctx, websocket.MessageText, []byte(p)) }
+		_ = write(`{"op":10,"d":{"heartbeat_interval":45000}}`)
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		gen := latest.Add(1)
+		ctx = conn.CloseRead(ctx)
+		_ = write(`{"op":0,"t":"READY","s":1,"d":{"session_id":"made-up-session","resume_gateway_url":"ws://127.0.0.1:1"}}`)
+		connected <- struct{}{}
+		for seq := 2; ; seq++ {
+			select {
+			case in := <-interactions:
+				// A connection the bot has left gives the interaction back.
+				if gen != latest.Load() || write(`{"op":0,"t":"INTERACTION_CREATE","s":`+strconv.Itoa(seq)+`,"d":`+in+`}`) != nil {
+					interactions <- in
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("DISCORD_GATEWAY_URL", srv.URL)
+	return interactions, connected
+}
+
+func TestDiscordCommandsOnTheGateway(t *testing.T) {
 	var logged lockedBuffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// Made-up values.
-	const token, channel, owner, app, guild = "test-bot-token.not-real", "100000000000000001", "200000000000000002",
-		"300000000000000003", "400000000000000004"
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, db := newTestServer(t, "")
+	const token, channel, owner, app, guild, id = "test-bot-token.not-real", "100000000000000001", "200000000000000002",
+		"300000000000000003", "400000000000000004", "500000000000000005"
+	s, _ := newTestServer(t, "")
 
-	// Off without the application's key: 503, neither a cross-origin refusal nor a session check.
-	if rec := discordPost(s.routes(), priv, `{"type":1}`); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("without a key = %d", rec.Code)
-	}
-	if s.discord = discordCommands(context.Background(), s.auth, s.trading.Chat("")); s.discord != nil ||
-		!strings.Contains(logged.String(), "STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off") {
-		t.Fatalf("commands without a key: %v, logged %q", s.discord, logged.String())
+	// Off without the bot.
+	t.Setenv("STOCKS_DISCORD_BOT_TOKEN", "")
+	t.Setenv("STOCKS_DISCORD_TRADE_CHANNEL_ID", "")
+	if cmds := discordCommands(context.Background(), s.trading.Chat("")); cmds != nil ||
+		!strings.Contains(logged.String(), "STOCKS_DISCORD_BOT_TOKEN and STOCKS_DISCORD_TRADE_CHANNEL_ID are empty: the Discord commands are off") {
+		t.Fatalf("commands without a bot: %v, logged %q", cmds, logged.String())
 	}
 
-	replies := make(chan string, 4)
+	answers, replies := make(chan string, 4), make(chan string, 4)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch r.Method + " " + r.URL.Path {
 		case "GET /applications/@me":
 			_, _ = io.WriteString(w, `{"id":"`+app+`"}`)
+		case "PATCH /applications/@me":
+			_, _ = io.WriteString(w, `{"id":"`+app+`"}`)
 		case "GET /channels/" + channel:
 			_, _ = io.WriteString(w, `{"id":"`+channel+`","guild_id":"`+guild+`"}`)
 		case "PUT /applications/" + app + "/guilds/" + guild + "/commands":
 			_, _ = io.WriteString(w, `[]`)
+		case "POST /interactions/" + id + "/made-up-token/callback":
+			answers <- string(body)
+			w.WriteHeader(http.StatusNoContent)
 		case "PATCH /webhooks/" + app + "/made-up-token/messages/@original":
 			replies <- string(body)
 			_, _ = io.WriteString(w, `{}`)
@@ -180,44 +208,70 @@ func TestDiscordCommandsRoute(t *testing.T) {
 		}
 	}))
 	t.Cleanup(fake.Close)
+	interactions, connected := fakeGateway(t)
 	t.Setenv("DISCORD_BASE_URL", fake.URL)
 	t.Setenv("STOCKS_DISCORD_BOT_TOKEN", token)
 	t.Setenv("STOCKS_DISCORD_TRADE_CHANNEL_ID", channel)
 	t.Setenv("STOCKS_DISCORD_OWNER_ID", "not an id")
-	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: s.stocks.Allowed,
-		DiscordPublicKey: hex.EncodeToString(pub)})
-	if err != nil {
-		t.Fatal(err)
+	command := func(user, name string) string {
+		return `{"id":"` + id + `","type":2,"application_id":"` + app + `","token":"made-up-token","member":{"user":{"id":"` + user +
+			`"}},"data":{"name":"` + name + `"}}`
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	s.auth = signIn
+	answer := func() string {
+		t.Helper()
+		select {
+		case a := <-answers:
+			return a
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no answer: %s", logged.String())
+			return ""
+		}
+	}
+	run := func() func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cmds := discordCommands(ctx, s.trading.Chat(tradingLink(testOrigin+"/")))
+		if cmds == nil {
+			t.Fatalf("commands off: %q", logged.String())
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cmds.Run(ctx)
+		}()
+		select {
+		case <-connected:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no gateway connection: %s", logged.String())
+		}
+		return func() {
+			cancel()
+			<-done
+		}
+	}
+
 	logged.Reset()
-	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
-	h := s.routes()
+	stop := run()
 	if out := logged.String(); !strings.Contains(out, "STOCKS_DISCORD_OWNER_ID is empty or not a user ID: the Discord commands refuse everyone") {
 		t.Fatalf("logged %q", out)
 	}
-	command := func(user, name string) string {
-		return `{"type":2,"application_id":"` + app + `","token":"made-up-token","member":{"user":{"id":"` + user + `"}},"data":{"name":"` + name + `"}}`
+	interactions <- command(owner, "정지")
+	if got := answer(); !strings.Contains(got, "소유자만") {
+		t.Fatalf("a command without an owner set = %s", got)
 	}
-	if rec := discordPost(h, priv, command(owner, "정지")); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "소유자만") {
-		t.Fatalf("a command without an owner set = %d %s", rec.Code, rec.Body.String())
-	}
+	// The answer reached Discord; the server may stop.
+	stop()
 
 	t.Setenv("STOCKS_DISCORD_OWNER_ID", owner)
-	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
-	h = s.routes()
-	if rec := discordPost(h, priv, `{"type":1}`); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"type":1}` {
-		t.Fatalf("ping = %d %s", rec.Code, rec.Body.String())
-	}
-	if rec := discordPost(h, priv, command(owner, "상태")); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"type":5`) {
-		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	stop = run()
+	t.Cleanup(stop)
+	interactions <- command(owner, "상태")
+	if got := answer(); !strings.Contains(got, `"type":5`) {
+		t.Fatalf("status = %s", got)
 	}
 	select {
 	case reply := <-replies:
 		// Trading is off in the test server and a fresh ledger is halted: the reply points to the web.
-		if !strings.Contains(reply, "모드: 꺼짐") || !strings.Contains(reply, "재개는 웹에서만 합니다(로그인한 지 15분 안): "+testOrigin+"/#trading") {
+		if !strings.Contains(reply, "모드: 꺼짐") || !strings.Contains(reply, "재개는 웹에서만 합니다(확인창에 사유를 적고 확인): "+testOrigin+"/#trading") {
 			t.Fatalf("reply = %s", reply)
 		}
 	case <-time.After(10 * time.Second):

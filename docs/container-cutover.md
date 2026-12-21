@@ -2,7 +2,7 @@
 
 system 유닛 `stocks`(계정 `stocks`, `/home/stocks/stocks`, `deploy/stocks.service`)에서 `apps` 계정(uid 1008)의 rootless Podman 컨테이너(`deploy/podman/stocks.container`, 사용자 유닛 `stocks.service`)로 옮긴다. 방식은 harness 저장소의 `docs/containers.md`와 같고, study가 먼저 옮겼다(harness `docs/study-container-cutover.md`).
 
-- 포트는 그대로 `127.0.0.1:8092`다. 터널(`stocks.eno74.party` → `http://127.0.0.1:8092`)과 대시보드의 요약 카드(`GET /api/summary`, 토큰)는 바꾸지 않는다.
+- 포트는 그대로 `127.0.0.1:8092`다. 옮길 때는 터널(`stocks.eno74.party` → `http://127.0.0.1:8092`)과 대시보드의 요약 카드(`GET /api/summary`, 토큰)를 바꾸지 않았다. 그 뒤 공개 주소와 Google 로그인을 없애고 tailnet으로만 열었다(아래 'tailnet'). 옮기기의 1–5단계와 되돌리기는 그 전의 기록이다.
 - 키 전환(`owner-checklist.md` 9단계, `deploy/switch-over.sh`)이 끝난 뒤에 한다. `switch-over.sh`·`import-from-dashboard.sh`는 system 유닛의 배치(`/home/stocks/stocks`, `systemctl restart stocks`)를 가정하므로 옮긴 뒤에는 쓰지 않는다.
 - 멈추는 시간은 옛 유닛을 멈춘 때부터 컨테이너가 답할 때까지다: 데이터 복사(DB 약 40MB와 일일 백업 5개)와 시작, 1분 안팎. 그동안 실시간 시세와 수집이 멈추므로 **KRX 정규장(평일 09:00–15:30 KST)에는 하지 않는다.** `cutover.sh`는 그 시간에 `--force` 없이는 멈춘다(공휴일은 모르므로 장이 열린 것으로 본다).
 - 옛 디렉터리 `/home/stocks/stocks`는 옮기면서 바꾸지 않는다. 되돌리기가 그것을 쓴다.
@@ -15,18 +15,18 @@ system 유닛 `stocks`(계정 `stocks`, `/home/stocks/stocks`, `deploy/stocks.se
 | 유닛 | `deploy/podman/stocks.container` | Quadlet. `~apps/.config/containers/systemd/`에 두면 `daemon-reload` 때 사용자 유닛 `stocks.service`가 생긴다. `[Install] WantedBy=default.target`이라 apps의 사용자 관리자가 뜰 때(부팅, linger) 같이 뜬다 |
 | 배포 | `deploy/podman/deploy.sh` | harness의 `deploy/podman/deploy.sh`를 이 서비스 하나로 줄인 것. 아래 '이후 배포' |
 | 옮기기 | `deploy/podman/cutover.sh` | 이 문서의 1–5단계를 한 번에. 실패하면 옛 유닛으로 되돌린다 |
-| 호스트 파일 | `/home/apps/stocks/` | `server.env`(600), `data/`(700, `stocks.db`, `backups/`). 모두 apps 소유 |
+| 호스트 파일 | `/home/apps/stocks/` | `server.env`(600), `data/`(700, `stocks.db`, `backups/`), `run/`(700, tailscale serve가 붙는 소켓). 모두 apps 소유 |
 | 로그 | `ssh apps@localhost journalctl --user -u stocks` | 컨테이너 출력은 journald로 간다 |
 
-유닛이 옛 system 유닛에서 이어받은 것: 루프백 포트 하나(`PublishPort=127.0.0.1:8092:8092`, 안에서는 `0.0.0.0:8092`), 쓸 수 있는 곳은 `data/` 하나(`ReadOnly=true`, `/tmp`·`/run`은 podman의 tmpfs), 권한 없음(`DropCapability=ALL`, `NoNewPrivileges=true`), 한도(`PidsLimit=128`, `--memory=2g`, `--memory-swap=2560m`(스왑 512M), `memory.high` 1536M, `cpu.weight` 50: `TasksMax`·`MemoryMax`·`MemorySwapMax`·`MemoryHigh`·`CPUWeight`와 같은 값), `--umask=0077`, `Restart=on-failure`. `Network=pasta`라서 터널의 연결이 컨테이너 안에서도 `127.0.0.1`에서 온 것으로 보여, 서버가 `CF-Connecting-IP`(로그인·요약의 요청 수 제한 키)를 그대로 믿는다. `UserNS=keep-id:uid=65532,gid=65532`로 호스트의 apps가 안의 65532이므로 `data/`의 파일은 호스트에서 apps 소유다. `TZ=Asia/Seoul`: 옛 유닛은 호스트의 시간대로 돌았고, 일일 백업의 파일 이름과 로그 시각이 지역 시간이다.
+유닛이 옛 system 유닛에서 이어받은 것: 루프백 포트 하나(`PublishPort=127.0.0.1:8092:8092`, 안에서는 `0.0.0.0:8092`), 쓸 수 있는 곳은 `data/` 하나(`ReadOnly=true`, `/tmp`·`/run`은 podman의 tmpfs), 권한 없음(`DropCapability=ALL`, `NoNewPrivileges=true`), 한도(`PidsLimit=128`, `--memory=2g`, `--memory-swap=2560m`(스왑 512M), `memory.high` 1536M, `cpu.weight` 50: `TasksMax`·`MemoryMax`·`MemorySwapMax`·`MemoryHigh`·`CPUWeight`와 같은 값), `--umask=0077`, `Restart=on-failure`. `Network=pasta`라서 호스트의 루프백에서 온 연결은 컨테이너 안에서도 `127.0.0.1`에서 온 것으로 보인다. 그래서 연결한 프로세스가 누구인지 알 수 없고, 화면은 이 포트가 아니라 소켓에서 답한다(아래 'tailnet'). `UserNS=keep-id:uid=65532,gid=65532`로 호스트의 apps가 안의 65532이므로 `data/`의 파일은 호스트에서 apps 소유다. `TZ=Asia/Seoul`: 옛 유닛은 호스트의 시간대로 돌았고, 일일 백업의 파일 이름과 로그 시각이 지역 시간이다.
 
-환경: `server.env`에는 비밀값과 계정만 둔다. 비밀이 아닌 설정(`STOCKS_PUBLIC_URL`, `STOCKS_ADDR`, `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR`, `TZ`)은 유닛의 `Environment=`에 컨테이너 안의 값으로 있다. podman은 `--env`를 `--env-file`보다 우선하므로 `server.env`에 같은 이름이 남아 있어도 유닛의 값이 이긴다(옛 유닛에서는 반대로 `server.env`가 이겼다). **podman의 env 파일은 따옴표를 벗기지 않는다**: `KEY="x"`면 값이 `"x"`다.
+환경: `server.env`에는 비밀값과 계정, 그리고 tailnet 주소(`STOCKS_PUBLIC_URL`, 공개 저장소에 tailnet 이름을 적지 않으려고)를 둔다. 비밀이 아닌 경로 설정(`STOCKS_TAILNET_SOCKET`, `STOCKS_ADDR`, `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR`, `TZ`)은 유닛의 `Environment=`에 컨테이너 안의 값으로 있다. podman은 `--env`를 `--env-file`보다 우선하므로 `server.env`에 같은 이름이 남아 있어도 유닛의 값이 이긴다(옛 유닛에서는 반대로 `server.env`가 이겼다). **podman의 env 파일은 따옴표를 벗기지 않는다**: `KEY="x"`면 값이 `"x"`다.
 
 ## egress
 
 옛 유닛은 `IPAddressDeny=`로 사설·CGNAT·링크 로컬 대역을 막았다. 컨테이너에서는 harness의 `apps-egress` 규칙(nftables, uid 1008이 사설 대역으로 여는 새 연결을 버림)이 그 일을 한다. 이미 study 때 설치되어 있고 `cutover.sh`는 `apps-egress.service`가 active인지 본다.
 
-stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: Google 로그인(`accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com`), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`), 야후 파이낸스(`query1.finance.yahoo.com`, #20에서 더함). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 야후를 뺀 위 주소 전부에 TCP 연결이 열리는 것을 확인했다(야후는 그 뒤에 더해 apps 계정에서는 확인하지 않았다. 닿지 않으면 야후 수집만 한 번 로그를 남기고 건너뛴다). 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
+stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: 디스코드(`discord.com`, gateway `gateway.discord.gg`와 Discord가 알려 주는 재개 주소), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`), 야후 파이낸스(`query1.finance.yahoo.com`, #20에서 더함). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 야후를 뺀 위 주소 전부에 TCP 연결이 열리는 것을 확인했다(야후는 그 뒤에 더해 apps 계정에서는 확인하지 않았다. 닿지 않으면 야후 수집만 한 번 로그를 남기고 건너뛴다). 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
 
 ## 한 번에: `deploy/podman/cutover.sh` (eno74)
 
@@ -149,11 +149,39 @@ deploy/podman/deploy.sh --rollback       # 직전 이미지(:previous)로 되돌
 2. `podman build`(guard 아래: 30분, 6GB, 300 프로세스)로 `localhost/stocks:<커밋>`을 만든다. 테스트·린트는 돌리지 않는다: CI(`Verify`)를 통과한 main에서 배포한다.
 3. `podman save | ssh apps@localhost podman load`. apps 쪽에서 `:current`를 `:previous`로, 새 이미지를 `:current`로 하고 그 밖의 `localhost/stocks` 버전은 지운다. 빌드한 쪽의 태그도 지운다(빌드 캐시는 남는다).
 4. Quadlet 파일을 `~apps/.config/containers/systemd/`에 넣고 `daemon-reload`, 유닛이 생겼는지 확인.
-5. `systemctl --user restart stocks`, `http://127.0.0.1:8092/`가 200을 줄 때까지 60초 기다린다. 안 되면 유닛의 마지막 로그를 보여 주고 실패로 끝난다. 되돌리기는 `--rollback`.
+5. `systemctl --user restart stocks`, `http://127.0.0.1:8092/api/summary`가 HTTP로 답하고(토큰이 없으니 401) tailnet 소켓(`~apps/stocks/run/stocks.sock`)이 생길 때까지 60초 기다린다. 안 되면 유닛의 마지막 로그를 보여 주고 실패로 끝난다. 되돌리기는 `--rollback`.
+
+4단계는 소켓 디렉터리 `~apps/stocks/run`(700)도 만든다.
 
 `scripts/deploy.sh`는 system 유닛에 배포하는 옛 방식이다. 옮긴 뒤에는 옛 유닛이 active가 아니므로 멈춘다.
 
-시험(옮기기 전에 해 본 것): `DEPLOY_TARGET=local`과 `DEPLOY_QUADLET`·`DEPLOY_IMAGE`·`DEPLOY_HEALTH_URL`·`DEPLOY_REQUIRED`·`DEPLOY_REPLACES=`로 이름·포트·디렉터리를 바꾼 유닛을 eno74의 사용자 관리자에서 다른 루프백 포트로 돌릴 수 있다. 끝나면 유닛 파일, 이미지(`localhost/<이름>:*`와 빌드 캐시), 디렉터리를 지운다.
+시험(옮기기 전에 해 본 것): `DEPLOY_TARGET=local`과 `DEPLOY_QUADLET`·`DEPLOY_IMAGE`·`DEPLOY_HEALTH_URL`·`DEPLOY_SOCKET`·`DEPLOY_REQUIRED`·`DEPLOY_REPLACES=`로 이름·포트·디렉터리를 바꾼 유닛을 eno74의 사용자 관리자에서 다른 루프백 포트로 돌릴 수 있다. 끝나면 유닛 파일, 이미지(`localhost/<이름>:*`와 빌드 캐시), 디렉터리를 지운다.
+
+## tailnet
+
+2026-12-21부터 stocks는 소유자의 tailnet 안에서만 열리고 로그인이 없다(이유와 검사는 `design.md` 4절). 대시보드(dashboard#135)와 같은 방식이다.
+
+| 무엇 | 값 |
+|---|---|
+| 주소 | `https://ser8.<tailnet>.ts.net:10000`(`server.env`의 `STOCKS_PUBLIC_URL`). 443은 대시보드, 8443은 vaultwarden |
+| tailscale serve | `sudo tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock`(root 또는 tailscale operator, 한 번. 설정은 tailscaled가 기억한다). `tailscale serve status`에 `https://ser8.<tailnet>.ts.net:10000 (tailnet only)`와 `|-- / proxy unix:/home/apps/stocks/run/stocks.sock`가 보인다 |
+| 소켓 | 호스트 `/home/apps/stocks/run/stocks.sock`(디렉터리 700 apps, 소켓 600) = 컨테이너 `/run/stocks/stocks.sock`(`STOCKS_TAILNET_SOCKET`). 서버가 뜰 때 만들고 남은 것은 지운다 |
+| 허용 로그인 | `server.env`의 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나). 값은 커밋하지 않는다. 비면 서버가 뜨지 않는다 |
+| 루프백 포트 | `127.0.0.1:8092`는 `GET /api/summary`(대시보드 요약 카드, 토큰)만 답한다. 다른 경로는 404이고 `Tailscale-User-Login`을 보내도 화면이 열리지 않는다. 요약 경로는 tailnet 주소에서도 토큰으로 답한다 |
+| 대시보드 | 대시보드의 링크와 요약 카드는 `DASHBOARD_STOCKS_URL`(비우면 `https://stocks.eno74.party`) 하나를 쓴다. 공개 경로를 지우기 전에 대시보드 `server.env`의 그 값을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다(대시보드 쪽 작업, 소유자) |
+| 공개 주소 | 없다. Cloudflare의 `stocks.eno74.party` 경로(대시보드 터널의 공개 호스트 이름)와 DNS 레코드는 지운다(Cloudflare 대시보드, 소유자). 지우기 전에도 그 경로는 루프백 포트로 가므로 요약 경로 말고는 404다 |
+| 디스코드 명령 | 봇의 gateway 연결로 받는다. 서버가 뜰 때 애플리케이션의 Interactions Endpoint URL을 비운다(`trading.md` 6절 '디스코드 명령') |
+
+확인(eno74, 배포 뒤):
+
+```sh
+tailscale serve status                                                          # :10000 → unix:/home/apps/stocks/run/stocks.sock
+curl -s -o /dev/null -w '%{http_code}\n' https://ser8.<tailnet>.ts.net:10000/   # 200 (소유자 tailnet 계정의 기기에서), 다른 계정이면 403
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: x' http://127.0.0.1:8092/   # 404 (루프백 포트는 화면을 답하지 않는다)
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8092/api/summary      # 401 (토큰 없음)
+curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 https://stocks.eno74.party/   # 공개 경로를 지운 뒤에는 응답 없음·530
+ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -E 'listening|discord gateway'
+```
 
 ## 정리 (소유자, 컨테이너로 며칠 문제없이 돈 뒤)
 
@@ -176,4 +204,4 @@ sudo rm -rf /home/stocks/stocks
 sudo userdel -r stocks
 ```
 
-묶음은 필요 없어진 뒤 `sudo rm /root/stocks-system-unit-*.tar.gz`. 저장소의 옛 배포 파일(`deploy/stocks.service`, `deploy/install-ser8.sh`, `scripts/deploy.sh`, `scripts/deploy-remote.sh`, `deploy/switch-over.sh`, `deploy/import-from-dashboard.sh`)은 이 정리 뒤에 지운다. 그 전에는 되돌리기가 쓴다.
+묶음은 필요 없어진 뒤 `sudo rm /root/stocks-system-unit-*.tar.gz`. 저장소의 옛 배포 파일(`deploy/stocks.service`(터널 유닛 `deploy/stocks-tunnel.service`는 tailnet으로 바꿀 때 지웠다), `deploy/install-ser8.sh`, `scripts/deploy.sh`, `scripts/deploy-remote.sh`, `deploy/switch-over.sh`, `deploy/import-from-dashboard.sh`)은 이 정리 뒤에 지운다. 그 전에는 되돌리기가 쓴다.

@@ -322,26 +322,26 @@ func (e *Engine) hold(ctx context.Context) error {
 }
 
 // ErrLive refuses to allow live orders: the process was not started in live mode, or the request is not
-// the owner's from a recent sign-in.
+// the owner's confirmed request from the web.
 var ErrLive = errors.New("trading: live orders cannot be allowed")
 
 // LiveRequest asks to allow live orders: the web half of the live lock.
 type LiveRequest struct {
-	Actor       Actor
-	Reason      string
-	RecentLogin bool // the web session signed in within the recent-login window
+	Actor     Actor
+	Reason    string
+	Confirmed bool // the owner confirmed it on the page, with a reason
 }
 
 // AllowLive saves the mode live, halted (docs/trading.md 5): the next check arms the broker and
 // reconciles with it, and the engine then waits for the owner's resume. Only an engine started in live
-// mode takes it, from the web with a recent sign-in; anything else is a wrapped ErrLive. A saved mode
+// mode takes it, from the web with the owner's confirmation; anything else is a wrapped ErrLive. A saved mode
 // already live stays as it is. It waits for a tick in progress and reports whether the state changed.
 func (e *Engine) AllowLive(ctx context.Context, r LiveRequest, at time.Time) (State, bool, error) {
 	switch {
 	case e.mode != ModeLive:
 		return State{}, false, fmt.Errorf("%w: the process is not started in live mode", ErrLive)
-	case r.Actor.Kind != ActorWeb || !r.RecentLogin:
-		return State{}, false, fmt.Errorf("%w: it needs the web and a recent login", ErrLive)
+	case r.Actor.Kind != ActorWeb || !r.Confirmed:
+		return State{}, false, fmt.Errorf("%w: it needs the web and the owner's confirmation", ErrLive)
 	}
 	if err := e.hold(ctx); err != nil {
 		return State{}, false, err
