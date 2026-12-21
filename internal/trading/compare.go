@@ -225,9 +225,6 @@ func (a *API) abMinDays() int {
 	return defaultABMinDays
 }
 
-// percentText writes a fraction as a signed percentage.
-func percentText(v float64) string { return fmt.Sprintf("%+.2f%%", v*100) }
-
 // summaryText is the lines of book B's daily summary: rates only, no won amount or symbol.
 func (c *Comparison) summaryText() string {
 	verdict := "통과"
@@ -238,7 +235,7 @@ func (c *Comparison) summaryText() string {
 		verdict += fmt.Sprintf(" (표본 부족: %d일 / 최소 %d일, 참고만)", c.Days, c.MinDays)
 	}
 	line := func(r BookRecord) string {
-		return fmt.Sprintf("장부 %s: 누적 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 회전율 %.2f, 상태 %s", r.Book, percentText(r.Return),
+		return fmt.Sprintf("장부 %s: 누적 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 회전율 %.2f, 상태 %s", r.Book, percentText(r.Return*100),
 			math.Abs(r.MaxDrawdown)*100, r.Volatility*100, r.Turnover, haltText[r.Halt])
 	}
 	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s\n판정(낙폭 1%%p 개선당 연수익 0.5%%p 양보): %s", c.From, c.To, c.Days, line(c.A), line(c.B), verdict)
