@@ -2,6 +2,8 @@ package trading
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -39,6 +41,20 @@ func (t HaltTrigger) Halt() Halt {
 		return HaltReducing
 	}
 	return HaltHalted
+}
+
+// SelfClearing reports whether the server lifts a halt it set for t by itself once t's cause is gone
+// (docs/trading.md 6): only the stored daily bars falling behind, which the next collection brings
+// back with nothing for the owner to check. Every other halt waits for the owner's resume.
+func (t HaltTrigger) SelfClearing() bool { return t == TriggerDailyStale }
+
+// cleared is the reason of the active state the server returns to when it lifts its own halt for t.
+func (t HaltTrigger) cleared() string { return string(t) + "_cleared" }
+
+// selfClearing reports whether st is a halt the server set for a self-clearing trigger, with nothing on
+// top of it: another cause or the owner's own halt at its level replaces its reason (applyHalt).
+func (st State) selfClearing() bool {
+	return st.Halt == HaltHalted && st.ChangedBy == ActorAuto && HaltTrigger(st.Reason).SelfClearing()
 }
 
 // level orders the halt states from loosest to tightest; -1 for an unknown one.
@@ -83,7 +99,8 @@ type HaltRequest struct {
 // NextHalt applies the rules of docs/trading.md 6 to r from cur and returns the state after and the
 // audit action of the change ("" when the state stays). Tightening is open to the web and to the server
 // itself; Discord may only halt. Loosening (resume) is the web's alone, and only with a recent login
-// and a passed reconciliation. A refused request is a wrapped ErrHalt.
+// and a passed reconciliation: the one loosening the server does, lifting its own self-clearing halt,
+// is not a request and goes through Ledger.liftHalt. A refused request is a wrapped ErrHalt.
 func NextHalt(cur Halt, r HaltRequest) (Halt, AuditAction, error) {
 	from, to := cur.level(), r.To.level()
 	if from < 0 || to < 0 {
@@ -144,7 +161,10 @@ const (
 var errHaltWay = errors.New("trading: the halt state change goes the other way")
 
 // applyHalt is ApplyHalt, refusing with errHaltWay a change to a state on the other side of the saved
-// one than way allows, and returning the audit action of the change ("" for none).
+// one than way allows, and returning the audit action of the change ("" for none). A halt on top of a
+// saved self-clearing halt, for another cause or by the owner, is a change though the state stays
+// halted: it takes the saved reason's place (a halt audit row), so that halt waits for the owner's
+// resume like any other.
 func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -159,6 +179,10 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return prev, "", fmt.Errorf("%w: from %s to %s", errHaltWay, prev.Halt, r.To)
 	}
 	halt, action, err := NextHalt(prev.Halt, r)
+	if err == nil && action == "" && r.To == HaltHalted && prev.selfClearing() &&
+		(r.Actor.Kind != ActorAuto || r.Reason != prev.Reason) {
+		action = AuditHalt
+	}
 	if err != nil || action == "" {
 		return prev, "", err
 	}
@@ -170,4 +194,62 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return State{}, "", err
 	}
 	return next, action, nil
+}
+
+// liftHalt returns the saved state to the one before the halt the server set for t (docs/trading.md 6),
+// when t is self-clearing and the saved state is still that halt alone: the newest change of the state
+// in the audit is the halt itself, whose row holds the state before it. The mode stays; the state
+// before comes back with its reason when it was reducing, and with t's cleared reason when it was
+// active. The change is the server's own resume in the audit. It returns the state after and whether it
+// changed; anything else saved stays as it is.
+func (l *Ledger) liftHalt(ctx context.Context, t HaltTrigger, at time.Time) (State, bool, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return State{}, false, err
+	}
+	defer tx.Rollback()
+	prev, err := stateOf(ctx, tx, l.book)
+	if err != nil {
+		return State{}, false, err
+	}
+	if !prev.selfClearing() || prev.Reason != string(t) {
+		return prev, false, nil
+	}
+	var (
+		actor  ActorKind
+		action AuditAction
+		detail []byte
+		change struct {
+			From stateDetail `json:"from"`
+			To   stateDetail `json:"to"`
+		}
+	)
+	err = tx.QueryRowContext(ctx, `SELECT actor, action, detail FROM trading_audit
+		WHERE book = ? AND action IN (?, ?, ?, ?) ORDER BY id DESC LIMIT 1`,
+		l.book, AuditMode, AuditHalt, AuditReduce, AuditResume).Scan(&actor, &action, &detail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return prev, false, nil
+	}
+	if err != nil {
+		return State{}, false, err
+	}
+	if err := json.Unmarshal(detail, &change); err != nil {
+		return State{}, false, err
+	}
+	before := change.From.Halt
+	if actor != ActorAuto || action != AuditHalt || change.To != (stateDetail{prev.Mode, prev.Halt, prev.Reason}) ||
+		before != HaltActive && before != HaltReducing {
+		return prev, false, nil
+	}
+	next := State{Mode: prev.Mode, Halt: before, Reason: change.From.Reason, ChangedAt: at, ChangedBy: ActorAuto}
+	if before == HaltActive {
+		next.Reason = t.cleared()
+	}
+	if err := writeState(ctx, tx, l.book, prev, next, Actor{Kind: ActorAuto}, AuditResume, at); err != nil {
+		return State{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return State{}, false, err
+	}
+	return next, true, nil
 }

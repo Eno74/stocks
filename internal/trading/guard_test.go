@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,7 +254,8 @@ func TestKRXStatusFlags(t *testing.T) {
 	}
 }
 
-// Data the engine cannot trust halts it, and only the owner resumes it.
+// Data the engine cannot trust halts it, and only the owner resumes it (but for stored daily bars that
+// fell behind: TestDailyStaleHaltLiftsItself).
 func TestDataAnomaliesHalt(t *testing.T) {
 	core := Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)}
 	t.Run("a price jump", func(t *testing.T) {
@@ -372,6 +374,254 @@ func TestDataAnomaliesHalt(t *testing.T) {
 		r.board.quotes["A000001"] = Quote{Market: "KR", Currency: "KRW", Price: 10_000, At: r.clock.Add(-96 * time.Hour), Suspended: true}
 		r.tick()
 		r.wantActive()
+	})
+}
+
+// storedBars are the made-up newest stored daily bars by symbol, and the error their read fails with.
+type storedBars struct {
+	bars map[string]Collected
+	err  error
+}
+
+func (s *storedBars) read(context.Context, []string) (map[string]Collected, error) {
+	return s.bars, s.err
+}
+
+// On Monday 2026-12-21 a newest bar of Tuesday the 15th is three finished sessions behind, one of
+// Friday the 18th none.
+var (
+	barsBehind = Collected{Toss: "2026-12-15", Yahoo: "2026-12-18"}
+	barsBack   = Collected{Toss: "2026-12-18", Yahoo: "2026-12-18"}
+)
+
+// staleRig is a guard rig resumed at 10:00 whose check at 10:01 halts it for A000001's stored daily
+// bars: they are behind until the test brings them back.
+func staleRig(t *testing.T, before func(*rig), sleeves ...Sleeve) (*rig, *storedBars, *Alerts) {
+	t.Helper()
+	r, _, _, alerts := guardRig(t, sleeves...)
+	bars := &storedBars{bars: map[string]Collected{"A000001": barsBehind, "A000002": barsBack}}
+	r.cfg.Collected = bars.read
+	r.restart()
+	r.begin()
+	if before != nil {
+		before(r)
+	}
+	r.check("10:01")
+	r.wantHalt(TriggerDailyStale)
+	return r, bars, alerts
+}
+
+// check ticks the engine at clock on Monday 2026-12-21 with each quoted symbol just traded.
+func (r *rig) check(clock string) {
+	r.t.Helper()
+	r.at("2026-12-21 " + clock + ":00")
+	for s, q := range r.board.quotes {
+		if q.Price > 0 {
+			r.quote(s, q.Price, time.Second)
+		}
+	}
+	r.tick()
+}
+
+// The engine lifts its own daily_stale halt once two checks ten minutes apart find the stored daily
+// bars back, and returns to the state before the halt. Anything else on the halt keeps it for the owner.
+func TestDailyStaleHaltLiftsItself(t *testing.T) {
+	ctx := context.Background()
+	core := Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)}
+	newest := func(r *rig) AuditEntry {
+		t.Helper()
+		audit, err := r.ledger.Audit(ctx, 1)
+		if err != nil || len(audit) != 1 {
+			t.Fatalf("audit = %+v, %v", audit, err)
+		}
+		return audit[0]
+	}
+	t.Run("the bars come back", func(t *testing.T) {
+		r, bars, alerts := staleRig(t, nil, core)
+		if got := drain(alerts); !slices.Contains(got, "정지 상태: 정지(HALTED): 주체: 자동 · 이유: 일봉 수집 밀림\n수집이 돌아와 확인을 연속으로 통과하면 저절로 풀립니다.") {
+			t.Fatalf("alerts of the halt = %q", got)
+		}
+		// Still behind: the halt stays however many checks pass.
+		for _, clock := range []string{"10:11", "10:21", "10:31"} {
+			r.check(clock)
+		}
+		r.wantHalt(TriggerDailyStale)
+		// Back: the first check in ten minutes counts one, the next one ten minutes on lifts.
+		bars.bars["A000001"] = barsBack
+		for _, clock := range []string{"10:32", "10:40", "10:41", "10:42", "10:50"} {
+			r.check(clock)
+			r.wantHalt(TriggerDailyStale)
+		}
+		r.check("10:51")
+		if st := r.state(); st.Mode != ModePaper || st.Halt != HaltActive || st.Reason != "daily_stale_cleared" ||
+			st.ChangedBy != ActorAuto || !st.ChangedAt.Equal(r.clock) {
+			t.Fatalf("state after the lift = %+v", st)
+		}
+		if e := newest(r); e.Actor.Kind != ActorAuto || e.Action != AuditResume || string(e.Detail) !=
+			`{"from":{"mode":"paper","halt":"halted","reason":"daily_stale"},"to":{"mode":"paper","halt":"active","reason":"daily_stale_cleared"}}` {
+			t.Fatalf("audit of the lift = %+v %s", e, e.Detail)
+		}
+		if got := drain(alerts); len(got) != 1 || got[0] != "자동 해제: 정상(ACTIVE): 주체: 자동 · 이유: 일봉 수집 밀림이 풀려 정지 전 상태로 돌아갑니다." {
+			t.Fatalf("alerts of the lift = %q", got)
+		}
+		if got := r.intents(); len(got) != 0 {
+			t.Fatalf("intents before the first check after the lift = %+v", got)
+		}
+		// The next check trades again, and a later check of the bars keeps it active.
+		r.check("10:52")
+		if got := r.intents(); len(got) != 1 || got[0].State != StateAccepted {
+			t.Fatalf("intents after the lift = %+v", got)
+		}
+		r.check("11:02")
+		r.wantActive()
+	})
+	t.Run("behind again or unread while they come back", func(t *testing.T) {
+		r, bars, _ := staleRig(t, nil, core)
+		for _, step := range []struct {
+			clock string
+			bars  Collected
+			err   error
+		}{
+			{"10:11", barsBack, nil},
+			{"10:21", barsBehind, nil}, // behind again: the count starts anew
+			{"10:31", barsBack, nil},
+			{"10:41", barsBack, errors.New("made-up outage")}, // unread: anew again
+			{"10:51", barsBack, nil},
+		} {
+			bars.bars["A000001"], bars.err = step.bars, step.err
+			r.check(step.clock)
+			r.wantHalt(TriggerDailyStale)
+		}
+		r.check("11:01")
+		r.wantActive()
+	})
+	t.Run("a symbol without a quote is not told", func(t *testing.T) {
+		two := Sleeve{ID: "core", Weight: 0.5, Strategy: &fixedTargets{targets: []Target{
+			{Symbol: "A000001", Kind: TargetQuantity, Value: 20}, {Symbol: "A000002", Kind: TargetQuantity, Value: 20}}}}
+		r, bars, _ := staleRig(t, func(r *rig) { r.quote("A000002", 5_000, time.Second) }, two)
+		// The symbol behind loses its quote: the check that halted would pass it over, this one does not.
+		quote := r.board.quotes["A000001"]
+		delete(r.board.quotes, "A000001")
+		for _, clock := range []string{"10:11", "10:21"} {
+			r.check(clock)
+		}
+		r.wantHalt(TriggerDailyStale)
+		bars.bars["A000001"] = barsBack
+		for _, clock := range []string{"10:31", "10:41"} {
+			r.check(clock)
+		}
+		r.wantHalt(TriggerDailyStale)
+		r.board.quotes["A000001"] = quote
+		r.check("10:51")
+		r.wantHalt(TriggerDailyStale)
+		r.check("11:01")
+		r.wantActive()
+	})
+	t.Run("back to reducing", func(t *testing.T) {
+		reduce := func(r *rig) {
+			if _, changed, err := r.e.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltReducing, Reason: "made-up reason"}, r.clock); err != nil || !changed {
+				t.Fatalf("reduce: %v, %v", changed, err)
+			}
+		}
+		r, bars, alerts := staleRig(t, reduce, core)
+		drain(alerts)
+		bars.bars["A000001"] = barsBack
+		r.check("10:11")
+		r.check("10:21")
+		if st := r.state(); st.Halt != HaltReducing || st.Reason != "made-up reason" || st.ChangedBy != ActorAuto {
+			t.Fatalf("state after the lift = %+v", st)
+		}
+		if e := newest(r); e.Actor.Kind != ActorAuto || e.Action != AuditResume {
+			t.Fatalf("audit of the lift = %+v", e)
+		}
+		if got := drain(alerts); len(got) != 1 ||
+			got[0] != "자동 해제: 신규 매수 정지(REDUCING): 주체: 자동 · 이유: 일봉 수집 밀림이 풀려 정지 전 상태로 돌아갑니다.\n정지 전 이유: made-up reason" {
+			t.Fatalf("alerts of the lift = %q", got)
+		}
+		// Reducing buys nothing.
+		r.check("10:22")
+		if got := r.intents(); len(got) != 0 {
+			t.Fatalf("intents under reducing = %+v", got)
+		}
+	})
+	t.Run("a restart counts anew", func(t *testing.T) {
+		r, bars, _ := staleRig(t, nil, core)
+		bars.bars["A000001"] = barsBack
+		r.check("10:11")
+		r.restart()
+		// The first check after the start reconciles and counts one, whenever the last one was.
+		r.check("10:12")
+		if !r.e.Reconciled() {
+			t.Fatal("not reconciled after the restart")
+		}
+		r.check("10:21")
+		r.wantHalt(TriggerDailyStale)
+		r.check("10:22")
+		r.wantActive()
+	})
+	// Another cause or the owner's own halt on the halt takes its place: only the owner resumes it.
+	for _, tc := range []struct {
+		name   string
+		on     func(r *rig)
+		reason string
+		by     ActorKind
+	}{
+		{"another cause on it", func(r *rig) {
+			r.board.quotes["A000001"] = Quote{Market: "KR", Currency: "KRW", Price: 0, At: r.clock}
+			r.check("10:02")
+			r.quote("A000001", 10_000, time.Second)
+		}, string(TriggerBadPrice), ActorAuto},
+		{"the owner's halt on the web on it", func(r *rig) {
+			if _, changed, err := r.e.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltHalted, Reason: "made-up reason"}, r.clock); err != nil || !changed {
+				t.Fatalf("halt: %v, %v", changed, err)
+			}
+		}, "made-up reason", ActorWeb},
+		{"the owner's halt from Discord on it", func(r *rig) {
+			if _, changed, err := r.e.ApplyHalt(ctx, HaltRequest{Actor: discordActor, To: HaltHalted, Reason: "made-up reason"}, r.clock); err != nil || !changed {
+				t.Fatalf("halt: %v, %v", changed, err)
+			}
+		}, "made-up reason", ActorDiscord},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, bars, alerts := staleRig(t, nil, core)
+			drain(alerts)
+			tc.on(r)
+			if e := newest(r); e.Actor.Kind != tc.by || e.Action != AuditHalt {
+				t.Fatalf("audit of the halt on it = %+v", e)
+			}
+			if got := drain(alerts); len(got) != 1 || !strings.HasPrefix(got[0], "정지 상태: 정지(HALTED): 주체: "+actorText[tc.by]) ||
+				strings.Contains(got[0], "저절로") {
+				t.Fatalf("alerts of the halt on it = %q", got)
+			}
+			bars.bars["A000001"] = barsBack
+			for _, clock := range []string{"10:11", "10:21", "10:31", "10:41"} {
+				r.check(clock)
+			}
+			if st := r.state(); st.Halt != HaltHalted || st.Reason != tc.reason || st.ChangedBy != tc.by {
+				t.Fatalf("state = %+v, want halted for %q by %s", st, tc.reason, tc.by)
+			}
+			if got := r.intents(); len(got) != 0 {
+				t.Fatalf("intents = %+v", got)
+			}
+		})
+	}
+	t.Run("the owner's halt before the bars fall behind", func(t *testing.T) {
+		r, _, _, _ := guardRig(t, core)
+		bars := &storedBars{bars: map[string]Collected{"A000001": barsBehind}}
+		r.cfg.Collected = bars.read
+		r.restart()
+		r.begin()
+		if _, changed, err := r.e.ApplyHalt(ctx, HaltRequest{Actor: webActor, To: HaltHalted, Reason: "made-up reason"}, r.clock); err != nil || !changed {
+			t.Fatalf("halt: %v, %v", changed, err)
+		}
+		r.check("10:01")
+		bars.bars["A000001"] = barsBack
+		for _, clock := range []string{"10:11", "10:21", "10:31"} {
+			r.check(clock)
+		}
+		if st := r.state(); st.Halt != HaltHalted || st.Reason != "made-up reason" || st.ChangedBy != ActorWeb {
+			t.Fatalf("state = %+v", st)
+		}
 	})
 }
 

@@ -129,6 +129,8 @@ var triggerText = map[string]string{
 	string(TriggerFeedDown): "시세 연결 끊김", string(TriggerQuoteStall): "시세 멈춤", string(TriggerPriceJump): "가격 급변",
 	string(TriggerBadPrice): "가격 이상(0원 이하)", string(TriggerNoFX): "환율 누락", string(TriggerDailyStale): "일봉 수집 밀림",
 	string(TriggerKRBreaker): "국내 서킷브레이커(지수 급락 추정)", string(TriggerUSBreaker): "미국 서킷브레이커(SPY 급락 추정)",
+	// The reason of the state the server returned to by itself (Ledger.liftHalt).
+	TriggerDailyStale.cleared(): "일봉 수집 회복(자동 해제)",
 }
 
 // priceText is a price in its currency: whole won with separators, or dollars and cents.
@@ -187,7 +189,8 @@ func (a *Alerts) stuck(in Intent, now time.Time) {
 		colorHalt, now, false)
 }
 
-// haltChanged alerts a change of the halt state to st by actor through action.
+// haltChanged alerts a change of the halt state to st by actor through action. A halt the server lifts
+// by itself says so.
 func (a *Alerts) haltChanged(st State, actor ActorKind, action AuditAction, now time.Time) {
 	title, color := "정지 상태: "+haltText[st.Halt], colorHalt
 	if action == AuditResume {
@@ -201,7 +204,24 @@ func (a *Alerts) haltChanged(st State, actor ActorKind, action AuditAction, now 
 	if reason != "" {
 		line += " · 이유: " + reason
 	}
+	if st.selfClearing() {
+		line += "\n수집이 돌아와 확인을 연속으로 통과하면 저절로 풀립니다."
+	}
 	a.send(title, line, color, now, true)
+}
+
+// haltLifted alerts that the server lifted its own halt for t once the cause was gone, back to st: the
+// state before the halt, whose reason is named when it still holds new buys.
+func (a *Alerts) haltLifted(st State, t HaltTrigger, now time.Time) {
+	line := "주체: 자동 · 이유: " + triggerText[string(t)] + "이 풀려 정지 전 상태로 돌아갑니다."
+	if st.Halt != HaltActive && st.Reason != "" {
+		reason := st.Reason
+		if text, ok := triggerText[reason]; ok {
+			reason = text
+		}
+		line += "\n정지 전 이유: " + reason
+	}
+	a.send("자동 해제: "+haltText[st.Halt], line, colorResume, now, true)
 }
 
 // liveAllowed alerts that the owner allowed live orders on the web.

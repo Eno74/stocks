@@ -19,7 +19,8 @@ import (
 
 // The data and market checks (docs/trading.md 6 '데이터 이상과 시장 조치'). Data the engine cannot trust
 // (quotes that stop or jump, a feed or rate that stays away, daily collections that fall behind) and a
-// market-wide circuit breaker halt the engine, which only the owner resumes. A measure on one symbol
+// market-wide circuit breaker halt the engine, which only the owner resumes: but for the daily
+// collections, whose halt the engine lifts once the stored bars are back (liftDaily). A measure on one symbol
 // (VI, a trading halt, an investment warning, a managed issue) or a market's sidecar blocks those
 // orders only while it lasts.
 
@@ -399,40 +400,107 @@ func (e *Engine) watchQuotes(ctx context.Context, now time.Time, quotes map[stri
 	return f.stalled, true, e.autoHalt(ctx, now, f.trigger)
 }
 
-// watchDaily halts (daily_stale), at most every inputsEvery, when a sleeve symbol's newest stored daily
-// bar at Toss or Yahoo is more than DailyLagSessions finished sessions of its market behind: the daily
-// collections are failing. A symbol without a quote this tick is not checked, nor is one whose trading
-// is suspended: it has no session to collect. It reports whether it halted.
-func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (bool, error) {
+// dailyLiftChecks is how many checks of the stored daily bars in a row, inputsEvery apart, must find
+// none behind before the engine lifts its own daily_stale halt (docs/trading.md 6). One reading can
+// catch a collection half written, and a halt lifted on it sends orders that cannot be taken back,
+// while strategies that read daily bars lose nothing by waiting ten more minutes.
+const dailyLiftChecks = 2
+
+// storedDaily counts, at most every inputsEvery (due is false in between and with nothing to check),
+// the sleeve symbols whose newest stored daily bar at Toss or Yahoo is more than DailyLagSessions
+// finished sessions of its market behind, and those it cannot tell for want of a quote this tick: the
+// quote names the market. A symbol whose trading is suspended is neither: it has no session to
+// collect. err is the read's.
+func (e *Engine) storedDaily(ctx context.Context, now time.Time, mkt market) (behind, unseen int, due bool, err error) {
 	if e.cfg.Collected == nil || !e.dailyAt.IsZero() && now.Sub(e.dailyAt) < inputsEvery && !now.Before(e.dailyAt) {
-		return false, nil
+		return 0, 0, false, nil
 	}
 	symbols := SleeveSymbols(e.cfg.Sleeves)
 	if len(symbols) == 0 {
-		return false, nil
+		return 0, 0, false, nil
 	}
 	e.dailyAt = now
 	got, err := e.cfg.Collected(ctx, symbols)
 	if err != nil {
-		log.Printf("trading: the stored daily bars: %v", err)
-		return false, nil
+		return 0, 0, true, err
 	}
 	lag := int(e.cfg.Guard.DailyLagSessions)
-	behind := 0
 	for _, s := range symbols {
 		q, ok := mkt.quotes[s]
-		if !ok || q.Suspended {
-			continue
-		}
-		if c := got[s]; sessionsBehind(q.Market, c.Toss, now, lag) > lag || sessionsBehind(q.Market, c.Yahoo, now, lag) > lag {
+		switch c := got[s]; {
+		case !ok:
+			unseen++
+		case q.Suspended:
+		case sessionsBehind(q.Market, c.Toss, now, lag) > lag || sessionsBehind(q.Market, c.Yahoo, now, lag) > lag:
 			behind++
 		}
 	}
-	if behind == 0 {
+	return behind, unseen, true, nil
+}
+
+// watchDaily halts (daily_stale) when storedDaily finds a sleeve symbol's stored daily bars behind: the
+// daily collections are failing. A symbol without a quote this tick is not checked, and a read that
+// fails halts nothing. It reports whether it halted.
+func (e *Engine) watchDaily(ctx context.Context, now time.Time, mkt market) (bool, error) {
+	behind, _, due, err := e.storedDaily(ctx, now, mkt)
+	if err != nil {
+		log.Printf("trading: the stored daily bars: %v", err)
 		return false, nil
 	}
-	log.Printf("trading: the stored daily bars of %d sleeve symbols are more than %d sessions behind", behind, lag)
+	if !due || behind == 0 {
+		return false, nil
+	}
+	log.Printf("trading: the stored daily bars of %d sleeve symbols are more than %d sessions behind", behind,
+		int(e.cfg.Guard.DailyLagSessions))
+	// The checks that lift this halt count from it.
+	e.dailyOK, e.dailyNote = 0, ""
 	return true, e.autoHalt(ctx, now, TriggerDailyStale)
+}
+
+// liftDaily lifts the engine's own daily_stale halt, st of a halted tick, once the stored daily bars
+// are back (docs/trading.md 6): dailyLiftChecks checks of storedDaily in a row tell every sleeve symbol
+// and find none behind. A check that finds one behind, cannot tell one (unlike watchDaily: a symbol
+// left out must not lift a halt) or fails to read starts the count anew. A halt with another cause or
+// the owner's own halt on it is not self-clearing and stays. The state returns to the one before the
+// halt (Ledger.liftHalt), logged and alerted, and the next tick trades under it.
+func (e *Engine) liftDaily(ctx context.Context, now time.Time, st State, mkt market) error {
+	if !st.selfClearing() || st.Reason != string(TriggerDailyStale) {
+		return nil
+	}
+	behind, unseen, due, err := e.storedDaily(ctx, now, mkt)
+	if !due {
+		return nil
+	}
+	stays := ""
+	switch {
+	case err != nil:
+		stays = fmt.Sprintf("the stored daily bars do not read: %v", err)
+	case behind > 0 || unseen > 0:
+		stays = fmt.Sprintf("%d sleeve symbols are behind and %d have no quote to tell by", behind, unseen)
+	case e.dailyOK+1 >= dailyLiftChecks:
+		next, lifted, err := e.ledger.liftHalt(ctx, TriggerDailyStale, now)
+		if err != nil {
+			return err
+		}
+		if lifted {
+			e.dailyOK, e.dailyNote = 0, ""
+			log.Printf("trading: book %s: the stored daily bars are back; the daily_stale halt is lifted to %s", e.Book(), next.Halt)
+			e.cfg.Alerts.haltLifted(next, TriggerDailyStale, now)
+			return nil
+		}
+		stays = "the audit does not hold the state before it"
+	default:
+		e.dailyOK, e.dailyNote = e.dailyOK+1, ""
+		log.Printf("trading: book %s: the stored daily bars are back (check %d of %d before the daily_stale halt lifts)",
+			e.Book(), e.dailyOK, dailyLiftChecks)
+		return nil
+	}
+	// The same outcome is logged once, not every check.
+	if e.dailyOK = 0; stays != e.dailyNote {
+		e.dailyNote = stays
+		log.Printf("trading: book %s: the daily_stale halt stays: %s", e.Book(), stays)
+	}
+	return nil
 }
 
 // watchMarket runs, for each market in its continuous session, the market checks before the sleeves
