@@ -72,6 +72,15 @@ func EnvOr(key, fallback string) string {
 	return v
 }
 
+// StockLabel is how every screen and message names a stock: "삼성전자(005930)", or the symbol alone
+// while its name is unknown. The web's stockLabel (web/src/lib/format.ts) writes the same.
+func StockLabel(symbol, name string) string {
+	if name = strings.TrimSpace(name); name == "" || name == symbol {
+		return symbol
+	}
+	return name + "(" + symbol + ")"
+}
+
 func IsLoopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()

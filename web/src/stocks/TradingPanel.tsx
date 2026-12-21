@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
 import type { TradingStatus } from '../lib/model.ts';
 import { HOME_HASH, TRADING_HASH } from '../lib/route.ts';
+import { useStockNames } from './stockNames.ts';
 import {
   ACTOR_LABEL,
   applyTradingState,
@@ -80,7 +81,8 @@ function TradingPanelBody({ focus }: { focus: PanelFocus }) {
 
 function TradingFacts({ status }: { status: TradingStatus }) {
   const reason = reasonLabel(status);
-  const sp500 = sp500Label(status.sp500);
+  const names = useStockNames(status.sp500.parts.map((p) => p.symbol));
+  const sp500 = sp500Label(status.sp500, names);
   return (
     <dl className="trading-facts">
       <dt>모드</dt>

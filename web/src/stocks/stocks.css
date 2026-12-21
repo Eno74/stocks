@@ -1313,7 +1313,6 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .auto-outcome { flex: none; white-space: nowrap; }
 .auto-when { display: block; color: var(--ink2); font-size: var(--size-aux); }
 .auto-books { margin: var(--space-14) 0 0; padding: var(--space-8) var(--space-10); border-radius: var(--radius-control); background: var(--well); font-size: var(--size-table); }
-.trading-name { color: var(--ink2); font-weight: var(--weight-regular); }
 
 .alert-name {
   min-width: 0;

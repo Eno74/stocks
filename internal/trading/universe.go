@@ -995,7 +995,7 @@ func (a *Alerts) universeChosen(week string, cands []reviewCandidate, reviews ma
 	var b strings.Builder
 	passed, held, missing := 0, 0, 0
 	for _, c := range cands {
-		fmt.Fprintf(&b, "**%s**", c.Symbol)
+		fmt.Fprintf(&b, "**%s**", stockMark(c.Symbol))
 		if c.Grade != nil {
 			fmt.Fprintf(&b, " 등급 %+d", *c.Grade)
 		}

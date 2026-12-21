@@ -198,7 +198,7 @@ func (c *Chat) Status(ctx context.Context) string {
 	if out.Halt != HaltActive {
 		b.WriteString(c.resumeLine())
 	}
-	return b.String()
+	return labelStocks(ctx, c.api.Names, b.String())
 }
 
 // sp500Line is the account's S&P 500 exposure as one line, each listing's part after it (the index
@@ -215,7 +215,7 @@ func sp500Line(e exposureJSON) string {
 	}
 	parts := make([]string, 0, len(e.Parts))
 	for _, p := range e.Parts {
-		name := p.Symbol
+		name := stockMark(p.Symbol)
 		if p.Index != "S&P 500" {
 			name += " " + p.Index
 		}
@@ -273,7 +273,7 @@ func watchText(e *Engine) string {
 	}
 	sort.Strings(symbols)
 	for _, s := range symbols {
-		b.WriteString("- **" + s + "** 주문 막음: " + flagsText(w.flagged[s]) + "\n")
+		b.WriteString("- **" + stockMark(s) + "** 주문 막음: " + flagsText(w.flagged[s]) + "\n")
 		quiet = false
 	}
 	if quiet {
@@ -360,7 +360,7 @@ func (c *Chat) today(ctx context.Context) (string, error) {
 	listLines(&b, "거절", rejected)
 	listLines(&b, "취소", canceled)
 	listLines(&b, "진행 중", pending)
-	return b.String(), nil
+	return labelStocks(ctx, c.api.Names, b.String()), nil
 }
 
 // countsText is "a 2 · b 1", sorted by name.

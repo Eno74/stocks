@@ -15,8 +15,8 @@ import {
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
-import { useStockNames } from './stockNames.ts';
-import { Rate, SymbolName, useRead, Won } from './TradingScreen.tsx';
+import { symbolText, useStockNames } from './stockNames.ts';
+import { Rate, useRead, Won } from './TradingScreen.tsx';
 import {
   comparisonVerdict,
   dayCounts,
@@ -105,7 +105,7 @@ function TradingHome({ status }: { status: TradingStatus }) {
             return (
               <li key={intent.id} className="auto-item">
                 <span className="auto-what">
-                  <SymbolName symbol={intent.symbol} names={names} />
+                  {symbolText(intent.symbol, names)}
                   <small className="auto-when">
                     <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time> · {intent.side === 'buy' ? '매수' : '매도'}{' '}
                     {formatFixed(intent.quantity, 0)}주
@@ -125,7 +125,7 @@ function TradingHome({ status }: { status: TradingStatus }) {
         <ul className="auto-list">
           {held.slice(0, HELD).map((h) => (
             <li key={h.symbol} className="auto-item">
-              <span className="auto-what"><SymbolName symbol={h.symbol} names={names} /></span>
+              <span className="auto-what">{symbolText(h.symbol, names)}</span>
               <span className="auto-figure">
                 <Won value={h.unrealized} />{' '}
                 <Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} />

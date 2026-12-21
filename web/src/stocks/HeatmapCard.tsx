@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useState } from 'react';
 import { caches } from '../lib/cache.ts';
-import { MINUS } from '../lib/format.ts';
+import { MINUS, stockLabel } from '../lib/format.ts';
 import { useCached } from '../lib/useCached.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
@@ -124,7 +124,7 @@ function Treemap({ period, tiles, weights, selected, onOpen }: {
               className={classes}
               aria-pressed={tile.symbol === selected}
               style={{ ...place, background: shade?.background } as CSSProperties}
-              title={`${tile.name} (${tile.symbol}) ${formatRate(tile.change)} · ${tile.basis}`}
+              title={`${stockLabel(tile.symbol, tile.name)} ${formatRate(tile.change)} · ${tile.basis}`}
               aria-label={`${tile.name} ${formatRate(tile.change)}`}
               onClick={() => onOpen(tile.symbol)}
             >

@@ -228,7 +228,7 @@
 | PUT | `/api/stocks/watchlist` | `string[]` 최대 50개, 중복 없음, 심볼 형식, 본문 16KiB | 204 전체 교체, 아니면 400 |
 | GET | `/api/stocks/search?q=` | `q` 1~40자 | 200 `StockSearchResult[]` 최대 20개. 토스 미설정 503, 상위 실패 502 |
 | GET | `/api/stocks/quotes?symbols=A,B` | 1~100개 | 200 `StockQuote[]` 요청 순서대로이며 토스에 없거나 상장 중이 아닌 종목은 뺀다. 형식 오류 400, 미설정 503, 상위 실패 502 |
-| GET | `/api/stocks/names?symbols=A,B` | 1~100개, 중복 없음 | 200 `Record<string, string>` 종목 코드마다 토스 종목 이름. 토스에 없거나 조회가 실패해 모르는 종목은 뺀다(가격은 묻지 않고, 이름은 서버가 뜬 동안 메모리에 둔다). 자동투자 화면과 홈 '자동매매 현황'의 주문·보유 목록이 코드 옆에 이름을 붙이는 데 쓴다. 형식 오류 400, 미설정 503 |
+| GET | `/api/stocks/names?symbols=A,B` | 1~100개, 중복 없음 | 200 `Record<string, string>` 종목 코드마다 토스 종목 이름. 토스에 없거나 조회가 실패해 모르는 종목은 뺀다(가격은 묻지 않고, 이름은 서버가 뜬 동안 메모리에 둔다). 자동투자 화면·거래 패널·홈 '자동매매 현황'이 종목을 `이름(코드)`(`web/src/lib/format.ts`의 `stockLabel`, 서버는 `internal/shared`의 `StockLabel`)로 적는 데 쓴다. 형식 오류 400, 미설정 503 |
 | GET | `/api/stocks/candles?symbol=&interval=day\|week\|month\|1m\|5m\|15m&days=` | `days` 1~5(기본 1), 분봉에만 쓴다 | 200 `StockCandle[]` 오래된 것부터(일봉 약 1년, 주봉 약 3년, 월봉 약 10년, 분봉은 최근 `days` 거래일 전체로 국내 08:00~20:00, 미국은 주간·프리·정규·애프터). 분봉은 토스 1분봉을 종목마다 메모리에 두고(최근 20종목) 30초 뒤 최신 페이지만 다시 받아 이어 붙이며, 더 앞 거래일은 요청할 때 페이지(200봉)를 거슬러 받는다(요청당 최대 50페이지, 국내 5거래일 약 19페이지·미국 약 35페이지). 형식·`days` 오류 400, 없는 종목 404, 미설정 503, 상위 실패 502 |
 | GET | `/api/stocks/live?symbols=A,B` | 1~100개, 중복 없음 | 200 `text/event-stream`. 연결 직후 `retry: 5000`, 이어서 `status`(`LiveStatus`, 바뀔 때마다)와 `ticks`(`LiveTick[]`, 0.5초마다 바뀐 종목만) 이벤트, 25초마다 주석 줄. 형식 오류 400, 토스 미설정 503, 계정당 열린 연결 6개 초과 429 |
 | GET | `/api/stocks/indices` | 없음 | 200 `MarketIndex[]` 항상 5개(KOSPI, KOSDAQ, SPX, COMP, DJI). 항목마다 `error`와 수집한 일봉의 최근 92일 종가 `history`(국내는 토스, 미국은 한투 일봉) |

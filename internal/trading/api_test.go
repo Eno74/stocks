@@ -65,7 +65,7 @@ func drain(a *Alerts) []string {
 		select {
 		case m := <-a.queue:
 			var msg alertMessage
-			_ = json.Unmarshal(m.body, &msg)
+			_ = json.Unmarshal(a.body(context.Background(), m.msg), &msg)
 			out = append(out, msg.Embeds[0].Title+": "+msg.Embeds[0].Description)
 		default:
 			return out
