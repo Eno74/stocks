@@ -377,10 +377,11 @@ func (r DecisionRecord) intents() int {
 	return n
 }
 
-// Leaks names what of r's inputs was not stored by the time it was decided: a read, a booked fill or a
-// check after At, or a dated value after At's Seoul date (a daily close, grade, earnings report, spread
-// reading, or a notice but an announced earnings date) of in, r's stored inputs. A record the engine
-// writes has none.
+// Leaks names what of r's inputs was not stored by the time it was decided: a read, a booked fill, a
+// check or an earnings estimate's fetch after At, or a dated value after At's Seoul date (a daily
+// close, grade, earnings report, spread reading, or a notice but an announced earnings date) of in, r's
+// stored inputs. A record the engine writes has none. An estimate fetched on or after its release day
+// is no leak: the drift does not measure against it (estimateKnown).
 func (r DecisionRecord) Leaks(in DecisionInputs) []string {
 	var out []string
 	after := func(name string, t time.Time) {
@@ -416,6 +417,7 @@ func (r DecisionRecord) Leaks(in DecisionInputs) []string {
 		if e.Date > day {
 			out = append(out, "earnings "+e.Symbol)
 		}
+		after("earnings estimate "+e.Symbol, e.EstimateAt)
 	}
 	for _, n := range in.Notices {
 		if n.Kind != NoticeEarningsDue && n.Date > day {

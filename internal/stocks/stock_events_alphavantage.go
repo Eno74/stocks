@@ -78,8 +78,16 @@ func (a *alphaVantageSource) query(ctx context.Context, q url.Values) ([]byte, e
 	return data, nil
 }
 
+// alphaVantageRelease is one EARNINGS_CALENDAR row: the New York date of a symbol's next release, its
+// timing, and the fiscal quarter and EPS estimate it reports on when the row gives them.
+type alphaVantageRelease struct {
+	symbol, date, periodEnd string
+	timing                  *string
+	estimate                *float64
+}
+
 // alphaVantageCalendar parses the EARNINGS_CALENDAR CSV, keeping the symbols in want.
-func alphaVantageCalendar(data []byte, want map[string]bool) ([]StockEvent, error) {
+func alphaVantageCalendar(data []byte, want map[string]bool) ([]alphaVantageRelease, error) {
 	rows, err := csv.NewReader(bytes.NewReader(data)).ReadAll()
 	if err != nil || len(rows) == 0 {
 		return nil, fmt.Errorf("%w: malformed calendar", errStockEventUpstream)
@@ -94,12 +102,21 @@ func alphaVantageCalendar(data []byte, want map[string]bool) ([]StockEvent, erro
 		return nil, fmt.Errorf("%w: calendar columns", errStockEventUpstream)
 	}
 	timeCol, okTime := col["timeOfTheDay"]
-	var out []StockEvent
+	endCol, okEnd := col["fiscalDateEnding"]
+	estCol, okEst := col["estimate"]
+	cell := func(row []string, i int, ok bool) string {
+		if !ok || i >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[i])
+	}
+	var out []alphaVantageRelease
 	for _, row := range rows[1:] {
 		if len(row) <= max(symCol, dateCol) {
 			continue
 		}
-		sym := strings.ToUpper(strings.TrimSpace(row[symCol]))
+		// Class shares are listed as "BRK-B".
+		sym := strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(row[symCol])), "-", ".")
 		if !want[sym] {
 			continue
 		}
@@ -107,18 +124,46 @@ func alphaVantageCalendar(data []byte, want map[string]bool) ([]StockEvent, erro
 		if _, err := time.Parse(shared.DateLayout, date); err != nil {
 			continue
 		}
-		e := StockEvent{Symbol: sym, Kind: "earnings", Date: date, Source: "alphavantage"}
-		if okTime && timeCol < len(row) {
-			switch strings.TrimSpace(row[timeCol]) {
-			case "pre-market":
-				e.Timing = new("pre")
-			case "post-market":
-				e.Timing = new("post")
+		r := alphaVantageRelease{symbol: sym, date: date}
+		switch cell(row, timeCol, okTime) {
+		case "pre-market":
+			r.timing = new("pre")
+		case "post-market":
+			r.timing = new("post")
+		}
+		if end := cell(row, endCol, okEnd); end != "" {
+			if _, err := time.Parse(shared.DateLayout, end); err == nil {
+				r.periodEnd = end
+				r.estimate = avFigure(new(cell(row, estCol, okEst)))
 			}
 		}
-		out = append(out, e)
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+// calendarEvents are the tracked symbols' earnings events of a calendar answer.
+func calendarEvents(releases []alphaVantageRelease, tracked map[string]bool) []StockEvent {
+	var out []StockEvent
+	for _, r := range releases {
+		if tracked[r.symbol] {
+			out = append(out, StockEvent{Symbol: r.symbol, Kind: "earnings", Date: r.date, Source: "alphavantage", Timing: r.timing})
+		}
+	}
+	return out
+}
+
+// calendarEstimates are the pre-release rows of a calendar answer: the releases with a quarter and an
+// EPS estimate.
+func calendarEstimates(releases []alphaVantageRelease) []releaseEstimate {
+	var out []releaseEstimate
+	for _, r := range releases {
+		if r.periodEnd != "" && r.estimate != nil {
+			out = append(out, releaseEstimate{symbol: r.symbol, periodEnd: r.periodEnd, releaseDate: r.date, timing: r.timing,
+				eps: *r.estimate})
+		}
+	}
+	return out
 }
 
 // alphaVantageDividends keeps the declared dividends of symbol whose record date is today or later.
@@ -150,8 +195,19 @@ func alphaVantageDividends(symbol string, data []byte, today string) ([]StockEve
 	return out, nil
 }
 
+// refresh asks the calendar for every US symbol the server collects (releaseSymbols), keeping the
+// tracked ones' dates as events and every one's EPS estimate as a pre-release row, and the tracked
+// symbols' dividends.
 func (a *alphaVantageSource) refresh(ctx context.Context, c *eventCollector, _, us []string, now time.Time) error {
-	if len(us) == 0 {
+	want, err := c.s.releaseSymbols(ctx)
+	if err != nil {
+		return err
+	}
+	tracked := map[string]bool{}
+	for _, sym := range us {
+		tracked[sym], want[sym] = true, true
+	}
+	if len(want) == 0 {
 		return nil
 	}
 	// The estimates and the earnings surprises spend the same daily calls.
@@ -160,17 +216,13 @@ func (a *alphaVantageSource) refresh(ctx context.Context, c *eventCollector, _, 
 		return err
 	}
 	budget := alphaVantageDailyCalls - used[""]
-	calls, failed := 0, 0
+	calls, failed, before := 0, 0, 0
 	defer func() {
 		if calls > 0 {
-			log.Printf("stock events alphavantage: %d calls, %d failed", calls, failed)
+			log.Printf("stock events alphavantage: %d calls, %d failed, %d estimates before a release", calls, failed, before)
 		}
 	}()
 	if budget > 0 && c.due(ctx, "alphavantage", "*", alphaVantageCalendarTTL, now) {
-		want := map[string]bool{}
-		for _, sym := range us {
-			want[sym] = true
-		}
 		calls++
 		budget--
 		data, err := a.query(ctx, url.Values{"function": {"EARNINGS_CALENDAR"}, "horizon": {"3month"}})
@@ -179,13 +231,16 @@ func (a *alphaVantageSource) refresh(ctx context.Context, c *eventCollector, _, 
 			c.fail("alphavantage", "*", now)
 			return err
 		}
-		events, err := alphaVantageCalendar(data, want)
+		releases, err := alphaVantageCalendar(data, want)
 		if err != nil {
 			failed++
 			c.fail("alphavantage", "*", now)
 			return err
 		}
-		if err := c.save(ctx, "alphavantage", "*", events, now); err != nil {
+		if err := c.save(ctx, "alphavantage", "*", calendarEvents(releases, tracked), now); err != nil {
+			return err
+		}
+		if before, err = c.s.storeReleaseEstimates(ctx, releaseSourceCalendar, calendarEstimates(releases), now); err != nil {
 			return err
 		}
 	}

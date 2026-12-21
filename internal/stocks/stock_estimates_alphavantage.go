@@ -37,15 +37,19 @@ const (
 	alphaVantageEstimateTTL     = 7 * 24 * time.Hour
 )
 
-// alphaVantageEstimate is one horizon of EARNINGS_ESTIMATES; figures are decimal strings or null.
+// alphaVantageEstimate is one horizon of EARNINGS_ESTIMATES ("fiscal year" or "fiscal quarter" ending
+// Date); figures are decimal strings or null, counts too ("16.0000").
 type alphaVantageEstimate struct {
-	Date    string  `json:"date"`
-	Horizon string  `json:"horizon"`
-	Avg     *string `json:"eps_estimate_average"`
-	Avg7    *string `json:"eps_estimate_average_7_days_ago"`
-	Avg30   *string `json:"eps_estimate_average_30_days_ago"`
-	Avg60   *string `json:"eps_estimate_average_60_days_ago"`
-	Avg90   *string `json:"eps_estimate_average_90_days_ago"`
+	Date            string  `json:"date"`
+	Horizon         string  `json:"horizon"`
+	Avg             *string `json:"eps_estimate_average"`
+	Avg7            *string `json:"eps_estimate_average_7_days_ago"`
+	Avg30           *string `json:"eps_estimate_average_30_days_ago"`
+	Avg60           *string `json:"eps_estimate_average_60_days_ago"`
+	Avg90           *string `json:"eps_estimate_average_90_days_ago"`
+	Analysts        *string `json:"eps_estimate_analyst_count"`
+	Revenue         *string `json:"revenue_estimate_average"`
+	RevenueAnalysts *string `json:"revenue_estimate_analyst_count"`
 }
 
 // alphaVantageAgo are the past averages an answer carries, oldest first, in days before the call.
@@ -165,15 +169,31 @@ func alphaVantageCalls(ctx context.Context, q queryer, now time.Time) (map[strin
 	return out, rows.Err()
 }
 
-// refreshEstimates asks the estimates of the collected US symbols that are due, tracked first, within
-// the shared budget, and grades again when it stored anything. Symbols stay out of the log.
+// refreshEstimates asks the estimates of the collected US symbols that are due within the shared
+// budget: first, daily, the watched releases' (WatchReleases) whose release is in the window of the
+// pre-release estimates, then weekly the tracked symbols and the rest. An answer of a symbol whose
+// release is in that window also adds the quarter's pre-release row. It grades again when it stored a
+// snapshot. Symbols stay out of the log; a run that finds symbols due without calls left says so once.
 func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventCollector, tracked []string, now time.Time) error {
 	collected, err := c.s.collectedSymbols(ctx, "US")
 	if err != nil {
 		return err
 	}
-	order := append([]string{}, tracked...)
-	for _, sym := range collected {
+	var order []string
+	daily := map[string]bool{}
+	for _, sym := range c.s.releases {
+		if stockMarketOf(sym) != "US" || daily[sym] {
+			continue
+		}
+		rel, err := c.s.upcomingRelease(ctx, sym, now)
+		if err != nil {
+			return err
+		}
+		if rel != nil {
+			order, daily[sym] = append(order, sym), true
+		}
+	}
+	for _, sym := range slices.Concat(tracked, collected) {
 		if !slices.Contains(order, sym) {
 			order = append(order, sym)
 		}
@@ -183,20 +203,38 @@ func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventColle
 		return err
 	}
 	budget := min(alphaVantageEstimateCalls-used[alphaVantageEstimatesSource], alphaVantageDailyCalls-used[""])
-	calls, failed, stored := 0, 0, 0
+	calls, failed, stored, before, waiting := 0, 0, 0, 0, 0
 	defer func() {
-		if calls > 0 {
-			log.Printf("estimates alphavantage: %d calls, %d failed, %d snapshots stored", calls, failed, stored)
+		note := ""
+		switch {
+		case calls > 0:
+			log.Printf("estimates alphavantage: %d calls, %d failed, %d snapshots stored, %d before a release",
+				calls, failed, stored, before)
+		case waiting > 0:
+			note = fmt.Sprintf("estimates alphavantage: %d symbols due, no calls left (%d of %d in the last 24 hours, %d of them estimates)",
+				waiting, used[""], alphaVantageDailyCalls, used[alphaVantageEstimatesSource])
+		}
+		c.mu.Lock()
+		repeat := note == c.estimatesNote
+		c.estimatesNote = note
+		c.mu.Unlock()
+		if note != "" && !repeat {
+			log.Print(note)
 		}
 		if stored > 0 {
 			c.s.updateGrades(ctx, now)
 		}
 	}()
 	for _, sym := range order {
-		if budget <= 0 {
-			break
+		ttl := alphaVantageEstimateTTL
+		if daily[sym] {
+			ttl = releaseEstimateTTL
 		}
-		if !c.due(ctx, alphaVantageEstimatesSource, sym, alphaVantageEstimateTTL, now) {
+		if !c.due(ctx, alphaVantageEstimatesSource, sym, ttl, now) {
+			continue
+		}
+		if budget <= 0 {
+			waiting++
 			continue
 		}
 		calls++
@@ -224,6 +262,19 @@ func (a *alphaVantageSource) refreshEstimates(ctx context.Context, c *eventColle
 		stored += n
 		if err != nil {
 			return err
+		}
+		rel, err := c.s.upcomingRelease(ctx, sym, now)
+		if err != nil {
+			return err
+		}
+		if rel != nil {
+			if q := quarterEstimate(rows, *rel); q != nil {
+				n, err := c.s.storeReleaseEstimates(ctx, releaseSourceEstimates, []releaseEstimate{*q}, now)
+				before += n
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if err := c.save(ctx, alphaVantageEstimatesSource, sym, nil, now); err != nil {
 			return err

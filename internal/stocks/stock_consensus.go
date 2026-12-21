@@ -178,7 +178,7 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 		log.Printf("consensus: %v", err)
 		return 1
 	}
-	stored, empty, backfilled, uncovered, failed := 0, 0, 0, 0, 0
+	stored, had, empty, backfilled, uncovered, failed := 0, 0, 0, 0, 0, 0
 	var last time.Time
 	exists := func(sym, from, to string) (bool, error) {
 		var have bool
@@ -216,6 +216,8 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 			if len(snap.Brokers) == 0 && snap.EPS12M == nil {
 				empty++
 			}
+		} else {
+			had++
 		}
 		then := monthAgo.Format(shared.DateLayout)
 		if have, err = exists(sym, shiftDate(date, -revisionMaxDays), then); err != nil {
@@ -242,8 +244,10 @@ func (c *consensusCollector) collect(ctx context.Context, now time.Time) int {
 		}
 		backfilled++
 	}
-	log.Printf("consensus %s: %d symbols, %d stored (%d without reports or estimate), %d rebuilt a month back, %d not covered, %d failed",
-		date, len(symbols), stored, empty, backfilled, uncovered, failed)
+	// A run after a restart finds the slot filled: those count as had, not as stored. The symbols the
+	// provider does not cover (US for KIS) take their estimates from Alpha Vantage (refreshEstimates).
+	log.Printf("consensus %s: %d symbols, %d stored (%d without reports or estimate), %d had the slot already, %d rebuilt a month back, %d not covered by %s, %d failed",
+		date, len(symbols), stored, empty, had, backfilled, uncovered, c.p.name(), failed)
 	if stored+backfilled > 0 {
 		c.s.updateGrades(ctx, now)
 	}

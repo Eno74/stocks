@@ -5,12 +5,15 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	kisapi "stocks/internal/brokerapi/kis"
+	"stocks/internal/shared"
 )
 
 // The symbols the strategies read join the daily collections of their market, and the readers answer
-// the stored total-return closes and the complete Alpha Vantage quarters. Every value is made up.
+// the stored total-return closes and the reported Alpha Vantage quarters with the estimates stored
+// before each release. Every value is made up.
 func TestTradingInputs(t *testing.T) {
 	ctx := context.Background()
 	s, _ := thesesTestServer(t)
@@ -56,10 +59,53 @@ func TestTradingInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	ny := func(s string) time.Time {
+		at, err := time.ParseInLocation(time.DateTime, s, shared.NewYork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	for _, r := range []struct {
+		symbol, periodEnd, source, fetched, release string
+		eps                                         float64
+	}{
+		// The fourth quarter: the newest row before the release day, of one fetch time the four-decimal one.
+		{"ZZZZ", "2026-12-31", "calendar", "2027-01-24 16:30:00", "2027-01-26", 1.02},
+		{"ZZZZ", "2026-12-31", "calendar", "2027-01-25 16:30:00", "2027-01-26", 1.03},
+		{"ZZZZ", "2026-12-31", "estimates", "2027-01-25 16:30:00", "2027-01-26", 1.0312},
+		// Fetched on the release day (written here directly; the collector keeps a day ahead): not used.
+		{"ZZZZ", "2026-12-31", "calendar", "2027-01-26 06:00:00", "2027-01-27", 1.5},
+		// Another quarter's row is not this quarter's estimate.
+		{"ZZZZ", "2027-03-31", "estimates", "2027-01-25 16:30:00", "2027-04-28", 1.2},
+		// The third quarter: the calendar announced the 26th, so a row fetched that day is after its release
+		// day though Alpha Vantage reports the 27th; the one before stands.
+		{"ZZZZ", "2026-09-30", "calendar", "2026-10-25 16:30:00", "2026-10-27", 0.85},
+		{"ZZZZ", "2026-09-30", "calendar", "2026-10-26 16:30:00", "2026-10-26", 0.95},
+		{"ZZZZ", "2026-09-30", "calendar", "2026-10-20 16:30:00", "2026-10-27", 0.8},
+		{"YYYY", "2026-12-31", "calendar", "2027-01-20 16:30:00", "2027-01-21", 2.0}, // not asked
+	} {
+		if _, err := s.db.Exec(`INSERT INTO stock_release_estimates (symbol, period_end, source, fetched_at, release_date, eps)
+			VALUES (?, ?, ?, ?, ?, ?)`, r.symbol, r.periodEnd, r.source, ny(r.fetched).Unix(), r.release, r.eps); err != nil {
+			t.Fatal(err)
+		}
+	}
 	reports, err := s.EarningsReports(ctx, []string{"ZZZZ"})
-	wantReports := []EarningsReport{{"ZZZZ", "2026-10-27", "", 0.9, 0.8}, {"ZZZZ", "2027-01-26", "post", 1.0, 1.1}}
-	if err != nil || !reflect.DeepEqual(reports, wantReports) {
+	// The second quarter has neither an Alpha Vantage nor a stored estimate: no estimate, still a report.
+	wantReports := []EarningsReport{
+		{Symbol: "ZZZZ", Date: "2026-07-28", Timing: "pre", EPS: 0.8},
+		{Symbol: "ZZZZ", Date: "2026-10-27", Estimate: 0.85, EstimateAt: ny("2026-10-25 16:30:00"), EPS: 0.8},
+		{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1.0312, EstimateAt: ny("2027-01-25 16:30:00"), EPS: 1.1},
+	}
+	if err != nil || len(reports) != len(wantReports) {
 		t.Fatalf("reports = %+v (%v)", reports, err)
+	}
+	for i, r := range reports {
+		w := wantReports[i]
+		if r.Symbol != w.Symbol || r.Date != w.Date || r.Timing != w.Timing || r.Estimate != w.Estimate || !r.EstimateAt.Equal(w.EstimateAt) ||
+			r.EPS != w.EPS {
+			t.Fatalf("report %d = %+v, want %+v", i, r, w)
+		}
 	}
 
 	// A backtest's bars: Toss's where it has the date, Yahoo's split-adjusted ones before, none after to.

@@ -474,18 +474,21 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 // NYSE sessions from the first regular session after the release (실적 발표 뒤 드리프트): the same day's
 // session for a release before the open, the next one otherwise. It buys only in the first Entry
 // sessions of that span (a later first sight of the data is not chased), up to PositionWeight of the
-// sleeve per symbol at cost, and sells when the span ends. Only the stored reports are read: the
-// estimate is Alpha Vantage's, recorded after the release, so it is not proven to be the one before it.
-// A candidate without a report, or whose newest is over driftStaleDays old, is left out and named in
-// Rest; a position whose symbol has no report at all is held still.
+// sleeve per symbol at cost, and sells when the span ends. Only the stored reports are read, and only
+// an estimate fetched before the release day (estimateKnown) counts: a report without one is no beat,
+// so it buys nothing and ends a position, and is named in Rest. A candidate without a report, or whose
+// newest is over driftStaleDays old, is left out and named in Rest; a position whose symbol has no
+// report at all is held still.
 type EarningsDrift struct {
 	Candidates []string
 	Hold       int
 	Entry      int
 }
 
-func (e EarningsDrift) Name() string      { return "earnings_drift" }
-func (e EarningsDrift) Version() int      { return 1 }
+func (e EarningsDrift) Name() string { return "earnings_drift" }
+
+// Version 2: the surprise is measured only against the estimate stored before the release.
+func (e EarningsDrift) Version() int      { return 2 }
 func (e EarningsDrift) Symbols() []string { return append([]string{}, e.Candidates...) }
 
 // driftWindow is the index at now of the NYSE session in cal of the span that starts after r (the
@@ -535,7 +538,7 @@ func (e EarningsDrift) Decide(s Snapshot) Decision {
 	}
 	staleBefore := s.Now.In(shared.NewYork).AddDate(0, 0, -driftStaleDays).Format(shared.DateLayout)
 	candidate := map[string]bool{}
-	missing := 0
+	missing, unknown := 0, 0
 	room := s.Capital - s.sleeveCost()
 	perSymbol := s.PositionWeight * s.Capital
 	for _, c := range e.Candidates {
@@ -547,8 +550,12 @@ func (e EarningsDrift) Decide(s Snapshot) Decision {
 		if !ok {
 			continue
 		}
+		known := estimateKnown(r)
+		if !known && r.Date >= staleBefore {
+			unknown++
+		}
 		idx, placed := driftWindow(s.Calendar, r, s.Now)
-		beat := math.Abs(r.Estimate) >= minEstimate && r.EPS > r.Estimate
+		beat := known && math.Abs(r.Estimate) >= minEstimate && r.EPS > r.Estimate
 		active := placed && beat && idx >= 0 && idx < e.Hold
 		if !active {
 			if s.Holdings[c] > 0 && placed && idx >= 0 {
@@ -575,14 +582,20 @@ func (e EarningsDrift) Decide(s Snapshot) Decision {
 		}
 	}
 	d.Targets = append(d.Targets, sellOthers(s, candidate)...)
+	var rest []string
 	switch {
 	case len(e.Candidates) == 0:
-		d.Rest = "no candidates"
+		rest = append(rest, "no candidates")
 	case missing == len(e.Candidates):
-		d.Rest = "no candidate has a fresh earnings report"
+		rest = append(rest, "no candidate has a fresh earnings report")
 	case missing > 0:
-		d.Rest = fmt.Sprintf("%d of %d candidates lack a fresh earnings report", missing, len(e.Candidates))
+		rest = append(rest, fmt.Sprintf("%d of %d candidates lack a fresh earnings report", missing, len(e.Candidates)))
 	}
+	if unknown > 0 {
+		rest = append(rest, fmt.Sprintf("%d of %d candidates' latest reports have no estimate stored before the release",
+			unknown, len(e.Candidates)))
+	}
+	d.Rest = strings.Join(rest, "; ")
 	return d
 }
 

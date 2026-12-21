@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	kisapi "stocks/internal/brokerapi/kis"
 )
@@ -189,27 +190,35 @@ func (s *Server) TotalReturnCloses(ctx context.Context, symbols []string, from s
 }
 
 // EarningsReport is one stored Alpha Vantage quarter of a symbol (stock_quarterly_eps): the report's
-// New York date, its timing ("pre", "post" or "" unknown), the mean analyst EPS estimate and the EPS as
-// reported.
+// New York date, its timing ("pre", "post" or "" unknown) and the EPS as reported, with the mean
+// analyst EPS estimate of the quarter stored before the release (stock_release_estimates) and when it
+// was fetched; EstimateAt zero and Estimate 0 when none was. Alpha Vantage's own estimate of the
+// quarter, recorded after the release, is not used.
 type EarningsReport struct {
-	Symbol   string
-	Date     string
-	Timing   string
-	Estimate float64
-	EPS      float64
+	Symbol     string
+	Date       string
+	Timing     string
+	Estimate   float64
+	EstimateAt time.Time
+	EPS        float64
 }
 
-// EarningsReports reads the stored Alpha Vantage quarters of symbols that have a report date, an
-// estimate and a reported EPS. Only what the earnings surprise view fetched is there (watchlist
-// symbols, fetched when their tab asks); nothing is fetched here.
+// EarningsReports reads the stored Alpha Vantage quarters of symbols that have a report date and a
+// reported EPS, each with its estimate stored before the release (estimateBefore). The quarters are
+// what the earnings surprise view and the events collector fetched (watchlist symbols when their tab
+// asks, the watched releases after each release); nothing is fetched here.
 func (s *Server) EarningsReports(ctx context.Context, symbols []string) ([]EarningsReport, error) {
 	list, err := json.Marshal(symbols)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, COALESCE(timing, ''), estimate, eps FROM stock_quarterly_eps
+	estimates, err := releaseEstimatesOf(ctx, s.db, symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, period_end, date, COALESCE(timing, ''), eps FROM stock_quarterly_eps
 		WHERE source = 'alphavantage' AND symbol IN (SELECT value FROM json_each(?))
-		AND date IS NOT NULL AND estimate IS NOT NULL AND eps IS NOT NULL ORDER BY symbol, date`, string(list))
+		AND date IS NOT NULL AND eps IS NOT NULL ORDER BY symbol, date`, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -217,8 +226,12 @@ func (s *Server) EarningsReports(ctx context.Context, symbols []string) ([]Earni
 	var out []EarningsReport
 	for rows.Next() {
 		var r EarningsReport
-		if err := rows.Scan(&r.Symbol, &r.Date, &r.Timing, &r.Estimate, &r.EPS); err != nil {
+		var periodEnd string
+		if err := rows.Scan(&r.Symbol, &periodEnd, &r.Date, &r.Timing, &r.EPS); err != nil {
 			return nil, err
+		}
+		if e := estimateBefore(estimates[r.Symbol], periodEnd, r.Date); e != nil {
+			r.Estimate, r.EstimateAt = e.eps, e.fetchedAt
 		}
 		out = append(out, r)
 	}

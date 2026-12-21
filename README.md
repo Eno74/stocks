@@ -221,7 +221,7 @@ CI(`.github/workflows/ci.yml`)가 같은 것을 돌리고, 배포용 실행 파�
 | 금융감독원 OpenDART | 국내 공시 목록, 사업보고서·분기보고서 재무(재무 지표, 멀티플 밴드), 실적 발표일 추정, 임원·주요주주·대량보유 지분 공시 | `DART_API_KEY` |
 | SEC EDGAR | 미국 공시, XBRL 재무(재무 지표, 실적 서프라이즈, 멀티플 밴드), 실적 발표일 추정, 내부자 거래(Form 4), 기관 보유(Form 13F) | 없음(연락처를 User-Agent로 보냄) |
 | 공공데이터포털(금융위원회, 한국거래소 자료, 공공누리 제4유형) | 배당·보호예수, 코스피200 옵션 풋/콜, VKOSPI | `DATA_GO_KR_API_KEY` |
-| Alpha Vantage | 미국 실적 발표일, EPS 추정치, 분기 EPS 예상치 | `ALPHAVANTAGE_API_KEY` |
+| Alpha Vantage | 미국 실적 발표일, EPS 추정치, 분기 EPS 예상치, 발표 전 분기 EPS·매출 컨센서스 | `ALPHAVANTAGE_API_KEY` |
 | FRED(세인트루이스 연준) | 금리차, 하이일드 스프레드, VIX, 10년물, Cboe 변동성 지수 | `FRED_API_KEY` |
 | 한국은행 ECOS | 원/달러 추이, 반도체 생산자물가 | `ECOS_API_KEY` |
 | FINRA | 미국 일별 공매도 거래량 | 없음 |
