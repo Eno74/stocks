@@ -568,3 +568,86 @@ func TestBacktestRefuses(t *testing.T) {
 		t.Fatalf("unknown kind: %v", err)
 	}
 }
+
+// A reset sets each sleeve's capital to its weight of the equity at the first tick of the month (or of
+// the day a band is crossed): the sleeve that doubled sells down to its capital and pays the gains tax
+// of its symbol, the other buys up to its new capital, and grow only buys. Off never resets, and a
+// band wider than the drift does not either.
+func TestBacktestRebalance(t *testing.T) {
+	bars := func(jan, feb float64) PriceHistory {
+		ph := PriceHistory{Market: "KR", Currency: "KRW"}
+		for d := time.Date(2023, 1, 2, 0, 0, 0, 0, shared.Seoul); d.Month() < 3; d = d.AddDate(0, 0, 1) {
+			if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+				continue
+			}
+			p := jan
+			if d.Month() == 2 {
+				p = feb
+			}
+			ph.Bars = append(ph.Bars, Bar{Date: d.Format(shared.DateLayout), Open: p, Close: p})
+		}
+		return ph
+	}
+	data := BacktestData{Prices: map[string]PriceHistory{"9R0001": bars(10_000, 20_000), "9R0002": bars(10_000, 10_000)}}
+	run := func(mode string) (BacktestResult, map[string]float64) {
+		t.Helper()
+		r, err := ParseRebalance(mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := BacktestConfig{Capital: 1_000_000, From: "2023-01-02", To: "2023-02-28", Rebalance: r,
+			Sleeves: []Sleeve{{ID: "up", Weight: 0.5, PositionWeight: 1, Strategy: Park{Symbol: "9R0001"}},
+				{ID: "flat", Weight: 0.5, PositionWeight: 1, Strategy: Park{Symbol: "9R0002"}}},
+			Costs: Costs{GainsTax: 0.154, GainsTaxed: map[string]bool{"9R0001": true}}}
+		l := backtestLedger(t)
+		res, err := Backtest(context.Background(), l, cfg, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fills, err := l.fills(context.Background(), BrokerPaper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		books := replay(fills, nil)
+		return res, map[string]float64{"up": books["up"].held("9R0001"), "flat": books["flat"].held("9R0002")}
+	}
+	// Each buys 50 shares at 10,010 on 2023-01-02. On 2023-02-01 the equity at the open is
+	// 1,000,000 + 50×20,000 − 500,500 + 50×10,000 − 500,500 = 1,499,000, half of it 749,500.
+	for mode, want := range map[string]map[string]float64{
+		"off":     {"up": 50, "flat": 50},
+		"abs:0.2": {"up": 50, "flat": 50}, // up is 999,500 of 1,499,000: 16.7 points over its weight
+		"monthly": {"up": 37, "flat": 74}, // keeps ⌊50 × 749,500 / 1,000,000⌋, buys ⌊249,500 / 10,000⌋
+		"abs:0.1": {"up": 37, "flat": 74},
+		"rel:0.2": {"up": 37, "flat": 74},
+		"grow":    {"up": 50, "flat": 74},
+	} {
+		res, held := run(mode)
+		if !reflect.DeepEqual(held, want) {
+			t.Errorf("%s: holds %v, want %v", mode, held, want)
+		}
+		resets, gains := []string{"2023-02-01"}, 13*(19_980-10_010)*0.154
+		if want["flat"] == 50 {
+			resets = []string{}
+		}
+		if want["up"] == 50 {
+			gains = 0
+		}
+		if !reflect.DeepEqual(res.Rebalances, resets) || math.Abs(res.GainsTaxes-gains) > 1e-6 || math.Abs(res.Taxes-gains) > 1e-6 {
+			t.Errorf("%s: resets %v, gains tax %v, taxes %v; want %v, %v", mode, res.Rebalances, res.GainsTaxes, res.Taxes, resets, gains)
+		}
+	}
+}
+
+func TestParseRebalance(t *testing.T) {
+	for in, want := range map[string]string{"": "off", "off": "off", "monthly": "monthly", "grow": "grow", "abs:0.05": "abs:0.05",
+		" rel:0.2 ": "rel:0.2"} {
+		if r, err := ParseRebalance(in); err != nil || r.String() != want {
+			t.Errorf("%q: %v (%v), want %s", in, r, err, want)
+		}
+	}
+	for _, in := range []string{"weekly", "abs", "abs:0", "abs:1", "rel:-0.1", "rel:x", "band:0.1", "monthly:0.1"} {
+		if _, err := ParseRebalance(in); err == nil {
+			t.Errorf("%q: no error", in)
+		}
+	}
+}

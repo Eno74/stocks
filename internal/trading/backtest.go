@@ -161,18 +161,24 @@ var backtestReferences = map[string][]string{"KR": {"KOSPI", "KOSDAQ"}, "US": {"
 // Costs are the backtest's cost model, as fractions: the commission of a fill's value by market, the
 // transaction tax of a KRX sale (none for the symbols in TaxFree, the ETFs) and the tax withheld from
 // a distribution.
+//
+// GainsTax is the tax of a sale's gain over its average cost of the symbols in GainsTaxed (a domestic
+// listing of a foreign index or of bonds pays it on its gain when sold), each sale on its own: a loss
+// offsets nothing.
 type Costs struct {
 	FeeKR, FeeUS float64
 	SellTaxKR    float64
 	TaxFree      map[string]bool
 	DividendTax  float64
+	GainsTax     float64
+	GainsTaxed   map[string]bool
 }
 
 // BacktestConfig is one run: the sleeves, the trading capital in won, the Seoul dates From to To
 // (inclusive), the won per dollar of every dollar symbol (no USD/KRW history is stored; 0 refuses them),
 // the costs, the symbol held whole from the start as the yardstick ("" for none), the thresholds of
 // the market checks (zero fields take their defaults), and the adjuster of the sleeves' new buys (nil:
-// none), applied as the engine applies it.
+// none), applied as the engine applies it, and how the sleeves' capitals are reset (off: never).
 type BacktestConfig struct {
 	Sleeves   []Sleeve
 	Capital   float64
@@ -182,12 +188,14 @@ type BacktestConfig struct {
 	Benchmark string
 	Guard     Guard
 	Adjuster  Adjuster
+	Rebalance Rebalance
 }
 
 // BacktestResult sums up a run. Amounts are won; returns, drawdowns and the volatility are fractions.
 // Equity is the capital plus every sleeve's realized and unrealized profit, distributions less costs.
 // CAGR is the yearly compound return, Volatility the yearly standard deviation of the day-end equity's
-// returns, Turnover half the won traded over the mean equity, per year.
+// returns, Turnover half the won traded over the mean equity, per year. Taxes include GainsTaxes, the
+// tax of the sales' gains. Rebalances are the trading days the sleeves' capitals were reset on.
 type BacktestResult struct {
 	From          string             `json:"from"`
 	To            string             `json:"to"`
@@ -204,8 +212,11 @@ type BacktestResult struct {
 	Turnover      float64            `json:"turnover"`
 	Fees          float64            `json:"fees"`
 	Taxes         float64            `json:"taxes"`
+	GainsTaxes    float64            `json:"gainsTaxes"`
 	Distributions float64            `json:"distributions"`
 	Orders        int                `json:"orders"`
+	Rebalance     string             `json:"rebalance"`
+	Rebalances    []string           `json:"rebalances"`
 	Sleeves       []SleeveResult     `json:"sleeves"`
 	Benchmark     *BenchmarkResult   `json:"benchmark,omitempty"`
 	Coverage      []BacktestCoverage `json:"coverage"`
@@ -339,6 +350,21 @@ type backtest struct {
 	picks    map[string][]string // that pick, by sleeve
 	universe *UniverseResult
 	stand    []SyntheticSpan // the stand-in histories read in place of stored ones
+	// The sleeves' capitals in won, by sleeve: their weights of the starting capital until a reset
+	// (Rebalance), then of the equity at the latest reset.
+	capital map[string]float64
+	// base is each sleeve's profit (realized and unrealized, net of costs) at the latest reset.
+	base map[string]float64
+	// mark is what a reset added to the cost a sleeve's strategy sees of a holding, by sleeve and
+	// symbol; a sale takes its share off.
+	mark map[string]map[string]float64
+	// caps are the shares a reset leaves a sleeve of a holding, sold down at the symbol's next tick.
+	caps       map[string]map[string]float64
+	checked    string  // the latest trading day the reset rule was checked on
+	month      string  // and its month
+	leftover   float64 // the other sleeves' leftovers of the latest tick, the sweep sleeve's extra
+	rebalances []string
+	gainsTaxes float64
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -415,8 +441,11 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	for _, r := range data.Earnings {
 		b.releases = append(b.releases, released(r))
 	}
+	b.capital, b.base, b.mark, b.caps = map[string]float64{}, map[string]float64{}, map[string]map[string]float64{},
+		map[string]map[string]float64{}
 	for _, s := range cfg.Sleeves {
 		b.books[s.ID], b.today[s.ID] = newPositions(), &flows{}
+		b.capital[s.ID] = s.Weight * cfg.Capital
 	}
 	if cfg.Benchmark != "" {
 		b.bench = &holding{symbol: cfg.Benchmark, cash: cfg.Capital}
@@ -716,13 +745,17 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			quotes[symbol] = q
 		}
 	}
+	halted, holdBuys := b.marketChecks(market, t)
+	if err := b.rebalance(ctx, market, t, quotes, halted); err != nil {
+		return err
+	}
 	daily, earnings, cal, grades, spread := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t), b.highYield(t)
 	notices, filings := b.notices(t)
 	b.repick(t, grades, notices, filings)
 	var runs []ran
 	leftover, partial, sweep := 0.0, false, -1
 	run := func(i int, s Sleeve, extra float64) ran {
-		limits := SleeveLimits(b.account, s.ID, s.Weight+extra/b.cfg.Capital, s.PositionWeight, nil)
+		limits := SleeveLimits(b.account, s.ID, (b.capital[s.ID]+extra)/b.cfg.Capital, s.PositionWeight, nil)
 		snap := Snapshot{Now: t, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 			Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: b.cfg.USDKRW,
 			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal, Grades: grades, Notices: notices,
@@ -734,7 +767,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		}
 		for symbol, l := range b.books[s.ID].lots {
 			if l.qty != 0 {
-				snap.Holdings[symbol], snap.Cost[symbol] = l.qty, l.cost
+				snap.Holdings[symbol], snap.Cost[symbol] = l.qty, l.cost+b.mark[s.ID][symbol]
 			}
 		}
 		d := s.Strategy.Decide(snap)
@@ -756,8 +789,8 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	}
 	if sweep >= 0 && !partial {
 		runs = append(runs, run(sweep, b.cfg.Sleeves[sweep], leftover))
+		b.leftover = leftover
 	}
-	halted, holdBuys := b.marketChecks(market, t)
 	if halted {
 		runs = nil
 	}
@@ -798,6 +831,121 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		}
 	}
 	return nil
+}
+
+// profits are each sleeve's profit at t (realized and the day's flows so far, net of costs, and
+// unrealized at the tick's quotes), in the order of the sleeves, and the account's equity.
+func (b *backtest) profits(market string, t time.Time, quotes map[string]Quote) ([]float64, float64, error) {
+	out := make([]float64, len(b.cfg.Sleeves))
+	equity := b.cfg.Capital
+	day := tradingDay(t)
+	for i, s := range b.cfg.Sleeves {
+		p, f := b.books[s.ID], b.today[s.ID]
+		v := b.profit[s.ID] + p.realized[day] + f.dist - f.fees - f.taxes
+		for symbol, l := range p.lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, ok := quotes[symbol]
+			if !ok {
+				if q, ok = b.quote(symbol, market, t); !ok {
+					return nil, 0, fmt.Errorf("%w: no price of %s held on %s", ErrBacktest, symbol, day)
+				}
+			}
+			v += l.qty*q.Price*wonPer(l.currency, b.cfg.USDKRW) - l.cost
+		}
+		out[i] = v
+		equity += v
+	}
+	return out, equity, nil
+}
+
+// rebalance checks the run's reset rule at the first tick of each trading day and resets the sleeves'
+// capitals when it is due (Rebalance), then, unless a circuit breaker stopped the day, sells the
+// holdings trading at this tick down to what a reset left them.
+func (b *backtest) rebalance(ctx context.Context, market string, t time.Time, quotes map[string]Quote, halted bool) error {
+	r := b.cfg.Rebalance
+	if r.Mode == "" {
+		return nil
+	}
+	if day := tradingDay(t); day != b.checked {
+		newMonth := b.month != "" && day[:7] != b.month
+		b.checked, b.month = day, day[:7]
+		profits, equity, err := b.profits(market, t, quotes)
+		if err != nil {
+			return err
+		}
+		weights, navs := make([]float64, len(b.cfg.Sleeves)), make([]float64, len(b.cfg.Sleeves))
+		for i, s := range b.cfg.Sleeves {
+			weights[i], navs[i] = s.Weight, b.capital[s.ID]+profits[i]-b.base[s.ID]
+		}
+		if r.due(newMonth, weights, navs, equity) {
+			b.reset(market, t, quotes, profits, equity)
+			b.rebalances = append(b.rebalances, day)
+		}
+	}
+	if halted {
+		return nil
+	}
+	for _, s := range b.cfg.Sleeves {
+		for symbol, keep := range b.caps[s.ID] {
+			q, ok := quotes[symbol]
+			if !ok || q.Market != market || !q.At.Equal(t) || !(wonPer(q.Currency, b.cfg.USDKRW) > 0) {
+				continue
+			}
+			delete(b.caps[s.ID], symbol)
+			if held := b.books[s.ID].held(symbol); held > keep {
+				ev := map[string]float64{"capital_krw": b.capital[s.ID]}
+				target := Target{Symbol: symbol, Kind: TargetQuantity, Value: keep, Evidence: ev}
+				if err := b.fill(ctx, t, s, target, q, keep-held); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// reset sets every sleeve's capital to its weight of equity and the cost its strategy sees of each
+// holding to the holding's value at the tick's quotes; a sleeve holding more than its capital (with
+// the latest leftovers for the sweep sleeve) is to sell each holding down in proportion, or under
+// Grow counts its holdings at that capital instead.
+func (b *backtest) reset(market string, t time.Time, quotes map[string]Quote, profits []float64, equity float64) {
+	for i, s := range b.cfg.Sleeves {
+		capital := s.Weight * equity
+		b.capital[s.ID], b.base[s.ID] = capital, profits[i]
+		if s.Sweep {
+			capital += b.leftover
+		}
+		values, held := map[string]float64{}, 0.0
+		for symbol, l := range b.books[s.ID].lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, ok := quotes[symbol]
+			if !ok {
+				q, _ = b.quote(symbol, market, t)
+			}
+			values[symbol] = l.qty * q.Price * wonPer(l.currency, b.cfg.USDKRW)
+			held += values[symbol]
+		}
+		b.mark[s.ID], b.caps[s.ID] = map[string]float64{}, map[string]float64{}
+		scale := 1.0
+		if held > capital && held > 0 {
+			scale = capital / held
+		}
+		for symbol, value := range values {
+			l := b.books[s.ID].lots[symbol]
+			if b.cfg.Rebalance.Mode == RebalanceGrow {
+				b.mark[s.ID][symbol] = value*scale - l.cost
+				continue
+			}
+			b.mark[s.ID][symbol] = value - l.cost
+			if scale < 1 {
+				b.caps[s.ID][symbol] = math.Floor(l.qty * scale)
+			}
+		}
+	}
 }
 
 // repick sets the candidates of each stocks sleeve whose candidates a rule picks: at the first tick
@@ -915,10 +1063,19 @@ func (b *backtest) fill(ctx context.Context, t time.Time, s Sleeve, target Targe
 			return err
 		}
 	}
+	f := b.today[s.ID]
+	if l := b.books[s.ID].lots[target.Symbol]; side == SideSell && l != nil && l.qty > 0 {
+		if gain := (price*fx - l.cost/l.qty) * qty; gain > 0 && b.cfg.Costs.GainsTaxed[target.Symbol] {
+			f.taxes += gain * b.cfg.Costs.GainsTax
+			b.gainsTaxes += gain * b.cfg.Costs.GainsTax
+		}
+		if m, ok := b.mark[s.ID][target.Symbol]; ok {
+			b.mark[s.ID][target.Symbol] = m * math.Max(0, l.qty-qty) / l.qty
+		}
+	}
 	b.books[s.ID].apply(fill{intentID: id, sleeve: s.ID, symbol: target.Symbol, currency: q.Currency, side: side,
 		quantity: qty, price: price, fx: fx, at: t})
 	value := qty * price * fx
-	f := b.today[s.ID]
 	f.fees += value * b.fee(q.Market)
 	if side == SideSell && q.Market == "KR" && !b.cfg.Costs.TaxFree[target.Symbol] {
 		f.taxes += value * b.cfg.Costs.SellTaxKR
@@ -957,7 +1114,7 @@ func (b *backtest) close(ctx context.Context, day string, t time.Time) error {
 		}
 		f := b.today[s.ID]
 		realized := p.realized[day] + f.dist
-		if capital := s.Weight * b.cfg.Capital; capital > 0 {
+		if capital := b.capital[s.ID]; capital > 0 {
 			if err := b.ledger.RecordPnL(ctx, DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Realized: realized,
 				Unrealized: unrealized, Fees: f.fees, Taxes: f.taxes, Capital: capital}); err != nil {
 				return err
@@ -1061,11 +1218,15 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	years := last.AddDate(0, 0, 1).Sub(first).Hours() / 24 / 365.25
 	r := BacktestResult{From: b.days[0], To: b.days[len(b.days)-1], Days: len(b.days), Capital: b.cfg.Capital,
 		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist,
-		MarketActions: b.actions, Adjust: b.adjusted}
+		MarketActions: b.actions, Adjust: b.adjusted, GainsTaxes: b.gainsTaxes, Rebalance: b.cfg.Rebalance.String(),
+		Rebalances: b.rebalances}
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
 	r.Sharpe, r.Sortino, r.Calmar = ratios(r.Capital, b.equity, years, r.CAGR, r.MaxDrawdown)
 	r.Universe = b.universe
+	if r.Rebalances == nil {
+		r.Rebalances = []string{}
+	}
 	mean := 0.0
 	for _, e := range b.equity {
 		mean += e / float64(len(b.equity))

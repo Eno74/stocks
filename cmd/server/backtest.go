@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -58,6 +59,10 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	spreadCSV := f.String("hy-spread", "", "FRED CSV of "+stocks.HighYieldSeries+" (observation_date,value) adding readings older than the stored ones")
 	adjust := f.String("adjust", "", "ewma: run again with the EWMA cut of the momentum sleeve's new buys (ledger in <out>.adjust) and compare")
 	synthetic := f.String("synthetic", "", "CSV of `server synthetic`: stand-in histories read in place of the stored ones before them")
+	rebalance := f.String("rebalance", envOr("STOCKS_TRADING_REBALANCE", "off"),
+		"reset of the sleeves' capitals to their weights of the equity: off, monthly, grow, abs:<points> or rel:<fraction> (the engine never resets)")
+	gainsTax := f.Float64("gains-tax", 0, "tax of a sale's gain of the -gains-taxed symbols")
+	gainsTaxed := f.String("gains-taxed", "", "KRX symbols whose sales pay -gains-tax on their gain (domestic listings of foreign indices or bonds)")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -78,7 +83,12 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("-adjust %q: want ewma", *adjust)
 	}
-	for name, v := range map[string]float64{"fee-kr": *feeKR, "fee-us": *feeUS, "sell-tax": *sellTax, "dividend-tax": *dividendTax} {
+	reset, err := trading.ParseRebalance(*rebalance)
+	if err != nil {
+		return err
+	}
+	for name, v := range map[string]float64{"fee-kr": *feeKR, "fee-us": *feeUS, "sell-tax": *sellTax, "dividend-tax": *dividendTax,
+		"gains-tax": *gainsTax} {
 		if !(v >= 0 && v < 1) {
 			return fmt.Errorf("-%s %v: want a fraction from 0 to below 1", name, v)
 		}
@@ -108,8 +118,12 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		pool = market.Pool(watch)
 	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
-		Benchmark: *benchmark, Guard: guard,
-		Costs: trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{}}}
+		Benchmark: *benchmark, Guard: guard, Rebalance: reset,
+		Costs: trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{},
+			GainsTax: *gainsTax, GainsTaxed: map[string]bool{}}}
+	for _, s := range strings.FieldsFunc(*gainsTaxed, func(r rune) bool { return r == ',' || r == ' ' }) {
+		cfg.Costs.GainsTaxed[s] = true
+	}
 	switch cfg.Benchmark {
 	case "-":
 		cfg.Benchmark = ""
@@ -393,11 +407,19 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 	fmt.Fprintf(out, "costs: commission KR %.3f%% US %.3f%%, KRX sell tax %.2f%% (none on %s), distribution tax %.1f%%, "+
 		"fills 0.1%% off the open\n", cfg.Costs.FeeKR*100, cfg.Costs.FeeUS*100, cfg.Costs.SellTaxKR*100, strings.Join(free, ","),
 		cfg.Costs.DividendTax*100)
+	if cfg.Costs.GainsTax > 0 {
+		taxed := slices.Sorted(maps.Keys(cfg.Costs.GainsTaxed))
+		fmt.Fprintf(out, "gains tax %.1f%% of each sale's gain of %s\n", cfg.Costs.GainsTax*100, strings.Join(taxed, ","))
+	}
+	if r.Rebalance != "off" {
+		fmt.Fprintf(out, "rebalance %s: the sleeves' capitals reset to their weights of the equity on %d trading days\n",
+			r.Rebalance, len(r.Rebalances))
+	}
 	fmt.Fprintf(out, "\nequity %s won (%s), CAGR %s, max drawdown %.2f%%, volatility %.2f%%, turnover %.2f a year\n",
 		won(r.Equity), pct(r.Return), pct(r.CAGR), r.MaxDrawdown*100, r.Volatility*100, r.Turnover)
 	fmt.Fprintf(out, "Sharpe %.2f, Sortino %.2f, Calmar %.2f (daily returns, no risk-free return)\n", r.Sharpe, r.Sortino, r.Calmar)
-	fmt.Fprintf(out, "orders %d, commissions %s won, taxes %s won, distributions %s won\n",
-		r.Orders, won(r.Fees), won(r.Taxes), won(r.Distributions))
+	fmt.Fprintf(out, "orders %d, commissions %s won, taxes %s won (gains %s won), distributions %s won\n",
+		r.Orders, won(r.Fees), won(r.Taxes), won(r.GainsTaxes), won(r.Distributions))
 	if b := r.Benchmark; b != nil {
 		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
 			"volatility %.2f%%, Sharpe %.2f, Sortino %.2f, Calmar %.2f\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR),
