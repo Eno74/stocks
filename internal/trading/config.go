@@ -425,6 +425,18 @@ func EarningsSymbols(sleeves []Sleeve) []string {
 	return slices.Compact(out)
 }
 
+// OverseasListings are the symbols of overseasListings among symbols, in their order: the page follows
+// their listed shares as a fund flow (stocks WatchETFFlows). No check reads it.
+func OverseasListings(symbols []string) []string {
+	var out []string
+	for _, s := range symbols {
+		if overseasListings[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // SleeveSymbols are the symbols the strategies of sleeves read, sorted: what the daily collection must
 // cover for them.
 func SleeveSymbols(sleeves []Sleeve) []string {

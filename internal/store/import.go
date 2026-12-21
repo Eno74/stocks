@@ -282,15 +282,22 @@ func importOne(ctx context.Context, tx *sql.Tx, t importTable, inList string, id
 	for _, c := range srcCols {
 		have[c] = true
 	}
+	copied := cols[:0:0]
 	for _, c := range cols {
 		if !have[c] {
+			// A column added after the dashboard has nothing to copy: it stays NULL.
+			if addedColumn(t.name, c) {
+				continue
+			}
 			if t.optional {
 				return ImportTableReport{Name: t.name, Skipped: "column " + c + " not in source"}, nil, nil
 			}
 			return r, nil, fmt.Errorf("the source has no column %s", c)
 		}
 		delete(have, c)
+		copied = append(copied, c)
 	}
+	cols = copied
 	var ignored []string
 	for _, c := range srcCols {
 		if have[c] {
@@ -379,6 +386,16 @@ func importOne(ctx context.Context, tx *sql.Tx, t importTable, inList string, id
 		r.Newest = newest.String
 	}
 	return r, ignored, nil
+}
+
+// addedColumn reports whether column is one of addedColumns of table.
+func addedColumn(table, column string) bool {
+	for _, c := range addedColumns {
+		if c.table == table && c.column == column {
+			return true
+		}
+	}
+	return false
 }
 
 // columnsOf lists a table's columns in schema order and its primary key columns in key order.

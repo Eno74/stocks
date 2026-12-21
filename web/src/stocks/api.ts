@@ -26,6 +26,7 @@ import type {
   GradePoint,
   IndexClose,
   InsiderSummary,
+  InstitutionFlows,
   InstitutionHolding,
   InstitutionManager,
   InstitutionQuarter,
@@ -33,9 +34,15 @@ import type {
   LendingBalance,
   LiveStatus,
   LiveTick,
+  MarginBalance,
   MarketCalendar,
   MarketCalendarEvent,
   MarketCalendarMarket,
+  MarketFlowId,
+  MarketFlows,
+  MarketFlowSeries,
+  MarketFlowSource,
+  MarketFlowSourceId,
   MarketIndex,
   MarketPoint,
   MarketSentiment,
@@ -56,6 +63,7 @@ import type {
   SentimentSource,
   SentimentSourceId,
   SentimentStatus,
+  ShortPosition,
   ShortSaleWindow,
   StockAlerts,
   StockCandle,
@@ -427,6 +435,38 @@ export async function getMarketSentiment(): Promise<MarketSentiment> {
     sources: body.sources.map(({ id, status, updatedAt }) => ({ id, status, updatedAt })),
     indicators: body.indicators.map(({ id, source, series, symbol, history }) =>
       ({ id, source, series, symbol, history: history.map(({ date, value }) => ({ date, value })) })),
+  };
+}
+
+const MARKET_FLOW_SOURCES: readonly MarketFlowSourceId[] = ['kis', 'toss', 'kofia', 'fred', 'yahoo'];
+const MARKET_FLOW_IDS: readonly MarketFlowId[] = [
+  'individual', 'foreigner', 'institution', 'otherCorporation', 'pensionFund', 'financialInvestment', 'trust',
+  'privateEquityFund', 'insurance', 'bank', 'otherFinancialInstitution', 'programArbitrage', 'programNonArbitrage',
+  'futuresOpenInterest', 'futuresFrontOpenInterest', 'futuresBasis', 'futuresTheoreticalBasis', 'futuresGap',
+  'creditLoan', 'investorDeposit', 'unsettled', 'forcedSale', 'forcedSaleShare', 'dxy', 'dollarBroad', 'etfShares', 'etfFlow',
+];
+
+function isMarketFlowSource(v: unknown): v is MarketFlowSource {
+  return isRecord(v) && MARKET_FLOW_SOURCES.includes(v.id as MarketFlowSourceId) &&
+    SENTIMENT_STATUSES.includes(v.status as SentimentStatus) && isStrOrNull(v.updatedAt);
+}
+
+function isMarketFlowSeries(v: unknown): v is MarketFlowSeries {
+  return isRecord(v) && MARKET_FLOW_IDS.includes(v.id as MarketFlowId) &&
+    (v.market === '' || v.market === 'KOSPI' || v.market === 'KOSDAQ') && isStrOrNull(v.symbol) && isStrOrNull(v.name) &&
+    MARKET_FLOW_SOURCES.includes(v.source as MarketFlowSourceId) && isStrOrNull(v.updatedAt) &&
+    Array.isArray(v.history) && v.history.every(isMarketPoint);
+}
+
+/** GET /api/stocks/market-flows: the stored market-wide flows and each source's status; never waits for a source. */
+export async function getMarketFlows(): Promise<MarketFlows> {
+  const body = await readStocks('/market-flows');
+  if (!isRecord(body) || !Array.isArray(body.sources) || !body.sources.every(isMarketFlowSource) ||
+    !Array.isArray(body.series) || !body.series.every(isMarketFlowSeries)) throw new Error(BAD_SHAPE);
+  return {
+    sources: body.sources.map(({ id, status, updatedAt }) => ({ id, status, updatedAt })),
+    series: body.series.map(({ id, market, symbol, name, source, updatedAt, history }) =>
+      ({ id, market, symbol, name, source, updatedAt, history: history.map(({ date, value }) => ({ date, value })) })),
   };
 }
 
@@ -998,9 +1038,15 @@ export async function getStockFundamentals(symbol: string): Promise<StockFundame
   return { symbol: body.symbol, currency: body.currency, configured: body.configured, tracked: body.tracked, latest };
 }
 
+function isInstitutionFlows(v: unknown): v is InstitutionFlows {
+  return isRecord(v) && isNum(v.pension) && isNum(v.financialInvestment) && isNum(v.trust) && isNum(v.privateEquity) &&
+    isNum(v.insurance) && isNum(v.bank) && isNum(v.otherFinancial);
+}
+
 function isInvestorFlowWindow(v: unknown): v is InvestorFlowWindow {
   return isRecord(v) && Number.isInteger(v.days) && typeof v.from === 'string' && typeof v.to === 'string' &&
-    isNum(v.individual) && isNum(v.foreign) && isNum(v.institution) && isNum(v.tradedValue);
+    isNum(v.individual) && isNum(v.foreign) && isNum(v.institution) && isNum(v.tradedValue) &&
+    (v.institutions === null || isInstitutionFlows(v.institutions));
 }
 
 function isShortSaleWindow(v: unknown): v is ShortSaleWindow {
@@ -1013,6 +1059,16 @@ function isLendingBalance(v: unknown): v is LendingBalance {
     isNumOrNull(v.change5d) && isNumOrNull(v.change20d);
 }
 
+function isMarginBalance(v: unknown): v is MarginBalance {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.balance) && isNumOrNull(v.rate) &&
+    isNumOrNull(v.change5d) && isNumOrNull(v.change20d);
+}
+
+function isShortPosition(v: unknown): v is ShortPosition {
+  return isRecord(v) && typeof v.date === 'string' && isNum(v.balance) && isNumOrNull(v.value) && isNumOrNull(v.rate) &&
+    isNumOrNull(v.change5d) && isNumOrNull(v.change20d);
+}
+
 function isForeignRate(v: unknown): v is ForeignRate {
   return isRecord(v) && typeof v.date === 'string' && isNum(v.rate);
 }
@@ -1021,14 +1077,17 @@ function isForeignRate(v: unknown): v is ForeignRate {
 export async function getStockFlows(symbol: string): Promise<StockFlows> {
   const body = await readStocks(`/flows?symbol=${encodeURIComponent(symbol)}`);
   if (!isRecord(body) || typeof body.symbol !== 'string' || typeof body.configured !== 'boolean' ||
-    typeof body.covered !== 'boolean' || typeof body.tracked !== 'boolean' ||
+    typeof body.covered !== 'boolean' || typeof body.tracked !== 'boolean' || typeof body.creditConfigured !== 'boolean' ||
     !Array.isArray(body.investors) || !body.investors.every(isInvestorFlowWindow) ||
     !Array.isArray(body.shortSales) || !body.shortSales.every(isShortSaleWindow) ||
     !(body.lending === null || isLendingBalance(body.lending)) ||
+    !(body.margin === null || isMarginBalance(body.margin)) ||
+    !(body.shortPosition === null || isShortPosition(body.shortPosition)) ||
     !Array.isArray(body.foreignRates) || !body.foreignRates.every(isForeignRate)) throw new Error(BAD_SHAPE);
   return {
     symbol: body.symbol, configured: body.configured, covered: body.covered, tracked: body.tracked,
-    investors: body.investors, shortSales: body.shortSales, lending: body.lending,
+    creditConfigured: body.creditConfigured, investors: body.investors, shortSales: body.shortSales, lending: body.lending,
+    margin: body.margin, shortPosition: body.shortPosition,
     foreignRates: body.foreignRates.map(({ date, rate }) => ({ date, rate })),
   };
 }

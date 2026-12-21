@@ -41,7 +41,9 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	for _, p := range more {
 		problems = append(problems, "book B: "+p)
 	}
-	market.CollectAlso(trading.SleeveSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
+	symbols := trading.SleeveSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...))
+	market.CollectAlso(symbols)
+	market.WatchETFFlows(trading.OverseasListings(symbols))
 	market.KeepFilings(trading.FilingSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	market.WatchReleases(trading.EarningsSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	var engine *trading.Engine

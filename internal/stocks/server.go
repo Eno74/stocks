@@ -1,7 +1,7 @@
 // Package stocks serves /api/stocks/*: watchlists per account, and the shared market data (quotes,
 // live prices, candles, events, consensus, fundamentals, valuation bands, flows, news, filings, insider
-// trades, 13F institutional holdings, grades, market weather and sentiment) its background collectors
-// store. The backtest command and the factor and range studies behind `backtest -study` and
+// trades, 13F institutional holdings, grades, market weather, sentiment and market flows) its background
+// collectors store. The backtest command and the factor and range studies behind `backtest -study` and
 // `backtest -range` also live here; no route reaches the studies.
 package stocks
 
@@ -59,6 +59,10 @@ type Server struct {
 	options *optionCollector
 	// sentiment is set with stocks; nil (tests): the handler reads the stored rows with a fresh collector.
 	sentiment *sentimentCollector
+	// marketFlows is set with stocks, like sentiment: the market-wide flows of the home page's 수급.
+	marketFlows *marketFlowCollector
+	// etfFlows are the ETFs whose listed shares the market flows follow (WatchETFFlows).
+	etfFlows []string
 
 	weather *weatherCollector // FRED market weather; reports "unconfigured" without FRED_API_KEY
 
@@ -111,6 +115,7 @@ func New(db *sql.DB, brokers Brokers) *Server {
 	}
 	if s.stocks != nil {
 		s.sentiment = newSentimentCollector(db, s.stocks.kis)
+		s.marketFlows = newMarketFlowCollector(s)
 	}
 	s.weather = newWeatherCollector(db)
 	return s
@@ -152,6 +157,9 @@ func (s *Server) Start(ctx context.Context) {
 	if s.sentiment != nil {
 		go s.sentiment.run(ctx)
 	}
+	if s.marketFlows != nil {
+		go s.marketFlows.run(ctx)
+	}
 	if s.weather.configured() {
 		go s.weather.run(ctx)
 	}
@@ -190,6 +198,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/etf-premium", stocksAuthed(s.getETFPremium))
 	mux.HandleFunc("GET /api/stocks/market-weather", stocksAuthed(s.getMarketWeather))
 	mux.HandleFunc("GET /api/stocks/sentiment", stocksAuthed(s.getMarketSentiment))
+	mux.HandleFunc("GET /api/stocks/market-flows", stocksAuthed(s.getMarketFlows))
 	mux.HandleFunc("GET /api/stocks/news", stocksAuthed(s.getStockNews))
 	mux.HandleFunc("GET /api/stocks/disclosures", stocksAuthed(s.getStockDisclosures))
 	mux.HandleFunc("GET /api/stocks/filing-digests", stocksAuthed(s.getFilingDigests))

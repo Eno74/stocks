@@ -288,6 +288,58 @@ export interface MarketSentiment {
   indicators: SentimentIndicator[];
 }
 
+/** Sources of the market flows, each with its own key and status (statuses as SentimentStatus). */
+export type MarketFlowSourceId = 'kis' | 'toss' | 'kofia' | 'fred' | 'yahoo';
+
+export interface MarketFlowSource {
+  id: MarketFlowSourceId;
+  status: SentimentStatus;
+  /** Last successful fetch since the server started (RFC 3339). */
+  updatedAt: string | null;
+}
+
+/** Toss's investor types, then its seven kinds of institutions. */
+export type InvestorKind =
+  | 'individual' | 'foreigner' | 'institution' | 'otherCorporation'
+  | 'pensionFund' | 'financialInvestment' | 'trust' | 'privateEquityFund' | 'insurance' | 'bank' | 'otherFinancialInstitution';
+
+/**
+ * Investor kinds: net buy KRW by market (Toss); programArbitrage/programNonArbitrage: program net buy KRW
+ * by market (KIS); futures*: KOSPI200 futures open interest (contracts, all months and the front one),
+ * market and theoretical basis (points) and the gap to the theoretical price (%), a snapshot after the
+ * close (KIS); creditLoan: margin loan balance KRW, whole market ('') and by market; investorDeposit,
+ * unsettled (위탁매매 미수금), forcedSale (반대매매) in KRW and forcedSaleShare (% of unsettled) from KOFIA,
+ * a business day late; dxy: ICE dollar index (Yahoo); dollarBroad: the Fed's broad dollar index (FRED);
+ * etfShares/etfFlow: an ETF's listed shares and estimated net creation in KRW (KIS).
+ */
+export type MarketFlowId =
+  | InvestorKind | 'programArbitrage' | 'programNonArbitrage'
+  | 'futuresOpenInterest' | 'futuresFrontOpenInterest' | 'futuresBasis' | 'futuresTheoreticalBasis' | 'futuresGap'
+  | 'creditLoan' | 'investorDeposit' | 'unsettled' | 'forcedSale' | 'forcedSaleShare' | 'dxy' | 'dollarBroad'
+  | 'etfShares' | 'etfFlow';
+
+export type FlowMarket = 'KOSPI' | 'KOSDAQ';
+
+export interface MarketFlowSeries {
+  id: MarketFlowId;
+  /** '' for a series of the whole market or of none. */
+  market: FlowMarket | '';
+  /** Set for 'etfShares' and 'etfFlow'. */
+  symbol: string | null;
+  name: string | null;
+  source: MarketFlowSourceId;
+  /** When the newest point was stored (RFC 3339); a point of today stored in the session is provisional. */
+  updatedAt: string | null;
+  /** Stored points of the last 92 days, oldest first. */
+  history: MarketPoint[];
+}
+
+/** GET /api/stocks/market-flows: shown only, neither the grades nor the trading engine read them. */
+export interface MarketFlows {
+  sources: MarketFlowSource[];
+  series: MarketFlowSeries[];
+}
+
 /** One KIS headline: title, press and time only (KIS gives no article link). `at` is RFC 3339. */
 export interface StockNewsItem {
   id: string;
@@ -958,7 +1010,24 @@ export interface StockFundamentals {
   latest: FundamentalsSnapshot | null;
 }
 
-/** Net buying by investor type over `days` trading days `from`..`to`, in KRW. */
+/**
+ * Net buying of the seven kinds of institutions KRX reports, in KRW: 연기금 등, 금융투자, 투신, 사모,
+ * 보험, 은행, 기타금융.
+ */
+export interface InstitutionFlows {
+  pension: number;
+  financialInvestment: number;
+  trust: number;
+  privateEquity: number;
+  insurance: number;
+  bank: number;
+  otherFinancial: number;
+}
+
+/**
+ * Net buying by investor type over `days` trading days `from`..`to`, in KRW. `institutions` splits
+ * `institution` by kind; null when a day of the window has no split.
+ */
 export interface InvestorFlowWindow {
   days: number;
   from: string;
@@ -967,6 +1036,7 @@ export interface InvestorFlowWindow {
   foreign: number;
   institution: number;
   tradedValue: number;
+  institutions: InstitutionFlows | null;
 }
 
 /** Short selling over `days` trading days; `share` is the percent of the volume sold short. */
@@ -988,6 +1058,32 @@ export interface LendingBalance {
   change20d: number | null;
 }
 
+/**
+ * Newest margin loan balance (신용융자 잔고) in shares, `rate` its percent of the listed shares, and its
+ * change over 5 and 20 trading days (Toss, a day late).
+ */
+export interface MarginBalance {
+  date: string;
+  balance: number;
+  rate: number | null;
+  change5d: number | null;
+  change20d: number | null;
+}
+
+/**
+ * Newest reported short position (공매도 순보유잔고: the positions at or past the reporting threshold) in
+ * shares, KRW and percent of the listed shares, and its change in shares over 5 and 20 reported days
+ * (KRX, two trading days late).
+ */
+export interface ShortPosition {
+  date: string;
+  balance: number;
+  value: number | null;
+  rate: number | null;
+  change5d: number | null;
+  change20d: number | null;
+}
+
 /** Foreign ownership of a domestic stock on one Seoul date, percent of listed shares. */
 export interface ForeignRate {
   date: string;
@@ -997,16 +1093,20 @@ export interface ForeignRate {
 /**
  * Stored investor flows of a stock. `covered`: its market has a source (domestic stocks only);
  * windows are the complete 5- and 20-day ones, shortest first. `foreignRates`: the stored daily foreign
- * ownership of about the last 100 days, oldest first.
+ * ownership of about the last 100 days, oldest first. `creditConfigured`: margin loans are collected
+ * (Toss is set up). Shown only: the trading engine reads none of it.
  */
 export interface StockFlows {
   symbol: string;
   configured: boolean;
   covered: boolean;
   tracked: boolean;
+  creditConfigured: boolean;
   investors: InvestorFlowWindow[];
   shortSales: ShortSaleWindow[];
   lending: LendingBalance | null;
+  margin: MarginBalance | null;
+  shortPosition: ShortPosition | null;
   foreignRates: ForeignRate[];
 }
 

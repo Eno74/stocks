@@ -141,13 +141,18 @@ var (
 	indicatorCandlesRe = regexp.MustCompile(`^/api/v1/market-indicators/[0-9A-Za-z][0-9A-Za-z.\-]*/candles$`)
 	// stockWarningsRe is a symbol's buy cautions and VI (the trading engine's market checks).
 	stockWarningsRe = regexp.MustCompile(`^/api/v1/stocks/[0-9A-Za-z][0-9A-Za-z.\-]*/warnings$`)
+	// marketInvestorsRe is the KOSPI and KOSDAQ trading value by investor type, stockCreditRe a domestic
+	// symbol's margin loan balance: the market flows shown on the page (stocks market_flows.go).
+	marketInvestorsRe = regexp.MustCompile(`^/api/v1/market-indicators/(KOSPI|KOSDAQ)/investor-trading$`)
+	stockCreditRe     = regexp.MustCompile(`^/api/v1/stocks/[0-9A-Za-z][0-9A-Za-z.\-]*/credit-trades$`)
 )
 
 // ErrPathNotAllowed is a call outside the capability's allowlist.
 var ErrPathNotAllowed = errors.New("toss call is outside the capability's allowlist")
 
 func marketPath(path string) bool {
-	return marketPaths[path] || indicatorCandlesRe.MatchString(path) || stockWarningsRe.MatchString(path)
+	return marketPaths[path] || indicatorCandlesRe.MatchString(path) || stockWarningsRe.MatchString(path) ||
+		marketInvestorsRe.MatchString(path) || stockCreditRe.MatchString(path)
 }
 
 // call is one API request of a capability, which checked it against its allowlist.
