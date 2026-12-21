@@ -130,7 +130,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 				Strategy: DualMomentum{Candidates: []string{"0DTF03", "0DTF04"}, Cash: "0DTF02", Months: momentumMonths, Top: momentumTop}},
 			{ID: "drift", Weight: 0.05, PositionWeight: 0.2,
 				Strategy: EarningsDrift{Candidates: []string{"ACM1"}, Hold: driftHold, Entry: driftEntry}},
-			{ID: "stocks", Weight: 0.10, PositionWeight: 0.25, Strategy: Stocks{Candidates: []string{"0DST02"}, Max: defaultStocksMax,
+			{ID: "stocks", Weight: 0.10, PositionWeight: 1, Strategy: Stocks{Candidates: []string{"0DST02"}, Max: defaultStocksMax,
 				MinGrade: defaultStocksMinGrade, VetoDays: defaultStocksVetoDays, Before: defaultStocksBefore, After: defaultStocksAfter}},
 		},
 		Universe: map[string]bool{},
@@ -176,7 +176,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 // overrides of the owner. It is never run, so it picks and asks nothing.
 func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, error) {
 	j := Stocks{Max: defaultStocksMax, MinGrade: defaultStocksMinGrade, VetoDays: defaultStocksVetoDays,
-		Pool: &UniverseRule{Size: 4, MinTurnover: defaultUniverseTurnover, MaxPrice: 100_000, Review: true}}
+		Pool: &UniverseRule{Size: 4, MinTurnover: defaultUniverseTurnover, MaxPrice: 500_000, Review: true}}
 	s := NewSelector(db, j, PoolSource{}, &ReviewHook{URL: "http://127.0.0.1:9/review", Key: "made-up review key"}, nil)
 	week, created := weekOf(now), now.Add(-3*time.Hour)
 	if _, err := db.ExecContext(ctx, `INSERT INTO trading_universe_runs (week, created_at, rule, review_due, closed_at)
@@ -189,7 +189,7 @@ func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, er
 		{Symbol: "0DST01", Market: "KR", Grade: 2, Score: 0.91, Price: 48_550, Turnover: 31e9, Picked: true},
 		{Symbol: "ACM2", Market: "US", Grade: 1, Score: 0.84, Price: 91_000, Turnover: 120e9, Picked: true},
 		{Symbol: "0DST02", Market: "KR", Grade: 1, Score: 0.79, Price: 23_400, Turnover: 12e9, Picked: true},
-		{Symbol: "ACM3", Market: "US", Grade: 1, Score: 0.76, Price: 152_000, Turnover: 64e9, Why: poolPrice},
+		{Symbol: "ACM3", Market: "US", Grade: 1, Score: 0.76, Price: 612_000, Turnover: 64e9, Why: poolPrice},
 		{Symbol: "0DST03", Market: "KR", Grade: 1, Score: 0.72, Price: 8_900, Turnover: 4e9, Why: poolTurnover},
 		{Symbol: "0DST04", Market: "KR", Grade: 1, Score: 0.70, Price: 31_200, Turnover: 22e9, Why: poolFiling},
 		{Symbol: "ACM4", Market: "US", Grade: 1, Score: 0.66, Price: 77_000, Turnover: 40e9, Why: poolBeyondTop},

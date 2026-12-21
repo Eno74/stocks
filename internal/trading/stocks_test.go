@@ -205,6 +205,47 @@ func TestStocksVetoes(t *testing.T) {
 	checkDecision(t, "two vetoes", top3.Decide(s), map[string]float64{"A000001": 5}, 0, "2 of 3 picks wait on a veto (earnings 1, offering 1)", false)
 }
 
+// A pick whose one share costs more than its share buys one share, best rank first, from what the
+// other picks' shares and the vetoed picks' wait leave, and not when the share costs more than that or
+// than the position cap; one held is neither added to nor sold.
+func TestStocksBuysOneDearShare(t *testing.T) {
+	// Five picks at most: a share is 200,000 won. A000001, A000002 and A000003 take 200,000, 180,000
+	// and 200,000 (20,000 left over), so 400,000 won are free.
+	five := Stocks{Candidates: judgedCandidates, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
+	cheap := map[string]float64{"A000001": 4, "A000002": 6, "A000003": 10}
+	for _, tc := range []struct {
+		name     string
+		change   func(s *Snapshot)
+		targets  map[string]float64
+		leftover float64
+		rest     string
+	}{
+		{name: "a share that fits what is left", change: func(s *Snapshot) { s.Quotes["ZZZZ"] = usQuote(280) },
+			targets: map[string]float64{"A000001": 4, "ZZZZ": 1, "A000002": 6, "A000003": 10}, leftover: 20_000},
+		{name: "a share over what is left", change: func(s *Snapshot) { s.Quotes["ZZZZ"] = usQuote(290) },
+			targets: cheap, leftover: 220_000},
+		{name: "the better rank first", change: func(s *Snapshot) {
+			s.Quotes["A000001"], s.Quotes["ZZZZ"] = krQuote(300_000), usQuote(250)
+		}, targets: map[string]float64{"A000001": 1, "A000002": 6, "A000003": 10}, leftover: 220_000},
+		{name: "a vetoed pick's share waits", change: func(s *Snapshot) {
+			s.Quotes["ZZZZ"] = usQuote(300) // 420,000 won: under the 620,000 unspent, over the 400,000 not waited on
+			s.Notices = append(s.Notices, Notice{Symbol: "A000003", Date: "2027-01-30", Kind: NoticeEarnings})
+		}, targets: map[string]float64{"A000001": 4, "A000002": 6}, leftover: 220_000, rest: "1 of 4 picks wait on a veto (earnings 1)"},
+		{name: "a share over the position cap", change: func(s *Snapshot) {
+			s.Quotes["ZZZZ"], s.PositionWeight = usQuote(300), 0.25
+		}, targets: cheap, leftover: 220_000},
+		{name: "a share held", change: func(s *Snapshot) {
+			s.Quotes["ZZZZ"] = usQuote(300)
+			s.Holdings["ZZZZ"], s.Cost["ZZZZ"] = 1, 420_000
+		}, targets: cheap, leftover: 20_000},
+	} {
+		s := judgedSnapshot(t)
+		s.PositionWeight = 1
+		tc.change(&s)
+		checkDecision(t, tc.name, five.Decide(s), tc.targets, tc.leftover, tc.rest, false)
+	}
+}
+
 // The engine reads the sleeve's grades and notices and orders its picks behind the halt state, the
 // market measures and the risk check like any other sleeve's.
 func TestEngineStocksSleeve(t *testing.T) {

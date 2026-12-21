@@ -500,7 +500,7 @@ func TestBacktestRefuses(t *testing.T) {
 	}
 	t.Setenv("STOCKS_TRADING_STOCKS_UNIVERSE", "watchlist")
 	sleeves, _, err = BacktestSleeves("stocks", []string{"9C0001", "CUS"})
-	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 0.25 ||
+	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 1 ||
 		!reflect.DeepEqual(sleeves[0].Strategy.Symbols(), []string{"9C0001", "CUS"}) {
 		t.Fatalf("stocks alone: %+v (%v)", sleeves, err)
 	}
