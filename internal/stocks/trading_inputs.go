@@ -3,6 +3,7 @@ package stocks
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -253,39 +254,149 @@ type PriceHistory struct {
 }
 
 // TradingPrices reads, for a backtest of the strategies, each symbol's stored daily bars up to the date
-// to (inclusive): Toss's daily candles, and Yahoo's split-adjusted open and close on the dates Toss has
-// none (Yahoo goes back further). A symbol without any bar is missing.
+// to (inclusive), adjusted for splits only: a backtest books the stored distributions as cash. They are
+// Toss's daily candles, and Yahoo's split-adjusted open and close on the dates Toss has none (Yahoo goes
+// back further). Toss adjusts a KRX ETF's candles for its distributions too; such a series is turned
+// back with the stored distributions (splitAdjusted), so it meets Yahoo's where the two sources join. A
+// symbol without any bar is missing.
 func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string) (map[string]PriceHistory, error) {
 	list, err := json.Marshal(symbols)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, open, close FROM stock_daily_candles
-		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1)) AND date <= ?2
+	// Every stored bar and distribution, also those after to: Toss's adjustment of a bar depends on the
+	// distributions after it.
+	type stored struct {
+		toss, yahoo []PriceBar
+		dists       []Distribution
+	}
+	bySymbol := map[string]*stored{}
+	of := func(symbol string) *stored {
+		st := bySymbol[symbol]
+		if st == nil {
+			st = &stored{}
+			bySymbol[symbol] = st
+		}
+		return st
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT 1, symbol, date, open, close FROM stock_daily_candles
+		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1))
 		UNION ALL
-		SELECT symbol, date, open, close FROM stock_yahoo_candles y
-		WHERE symbol IN (SELECT value FROM json_each(?1)) AND date <= ?2 AND NOT EXISTS (SELECT 1 FROM stock_daily_candles d
-			WHERE d.kind = 'stock' AND d.symbol = y.symbol AND d.date = y.date)
-		ORDER BY 1, 2`, string(list), to)
+		SELECT 0, symbol, date, open, close FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1))
+		ORDER BY 2, 3`, string(list))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]PriceHistory{}
 	for rows.Next() {
+		var toss bool
 		var symbol string
 		var b PriceBar
-		if err := rows.Scan(&symbol, &b.Date, &b.Open, &b.Close); err != nil {
+		if err := rows.Scan(&toss, &symbol, &b.Date, &b.Open, &b.Close); err != nil {
 			return nil, err
 		}
-		h, ok := out[symbol]
-		if !ok {
-			h = PriceHistory{Market: stockMarketOf(symbol), Currency: stockCurrencyOf(symbol)}
+		if st := of(symbol); toss {
+			st.toss = append(st.toss, b)
+		} else {
+			st.yahoo = append(st.yahoo, b)
 		}
-		h.Bars = append(h.Bars, b)
-		out[symbol] = h
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	drows, err := s.db.QueryContext(ctx, `SELECT symbol, date, amount FROM stock_dividends
+		WHERE symbol IN (SELECT value FROM json_each(?)) ORDER BY symbol, date`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer drows.Close()
+	for drows.Next() {
+		var d Distribution
+		if err := drows.Scan(&d.Symbol, &d.Date, &d.Amount); err != nil {
+			return nil, err
+		}
+		st := of(d.Symbol)
+		st.dists = append(st.dists, d)
+	}
+	if err := drows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := map[string]PriceHistory{}
+	for symbol, st := range bySymbol {
+		toss, yahoo := splitAdjusted(st.toss, st.yahoo, st.dists), st.yahoo
+		var bars []PriceBar
+		for i, j := 0, 0; i < len(toss) || j < len(yahoo); {
+			var b PriceBar
+			if j == len(yahoo) || i < len(toss) && toss[i].Date <= yahoo[j].Date {
+				if j < len(yahoo) && yahoo[j].Date == toss[i].Date {
+					j++
+				}
+				b, i = toss[i], i+1
+			} else {
+				b, j = yahoo[j], j+1
+			}
+			if b.Date > to {
+				break
+			}
+			bars = append(bars, b)
+		}
+		if len(bars) > 0 {
+			out[symbol] = PriceHistory{Market: stockMarketOf(symbol), Currency: stockCurrencyOf(symbol), Bars: bars}
+		}
+	}
+	return out, nil
+}
+
+// splitAdjusted is toss, a symbol's stored Toss daily candles (oldest first), adjusted for splits only.
+// Toss adjusts a KRX ETF's candles for its distributions as well (each bar before an ex-date times 1 −
+// amount ÷ the close before it) and a stock's for splits only. yahoo, the symbol's split-adjusted Yahoo
+// bars, tells the two apart: on the dates both have, an adjusted toss's closes over yahoo's lie nearer
+// the factors of the symbol's stored distributions (dists, oldest first) than 1. Such a series is
+// divided by those factors. A distribution Toss adjusted for and Yahoo does not list stays in the
+// result as price: no step on its ex-date, and the bars before it as much under Yahoo's.
+func splitAdjusted(toss, yahoo []PriceBar, dists []Distribution) []PriceBar {
+	if len(toss) == 0 || len(dists) == 0 {
+		return toss
+	}
+	// factors walks back from the newest bar: Toss has adjusted for no distribution after it. The bars
+	// before an ex-date carry the factor g of the bars after it times 1 − amount ÷ the unadjusted close
+	// before it, Toss's close c over their own factor f: f = g × (1 − a × f ÷ c), f = g × c ÷ (c + a × g).
+	factors := make([]float64, len(toss))
+	f, k := 1.0, len(dists)-1
+	newest := toss[len(toss)-1].Date
+	for i := len(toss) - 1; i >= 0; i-- {
+		for ; k >= 0 && dists[k].Date > toss[i].Date; k-- {
+			if c, a := toss[i].Close, dists[k].Amount; dists[k].Date <= newest && c > 0 && a > 0 {
+				f *= c / (c + a*f)
+			}
+		}
+		factors[i] = f
+	}
+	var near, far float64
+	j := 0
+	for i, b := range toss {
+		for j < len(yahoo) && yahoo[j].Date < b.Date {
+			j++
+		}
+		if j == len(yahoo) {
+			break
+		}
+		if yahoo[j].Date != b.Date || factors[i] == 1 || !(b.Close > 0) || !(yahoo[j].Close > 0) {
+			continue
+		}
+		r := math.Log(b.Close / yahoo[j].Close)
+		near += math.Abs(r - math.Log(factors[i]))
+		far += math.Abs(r)
+	}
+	if !(near < far) {
+		return toss
+	}
+	out := make([]PriceBar, len(toss))
+	for i, b := range toss {
+		out[i] = PriceBar{Date: b.Date, Open: b.Open / factors[i], Close: b.Close / factors[i]}
+	}
+	return out
 }
 
 // Distribution is one stored cash dividend of a symbol: per share in its currency on its market-local
