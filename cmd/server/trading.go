@@ -48,7 +48,9 @@ type liveArmer func(tc *toss.Client) (func() (trading.Adapter, error), error)
 // designations from market's KIS quotations when it has KIS keys. The judgment sleeve's candidates are
 // the owner's watchlist as it is at the start. The symbols the configured sleeves read join market's
 // daily collections in every mode, so a backtest has their history (docs/trading.md 11), and the
-// filings a sleeve vetoes on are kept fresh; call it before the collectors start.
+// filings a sleeve vetoes on are kept fresh; once an engine runs, so do the symbols its sleeves read
+// now, and those without stored bars are fetched at its asking (docs/trading.md 6). Call it before
+// the collectors start.
 //
 // In paper mode no order capability is built: the paper broker is in the server. Live mode needs
 // STOCKS_TRADING_MODE=live, a current STOCKS_TRADING_LIVE_ACK, the account and a build with live; the
@@ -81,6 +83,11 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 			b = &trial
 		}
 		engine, alerts, selector = buildEngine(db, tc, market, publicURL, live, cfg, b, problems, hook)
+		if engine != nil {
+			// A rule-picked judgment sleeve's candidates change by the week: they join the collections
+			// as they are picked.
+			market.CollectAlsoOf(engine.Symbols)
+		}
 	}
 	if engine == nil || engine.Mode() != trading.ModeLive {
 		switch revoked, err := trading.NewLedger(db).RevokeLive(context.Background(), time.Now()); {
@@ -217,6 +224,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
 	cfg.Grades, cfg.Notices = tradingGrades(market.StoredGrades), tradingNotices(market)
 	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
+	cfg.Backfill = market.Backfill
 	cfg.Dividends = tradingDividends(market)
 	cfg.Alerts = tradingAlerts(publicURL)
 	var selector *trading.Selector

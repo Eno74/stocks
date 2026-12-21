@@ -306,6 +306,42 @@ func TestYahooHistorySync(t *testing.T) {
 	}
 }
 
+// A symbol the trading engine reads only now (a new pick) is fetched as soon as the engine asks, once
+// an hour at most, and the daily runs keep its history while the engine reads it and prune it after.
+func TestBackfillOfNewTradingSymbols(t *testing.T) {
+	s, _, f, uid := yahooTestServer(t)
+	ctx := context.Background()
+	replaceWatchlist(t, s, uid, "Z9KP")
+	picks := []string{"Z9NP"}
+	s.CollectAlsoOf(func() []string { return picks })
+	f.set("Z9KP", fakeChart{bars: []yahooBar{bar("2026-11-17", 20, 20)}})
+	f.set("Z9NP", fakeChart{bars: []yahooBar{bar("2026-11-16", 30, 30), bar("2026-11-17", 31, 31)}})
+	now := time.Date(2026, 11, 18, 15, 0, 0, 0, newYork)
+	s.Backfill([]string{"Z9NP"})
+	s.backfill(ctx, now)
+	if got := storedYahooBars(t, s, "Z9NP"); len(got) != 2 {
+		t.Fatalf("backfill stored %+v", got)
+	}
+	if calls := f.takeCalls(); len(calls) != 1 || calls[0].symbol != "Z9NP" {
+		t.Fatalf("backfill calls = %+v", calls)
+	}
+	// Asked again within the hour: nothing is fetched.
+	s.Backfill([]string{"Z9NP"})
+	s.backfill(ctx, now.Add(time.Minute))
+	if calls := f.takeCalls(); len(calls) != 0 {
+		t.Fatalf("calls within the hour = %+v", calls)
+	}
+	s.yahoo.collect(ctx, "US", now.Add(time.Hour))
+	if got := storedYahooBars(t, s, "Z9NP"); len(got) != 2 {
+		t.Fatalf("the daily run kept %+v of the pick", got)
+	}
+	picks = nil
+	s.yahoo.collect(ctx, "US", now.Add(2*time.Hour))
+	if countRows(t, s, "stock_yahoo_candles", "Z9NP") != 0 || countRows(t, s, "stock_yahoo_candles", "Z9KP") != 1 {
+		t.Fatal("a symbol no longer read was kept, or a tracked one pruned")
+	}
+}
+
 // insertThesis stores an open thesis of uid written at start on startDate, as postStockThesis would.
 func insertThesis(t *testing.T, s *Server, uid int64, symbol, direction string, start, target float64, startDate string) int64 {
 	t.Helper()

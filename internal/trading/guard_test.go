@@ -377,6 +377,109 @@ func TestDataAnomaliesHalt(t *testing.T) {
 	})
 }
 
+// A sleeve symbol with no stored daily bar at Toss or Yahoo that no sleeve holds is new to the sleeves,
+// not left behind by the collections: the account trades on, the symbol's buys wait for its bars while
+// the collections are asked to fetch them, and go once a check finds them. One a sleeve holds halts.
+func TestNewSleeveSymbolWaitsForItsBars(t *testing.T) {
+	two := Sleeve{ID: "core", Weight: 0.5, Strategy: &fixedTargets{targets: []Target{
+		{Symbol: "A000001", Kind: TargetQuantity, Value: 20}, {Symbol: "A000002", Kind: TargetQuantity, Value: 20}}}}
+	setup := func(t *testing.T, newBars Collected) (*rig, *storedBars, *[][]string) {
+		t.Helper()
+		r, _, _, _ := guardRig(t, two)
+		bars := &storedBars{bars: map[string]Collected{"A000001": barsBack, "A000002": newBars}}
+		asked := &[][]string{}
+		r.cfg.Collected, r.cfg.Backfill = bars.read, func(s []string) { *asked = append(*asked, s) }
+		r.restart()
+		r.quote("A000002", 5_000, time.Second)
+		r.begin()
+		return r, bars, asked
+	}
+	bought := func(r *rig) []string {
+		var out []string
+		for _, in := range r.intents() {
+			if in.Side == SideBuy {
+				out = append(out, in.Symbol)
+			}
+		}
+		return out
+	}
+	for name, newBars := range map[string]Collected{"none at all": {}, "none at Yahoo": {Toss: "2026-12-18"},
+		"none at Toss": {Yahoo: "2026-12-18"}} {
+		t.Run(name, func(t *testing.T) {
+			r, bars, asked := setup(t, newBars)
+			r.check("10:01")
+			r.wantActive()
+			if got := bought(r); !slices.Equal(got, []string{"A000001"}) {
+				t.Fatalf("bought %v, want A000001 alone", got)
+			}
+			if !reflect.DeepEqual(*asked, [][]string{{"A000002"}}) {
+				t.Fatalf("backfills asked = %v", *asked)
+			}
+			r.e.publishWatch()
+			if w := r.e.watched(); !slices.Equal(w.flagged["A000002"], []string{FlagNoDaily}) {
+				t.Fatalf("watch = %+v", w)
+			}
+			// Before the next check of the bars, nothing changes; at it, the bars are there.
+			bars.bars["A000002"] = barsBack
+			r.check("10:05")
+			if got := bought(r); !slices.Equal(got, []string{"A000001"}) {
+				t.Fatalf("bought %v before the next check", got)
+			}
+			r.check("10:11")
+			r.wantActive()
+			if got := bought(r); !slices.Equal(got, []string{"A000001", "A000002"}) {
+				t.Fatalf("bought %v after the bars came", got)
+			}
+			r.e.publishWatch()
+			if len(*asked) != 1 || len(r.e.watched().flagged) != 0 {
+				t.Fatalf("backfills asked = %v, watch = %+v", *asked, r.e.watched())
+			}
+		})
+	}
+	t.Run("one a sleeve holds", func(t *testing.T) {
+		r, bars, _ := setup(t, barsBack)
+		r.check("10:01")
+		// Both fill below their limits.
+		r.quote("A000001", 9_990, time.Second)
+		r.quote("A000002", 4_990, time.Second)
+		r.check("10:02")
+		if got := r.intents(); len(got) != 2 || got[0].State != StateFilled || got[1].State != StateFilled {
+			t.Fatalf("intents = %+v", got)
+		}
+		bars.bars["A000002"] = Collected{Yahoo: "2026-12-18"}
+		r.check("10:11")
+		r.wantHalt(TriggerDailyStale)
+	})
+	// The halt of 2026-12-21: a stale symbol halted the account; once it is back, a new one without bars
+	// keeps the halt no longer.
+	t.Run("the halt lifts with a new symbol waiting", func(t *testing.T) {
+		r, bars, _ := staleRig(t, func(r *rig) { r.quote("A000002", 5_000, time.Second) }, two)
+		bars.bars["A000001"], bars.bars["A000002"] = barsBack, Collected{Toss: "2026-12-18"}
+		r.check("10:11")
+		r.check("10:21")
+		r.wantActive()
+		r.check("10:22")
+		if got := bought(r); !slices.Equal(got, []string{"A000001"}) {
+			t.Fatalf("bought %v after the lift", got)
+		}
+	})
+	t.Run("a new pick waits for the next check", func(t *testing.T) {
+		j := Judgment{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2}}
+		r := newRig(t, Sleeve{ID: "judgment", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
+		r.cfg.Pool = func(context.Context) (UniverseView, error) {
+			return UniverseView{Week: "2026-12-21", Picks: []string{"H000001", "P000001"}}, nil
+		}
+		r.cfg.Collected = (&storedBars{}).read
+		r.restart()
+		books := map[string]*positions{"judgment": newPositions()}
+		books["judgment"].lots["H000001"] = &lot{currency: "KRW", qty: 3, cost: 30_000, local: 30_000}
+		r.e.compose(context.Background(), at(t, shared.Seoul, "2026-12-21 10:00:00"), books)
+		if !r.e.stops("P000001", "KR", SideBuy) || r.e.stops("P000001", "KR", SideSell) || r.e.stops("H000001", "KR", SideBuy) {
+			t.Fatalf("awaiting = %v", r.e.awaiting)
+		}
+	})
+}
+
 // storedBars are the made-up newest stored daily bars by symbol, and the error their read fails with.
 type storedBars struct {
 	bars map[string]Collected
