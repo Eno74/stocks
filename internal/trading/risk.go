@@ -233,6 +233,9 @@ type RiskVerdict struct {
 	// Premium is the ETF premium read right before a KRX ETF order was sent (premium.go): recorded
 	// only, it decides nothing.
 	Premium *PremiumRecord `json:"premium,omitempty"`
+	// Stop marks the order a broker stop placed (stops.go): the broker sent it when the stop's trigger
+	// was touched, so the verdict passed it with no check.
+	Stop *StopRecord `json:"stop,omitempty"`
 }
 
 // CheckSleeveOrder checks o with CheckOrder twice, for the sleeve and for the account, and combines

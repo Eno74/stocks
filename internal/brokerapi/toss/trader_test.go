@@ -34,7 +34,10 @@ func TestTraderRefusesCallsOutsideItsAllowlist(t *testing.T) {
 	ctx := context.Background()
 	for _, call := range [][2]string{
 		{"GET", "/api/v1/accounts"}, {"GET", "/api/v1/transactions"}, {"GET", "/api/v1/prices"},
-		{"GET", "/api/v1/conditional-orders"}, {"POST", "/api/v1/conditional-orders"}, {"DELETE", "/api/v1/conditional-orders/x"},
+		{"POST", "/api/v1/conditional-orders/x/modify"}, {"GET", "/api/v1/conditional-orders/x/modify"},
+		{"PUT", "/api/v1/conditional-orders/x"}, {"POST", "/api/v1/conditional-orders/x"}, {"DELETE", "/api/v1/conditional-orders"},
+		{"DELETE", "/api/v1/conditional-orders/a/b"}, {"DELETE", "/api/v1/conditional-orders/"}, {"PATCH", "/api/v1/conditional-orders/x"},
+		{"GET", "/api/v1/conditional-orders/../accounts"},
 		{"DELETE", "/api/v1/orders/ord_1"}, {"PUT", "/api/v1/orders"}, {"POST", "/api/v1/holdings"}, {"POST", "/api/v1/buying-power"},
 		{"POST", "/api/v1/orders/ord_1"}, {"GET", "/api/v1/orders/ord_1/cancel"}, {"POST", "/api/v1/orders/ord_1/confirm"},
 		{"GET", "/api/v1/orders/a/b"}, {"POST", "/api/v1/orders/../conditional-orders/cancel"}, {"GET", "/api/v1/orders/"},
@@ -53,6 +56,12 @@ func TestTraderRefusesCallsOutsideItsAllowlist(t *testing.T) {
 		}
 		if _, err := tr.Modify(ctx, id, Change{Quantity: "1", Price: "100"}); !errors.Is(err, ErrPathNotAllowed) {
 			t.Errorf("Modify(%q): err = %v", id, err)
+		}
+		if _, err := tr.Conditional(ctx, id); !errors.Is(err, ErrPathNotAllowed) {
+			t.Errorf("Conditional(%q): err = %v", id, err)
+		}
+		if err := tr.CancelConditional(ctx, id); !errors.Is(err, ErrPathNotAllowed) {
+			t.Errorf("CancelConditional(%q): err = %v", id, err)
 		}
 	}
 	for _, account := range []string{"", " 7", "7a", "-1", "1 OR 1", "7\r\nX-Other: 1", strings.Repeat("9", 19)} {

@@ -28,11 +28,30 @@ import (
 var backtestRisk = json.RawMessage(`{"backtest":true}`)
 
 // Bar is one stored daily bar of a symbol: its market-local date ('YYYY-MM-DD') and the open and close
-// adjusted for splits only, the prices a trade of that day would see.
+// adjusted for splits only, the prices a trade of that day would see. Low is the day's lowest trade on
+// the same basis, 0 when the source of the bar has none (the lower of the open and the close stands in).
 type Bar struct {
 	Date        string
 	Open, Close float64
 	Volume      float64
+	Low         float64
+}
+
+// StopRule is the broker stop as a backtest replays it (docs/trading.md 15): a sleeve's holding is sold
+// whole on the session its symbol trades Width (a fraction) below the holding's average price, and the
+// symbol is not bought again for Reentry calendar days. Width 0: no stop.
+type StopRule struct {
+	Width   float64
+	Reentry int
+}
+
+// StopOut is one holding a backtest's stop sold: on the market-local date, at the open when the session
+// opened at or below the trigger already (Gap), else at the trigger.
+type StopOut struct {
+	Date   string `json:"date"`
+	Sleeve string `json:"sleeve"`
+	Symbol string `json:"symbol"`
+	Gap    bool   `json:"gap,omitempty"`
 }
 
 // PriceHistory is a symbol's market ("KR" or "US"), its currency and its bars, oldest first.
@@ -178,7 +197,8 @@ type Costs struct {
 // (inclusive), the won per dollar of every dollar symbol (no USD/KRW history is stored; 0 refuses them),
 // the costs, the symbol held whole from the start as the yardstick ("" for none), the thresholds of
 // the market checks (zero fields take their defaults), and the adjuster of the sleeves' new buys (nil:
-// none), applied as the engine applies it, and how the sleeves' capitals are reset (off: never).
+// none), applied as the engine applies it, how the sleeves' capitals are reset (off: never), and the
+// stop that sells a holding under its average price (zero: none).
 type BacktestConfig struct {
 	Sleeves   []Sleeve
 	Capital   float64
@@ -189,6 +209,7 @@ type BacktestConfig struct {
 	Guard     Guard
 	Adjuster  Adjuster
 	Rebalance Rebalance
+	Stop      StopRule
 }
 
 // BacktestResult sums up a run. Amounts are won; returns, drawdowns and the volatility are fractions.
@@ -225,6 +246,8 @@ type BacktestResult struct {
 	Adjust        *AdjustResult      `json:"adjust,omitempty"`
 	Universe      *UniverseResult    `json:"universe,omitempty"`
 	Synthetic     []SyntheticSpan    `json:"synthetic,omitempty"`
+	// Stops are the holdings the run's stop sold (StopRule), oldest first; nil without a stop.
+	Stops []StopOut `json:"stops,omitempty"`
 }
 
 // UniverseResult is what a rule picked for a stocks sleeve over a backtest: how many weeks it picked
@@ -365,6 +388,10 @@ type backtest struct {
 	leftover   float64 // the other sleeves' leftovers of the latest tick, the sweep sleeve's extra
 	rebalances []string
 	gainsTaxes float64
+	// The stop (StopRule): barred is until when a symbol a stop sold is not bought again, stops the
+	// holdings sold.
+	barred map[string]time.Time
+	stops  []StopOut
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -425,7 +452,10 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	b := &backtest{cfg: cfg, data: data, ledger: l, account: ResolveLimits(nil, PaperDefaults, nil),
 		sessions: map[string]map[string]bool{"KR": {}, "US": {}}, books: map[string]*positions{}, today: map[string]*flows{},
 		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{},
-		pins: map[sleeveSymbol]adjustPin{}, stand: stand}
+		pins: map[sleeveSymbol]adjustPin{}, stand: stand, barred: map[string]time.Time{}}
+	if w := cfg.Stop.Width; w != 0 && !(w > 0 && w < 1) || cfg.Stop.Reentry < 0 {
+		return BacktestResult{}, fmt.Errorf("%w: the stop's width must be a fraction above 0 and below 1, its re-entry days 0 or more", ErrBacktest)
+	}
 	if cfg.Adjuster != nil {
 		b.adjusted = &AdjustResult{Signals: []AdjustSign{}}
 	}
@@ -745,6 +775,11 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			quotes[symbol] = q
 		}
 	}
+	// A stop stands at the broker whatever the engine does: a holding that opens at or below its
+	// trigger is sold before the sleeves decide, a circuit breaker or not.
+	if err := b.stopOut(ctx, market, t, quotes, true); err != nil {
+		return err
+	}
 	halted, holdBuys := b.marketChecks(market, t)
 	if err := b.rebalance(ctx, market, t, quotes, halted); err != nil {
 		return err
@@ -811,7 +846,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 				continue
 			}
 			held := b.books[r.sleeve.ID].held(target.Symbol)
-			if holdBuys && want > held {
+			if want > held && (holdBuys || t.Before(b.barred[target.Symbol])) {
 				continue
 			}
 			want = adjustPinned(b.pins, r.adjust, r.sleeve.ID, target.Symbol, want, held)
@@ -822,12 +857,71 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			}
 		}
 	}
+	// The rest of the session: a holding whose low reaches its trigger is sold there.
+	if err := b.stopOut(ctx, market, t, quotes, false); err != nil {
+		return err
+	}
 	if b.bench != nil && b.bench.shares == 0 {
 		if q, ok := quotes[b.bench.symbol]; ok && q.Market == market && q.At.Equal(t) {
 			price := q.Price * (1 + paperSlippage) * wonPer(q.Currency, b.cfg.USDKRW)
 			fee := b.fee(q.Market)
 			b.bench.shares = math.Floor(b.bench.cash / (price * (1 + fee)))
 			b.bench.cash -= b.bench.shares * price * (1 + fee)
+		}
+	}
+	return nil
+}
+
+// stopOut sells the holdings of market's symbols trading at its tick at t that the run's stop
+// (StopRule) takes out, whole, and bars their symbols from being bought again for its re-entry days.
+// The trigger is the holding's average price less the stop's width. With gap, before the sleeves
+// decide, a holding whose session opened at or below its trigger is sold at the open; without, after
+// their orders, one whose session's low reached its trigger is sold at the trigger. Each fills 0.1%
+// worse, as every fill of a run does.
+func (b *backtest) stopOut(ctx context.Context, market string, t time.Time, quotes map[string]Quote, gap bool) error {
+	w := b.cfg.Stop.Width
+	if !(w > 0) {
+		return nil
+	}
+	loc, _ := locationOf(market)
+	today := t.In(loc).Format(shared.DateLayout)
+	for _, s := range b.cfg.Sleeves {
+		lots := b.books[s.ID].lots
+		symbols := make([]string, 0, len(lots))
+		for symbol := range lots {
+			symbols = append(symbols, symbol)
+		}
+		sort.Strings(symbols)
+		for _, symbol := range symbols {
+			l, q := lots[symbol], quotes[symbol]
+			if l.qty <= 0 || q.Market != market || !q.At.Equal(t) || s.Strategy == nil {
+				continue
+			}
+			trigger, price := l.avg()*(1-w), q.Price
+			if !gap {
+				bars := b.data.Prices[symbol].Bars
+				i := sort.Search(len(bars), func(i int) bool { return bars[i].Date >= today })
+				if i == len(bars) || bars[i].Date != today {
+					continue
+				}
+				low := bars[i].Low
+				if !(low > 0) {
+					low = math.Min(bars[i].Open, bars[i].Close)
+				}
+				price = math.Max(low, math.Min(trigger, q.Price))
+				if low > trigger {
+					continue
+				}
+			} else if q.Price > trigger {
+				continue
+			}
+			sold := Quote{Market: q.Market, Currency: q.Currency, Price: price, At: t}
+			if err := b.fill(ctx, t, s, Target{Symbol: symbol, Kind: TargetQuantity, Evidence: map[string]float64{"stop": trigger}},
+				sold, -l.qty); err != nil {
+				return err
+			}
+			b.barred[symbol] = t.AddDate(0, 0, b.cfg.Stop.Reentry)
+			b.stops = append(b.stops, StopOut{Date: today, Sleeve: s.ID, Symbol: symbol, Gap: gap})
 		}
 	}
 	return nil
@@ -1219,7 +1313,7 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	r := BacktestResult{From: b.days[0], To: b.days[len(b.days)-1], Days: len(b.days), Capital: b.cfg.Capital,
 		Equity: b.equity[len(b.equity)-1], Fees: b.total.fees, Taxes: b.total.taxes, Distributions: b.total.dist,
 		MarketActions: b.actions, Adjust: b.adjusted, GainsTaxes: b.gainsTaxes, Rebalance: b.cfg.Rebalance.String(),
-		Rebalances: b.rebalances}
+		Rebalances: b.rebalances, Stops: b.stops}
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
 	r.Sharpe, r.Sortino, r.Calmar = ratios(r.Capital, b.equity, years, r.CAGR, r.MaxDrawdown)

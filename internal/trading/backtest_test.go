@@ -651,3 +651,76 @@ func TestParseRebalance(t *testing.T) {
 		}
 	}
 }
+
+// The stop sells a holding whole once its symbol trades the width under the holding's average price:
+// at the trigger when the session's low reaches it, at the open when the session opens under it. The
+// symbol is not bought again before the re-entry days are over, and a run without the stop holds on.
+func TestBacktestStop(t *testing.T) {
+	ctx := context.Background()
+	data := BacktestData{Daily: map[string][]Close{}, Prices: map[string]PriceHistory{"9S0001": {Market: "KR", Currency: "KRW", Bars: []Bar{
+		{Date: "2023-01-02", Open: 10_000, Close: 10_000, Low: 9_950}, // bought at 10,010: the trigger is 9,009
+		{Date: "2023-01-03", Open: 9_900, Close: 9_500, Low: 9_400},
+		{Date: "2023-01-04", Open: 9_400, Close: 9_100, Low: 9_000}, // the low reaches the trigger
+		{Date: "2023-01-05", Open: 9_200, Close: 9_300, Low: 9_100}, // no buy for three days
+		{Date: "2023-01-06", Open: 9_300, Close: 9_400, Low: 9_250},
+		{Date: "2023-01-09", Open: 9_500, Close: 9_600, Low: 9_450}, // bought again at 9,509.5: the trigger is 8,558.55
+		{Date: "2023-01-10", Open: 8_000, Close: 8_100, Low: 7_900}, // opens under the trigger
+		{Date: "2023-01-11", Open: 8_100, Close: 8_200},
+		{Date: "2023-01-12", Open: 8_200, Close: 8_300},
+	}}}}
+	cfg := BacktestConfig{Capital: 1_000_000, From: "2023-01-02", To: "2023-01-12",
+		Sleeves: []Sleeve{{ID: "core", Weight: 1, PositionWeight: 1, Strategy: hold("9S0001", 10)}}}
+	held, err := Backtest(ctx, backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.Orders != 1 || held.Stops != nil || math.Abs(held.Equity-(1_000_000+(8_300-10_010)*10)) > 1e-6 {
+		t.Fatalf("without the stop: %d orders, stops %+v, equity %v", held.Orders, held.Stops, held.Equity)
+	}
+
+	cfg.Stop = StopRule{Width: 0.1, Reentry: 3}
+	l := backtestLedger(t)
+	res, err := Backtest(ctx, l, cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []StopOut{{Date: "2023-01-04", Sleeve: "core", Symbol: "9S0001"}, {Date: "2023-01-10", Sleeve: "core", Symbol: "9S0001", Gap: true}}
+	if !reflect.DeepEqual(res.Stops, want) {
+		t.Fatalf("stops = %+v", res.Stops)
+	}
+	equity := 1_000_000 + (9_009*0.999-10_010)*10 + (8_000*0.999-9_509.5)*10
+	if res.Orders != 4 || math.Abs(res.Equity-equity) > 1e-6 || res.Sleeves[0].Value != 0 {
+		t.Fatalf("with the stop: %d orders, equity %v (want %v), value %v", res.Orders, res.Equity, equity, res.Sleeves[0].Value)
+	}
+	intents, err := l.Intents(ctx, time.UnixMilli(0), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(intents) != 4 {
+		t.Fatalf("intents = %+v, %v", intents, err)
+	}
+	var days, sides []string
+	for _, in := range intents {
+		days, sides = append(days, in.CreatedAt.In(shared.Seoul).Format(shared.DateLayout)), append(sides, in.Side)
+	}
+	if strings.Join(days, " ") != "2023-01-02 2023-01-04 2023-01-09 2023-01-10" || strings.Join(sides, " ") != "buy sell buy sell" {
+		t.Fatalf("orders on %v: %v", days, sides)
+	}
+
+	// A bar without a low is judged by the lower of its open and close; no re-entry wait buys back at once.
+	for i := range data.Prices["9S0001"].Bars {
+		data.Prices["9S0001"].Bars[i].Low = 0
+	}
+	cfg.Stop = StopRule{Width: 0.08}
+	if res, err = Backtest(ctx, backtestLedger(t), cfg, data); err != nil {
+		t.Fatal(err)
+	}
+	// 9,100 on 01-04 is under 10,010 less 8%; bought back on 01-05 at 9,209.2 and sold at the open of 01-10.
+	want = []StopOut{{Date: "2023-01-04", Sleeve: "core", Symbol: "9S0001"}, {Date: "2023-01-10", Sleeve: "core", Symbol: "9S0001", Gap: true}}
+	if !reflect.DeepEqual(res.Stops[:2], want) || res.Orders < 5 {
+		t.Fatalf("without lows: stops %+v, %d orders", res.Stops, res.Orders)
+	}
+	for _, bad := range []StopRule{{Width: 1}, {Width: -0.1}, {Width: 0.1, Reentry: -1}} {
+		cfg.Stop = bad
+		if _, err := Backtest(ctx, backtestLedger(t), cfg, data); !errors.Is(err, ErrBacktest) {
+			t.Errorf("stop %+v: err = %v", bad, err)
+		}
+	}
+}

@@ -301,6 +301,37 @@ func (a *Alerts) buysHeld(market, reason string, now time.Time) {
 	}
 }
 
+// stopLine is "**name(symbol)** 3주 · 묶음 dca · 손절가 9,000원" of a broker stop.
+func stopLine(s Stop) string {
+	return fmt.Sprintf("**%s** %s주 · 묶음 %s · 손절가 %s", stockMark(s.Symbol), strconv.FormatFloat(s.Quantity, 'f', -1, 64), s.Sleeve,
+		priceText(s.Trigger, s.Currency))
+}
+
+// stopFired alerts that the broker stop s triggered: the broker sells the holding, and the fill follows.
+func (a *Alerts) stopFired(s Stop, now time.Time) {
+	a.send("증권사 손절 발동", stopLine(s)+"\n증권사에 걸어 둔 손절이 발동해 매도 주문이 나갔습니다. 체결은 따로 알립니다.", colorHalt, now, false)
+}
+
+// stopRefused alerts the broker's refusal of the stop s with its error code: the holding has no stop.
+func (a *Alerts) stopRefused(s Stop, code string, now time.Time) {
+	a.send("증권사 손절 등록 거절", stopLine(s)+" — "+code+"\n이 보유에는 증권사 손절이 걸려 있지 않습니다. 30분 뒤 다시 시도합니다.",
+		colorReject, now, false)
+}
+
+// stopGone alerts that the broker no longer shows the stop s and it placed no order: canceled in the
+// app, or by the broker.
+func (a *Alerts) stopGone(s Stop, now time.Time) {
+	a.send("증권사 손절이 사라짐", stopLine(s)+"\n증권사에 걸어 둔 손절이 주문 없이 없어졌습니다(앱에서 취소했거나 증권사가 취소). 조건이 맞으면 다시 겁니다.",
+		colorReject, now, false)
+}
+
+// stopBelow alerts that a sleeve's holding of symbol trades at or below its stop's trigger, so no stop
+// can be placed for it.
+func (a *Alerts) stopBelow(sleeve, symbol string, now time.Time) {
+	a.send("손절선 아래: 증권사 손절 없음", fmt.Sprintf("**%s** · 묶음 %s\n현재가가 이미 손절가 이하라 증권사에 손절을 걸 수 없습니다. "+
+		"가격이 손절가 위로 돌아오면 겁니다. 그때까지 이 보유는 전략 규칙만 따릅니다.", stockMark(symbol), sleeve), colorReject, now, false)
+}
+
 // mismatch alerts a reconciliation with broker that failed: the engine halts until it passes.
 func (a *Alerts) mismatch(broker Broker, now time.Time) {
 	a.send("대사 불일치", fmt.Sprintf("%s 브로커의 주문·보유가 원장과 맞지 않아 정지했습니다. 원인을 확인한 뒤 웹에서 재개하세요.", broker),

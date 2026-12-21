@@ -276,6 +276,14 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 		log.Printf("paper book B beside it: %d sleeves on the same checks and readings, a ledger and paper broker of its own",
 			len(trial.Sleeves))
 	}
+	switch {
+	case !cfg.Stop.On:
+		log.Print("broker stop: off (STOCKS_TRADING_BROKER_STOP): no stop is kept at the broker")
+	case mode != trading.ModeLive:
+		log.Print("broker stop: STOCKS_TRADING_BROKER_STOP is on, but only the live mode keeps stops at the broker: the paper books place none")
+	default:
+		log.Print("broker stop: on: each holding keeps a stop loss at the broker once live orders are allowed and resumed")
+	}
 	if selector != nil {
 		log.Print("the stocks sleeve's candidates are the rule's weekly pick from the collected stocks")
 	}

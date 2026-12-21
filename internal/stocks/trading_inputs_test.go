@@ -117,16 +117,17 @@ func TestTradingInputs(t *testing.T) {
 		{"9Z0001", "2026-01-29", 102, 103}, {"9Z0001", "2026-01-30", 104, 105}, {"9Z0001", "2027-02-01", 130, 131},
 		{"ZZZZ", "2026-01-29", 10, 11},
 	} {
+		// The day's low goes with the bar: a backtest's stop reads it.
 		if _, err := s.db.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
-			VALUES ('stock', ?, ?, ?, 0, 0, ?, 0)`, row.symbol, row.date, row.open, row.close); err != nil {
+			VALUES ('stock', ?, ?, ?, 0, ?, ?, 0)`, row.symbol, row.date, row.open, row.open-1, row.close); err != nil {
 			t.Fatal(err)
 		}
 	}
 	prices, err := s.TradingPrices(ctx, []string{"9Z0001", "ZZZZ", "9Z0003"}, "2027-01-29")
 	wantPrices := map[string]PriceHistory{
-		"9Z0001": {"KR", "KRW", []PriceBar{{"2026-01-28", 100, 100, 1}, {"2026-01-29", 102, 103, 0}, {"2026-01-30", 104, 105, 0},
-			{"2027-01-29", 120, 120, 1}}},
-		"ZZZZ": {"US", "USD", []PriceBar{{"2026-01-29", 10, 11, 0}}},
+		"9Z0001": {"KR", "KRW", []PriceBar{{"2026-01-28", 100, 100, 1, 100}, {"2026-01-29", 102, 103, 0, 101}, {"2026-01-30", 104, 105, 0, 103},
+			{"2027-01-29", 120, 120, 1, 120}}},
+		"ZZZZ": {"US", "USD", []PriceBar{{"2026-01-29", 10, 11, 0, 9}}},
 	}
 	if err != nil || !reflect.DeepEqual(prices, wantPrices) {
 		t.Fatalf("prices = %+v (%v)", prices, err)
@@ -237,8 +238,8 @@ func TestTradingCollectedAndIndexBars(t *testing.T) {
 		t.Fatalf("collected = %+v (%v)", got, err)
 	}
 	bars, err := s.TradingIndexBars(ctx, "2026-12-18")
-	wantBars := map[string][]PriceBar{"KOSPI": {{"2026-12-17", 100, 101, 0}, {"2026-12-18", 102, 103, 0}},
-		"SPX": {{"2026-12-18", 500, 501, 0}}}
+	wantBars := map[string][]PriceBar{"KOSPI": {{"2026-12-17", 100, 101, 0, 0}, {"2026-12-18", 102, 103, 0, 0}},
+		"SPX": {{"2026-12-18", 500, 501, 0, 0}}}
 	if err != nil || !reflect.DeepEqual(bars, wantBars) {
 		t.Fatalf("index bars = %+v (%v)", bars, err)
 	}

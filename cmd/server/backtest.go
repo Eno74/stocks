@@ -63,6 +63,8 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		"reset of the sleeves' capitals to their weights of the equity: off, monthly, grow, abs:<points> or rel:<fraction> (the engine never resets)")
 	gainsTax := f.Float64("gains-tax", 0, "tax of a sale's gain of the -gains-taxed symbols")
 	gainsTaxed := f.String("gains-taxed", "", "KRX symbols whose sales pay -gains-tax on their gain (domestic listings of foreign indices or bonds)")
+	stop := f.Float64("stop", 0, "broker stop: sell a holding whole once it trades this fraction below its average price (0: none)")
+	stopReentry := f.Int("stop-reentry", 30, "days a symbol a -stop sold is not bought again")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -88,10 +90,13 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		return err
 	}
 	for name, v := range map[string]float64{"fee-kr": *feeKR, "fee-us": *feeUS, "sell-tax": *sellTax, "dividend-tax": *dividendTax,
-		"gains-tax": *gainsTax} {
+		"gains-tax": *gainsTax, "stop": *stop} {
 		if !(v >= 0 && v < 1) {
 			return fmt.Errorf("-%s %v: want a fraction from 0 to below 1", name, v)
 		}
+	}
+	if *stopReentry < 0 {
+		return fmt.Errorf("-stop-reentry %d: want 0 or more days", *stopReentry)
 	}
 	ctx := context.Background()
 	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
@@ -118,7 +123,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		pool = market.Pool(watch)
 	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
-		Benchmark: *benchmark, Guard: guard, Rebalance: reset,
+		Benchmark: *benchmark, Guard: guard, Rebalance: reset, Stop: trading.StopRule{Width: *stop, Reentry: *stopReentry},
 		Costs: trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{},
 			GainsTax: *gainsTax, GainsTaxed: map[string]bool{}}}
 	for _, s := range strings.FieldsFunc(*gainsTaxed, func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -244,7 +249,7 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, p
 	for symbol, h := range prices {
 		ph := trading.PriceHistory{Market: h.Market, Currency: h.Currency, Bars: make([]trading.Bar, len(h.Bars))}
 		for i, b := range h.Bars {
-			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume}
+			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume, Low: b.Low}
 		}
 		data.Prices[symbol] = ph
 	}
@@ -468,6 +473,21 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 			}
 			fmt.Fprintln(out)
 		}
+	}
+	if cfg.Stop.Width > 0 {
+		gaps, bySymbol := 0, map[string]int{}
+		for _, s := range r.Stops {
+			bySymbol[s.Symbol]++
+			if s.Gap {
+				gaps++
+			}
+		}
+		fmt.Fprintf(out, "broker stop %.4g%% under a holding's average price, no re-entry for %d days: %d holdings sold (%d at an open "+
+			"under the trigger):", cfg.Stop.Width*100, cfg.Stop.Reentry, len(r.Stops), gaps)
+		for _, symbol := range slices.Sorted(maps.Keys(bySymbol)) {
+			fmt.Fprintf(out, " %s(%d)", symbol, bySymbol[symbol])
+		}
+		fmt.Fprintln(out)
 	}
 	fmt.Fprintf(out, "market checks on the stored indices' opening gaps: %d\n", len(r.MarketActions))
 	for _, a := range r.MarketActions {
