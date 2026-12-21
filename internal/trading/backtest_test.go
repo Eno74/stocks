@@ -86,11 +86,16 @@ func mixData(t *testing.T) BacktestData {
 	for i, bar := range data.Prices["BTUS"].Bars {
 		data.HighYield = append(data.HighYield, Observation{Date: bar.Date, Value: 4 + 1.6*math.Sin(float64(i)/37)})
 	}
+	// Estimates stored the day before each release.
+	before := func(date string) time.Time {
+		d, _ := time.ParseInLocation(shared.DateLayout, date, shared.NewYork)
+		return d.Add(-7 * time.Hour)
+	}
 	data.Earnings = []Earnings{
-		{Symbol: "BTUS", Date: "2023-01-25", Timing: "post", Estimate: 1, EPS: 1.2},
-		{Symbol: "BTUS", Date: "2023-04-25", Timing: "pre", Estimate: 1, EPS: 1.1},
-		{Symbol: "BTUS", Date: "2023-07-25", Timing: "", Estimate: 1, EPS: 1.3},
-		{Symbol: "BTUS", Date: "2023-10-25", Timing: "post", Estimate: 1, EPS: 0.9},
+		{Symbol: "BTUS", Date: "2023-01-25", Timing: "post", Estimate: 1, EstimateAt: before("2023-01-25"), EPS: 1.2},
+		{Symbol: "BTUS", Date: "2023-04-25", Timing: "pre", Estimate: 1, EstimateAt: before("2023-04-25"), EPS: 1.1},
+		{Symbol: "BTUS", Date: "2023-07-25", Timing: "", Estimate: 1, EstimateAt: before("2023-07-25"), EPS: 1.3},
+		{Symbol: "BTUS", Date: "2023-10-25", Timing: "post", Estimate: 1, EstimateAt: before("2023-10-25"), EPS: 0.9},
 	}
 	return data
 }

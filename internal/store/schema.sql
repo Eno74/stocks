@@ -272,6 +272,29 @@ CREATE TABLE IF NOT EXISTS stock_quarterly_eps (
   PRIMARY KEY (symbol, source, period_end)
 ) STRICT, WITHOUT ROWID;
 
+-- Analysts' mean estimate of a US fiscal quarter as Alpha Vantage gave it in the days before the announced
+-- earnings release (stock_release_estimates.go): each fetch one row, added and never changed or pruned, so
+-- the estimate before a release can be told from what Alpha Vantage shows after it (the earnings drift
+-- measures its surprise against these only). source 'calendar': the daily EARNINGS_CALENDAR row of every
+-- collected US symbol (tracked, grade universe, drift candidates), EPS in cents only; 'estimates': the
+-- EARNINGS_ESTIMATES fiscal-quarter row, with the analyst counts and the revenue estimate. period_end: the
+-- fiscal quarter's end; release_date: the New York date of the release as announced at the fetch, one to
+-- seven days after the fetch's New York date, and timing 'pre' or 'post', as the calendar announced them;
+-- fetched_at: Unix seconds of the fetch.
+CREATE TABLE IF NOT EXISTS stock_release_estimates (
+  symbol           TEXT    NOT NULL,
+  period_end       TEXT    NOT NULL,
+  source           TEXT    NOT NULL CHECK (source IN ('calendar', 'estimates')),
+  fetched_at       INTEGER NOT NULL,
+  release_date     TEXT    NOT NULL,
+  timing           TEXT    CHECK (timing IN ('pre', 'post')),
+  eps              REAL    NOT NULL,
+  eps_analysts     INTEGER,
+  revenue          REAL,
+  revenue_analysts INTEGER,
+  PRIMARY KEY (symbol, period_end, source, fetched_at)
+) STRICT, WITHOUT ROWID;
+
 -- Fiscal quarters of watchlist symbols behind the multiple valuation bands (stock_valuation.go), replaced per
 -- symbol at each fetch; the fetches are recorded in stock_event_fetches ('edgar-valuation', 'dart-valuation'),
 -- and rows whose fetch record was pruned are deleted. source 'edgar' (US, XBRL company facts) or 'dart'

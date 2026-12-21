@@ -43,6 +43,7 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	}
 	market.CollectAlso(trading.SleeveSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	market.KeepFilings(trading.FilingSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
+	market.WatchReleases(trading.EarningsSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	var engine *trading.Engine
 	var alerts *trading.Alerts
 	judged := slices.ContainsFunc(append(slices.Clone(cfg.Sleeves), trial.Sleeves...),
@@ -315,7 +316,8 @@ func tradingEarnings(market *stocks.Server) trading.EarningsFunc {
 		}
 		out := make([]trading.Earnings, 0, len(got))
 		for _, r := range got {
-			out = append(out, trading.Earnings{Symbol: r.Symbol, Date: r.Date, Timing: r.Timing, Estimate: r.Estimate, EPS: r.EPS})
+			out = append(out, trading.Earnings{Symbol: r.Symbol, Date: r.Date, Timing: r.Timing, Estimate: r.Estimate,
+				EstimateAt: r.EstimateAt, EPS: r.EPS})
 		}
 		return out, nil
 	}

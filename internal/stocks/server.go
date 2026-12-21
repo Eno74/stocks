@@ -67,9 +67,12 @@ type Server struct {
 	// with the tracked symbols and the comparison set of accounts with fewer than gradeMinPeers.
 	universe map[string][]string
 	// trading holds the symbols the auto-trading strategies read (CollectAlso), collected daily with
-	// the tracked ones; filings those whose stored filings are kept fresh for them (KeepFilings).
+	// the tracked ones; filings those whose stored filings are kept fresh for them (KeepFilings);
+	// releases those whose estimates are asked daily before each release and whose reports are fetched
+	// after it (WatchReleases).
 	trading  []string
 	filings  []string
+	releases []string
 	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
 	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
 	alertsOn atomic.Bool

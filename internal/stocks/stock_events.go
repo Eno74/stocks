@@ -108,6 +108,9 @@ type eventCollector struct {
 	failedAt map[string]time.Time
 	failed   map[string]bool // source id -> the last run had a failure
 	kickedAt time.Time
+	// estimatesNote is the last line refreshEstimates logged for a run without calls, so kicks do not
+	// repeat it.
+	estimatesNote string
 }
 
 func newEventCollector(s *Server) *eventCollector {
@@ -136,6 +139,15 @@ func nextEventRun(now time.Time) time.Time {
 }
 
 func (c *eventCollector) run(ctx context.Context) {
+	if c.estimates != nil {
+		if c.estimates.configured() {
+			log.Printf("alphavantage: on: earnings calendar daily, estimates at most %d and earnings at most %d of %d calls a day; "+
+				"estimates before releases of %d watched symbols", alphaVantageEstimateCalls, alphaVantageEarningsCalls,
+				alphaVantageDailyCalls, len(c.s.releases))
+		} else {
+			log.Print("alphavantage: off: ALPHAVANTAGE_API_KEY is not set (no US earnings dates, estimates or estimates before releases)")
+		}
+	}
 	c.collect(ctx, time.Now())
 	for {
 		timer := time.NewTimer(time.Until(nextEventRun(time.Now())))
@@ -202,6 +214,7 @@ func (c *eventCollector) collect(ctx context.Context, now time.Time) {
 		if err := c.estimates.refreshEstimates(ctx, c, us, now); err != nil {
 			log.Printf("estimates alphavantage: %v", err)
 		}
+		c.s.refreshReleaseReports(ctx, now)
 	}
 	if _, err := c.s.db.ExecContext(ctx, `DELETE FROM stock_event_fetches WHERE fetched_at < ?`,
 		now.Add(-stockEventPrune).Unix()); err != nil {

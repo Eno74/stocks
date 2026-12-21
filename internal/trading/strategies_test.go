@@ -382,10 +382,23 @@ func TestDualMomentumTop(t *testing.T) {
 
 // The drift holds a beaten estimate's symbol from the next regular session for 20 sessions, buys only
 // in the first two, sells at the end or on a miss, and rests where the reports are missing or stale.
+// Only an estimate stored before the release day counts.
 func TestEarningsDrift(t *testing.T) {
 	d := EarningsDrift{Candidates: []string{"ZZZZ", "YYYY"}, Hold: 20, Entry: 2}
-	beat := Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1.00, EPS: 1.10}
-	other := Earnings{Symbol: "YYYY", Date: "2027-01-21", Timing: "pre", Estimate: 2.00, EPS: 1.90}
+	// stored sets the estimate as fetched at New York time at ("YYYY-MM-DD HH:MM:SS").
+	stored := func(e Earnings, at string) Earnings {
+		e.EstimateAt = ny(t, at)
+		return e
+	}
+	// known: fetched the evening before the release.
+	known := func(e Earnings) Earnings {
+		e.EstimateAt = ny(t, e.Date+" 00:00:00").Add(-6*time.Hour - 30*time.Minute)
+		return e
+	}
+	beat := known(Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1.00, EPS: 1.10})
+	other := known(Earnings{Symbol: "YYYY", Date: "2027-01-21", Timing: "pre", Estimate: 2.00, EPS: 1.90})
+	unstored := beat
+	unstored.Estimate, unstored.EstimateAt = 0, time.Time{}
 	none := map[string]float64{}
 	held := map[string]float64{"ZZZZ": 1}
 	cost := map[string]float64{"ZZZZ": 28_000}
@@ -408,8 +421,17 @@ func TestEarningsDrift(t *testing.T) {
 		{name: "buys in the first session after a release after the close", d: d, now: "2027-01-27 10:00:00",
 			reports: []Earnings{beat, other}, targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
 		{name: "a release before the open starts that day", d: d, now: "2027-01-26 10:00:00",
-			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "pre", Estimate: 1, EPS: 1.1}, other},
+			reports: []Earnings{known(Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "pre", Estimate: 1, EPS: 1.1}), other},
 			targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
+		{name: "no estimate stored before the release: no beat, named", d: d, now: "2027-01-27 10:00:00",
+			reports: []Earnings{unstored, other}, targets: none,
+			rest: "1 of 2 candidates' latest reports have no estimate stored before the release"},
+		{name: "an estimate fetched on the release day does not count", d: d, now: "2027-01-27 10:00:00",
+			reports: []Earnings{stored(beat, "2027-01-26 08:00:00"), other}, targets: none,
+			rest: "1 of 2 candidates' latest reports have no estimate stored before the release"},
+		{name: "a position whose new report has no stored estimate ends", d: d, now: "2027-01-28 10:00:00", held: held, cost: cost,
+			reports: []Earnings{unstored, other}, targets: map[string]float64{"ZZZZ": 0},
+			rest: "1 of 2 candidates' latest reports have no estimate stored before the release"},
 		{name: "second session still buys", d: d, now: "2027-01-28 10:00:00", reports: []Earnings{beat, other},
 			targets: map[string]float64{"ZZZZ": 1}, leftover: 22_000},
 		{name: "third session holds and buys nothing", d: d, now: "2027-01-29 10:00:00", reports: []Earnings{beat, other},
@@ -420,10 +442,11 @@ func TestEarningsDrift(t *testing.T) {
 		{name: "the session after the span sells", d: d, now: "2027-02-25 10:00:00", reports: []Earnings{beat, other},
 			held: held, cost: cost, targets: map[string]float64{"ZZZZ": 0}},
 		{name: "a miss sells", d: d, now: "2027-01-29 10:00:00", held: held, cost: cost,
-			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1, EPS: 0.9}, other},
+			reports: []Earnings{known(Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 1, EPS: 0.9}), other},
 			targets: map[string]float64{"ZZZZ": 0}},
 		{name: "a tiny estimate is no beat", d: d, now: "2027-01-27 10:00:00",
-			reports: []Earnings{{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 0.005, EPS: 0.5}, other}, targets: none},
+			reports: []Earnings{known(Earnings{Symbol: "ZZZZ", Date: "2027-01-26", Timing: "post", Estimate: 0.005, EPS: 0.5}), other},
+			targets: none},
 		{name: "a share over the position budget is all leftover", d: d, now: "2027-01-27 10:00:00", reports: []Earnings{beat, other},
 			price: 50, targets: none, leftover: 50_000},
 		{name: "a candidate without reports is named", d: d, now: "2027-01-27 10:00:00", reports: []Earnings{beat},
@@ -431,8 +454,8 @@ func TestEarningsDrift(t *testing.T) {
 		{name: "no reports: rests and holds still", d: d, now: "2027-01-27 10:00:00", held: held, cost: cost,
 			targets: none, rest: "no candidate has a fresh earnings report"},
 		{name: "a stale report rests and its expired position ends", d: d, now: "2027-01-27 10:00:00", held: held, cost: cost,
-			reports: []Earnings{{Symbol: "ZZZZ", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1},
-				{Symbol: "YYYY", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1}},
+			reports: []Earnings{known(Earnings{Symbol: "ZZZZ", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1}),
+				known(Earnings{Symbol: "YYYY", Date: "2026-08-04", Timing: "post", Estimate: 1, EPS: 1.1})},
 			targets: map[string]float64{"ZZZZ": 0}, rest: "no candidate has a fresh earnings report"},
 		{name: "a position no candidate names ends", d: EarningsDrift{Candidates: []string{"YYYY"}, Hold: 20, Entry: 2},
 			now: "2027-01-27 10:00:00", reports: []Earnings{other}, held: held, cost: cost, targets: map[string]float64{"ZZZZ": 0}},

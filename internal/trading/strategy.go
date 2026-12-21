@@ -108,14 +108,23 @@ type Close struct {
 }
 
 // Earnings is one stored quarterly earnings report: the release's New York date, its timing ("pre"
-// before the open, "post" after the close, "" unknown), the mean analyst EPS estimate and the EPS as
-// reported, in the symbol's currency.
+// before the open, "post" after the close, "" unknown), the EPS as reported, and the mean analyst EPS
+// estimate of the quarter as the server stored it before the release, in the symbol's currency, with
+// when it was fetched (EstimateAt; zero: no estimate was stored before the release, Estimate is 0).
 type Earnings struct {
-	Symbol   string  `json:"symbol"`
-	Date     string  `json:"date"`
-	Timing   string  `json:"timing,omitempty"`
-	Estimate float64 `json:"estimate"`
-	EPS      float64 `json:"eps"`
+	Symbol     string    `json:"symbol"`
+	Date       string    `json:"date"`
+	Timing     string    `json:"timing,omitempty"`
+	Estimate   float64   `json:"estimate"`
+	EstimateAt time.Time `json:"estimateAt,omitzero"`
+	EPS        float64   `json:"eps"`
+}
+
+// estimateKnown reports whether r's estimate was fetched before its release day began in New York, the
+// only estimate a surprise is measured against: one fetched later may already know the result.
+func estimateKnown(r Earnings) bool {
+	day, err := time.ParseInLocation(shared.DateLayout, r.Date, shared.NewYork)
+	return err == nil && !r.EstimateAt.IsZero() && r.EstimateAt.Before(day)
 }
 
 // Grade is the composite grade of a symbol on its market-local trading day Date ('YYYY-MM-DD'), as

@@ -412,6 +412,19 @@ func FilingSymbols(sleeves []Sleeve) []string {
 	return out
 }
 
+// EarningsSymbols are the candidates of the earnings drift sleeves, sorted: the symbols whose estimates
+// the server stores before each release and whose reports it fetches after it.
+func EarningsSymbols(sleeves []Sleeve) []string {
+	var out []string
+	for _, s := range sleeves {
+		if d, ok := s.Strategy.(EarningsDrift); ok {
+			out = append(out, d.Candidates...)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
 // SleeveSymbols are the symbols the strategies of sleeves read, sorted: what the daily collection must
 // cover for them.
 func SleeveSymbols(sleeves []Sleeve) []string {

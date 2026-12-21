@@ -319,6 +319,7 @@ func TestDecisionLeaks(t *testing.T) {
 		Notices:   []Notice{{Symbol: "A", Date: "2027-01-05", Kind: NoticeEarningsDue}},
 		Filings:   map[string]FilingCover{"A": {ReadAt: at}},
 		HighYield: []Observation{{Date: "2026-12-18"}},
+		Earnings:  []Earnings{{Symbol: "C", Date: "2026-12-18", Estimate: 1, EstimateAt: at.Add(-72 * time.Hour), EPS: 1.1}},
 	}
 	if got := rec.Leaks(in); len(got) != 0 {
 		t.Fatalf("leaks = %v", got)
@@ -326,12 +327,14 @@ func TestDecisionLeaks(t *testing.T) {
 	rec.Snapshot.InputsAt, rec.Snapshot.FillsAt = later, later
 	in.Daily["B"] = []Close{{Date: "2026-12-22"}}
 	in.Grades["A"] = append(in.Grades["A"], Grade{Date: "2026-12-22"})
-	in.Earnings = []Earnings{{Symbol: "A", Date: "2026-12-22"}}
+	// An estimate fetched after the decision is a leak even for a report out before it.
+	in.Earnings = []Earnings{{Symbol: "A", Date: "2026-12-22"}, {Symbol: "C", Date: "2026-12-18", Estimate: 1, EstimateAt: later, EPS: 1.1}}
 	in.Notices = append(in.Notices, Notice{Symbol: "A", Date: "2026-12-22", Kind: NoticeOffering})
 	in.Filings["A"] = FilingCover{ReadAt: later}
 	in.HighYield = append(in.HighYield, Observation{Date: "2026-12-22"})
 	rec.Output.Targets = []TargetRecord{{Symbol: "A", Check: &CheckRecord{Sleeve: Book{Now: at}, Account: Book{Now: at}, BookAt: later}}}
-	want := []string{"daily B", "earnings A", "filings A", "fills", "grades A", "high-yield spread", "inputs", "notice A", "orderbook A"}
+	want := []string{"daily B", "earnings A", "earnings estimate C", "filings A", "fills", "grades A", "high-yield spread", "inputs",
+		"notice A", "orderbook A"}
 	if got := rec.Leaks(in); !reflect.DeepEqual(got, want) {
 		t.Fatalf("leaks = %v, want %v", got, want)
 	}
