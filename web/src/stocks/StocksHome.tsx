@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import { caches } from '../lib/cache.ts';
-import { kstToday, marketEvents, regularSessionOpen, weekdaysOf } from './marketSchedule.ts';
+import { kstToday, marketEvents, regularSessionOpen } from './marketSchedule.ts';
 import { type StockSub, stocksHash } from '../lib/route.ts';
 import { Grid } from '../layout/Grid.tsx';
 import { useRailColumn, Workspace } from '../layout/Workspace.tsx';
@@ -8,7 +8,7 @@ import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
 import { AlertSettingsCard } from './Alerts.tsx';
 import { GradeBacktestCard } from './GradeBacktest.tsx';
-import { WeekSchedule } from './MarketSchedule.tsx';
+import { UPCOMING_DAYS, UpcomingSchedule } from './MarketSchedule.tsx';
 import { MarketWeatherPanel } from './MarketWeather.tsx';
 import { NewsCard } from './NewsCard.tsx';
 import { SentimentCard } from './SentimentCard.tsx';
@@ -67,33 +67,34 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
   const flows = useMarketFlows();
 
   const grids: Record<HomeSectionId, ReactNode> = {
-    // The treemap beside the auto-trading state, the week strip across, then news beside the alerts.
+    // The auto-trading state across, the treemap beside the upcoming list, then news beside the alerts.
+    // In a column narrower than 600px every card takes the full width in this order.
     today: (
       <Grid
         rows={[
+          [{ size: 'F', cards: { trading: <TradingHomeCard /> } }],
           [
             { size: 'L', cards: { heatmap: <HeatmapCard returns={returns} selected={selected} onOpen={onOpen} /> } },
-            { size: 'S', cards: { trading: <TradingHomeCard /> } },
-          ],
-          [{
-            size: 'F',
-            cards: {
-              upcoming: (
-                <Card
-                  title="다가오는 일정"
-                  meta={
-                    <>
-                      <span className="stocks-sub">{(weekdaysOf(today)[0] ?? today) > today ? '다음 주' : '이번 주'}, 굵은 선은 관심 종목</span>
-                      <a className="card-meta-link" href={stocksHash('schedule')}>장기 일정 보기</a>
-                    </>
-                  }
-                  summary={`오늘 ${todayEvents}건`}
-                >
-                  <WeekSchedule />
-                </Card>
-              ),
+            {
+              size: 'S',
+              cards: {
+                upcoming: (
+                  <Card
+                    title="다가오는 일정"
+                    meta={
+                      <>
+                        <span className="stocks-sub">{UPCOMING_DAYS}일 안, 굵은 선은 관심 종목</span>
+                        <a className="card-meta-link" href={stocksHash('schedule')}>장기 일정 보기</a>
+                      </>
+                    }
+                    summary={`오늘 ${todayEvents}건`}
+                  >
+                    <UpcomingSchedule />
+                  </Card>
+                ),
+              },
             },
-          }],
+          ],
           [
             { size: 'M', cards: { news: <NewsCard title="내 종목 뉴스" limit={5} feed /> } },
             { size: 'M', cards: { alerts: <AlertSettingsCard onOpen={onOpen} /> } },

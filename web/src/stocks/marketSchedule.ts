@@ -91,13 +91,6 @@ function weekday(date: string): number {
   return new Date(`${date}T00:00:00Z`).getUTCDay();
 }
 
-/** Monday to Friday of the week of `today`; on a Saturday or Sunday, of the week ahead. */
-export function weekdaysOf(today: string): string[] {
-  const day = weekday(today);
-  const monday = addDays(today, day === 0 ? 1 : day === 6 ? 2 : 1 - day);
-  return [0, 1, 2, 3, 4].map((i) => addDays(monday, i));
-}
-
 function nthWeekday(year: number, month: number, dow: number, n: number): string {
   const first = weekday(ymd(year, month, 1));
   return ymd(year, month, 1 + ((dow - first + 7) % 7) + (n - 1) * 7);
