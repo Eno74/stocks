@@ -6,9 +6,10 @@ import {
 import type { GradeFactor, StockGrade } from './model.ts';
 
 const UNTESTED = '참고만: 검증할 만큼 기록이 쌓이지 않아 등급에 넣지 않습니다';
-const NO_SIGNAL = '참고만: 10년 백테스트에서 미국 종목의 수익률을 가르지 못해 등급에 넣지 않습니다';
+const NO_SIGNAL = '참고만: 10년 백테스트에서 수익률을 가르지 못해 등급에 넣지 않습니다';
+const ONE_FACTOR = '모멘텀 한 요인의 순위만으로 매긴 등급입니다. 다른 요인은 검증에서 수익률을 가르지 못했거나 검증할 기록이 모자라 참고로만 보여 줍니다.';
 
-/** Graded as a domestic stock's factors are: momentum, value and quality. */
+/** Graded as a domestic grade cached from model 6 was: momentum, value and quality averaged. */
 function isGraded(id: GradeFactor['id']): boolean {
   return id === 'momentum' || id === 'value' || id === 'quality';
 }
@@ -112,15 +113,25 @@ describe('grade factors', () => {
   it('calls a grade composite only when it averaged several factors', () => {
     expect(gradeTitle(grade)).toBe('종합 등급');
     expect(gradeMakeup(grade)).toBe('모멘텀·밸류·퀄리티 3개 요인의 순위를 같은 비중으로 평균한 등급입니다.');
-    // A US grade is momentum alone, whatever reference factors have values.
-    const us = { ...grade, symbol: 'AAPL', factors: grade.factors.map((f) => ({ ...f, graded: f.id === 'momentum' })) };
-    expect(gradeTitle(us)).toBe('모멘텀 등급');
-    expect(gradeMakeup(us)).toBe('모멘텀 한 요인의 순위만으로 매긴 등급입니다. 미국 종목은 검증에서 다른 요인이 수익률을 가르지 못해 넣지 않습니다.');
-    // A domestic stock without fundamentals (an ETF) is graded on momentum alone too.
-    const etf = { ...grade, factors: grade.factors.map((f) => (f.id === 'value' || f.id === 'quality' ? factor(f.id, null) : f)) };
-    expect(gradeTitle(etf)).toBe('모멘텀 등급');
-    expect(gradeMakeup(etf)).toBe('모멘텀 한 요인의 순위만으로 매긴 등급입니다. 다른 요인은 이 종목의 자료가 없어 빠졌습니다.');
+    // A grade of either market is momentum alone, whatever reference factors have values.
+    for (const symbol of ['005930', 'AAPL']) {
+      const one = { ...grade, symbol, factors: grade.factors.map((f) => ({ ...f, graded: f.id === 'momentum' })) };
+      expect(gradeTitle(one)).toBe('모멘텀 등급');
+      expect(gradeMakeup(one)).toBe(ONE_FACTOR);
+    }
     expect(gradeTitle(undefined)).toBe('등급');
+  });
+
+  it('marks domestic value and quality as reference that did not separate returns', () => {
+    const factors = grade.factors.map((f) => ({ ...f, graded: f.id === 'momentum' }));
+    const kr = factorSummary({ ...grade, factors });
+    expect([kr.used, kr.total]).toEqual([1, 1]);
+    expect(kr.rows.slice(1).map((r) => r.detail)).toEqual([
+      `45일 안의 컨센서스가 없습니다 · ${UNTESTED}`,
+      `12개월 선행 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`,
+      `ROE +12.3% · 관심 종목 중 상위 25% · ${NO_SIGNAL}`,
+      `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`,
+    ]);
   });
 
   it('names the US stand-ins and marks every US factor but momentum as reference', () => {

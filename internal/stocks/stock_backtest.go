@@ -35,7 +35,7 @@ import (
 //
 // Only momentum has a past: consensus, fundamentals and flows begin with their collection
 // (fundamentals are kept 213 days, flows 223), so the backtest grades on momentum alone. That is the
-// whole US grade, and one of the three graded domestic factors.
+// whole grade of both markets.
 
 const (
 	backtestStep = 21
