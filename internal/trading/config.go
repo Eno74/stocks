@@ -86,6 +86,11 @@ const (
 	defaultCreditCut   = 0
 	defaultCreditLevel = 5
 	defaultCreditRise  = 1
+	// The dual momentum's trend test (docs/trading.md 9), off unless the owner names it: a pick against
+	// its 10-month moving average (Faber's), at most 12 months as the engine reads about 14 months of
+	// closes (dailySpan).
+	defaultMomentumMAMonths = 10
+	maxMomentumMAMonths     = 12
 )
 
 // sp500Listings are the KRX listings among the sleeves' default and optional symbols whose index is the
@@ -296,6 +301,19 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				}
 			}
 			if !ok {
+				continue
+			}
+			switch filter := strings.TrimSpace(get("STOCKS_TRADING_MOMENTUM_FILTER")); filter {
+			case "", "cash":
+			case "ma", "both":
+				m.Trend.Both = filter == "both"
+				if m.Trend.Months, ok = intOf(get, "STOCKS_TRADING_MOMENTUM_MA_MONTHS", defaultMomentumMAMonths, 2, maxMomentumMAMonths); !ok {
+					problems = append(problems, fmt.Sprintf("STOCKS_TRADING_MOMENTUM_MA_MONTHS is not 2 to %d: the momentum sleeve is left out",
+						maxMomentumMAMonths))
+					continue
+				}
+			default:
+				problems = append(problems, "STOCKS_TRADING_MOMENTUM_FILTER is not cash, ma or both: the momentum sleeve is left out")
 				continue
 			}
 			s.Strategy = m
