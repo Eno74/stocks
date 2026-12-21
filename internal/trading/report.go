@@ -262,7 +262,8 @@ func (a *API) dayRange(r *http.Request, days, limit int) (from, to string, start
 
 func signalOut(s Signal) signalJSON {
 	return signalJSON{ID: s.ID, Sleeve: s.Sleeve, Strategy: s.Strategy, Version: s.Version, Mode: s.Mode, AsOf: *stamp(s.AsOf),
-		Symbol: s.Symbol, TargetKind: s.TargetKind, Target: s.Target, Evidence: rawJSON(s.Evidence), CreatedAt: *stamp(s.CreatedAt)}
+		Symbol: s.Symbol, TargetKind: s.TargetKind, Target: s.Target, Evidence: rawJSON(s.Evidence), CreatedAt: *stamp(s.CreatedAt),
+		Note: rawJSON(s.Note)}
 }
 
 func auditOut(e AuditEntry) auditJSON {

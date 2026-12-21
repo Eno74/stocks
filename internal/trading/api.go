@@ -79,6 +79,7 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("GET /api/trading/audit", authed(a.getAudit))
 	mux.HandleFunc("GET /api/trading/performance", authed(a.getPerformance))
 	mux.HandleFunc("GET /api/trading/log", authed(a.getLog))
+	mux.HandleFunc("GET /api/trading/fills", authed(a.getFills))
 	mux.HandleFunc("GET /api/trading/limits", authed(a.getLimits))
 	mux.HandleFunc("PUT /api/trading/limits", authed(a.putLimit))
 	mux.HandleFunc("GET /api/trading/universe", authed(a.getUniverse))
@@ -710,6 +711,8 @@ type signalJSON struct {
 	Target     float64         `json:"target"`
 	Evidence   json.RawMessage `json:"evidence"`
 	CreatedAt  string          `json:"createdAt"`
+	// Note is what the engine saw around the order (SignalNote), null for none.
+	Note json.RawMessage `json:"note"`
 }
 
 // getSignals is the strategy signals of one trading day, oldest first.

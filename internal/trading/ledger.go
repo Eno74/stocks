@@ -206,6 +206,25 @@ type Signal struct {
 	Target     float64
 	Evidence   json.RawMessage
 	CreatedAt  time.Time
+	// Note is what the engine saw around the order it made of the target (SignalNote JSON), nil for
+	// none: a signal of a backtest or written before notes were kept.
+	Note json.RawMessage
+}
+
+// SignalNote is what the engine saw around the order it made of a signal's target, kept with the
+// signal so the chart can tell why a fill happened after the decision ledger is pruned: Rest is the
+// strategy's reason to hold still in whole or part that check (a veto of other picks, the credit rule),
+// Held the sleeve's shares, Want the shares the target asks, Shares those after the adjustment of new
+// buys, Order the order's shares before the risk check (cut to the order amount limit), and Multiplier
+// and Source the adjustment when it cut new buys.
+type SignalNote struct {
+	Rest       string  `json:"rest,omitempty"`
+	Held       float64 `json:"held"`
+	Want       float64 `json:"want"`
+	Shares     float64 `json:"shares"`
+	Order      float64 `json:"order"`
+	Multiplier float64 `json:"multiplier,omitempty"`
+	Source     string  `json:"source,omitempty"`
 }
 
 // Intent is one order the executor decided for a sleeve.
@@ -514,11 +533,15 @@ func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEn
 
 // RecordSignal appends a signal and returns its id.
 func (l *Ledger) RecordSignal(ctx context.Context, s Signal) (int64, error) {
+	var note sql.NullString
+	if len(s.Note) > 0 {
+		note = sql.NullString{String: string(s.Note), Valid: true}
+	}
 	res, err := l.db.ExecContext(ctx, `INSERT INTO trade_signals (sleeve, strategy, version, mode, as_of, symbol, target_kind, target,
-			evidence, created_at, book)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			evidence, created_at, book, note)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.Sleeve, s.Strategy, s.Version, s.Mode, s.AsOf.UnixMilli(), s.Symbol, s.TargetKind, s.Target, string(s.Evidence),
-		s.CreatedAt.UnixMilli(), l.book)
+		s.CreatedAt.UnixMilli(), l.book, note)
 	if err != nil {
 		return 0, err
 	}
@@ -527,9 +550,13 @@ func (l *Ledger) RecordSignal(ctx context.Context, s Signal) (int64, error) {
 
 // Signals reads the signals created in [from, to), oldest first.
 func (l *Ledger) Signals(ctx context.Context, from, to time.Time) ([]Signal, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT id, sleeve, strategy, version, mode, as_of, symbol, target_kind, target, evidence, created_at
-		FROM trade_signals WHERE book = ? AND created_at >= ? AND created_at < ? ORDER BY created_at, id`,
-		l.book, from.UnixMilli(), to.UnixMilli())
+	return l.signals(ctx, `created_at >= ? AND created_at < ? ORDER BY created_at, id`, from.UnixMilli(), to.UnixMilli())
+}
+
+// signals reads the signals of l's book that match where (after "WHERE book = ? AND ").
+func (l *Ledger) signals(ctx context.Context, where string, args ...any) ([]Signal, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT id, sleeve, strategy, version, mode, as_of, symbol, target_kind, target, evidence,
+		created_at, note FROM trade_signals WHERE book = ? AND `+where, append([]any{l.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -539,11 +566,15 @@ func (l *Ledger) Signals(ctx context.Context, from, to time.Time) ([]Signal, err
 		var s Signal
 		var asOf, created int64
 		var evidence []byte
+		var note sql.NullString
 		if err := rows.Scan(&s.ID, &s.Sleeve, &s.Strategy, &s.Version, &s.Mode, &asOf, &s.Symbol, &s.TargetKind, &s.Target,
-			&evidence, &created); err != nil {
+			&evidence, &created, &note); err != nil {
 			return nil, err
 		}
 		s.AsOf, s.CreatedAt, s.Evidence = time.UnixMilli(asOf), time.UnixMilli(created), evidence
+		if note.Valid {
+			s.Note = json.RawMessage(note.String)
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()

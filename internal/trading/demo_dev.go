@@ -41,19 +41,29 @@ type demoOrder struct {
 	// sent, "skip" wide to the window's end, the buy skipped for the day (spread.go).
 	book     string
 	evidence map[string]float64 // the strategy's evidence
+	note     *SignalNote        // what the engine saw around the order; nil for none
 }
 
 var demoOrders = []demoOrder{
 	{ago: 72 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled,
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 0, "price_krw": 21_100}},
 	{ago: 72*time.Hour - 2*time.Minute, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 7, price: 104_900, end: EventFilled,
-		evidence: map[string]float64{"capital_krw": 750_000, "cost_krw": 0, "price_krw": 104_900}},
+		evidence: map[string]float64{"capital_krw": 750_000, "cost_krw": 0, "price_krw": 104_900},
+		note:     &SignalNote{Want: 7, Shares: 7, Order: 7}},
+	// The momentum sleeve parks the slot its second candidate does not take in the cash ETF, the same day.
+	{ago: 72*time.Hour - 4*time.Minute, sleeve: "momentum", symbol: "0DTF02", side: SideBuy, qty: 3, price: 104_950, end: EventFilled,
+		evidence: map[string]float64{"return_0DTF03": 0.021, "return_0DTF04": 0.124, "cash_return": 0.031, "candidates": 2, "picks": 1,
+			"budget_krw": 375_000, "cost_krw": 0, "price_krw": 104_950},
+		note: &SignalNote{Want: 3, Shares: 3, Order: 3}},
 	{ago: 49 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 4, price: 21_300, end: EventFilled, book: "held",
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 253_200, "price_krw": 21_300}},
-	{ago: 48 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 25, price: 18_400, end: EventFilled,
-		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_400}},
+	{ago: 48 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 20, price: 18_400, end: EventFilled,
+		evidence: map[string]float64{"return_0DTF03": 0.021, "return_0DTF04": 0.124, "cash_return": 0.031, "candidates": 2, "picks": 1,
+			"price_krw": 18_400},
+		note: &SignalNote{Want: 20, Shares: 20, Order: 20}},
 	{ago: 47 * time.Hour, sleeve: "drift", symbol: "ACM1", side: SideBuy, qty: 1, price: 40.1, end: EventFilled, fx: 1_380,
-		evidence: map[string]float64{"session": 0, "estimate": 0.82, "eps": 0.91, "surprise": 0.1098}},
+		evidence: map[string]float64{"session": 0, "estimate": 0.82, "eps": 0.91, "surprise": 0.1098},
+		note:     &SignalNote{Want: 1, Shares: 1, Order: 1}},
 	{ago: 30 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 5, price: 18_300, end: EventCanceled,
 		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_300}},
 	{ago: 27 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 5, price: 18_350, end: EventRejected, book: "skip",
@@ -61,9 +71,32 @@ var demoOrders = []demoOrder{
 	{ago: 26 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 3, price: 21_900, end: EventRejected,
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_900}},
 	{ago: 3 * time.Hour, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled,
-		evidence: map[string]float64{"capital_krw": 1_100_000, "price_krw": 105_600}},
+		evidence: map[string]float64{"capital_krw": 1_100_000, "budget_krw": 640_000, "cost_krw": 734_300, "price_krw": 105_600},
+		note:     &SignalNote{Held: 7, Want: 6, Shares: 6, Order: 1}},
+	// The stocks sleeve's best pick, which the reviewer passed; the next pick waits on its results release.
+	{ago: 2 * time.Hour, sleeve: "stocks", symbol: "ACM1", side: SideBuy, qty: 1, price: 41.0, end: EventFilled, fx: 1_385,
+		evidence: map[string]float64{"month_end": 20261130, "rank": 1, "grade": 2, "score": 0.91, "picks": 2, "budget_krw": 100_000,
+			"cost_krw": 0, "price_krw": 56_785},
+		note: &SignalNote{Rest: "1 of 2 picks wait on a veto (earnings 1)", Want: 1, Shares: 1, Order: 1}},
 	{ago: 10 * time.Minute, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 2, price: 21_450, end: EventAccepted,
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_450}},
+}
+
+// demoTrialOrders are book B's made-up orders: the same as book A's but the momentum sleeve's new buy,
+// which the EWMA cut makes smaller, each half a minute after book A's.
+var demoTrialOrders = []demoOrder{
+	{ago: 72*time.Hour - 30*time.Second, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled,
+		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 0, "price_krw": 21_100}},
+	{ago: 72*time.Hour - 150*time.Second, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 7, price: 104_900, end: EventFilled,
+		evidence: map[string]float64{"capital_krw": 750_000, "cost_krw": 0, "price_krw": 104_900},
+		note:     &SignalNote{Want: 7, Shares: 7, Order: 7}},
+	{ago: 48*time.Hour - 30*time.Second, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 13, price: 18_400, end: EventFilled,
+		evidence: map[string]float64{"return_0DTF03": 0.021, "return_0DTF04": 0.124, "cash_return": 0.031, "candidates": 2, "picks": 1,
+			"price_krw": 18_400},
+		note: &SignalNote{Want: 20, Shares: 13, Order: 13, Multiplier: 0.68, Source: "ewma"}},
+	{ago: 3*time.Hour - 30*time.Second, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled,
+		evidence: map[string]float64{"capital_krw": 1_100_000, "budget_krw": 640_000, "cost_krw": 734_300, "price_krw": 105_600},
+		note:     &SignalNote{Held: 7, Want: 6, Shares: 6, Order: 1}},
 }
 
 // demoDaily is the made-up daily closes of the dca sleeve's symbol, the benchmark of the performance
@@ -230,6 +263,15 @@ func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Ti
 		AuditMode, now.Add(-74*time.Hour)); err != nil {
 		return err
 	}
+	strategies := map[string]Strategy{}
+	for _, s := range sleeves {
+		strategies[s.ID] = s.Strategy
+	}
+	for i, o := range demoTrialOrders {
+		if err := seedDemoOrder(ctx, l, strategies[o.sleeve], o, now.Add(-o.ago), "B"+strconv.Itoa(i+1)); err != nil {
+			return err
+		}
+	}
 	unrealized := map[string][2]float64{"dca": {1_800, 1_100}, "cash": {600, 900}, "momentum": {1_400, 600}, "drift": {-900, -1_400}, "stocks": {300, -500}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
 		for _, s := range sleeves {
@@ -318,8 +360,15 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 	if err != nil {
 		return err
 	}
+	var note []byte
+	if o.note != nil {
+		if note, err = json.Marshal(o.note); err != nil {
+			return err
+		}
+	}
 	signal, err := l.RecordSignal(ctx, Signal{Sleeve: o.sleeve, Strategy: s.Name(), Version: s.Version(), Mode: ModePaper,
-		AsOf: at.Add(-2 * time.Second), Symbol: o.symbol, TargetKind: TargetQuantity, Target: o.qty, Evidence: evidence, CreatedAt: at})
+		AsOf: at.Add(-2 * time.Second), Symbol: o.symbol, TargetKind: TargetQuantity, Target: o.qty, Evidence: evidence, CreatedAt: at,
+		Note: note})
 	if err != nil {
 		return err
 	}

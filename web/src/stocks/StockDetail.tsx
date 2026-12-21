@@ -39,6 +39,9 @@ import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from 
 import { formatFlowAmount } from './flows.ts';
 import { gradeText } from './grades.ts';
 import { useCached } from '../lib/useCached.ts';
+import type { TradingBookId, TradingFill } from '../lib/model.ts';
+import { getTradingFills } from '../lib/trading.ts';
+import { BOOK_NAME, TRADE_PATH } from './tradeMarks.ts';
 import { CacheStatus } from '../ui/CacheStatus.tsx';
 import { Card, CardState } from '../ui/Card.tsx';
 import { SaveMessage, Toast } from '../ui/SaveStatus.tsx';
@@ -82,8 +85,8 @@ const PERIOD_LABEL: Readonly<Record<PeriodId, string>> = {
   '3Y': '3년',
 };
 
-/** What the chart draws: its overlays and panes, the filing marks and the one-month range cone. */
-type ChartToggles = ChartShow & { marks: boolean; range: boolean };
+/** What the chart draws: its overlays and panes, the filing and fill marks and the one-month range cone. */
+type ChartToggles = ChartShow & { marks: boolean; trades: boolean; range: boolean };
 
 const TOGGLES: readonly { id: keyof ChartToggles; label: string; extra?: boolean }[] = [
   { id: 'ma', label: '이동평균' },
@@ -91,6 +94,7 @@ const TOGGLES: readonly { id: keyof ChartToggles; label: string; extra?: boolean
   { id: 'volume', label: '거래량' },
   { id: 'rsi', label: 'RSI' },
   { id: 'marks', label: '공시·실적 표시' },
+  { id: 'trades', label: '매수·매도 표시' },
   { id: 'range', label: '1개월 범위', extra: true },
 ];
 
@@ -202,6 +206,28 @@ function useCandles(accountId: number, symbol: string | null, interval: StockInt
   return state.kind !== 'loading' && state.key === key ? state : LOADING;
 }
 
+/**
+ * The paper books' fills of symbol for the chart's marks, read again on every tick. Empty while loading and when the
+ * read fails: the marks are an extra and their absence breaks nothing.
+ */
+function useTradingFills(symbol: string | null, tick: number | null): readonly TradingFill[] {
+  const [state, setState] = useState<{ symbol: string; fills: readonly TradingFill[] } | null>(null);
+  useEffect(() => {
+    if (symbol === null) return;
+    void tick;
+    let current = true;
+    getTradingFills(symbol).then(
+      (data) => { if (current) setState({ symbol, fills: data.fills }); },
+      () => { if (current) setState({ symbol, fills: [] }); },
+    );
+    return () => { current = false; };
+  }, [symbol, tick]);
+  return state?.symbol === symbol ? state.fills : NO_FILLS;
+}
+
+const NO_FILLS: readonly TradingFill[] = [];
+const BOTH_BOOKS: ReadonlySet<TradingBookId> = new Set(['A', 'B']);
+
 /** Stored fundamentals of symbol, read again on every tick so a first collection shows up. */
 function useFundamentals(symbol: string | null, tick: number | null): FundamentalsState | null {
   const [state, setState] = useState<FundamentalsState | null>(null);
@@ -242,7 +268,9 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   const [periodId, setPeriodId] = useState<PeriodId>('3M');
   const [interval, setChartInterval] = useState<StockInterval>('day');
   const minuteDays = MINUTE_PERIODS.find((p) => p.id === periodId)?.days ?? 1;
-  const [show, setShow] = useState<ChartToggles>({ ma: true, cloud: false, volume: true, rsi: true, marks: true, range: true });
+  const [show, setShow] = useState<ChartToggles>({ ma: true, cloud: false, volume: true, rsi: true, marks: true, trades: true, range: true });
+  // The paper books whose fills the chart marks; the switch shows only while both have fills of the symbol.
+  const [books, setBooks] = useState<ReadonlySet<TradingBookId>>(BOTH_BOOKS);
   const [large, setLarge] = useState(false);
   // Phones keep the minute intervals and 일목균형표 behind 더보기 so the chart's switches take two lines.
   const [chartMore, setChartMore] = useState(false);
@@ -254,6 +282,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   const tick = useCached(caches.stocksIndices).fetchedAt;
   const events = useCached(caches.stocksEvents).data;
   const disclosures = useDisclosures(symbol, tick);
+  const fills = useTradingFills(symbol, tick);
   const [kinds, setKinds] = useState<ReadonlySet<StockDisclosureKind>>(DEFAULT_DISCLOSURE_KINDS);
   // The date a timeline entry pointed the chart at, for the symbol it belongs to.
   const [focus, setFocus] = useState<{ symbol: string; date: string } | null>(null);
@@ -379,6 +408,13 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
 
   const today = kstToday(new Date());
   const marks = show.marks && disclosures?.kind === 'done' ? chartMarks(disclosures.data.items, kinds, today) : [];
+  const fillBooks = new Set(fills.map((f) => f.book));
+  const shownFills = show.trades ? fills.filter((f) => books.has(f.book)) : NO_FILLS;
+  const toggleBook = (book: TradingBookId) => setBooks((current) => {
+    const next = new Set(current);
+    if (!next.delete(book)) next.add(book);
+    return next;
+  });
   const focusDate = focus?.symbol === symbol ? focus.date : null;
 
   const toggleKind = (kind: StockDisclosureKind) => setKinds((current) => {
@@ -607,7 +643,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
                   </div>
                   {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a row of checkboxes */}
                   <div className="stocks-chart-toggles" role="group" aria-label="지표와 표시">
-                    {TOGGLES.map((item) => (
+                    {TOGGLES.filter((item) => item.id !== 'trades' || fills.length > 0).map((item) => (
                       <label key={item.id} className={item.extra ? 'is-extra' : undefined}>
                         <input
                           type="checkbox"
@@ -619,6 +655,19 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
                       </label>
                     ))}
                   </div>
+                  {show.trades && fillBooks.size > 1 && (
+                    // biome-ignore lint/a11y/useSemanticElements: a fieldset would add form semantics to a toolbar of toggle buttons
+                    <div className="stocks-segment stocks-trade-books" role="group" aria-label="표시할 장부">
+                      {(['A', 'B'] as const).map((book) => (
+                        <button key={book} type="button" aria-pressed={books.has(book)} onClick={() => toggleBook(book)}>
+                          <svg className={`stocks-trade-key is-buy is-book-${book.toLowerCase()}`} viewBox="0 0 16 16" aria-hidden="true">
+                            <path d={TRADE_PATH.buy} />
+                          </svg>
+                          {BOOK_NAME[book]}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <button type="button" className="pill pill-quiet stocks-chart-more" aria-expanded={chartMore}
                     onClick={() => setChartMore((open) => !open)}>
                     {chartMore ? '접기' : '더보기'}
@@ -654,6 +703,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
                         range={isMinuteInterval(interval) || !show.range ? null : range}
                         show={show}
                         marks={marks}
+                        fills={shownFills}
                         focus={focusDate}
                         reference={reference}
                         large={large}

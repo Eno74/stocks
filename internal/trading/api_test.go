@@ -563,3 +563,73 @@ func TestAPILogSpansDays(t *testing.T) {
 	a.call("GET", "/api/trading/log?from=2026-09-22&to=2026-12-22", "", http.StatusOK, nil)
 	a.call("GET", "/api/trading/log?to=12/22", "", http.StatusBadRequest, nil)
 }
+
+// The fills of a symbol come from both books, the latest first, each with its signal and the note the
+// engine kept; intents without a fill and other symbols are left out.
+func TestAPIFills(t *testing.T) {
+	ctx := context.Background()
+	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
+	a.startAndFill()
+
+	// Book B: a buy of which 3 shares filled, written without a note, a rejected one and a fill of another
+	// symbol.
+	b := NewBookLedger(a.db, BookB)
+	at := a.clock.Add(time.Hour)
+	sig, err := b.RecordSignal(ctx, Signal{Sleeve: "core", Strategy: "fixed", Version: 1, Mode: ModePaper, AsOf: at, Symbol: "A000001",
+		TargetKind: TargetQuantity, Target: 5, Evidence: []byte(`{}`), CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, in := range []Intent{
+		{ClientOrderID: "b-1", Sleeve: "core", SignalID: sig, Symbol: "A000001", Quantity: 5, RiskPassed: true},
+		{ClientOrderID: "b-2", Sleeve: "core", Symbol: "A000001", Quantity: 5},
+		{ClientOrderID: "b-3", Sleeve: "core", Symbol: "A000002", Quantity: 5, RiskPassed: true},
+	} {
+		in.Broker, in.Mode, in.Market, in.Currency, in.Side, in.OrderType = BrokerPaper, ModePaper, "KR", "KRW", SideBuy, OrderLimit
+		in.LimitPrice, in.ExpectedAmount, in.Risk, in.CreatedAt = 10_100, in.Quantity*10_100, []byte(`{}`), at
+		id, err := b.RecordIntent(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !in.RiskPassed {
+			continue
+		}
+		for _, e := range []OrderEvent{{Kind: EventSent}, {Kind: EventAccepted, BrokerOrderID: "p"},
+			{Kind: EventPartiallyFilled, FilledQuantity: 3, AvgPrice: 10_050, FX: 1, BrokerOrderID: "p"}} {
+			e.IntentID, e.At = id, at.Add(time.Duration(i+1)*time.Minute)
+			if _, err := b.AppendEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var got struct {
+		Symbol string     `json:"symbol"`
+		Fills  []fillJSON `json:"fills"`
+	}
+	a.call("GET", "/api/trading/fills?symbol=A000001", "", http.StatusOK, &got)
+	if got.Symbol != "A000001" || len(got.Fills) != 2 {
+		t.Fatalf("fills = %+v", got)
+	}
+	if f := got.Fills[0]; f.Book != BookB || f.Quantity != 3 || f.Price != 10_050 || f.Date != "2026-12-21" ||
+		f.Intent.Signal == nil || string(f.Intent.Signal.Note) != "null" || f.Review != nil {
+		t.Fatalf("book B fill = %+v", f)
+	}
+	f := got.Fills[1]
+	if f.Book != BookA || f.Quantity != 20 || f.Intent.State != StateFilled || f.Intent.Side != SideBuy || f.Intent.Signal == nil {
+		t.Fatalf("book A fill = %+v", f)
+	}
+	var note SignalNote
+	if err := json.Unmarshal(f.Intent.Signal.Note, &note); err != nil || note.Held != 0 || note.Want != 20 || note.Shares != 20 ||
+		note.Order != f.Intent.Quantity || note.Multiplier != 0 {
+		t.Fatalf("note = %s (%v)", f.Intent.Signal.Note, err)
+	}
+
+	a.call("GET", "/api/trading/fills?symbol=ZZZZ", "", http.StatusOK, &got)
+	if len(got.Fills) != 0 {
+		t.Fatalf("fills of a symbol never traded = %+v", got)
+	}
+	a.call("GET", "/api/trading/fills", "", http.StatusBadRequest, nil)
+	a.call("GET", "/api/trading/fills?symbol=%20A", "", http.StatusBadRequest, nil)
+	a.call("GET", "/api/trading/fills?symbol="+strings.Repeat("A", 17), "", http.StatusBadRequest, nil)
+}

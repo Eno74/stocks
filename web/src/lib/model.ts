@@ -328,6 +328,55 @@ export interface TradingSignal {
   /** The indicator values the strategy used. */
   evidence: Record<string, number> | null;
   createdAt: string;
+  /** What the engine saw around the order it made of the target; null for a signal written before notes were kept. */
+  note: TradingSignalNote | null;
+}
+
+/**
+ * What the engine saw around an order (docs/trading.md 8 '화면 API'): the strategy's English reason to hold still in whole
+ * or part that check (`rest`, a veto of other picks, the credit rule), the sleeve's shares held, those the target asked
+ * (`want`) and those after the adjustment of new buys (`shares`), the order's shares before the risk check (`order`, cut
+ * to the order amount limit), and the adjustment (`multiplier`, `source`) when it cut the new buys.
+ */
+export interface TradingSignalNote {
+  rest?: string;
+  held: number;
+  want: number;
+  shares: number;
+  order: number;
+  multiplier?: number;
+  source?: string;
+}
+
+/** The reviewer's verdict on a candidate of the stocks sleeve (docs/trading.md 9 '평가 거부권'). */
+export interface TradingReview {
+  symbol: string;
+  verdict: 'pass' | 'hold';
+  reason: string;
+  at: string;
+}
+
+export type TradingBookId = 'A' | 'B';
+
+/**
+ * One order of a symbol with a share filled, of paper book A or B: `date` is the market-local date of its last fill (the
+ * daily bar it falls in), `quantity` the shares filled and `price` their average in the order's currency. `intent` carries
+ * its signal; `review` is the reviewer's latest verdict on the symbol before a buy of the stocks sleeve, else null.
+ */
+export interface TradingFill {
+  book: TradingBookId;
+  date: string;
+  at: string;
+  quantity: number;
+  price: number;
+  intent: TradingIntent;
+  review: TradingReview | null;
+}
+
+/** GET /api/trading/fills?symbol=: books A and B, the latest fill first. */
+export interface TradingFills {
+  symbol: string;
+  fills: TradingFill[];
 }
 
 /** GET /api/trading/signals?date= */

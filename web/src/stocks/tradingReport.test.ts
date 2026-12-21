@@ -198,7 +198,8 @@ describe('the order log', () => {
   it('reads an intent from the decision to the fill', () => {
     const filled = intent({
       signal: { id: 1, sleeve: 'dca', strategy: 'accumulate', version: 1, mode: 'paper', asOf: '2026-12-21T01:04:58Z', symbol: '0DTF01',
-        targetKind: 'quantity', target: 18, evidence: { installment: 1, goal_krw: 229_166 }, createdAt: '2026-12-21T01:05:00Z' },
+        targetKind: 'quantity', target: 18, evidence: { installment: 1, goal_krw: 229_166 }, createdAt: '2026-12-21T01:05:00Z',
+        note: null },
       risk: verdict({ book: { state: 'ok', bid: 21_445, ask: 21_450, spreadBp: 2.3, ticks: 1, depthRatio: 0.0022, outcome: 'pass',
         held: { since: '2026-12-21T01:01:00Z', checks: 4, bid: 21_420, ask: 21_455, spreadBp: 16.3, lastPrice: 21_450 } } }),
       events: [{ id: 3, at: '2026-12-21T01:07:00Z', kind: 'filled', filledQuantity: 2, avgPrice: 21_450, fx: 1, brokerOrderId: '1',

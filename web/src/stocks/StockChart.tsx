@@ -1,10 +1,12 @@
 import { type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { TradingFill } from '../lib/model.ts';
 import type { DailyInterval, StockCandle, StockCurrency, StockDisclosure, StockInterval } from './model.ts';
 import { barLabel, crossLabel, thinTicks, timeTicks } from './chartTime.ts';
 import { barIndexOf, disclosureKindLabel, disclosureWhen, markLetter, marksByBar } from './disclosures.ts';
 import { type ExpectedRange, quantilePrice } from './expectedRange.ts';
 import { ichimoku, movingAverage, rsi, volumeRatio } from './stockIndicators.ts';
 import { candleGeometry, isMinuteInterval, spreadLabels, toneOf } from './stocks.ts';
+import { BOOK_NAME, fillReason, fillText, SIDE_NAME, TRADE_PATH, type TradeMark, tradeMarks } from './tradeMarks.ts';
 import { Change } from '../ui/Figure.tsx';
 
 /** Overlays and lower panes the chart draws. */
@@ -28,6 +30,13 @@ const LEGEND_ROOM = 50;
 /** Row at the foot of the price pane for the filing marks. */
 const MARK_ROW = 24;
 const MARK_SIZE = 18;
+/** A fill mark (▲ buy under the bar's low, ▼ sell over its high), the gap between stacked ones and to the bar. */
+const TRADE_SIZE = 16;
+const TRADE_GAP = 2;
+const TRADE_OFFSET = 3;
+const TRADE_TIP_WIDTH = 300;
+/** Fills a bar's tooltip lists before it counts the rest. */
+const TRADE_TIP_FILLS = 4;
 const PANE_GAP = 10;
 const VOLUME_HEIGHT = 56;
 const RSI_HEIGHT = 60;
@@ -132,6 +141,7 @@ export function StockChart({
   range,
   show,
   marks,
+  fills,
   focus,
   reference,
   large,
@@ -146,6 +156,8 @@ export function StockChart({
   range: ExpectedRange | null;
   show: ChartShow;
   marks: readonly StockDisclosure[];
+  /** The paper books' fills of the symbol to mark, any order. */
+  fills: readonly TradingFill[];
   focus: string | null;
   reference: number | null;
   large: boolean;
@@ -154,8 +166,9 @@ export function StockChart({
 }) {
   const [canvasRef, width] = useWidth<HTMLDivElement>(720);
   const [hover, setHover] = useState<number | null>(null);
-  // The bar (by date, so a refresh keeps it) whose filings the tooltip shows; a pressed mark pins it.
-  const [tip, setTip] = useState<{ date: string; pinned: boolean } | null>(null);
+  // The bar (by date, so a refresh keeps it) whose filings or fills the tooltip shows; a pressed mark
+  // pins it, and only a pressed fill mark opens the fills.
+  const [tip, setTip] = useState<{ date: string; pinned: boolean; kind: 'filing' | 'trade' } | null>(null);
   const clipId = `stocks-clip-${useId().replace(/[^\w-]/g, '')}`;
   const averages = useMemo(() => MA_PERIODS.map((p) => movingAverage(candles, p)), [candles]);
   const cloud = useMemo(() => ichimoku(candles), [candles]);
@@ -170,12 +183,21 @@ export function StockChart({
   const minute = isMinuteInterval(interval);
   const dates = visible.map((c) => c.date);
   const barMarks = minute ? new Map<number, StockDisclosure[]>() : marksByBar(dates, marks);
+  const barTrades = minute ? new Map<number, TradeMark[]>() : tradeMarks(dates, fills);
   const focusIndex = focus === null || minute ? -1 : barIndexOf(dates, focus);
+  // Room over the highest bar and under the lowest for the most fill marks any bar stacks.
+  let sellStack = 0;
+  let buyStack = 0;
+  for (const list of barTrades.values()) {
+    sellStack = Math.max(sellStack, list.filter((m) => m.side === 'sell').length);
+    buyStack = Math.max(buyStack, list.filter((m) => m.side === 'buy').length);
+  }
+  const stackRoom = (n: number) => (n === 0 ? 0 : TRADE_OFFSET + n * (TRADE_SIZE + TRADE_GAP));
 
   const wide = width >= WIDE;
   const priceHeight = large ? 560 : wide ? 340 : 240;
-  const padTop = wide ? LEGEND_ROOM : 10;
-  const padBottom = barMarks.size > 0 ? MARK_ROW + 6 : 10;
+  const padTop = (wide ? LEGEND_ROOM : 10) + stackRoom(sellStack);
+  const padBottom = (barMarks.size > 0 ? MARK_ROW + 6 : 10) + stackRoom(buyStack);
   const volumeTop = priceHeight + PANE_GAP;
   const rsiTop = (show.volume ? volumeTop + VOLUME_HEIGHT : priceHeight) + PANE_GAP;
   const panesBottom = show.rsi ? rsiTop + RSI_HEIGHT : show.volume ? volumeTop + VOLUME_HEIGHT : priceHeight;
@@ -215,7 +237,9 @@ export function StockChart({
   const tipIndex = tip !== null
     ? barIndexOf(dates, tip.date)
     : hover === null && barMarks.has(focusIndex) ? focusIndex : -1;
-  const tipMarks = barMarks.get(tipIndex) ?? [];
+  const filingTip = tip === null || tip.kind === 'filing';
+  const tipMarks = filingTip ? barMarks.get(tipIndex) ?? [] : [];
+  const tipTrades = filingTip ? [] : barTrades.get(tipIndex) ?? [];
   const hoverIndex = hover !== null && hover < visible.length ? hover : null;
   const shownIndex = hoverIndex ?? (tipIndex >= 0 ? tipIndex : focusIndex >= 0 ? focusIndex : visible.length - 1);
   const crosshair = hoverIndex !== null || tipIndex >= 0 || focusIndex >= 0;
@@ -263,7 +287,7 @@ export function StockChart({
     setHover(index);
     if (tip?.pinned) return;
     const date = visible[index]?.date;
-    if (date !== undefined && barMarks.has(index)) setTip({ date, pinned: false });
+    if (date !== undefined && barMarks.has(index)) setTip({ date, pinned: false, kind: 'filing' });
     else if (tip !== null && Math.abs(xOf(index) - xOf(tipIndex)) > TIP_REACH) setTip(null);
   }
 
@@ -307,6 +331,15 @@ export function StockChart({
       interval={interval}
       filingsHref={filingsHref}
       onOpen={() => onOpenFilings(visible[tipIndex]?.date ?? last.date)}
+    />
+  );
+  const tradeTipNode = tipTrades.length === 0 ? null : (
+    <TradeTip
+      key="trade-tip"
+      marks={tipTrades}
+      label={crossLabel(visible[tipIndex] ?? last, interval, false)}
+      left={tipX - TRADE_TIP_WIDTH - 12 >= 0 ? tipX - TRADE_TIP_WIDTH - 12 : tipX + 12}
+      top={padTop + 4}
     />
   );
 
@@ -463,7 +496,7 @@ export function StockChart({
             const date = visible[index]?.date ?? '';
             const lead = list[0];
             if (lead === undefined) return null;
-            const open = index === tipIndex;
+            const open = filingTip && index === tipIndex;
             return [
               <button
                 key={date}
@@ -472,17 +505,95 @@ export function StockChart({
                 style={{ left: xOf(index) - MARK_SIZE / 2, top: priceHeight - MARK_ROW + (MARK_ROW - MARK_SIZE) / 2 }}
                 aria-expanded={open}
                 aria-label={`${crossLabel(visible[index] ?? last, interval, false)} ${list.length > 1 ? `공시 ${list.length}건` : disclosureKindLabel(lead.kind)}: ${lead.title}`}
-                onPointerEnter={() => { if (!tip?.pinned) setTip({ date, pinned: false }); }}
-                onClick={() => setTip((current) => (current?.pinned && current.date === date ? null : { date, pinned: true }))}
+                onPointerEnter={() => { if (!tip?.pinned) setTip({ date, pinned: false, kind: 'filing' }); }}
+                onClick={() => setTip((current) => (current?.pinned && current.kind === 'filing' && current.date === date
+                  ? null
+                  : { date, pinned: true, kind: 'filing' }))}
               >
                 {markLetter(lead.kind)}
               </button>,
               open ? tipNode : null,
             ];
           })}
+          {[...barTrades].map(([index, list]) => {
+            const candle = visible[index];
+            if (candle === undefined) return null;
+            const date = candle.date;
+            const open = !filingTip && index === tipIndex;
+            const toggle = () => setTip((current) => (current?.kind === 'trade' && current.date === date
+              ? null
+              : { date, pinned: true, kind: 'trade' }));
+            let buys = 0;
+            let sells = 0;
+            return [
+              ...list.map((mark) => {
+                const stack = mark.side === 'buy' ? buys++ : sells++;
+                const top = mark.side === 'buy'
+                  ? yOf(candle.low) + TRADE_OFFSET + stack * (TRADE_SIZE + TRADE_GAP)
+                  : yOf(candle.high) - TRADE_OFFSET - TRADE_SIZE - stack * (TRADE_SIZE + TRADE_GAP);
+                return (
+                  <button
+                    key={`${date}-${mark.side}-${mark.book}`}
+                    type="button"
+                    className={`stocks-trade-mark is-${mark.side} is-book-${mark.book.toLowerCase()}${open ? ' is-open' : ''}`}
+                    style={{ left: xOf(index) - TRADE_SIZE / 2, top }}
+                    aria-expanded={open}
+                    aria-label={`${crossLabel(candle, interval, false)} ${BOOK_NAME[mark.book]} ${SIDE_NAME[mark.side]} ${mark.fills.length}건, 판단 근거 보기`}
+                    onClick={toggle}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d={TRADE_PATH[mark.side]} /></svg>
+                    {mark.fills.length > 1 && <span className="stocks-trade-count" aria-hidden="true">{mark.fills.length}</span>}
+                  </button>
+                );
+              }),
+              open ? tradeTipNode : null,
+            ];
+          })}
         </div>
       </div>
     </figure>
+  );
+}
+
+/**
+ * The paper books' fills of one bar, in the order they filled: the book, side, shares and average price, the sleeve and
+ * the rule that made the order, the values it judged by and what held it back or cut it.
+ */
+function TradeTip({ marks, label, left, top }: { marks: readonly TradeMark[]; label: string; left: number; top: number }) {
+  const fills = marks.flatMap((m) => m.fills).sort((a, b) => a.at.localeCompare(b.at));
+  return (
+    <div
+      className="stocks-chart-tip stocks-trade-tip"
+      style={{ '--tip-left': `${left}px`, '--tip-top': `${top}px`, '--tip-width': `${TRADE_TIP_WIDTH}px` } as CSSProperties}
+    >
+      <p className="stocks-chart-tip-when">{label} 체결 {fills.length}건</p>
+      <ol className="stocks-trade-list">
+        {fills.slice(0, TRADE_TIP_FILLS).map((fill) => {
+          const reason = fillReason(fill);
+          return (
+            <li key={`${fill.book}-${fill.intent.id}`} className="stocks-trade-item">
+              <p className="stocks-trade-head">
+                <svg className={`stocks-trade-key is-${fill.intent.side} is-book-${fill.book.toLowerCase()}`} viewBox="0 0 16 16" aria-hidden="true">
+                  <path d={TRADE_PATH[fill.intent.side]} />
+                </svg>
+                <b>{BOOK_NAME[fill.book]}</b> <span className="num">{fillText(fill)}</span>
+              </p>
+              <p className="stocks-trade-rule"><span className="stocks-trade-sleeve">{reason.sleeve}</span> {reason.rule}</p>
+              {reason.facts.length > 0 && (
+                <ul className="stocks-trade-facts">{reason.facts.map((text) => <li key={text}>{text}</li>)}</ul>
+              )}
+              {reason.blocked.length > 0 && (
+                <>
+                  <p className="stocks-trade-blocked-title">막은 것·줄인 것</p>
+                  <ul className="stocks-trade-blocked">{reason.blocked.map((text) => <li key={text}>{text}</li>)}</ul>
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      {fills.length > TRADE_TIP_FILLS && <p className="stocks-chart-tip-more">외 {fills.length - TRADE_TIP_FILLS}건</p>}
+    </div>
   );
 }
 

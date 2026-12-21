@@ -62,12 +62,36 @@ func TestDemoTrading(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 5 || len(st.Sleeves[0].Holdings) != 1 ||
-		st.Account.Value == nil || len(st.RecentIntents) != 10 || st.RecentIntents[0].State != "accepted" {
+		st.Account.Value == nil || len(st.RecentIntents) != 12 || st.RecentIntents[0].State != "accepted" {
 		t.Fatalf("demo status = %s", rec.Body.String())
 	}
 	for _, path := range []string{"/api/trading/intents", "/api/trading/signals", "/api/trading/pnl", "/api/trading/audit", "/api/trading/limits",
 		"/api/trading/log"} {
 		expect(t, do(h, "GET", path, "", token, ""), http.StatusOK)
+	}
+	// The chart marks the made-up fills of both books, each with its signal.
+	rec = do(h, "GET", "/api/trading/fills?symbol=0DTF02", "", token, "")
+	expect(t, rec, http.StatusOK)
+	var fills struct {
+		Fills []struct {
+			Book   string
+			Intent struct {
+				Signal *struct{ Note json.RawMessage }
+			}
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &fills); err != nil {
+		t.Fatal(err)
+	}
+	books := map[string]int{}
+	for _, f := range fills.Fills {
+		if f.Intent.Signal == nil || len(f.Intent.Signal.Note) == 0 || string(f.Intent.Signal.Note) == "null" {
+			t.Fatalf("demo fill without a signal or note: %s", rec.Body.String())
+		}
+		books[f.Book]++
+	}
+	if books["A"] != 3 || books["B"] != 2 {
+		t.Fatalf("demo fills of 0DTF02 = %s", rec.Body.String())
 	}
 	// The performance screen compares the made-up record with the made-up closes of the dca sleeve's symbol.
 	rec = do(h, "GET", "/api/trading/performance", "", token, "")
