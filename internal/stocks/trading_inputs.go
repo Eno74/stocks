@@ -229,8 +229,8 @@ func (s *Server) StoredGrades(ctx context.Context, symbols []string, from string
 // (stock_backtest.go): the momentum factor, ranked as the daily run ranks it as of that day among the
 // grade universe of the symbol's market (as an account under gradeMinPeers symbols is graded; with
 // the hysteresis), whatever the number of symbols, so a symbol's grade does not depend on what else is
-// asked. That is the whole US grade and one of the three graded domestic factors; the universe is
-// today's list. The grades dated from on, oldest first, by symbol.
+// asked. That is the whole grade of both markets; the universe is today's list. The grades dated from
+// on, oldest first, by symbol.
 func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string) (map[string][]TradingGrade, error) {
 	symbols = uniqueSymbols(symbols)
 	own, err := loadBacktestSeries(ctx, s.db, symbols)

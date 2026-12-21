@@ -89,11 +89,11 @@ function missingWhy(factor: GradeFactor, grade: StockGrade): string {
 }
 
 /**
- * Why a factor the grade does not average is shown only as reference: US value, quality and short
- * share did not separate returns over ten years; earnings revision and domestic flows have too short a
- * record to test (docs/grade-backtest-analysis.md).
+ * Why a factor the grade does not average is shown only as reference: value and quality (both
+ * markets) and the US short share did not separate returns over ten years; earnings revision and
+ * domestic flows have too short a record to test (docs/grade-backtest-analysis.md).
  */
-const REFERENCE_NO_SIGNAL = '참고만: 10년 백테스트에서 미국 종목의 수익률을 가르지 못해 등급에 넣지 않습니다';
+const REFERENCE_NO_SIGNAL = '참고만: 10년 백테스트에서 수익률을 가르지 못해 등급에 넣지 않습니다';
 const REFERENCE_UNTESTED = '참고만: 검증할 만큼 기록이 쌓이지 않아 등급에 넣지 않습니다';
 
 /** `+2`, `0`, `−2` (a real minus sign). */
@@ -235,7 +235,9 @@ export function factorSummary(grade: StockGrade): FactorSummary {
     const name = factor.id === 'flow' && marketOf(grade.symbol) === 'US' ? US_FLOW_NAME : FACTOR_NAMES[factor.id];
     const reference = factor.graded
       ? ''
-      : marketOf(grade.symbol) === 'US' && factor.id !== 'revision' ? REFERENCE_NO_SIGNAL : REFERENCE_UNTESTED;
+      : factor.id === 'value' || factor.id === 'quality' || (factor.id === 'flow' && marketOf(grade.symbol) === 'US')
+        ? REFERENCE_NO_SIGNAL
+        : REFERENCE_UNTESTED;
     const detailOf = (standing: string) => [factorDetail(factor), standing, reference].filter((part) => part !== '').join(' · ');
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
       return {
@@ -261,8 +263,8 @@ function usedFactorNames(grade: StockGrade): string[] {
 }
 
 /**
- * What a grade is called, by what it was made of: "모멘텀 등급" when one factor made it (every US
- * stock; a domestic one without fundamentals), "종합 등급" only when it averaged several, and "등급"
+ * What a grade is called, by what it was made of: "모멘텀 등급" when one factor made it (every grade
+ * since model 7), "종합 등급" only when it averaged several (a grade cached from model 6), and "등급"
  * without a grade.
  */
 export function gradeTitle(grade: StockGrade | null | undefined): string {
@@ -271,14 +273,11 @@ export function gradeTitle(grade: StockGrade | null | undefined): string {
   return used.length === 1 ? `${used[0]} 등급` : '종합 등급';
 }
 
-/** One line on what the grade was made of, and why a US grade is momentum alone. */
+/** One line on what the grade was made of, and why it is one factor alone. */
 export function gradeMakeup(grade: StockGrade): string {
   const used = usedFactorNames(grade);
   if (used.length > 1) return `${used.join('·')} ${used.length}개 요인의 순위를 같은 비중으로 평균한 등급입니다.`;
-  const only = `${used[0] ?? '모멘텀'} 한 요인의 순위만으로 매긴 등급입니다.`;
-  return marketOf(grade.symbol) === 'US'
-    ? `${only} 미국 종목은 검증에서 다른 요인이 수익률을 가르지 못해 넣지 않습니다.`
-    : `${only} 다른 요인은 이 종목의 자료가 없어 빠졌습니다.`;
+  return `${used[0] ?? '모멘텀'} 한 요인의 순위만으로 매긴 등급입니다. 다른 요인은 검증에서 수익률을 가르지 못했거나 검증할 기록이 모자라 참고로만 보여 줍니다.`;
 }
 
 /**

@@ -47,8 +47,9 @@ import (
 // gives US stocks a flow factor (FINRA short volume share, ranked within the US only) and a revision
 // from Alpha Vantage estimates; 6 follows docs/grade-backtest-analysis.md: five steps instead of seven
 // (±3 were 3 to 9 stocks a day, too few to tell apart) and a grade made of the factors with a
-// ten-year record only (gradedFactors).
-const gradeModel = 6
+// ten-year record only (gradedFactors); 7 takes value and quality out of the domestic grade, which
+// is momentum alone as the US one (owner decision 2026-12-21).
+const gradeModel = 7
 
 const (
 	// gradeHistoryDays is the span the API shows; rows are kept gradeMonthDays longer so the change
@@ -67,8 +68,7 @@ const (
 	// gradeStaleDays: a symbol whose newest candle is older than this (halted, delisted) sits out.
 	gradeStaleDays = 10
 	// gradeMinFactors is how many graded factors a grade needs: one, so a symbol with momentum alone
-	// (every US stock; a domestic one without fundamentals) is graded on it (gradeSeries.minFactors;
-	// the factor study raises it to require its pair).
+	// is graded on it (gradeSeries.minFactors; the factor study raises it to require its pair).
 	gradeMinFactors = 1
 	gradeHysteresis = 0.05
 	// Momentum: 12-month return without the latest month.
@@ -96,18 +96,18 @@ const (
 
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow"}
 
-// gradedFactors are the factors a market's grade averages, in equal weights: those the ten-year
-// reconstruction of docs/grade-backtest-analysis.md found a positive rank correlation for. Domestic
-// value and quality each had IC +0.057 and, with momentum, +0.052 against momentum's +0.020; US value
-// and quality ran the other way and the short volume share had none, so the US grade is momentum, the
-// one tested factor that separated its top. Earnings revision and the domestic investor flows have no
-// record long enough to test: they stay measured and shown as reference until they do. No weights
-// are fitted (about 100 independent rebalance dates); a factor is in or out. A second look on
-// 2026-12-21 (the same document's last section) adopted no further factor in either market, and did
-// not find the domestic value and quality figures again from statements used only after their filing
-// deadline; they stay graded until that is decided apart.
+// gradedFactors are the factors a market's grade averages, in equal weights: momentum alone in both
+// markets, the one tested factor that separated the top (docs/grade-backtest-analysis.md). US value
+// and quality ran the other way in the ten-year reconstruction and the short volume share had no
+// rank correlation. Domestic value and quality were graded in model 6 on a reconstruction that the
+// second look of 2026-12-21 (the same document's last section) did not find again from statements
+// used only after their filing deadline: their rank correlation was about zero and the three-factor
+// score separated the top and bottom fifths less than momentum alone, so the owner took them out
+// (model 7). Earnings revision and the domestic investor flows have no record long enough to test.
+// Every factor left out stays measured, ranked and shown as reference. No weights are fitted (about
+// 100 independent rebalance dates); a factor is in or out.
 var gradedFactors = map[string][gradeFactorCount]bool{
-	"KR": {factorMomentum: true, factorValue: true, factorQuality: true},
+	"KR": {factorMomentum: true},
 	"US": {factorMomentum: true},
 }
 

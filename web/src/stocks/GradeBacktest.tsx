@@ -129,8 +129,8 @@ function BacktestBody({ backtest }: { backtest: GradeBacktest }) {
         것입니다. 순위 상관은 매수일마다 등급과 수익률의 순위 상관(종목 10개 이상인
         날), 최상 − 최하는 +2 등급 평균에서 −2 등급 평균을 뺀 값이고, 둘 다 매수일 평균과 t(2 이상이면 우연으로 보기 어려움)를
         적습니다. 세 기간 중 둘 이상에서 t가 2 이상이어야 차이가 있다고 봅니다. 요인은{' '}
-        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 밸류·퀄리티와 참고 요인은 과거 기록이 수집 이후뿐이라 넣지
-        못합니다.
+        {backtest.factors.map((f) => FACTOR_NAMES[f]).join('·')}만: 등급이 쓰는 요인이 그것 하나이고, 참고 요인은 과거 기록이 수집
+        이후뿐이라 넣지 못합니다.
       </p>
     </div>
   );

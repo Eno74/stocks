@@ -222,15 +222,15 @@ func insertCandles(t *testing.T, s *Server, symbol string, candles []gradeCandle
 	}
 }
 
-// TestGradedFactorsByMarket: a domestic grade averages momentum, value and quality, a US grade is
-// momentum alone; the other factors are ranked beside them without moving the score.
+// TestGradedFactorsByMarket: a grade is momentum alone in both markets; the other factors are ranked
+// beside it without moving the score.
 func TestGradedFactorsByMarket(t *testing.T) {
 	dates := gradeDays(time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), 400)
 	day, _ := dayNumber(dates[len(dates)-1])
 	num := func(v float64) *float64 { return &v }
 	// Twelve stocks, k of 12: the trend and so the momentum rise with k; the same EPS on a price that
 	// rises with k, so value falls with k; the flows fall with k.
-	build := func(symbol func(k int) string, roe func(k int) float64) []*gradeSeries {
+	build := func(symbol func(k int) string) []*gradeSeries {
 		var all []*gradeSeries
 		for k := range 12 {
 			var flows []gradeFlow
@@ -238,7 +238,7 @@ func TestGradedFactorsByMarket(t *testing.T) {
 				n, _ := dayNumber(d)
 				flows = append(flows, gradeFlow{day: n, net: -0.01 * float64(k+1), traded: 1})
 			}
-			fund := []gradeFundamentals{{day: day - 2, eps: num(8), roe: num(roe(k))}}
+			fund := []gradeFundamentals{{day: day - 2, eps: num(8), roe: num(float64(11 - k))}}
 			se, err := newGradeSeries(symbol(k), trendCandles(dates, 0.0004*float64(k-6), 0), nil, fund, flows)
 			if err != nil {
 				t.Fatal(err)
@@ -250,19 +250,14 @@ func TestGradedFactorsByMarket(t *testing.T) {
 	for _, c := range []struct {
 		market string
 		symbol func(k int) string
-		roe    func(k int) float64
-		graded [gradeFactorCount]bool
 	}{
-		// Momentum and value cancel, so quality (rising with k) decides. Were the flows averaged too,
-		// every stock would tie.
-		{"KR", func(k int) string { return fmt.Sprintf("%06d", 100000+k) }, func(k int) float64 { return float64(k) },
-			[gradeFactorCount]bool{factorMomentum: true, factorValue: true, factorQuality: true}},
-		// Value, quality and the short share all fall with k: the five-factor mean ranked these stocks
+		// Value, quality and the flows (the short share) all fall with k: averaged with momentum, as
+		// the domestic grade averaged value and quality up to model 6, they ranked these stocks
 		// backwards.
-		{"US", func(k int) string { return fmt.Sprintf("U%02d", k) }, func(k int) float64 { return float64(11 - k) },
-			[gradeFactorCount]bool{factorMomentum: true}},
+		{"KR", func(k int) string { return fmt.Sprintf("%06d", 100000+k) }},
+		{"US", func(k int) string { return fmt.Sprintf("U%02d", k) }},
 	} {
-		all := build(c.symbol, c.roe)
+		all := build(c.symbol)
 		got := scoreDay(all, day)
 		for k, se := range all {
 			r, want := got[se], float64(k)/11
@@ -270,7 +265,7 @@ func TestGradedFactorsByMarket(t *testing.T) {
 				t.Fatalf("%s stock %d: score %v rank %d, want %v and %d", c.market, k, r.score, r.rank, want, 12-k)
 			}
 			for f, gf := range r.factors {
-				if gf.Graded != c.graded[f] {
+				if gf.Graded != (f == factorMomentum) {
 					t.Fatalf("%s %s graded %v", c.market, gf.ID, gf.Graded)
 				}
 			}

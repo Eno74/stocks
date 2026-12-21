@@ -899,7 +899,7 @@ export type GradeMetric =
 
 /**
  * One factor of a grade. `graded`: the grade averages it, in equal weights with the other graded ones
- * (domestic stocks: momentum, value, quality; US stocks: momentum); a factor that is not is ranked the
+ * (momentum alone in both markets since grade model 7); a factor that is not is ranked the
  * same way and shown as reference. `ok` has a percentile (1 = most favorable) and its basis;
  * `accumulating`: still building up, `remaining` more days to the next requirement, which `waitFor`
  * names (`history`: own past values to rank against, trading days; `input`: the input history the value
