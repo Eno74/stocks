@@ -575,8 +575,8 @@ func TestEarningsDrift(t *testing.T) {
 	}
 }
 
-// withStocks is the default mix written out: the stocks sleeve takes a tenth out of the cash sleeve's weight.
-const withStocks = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,stocks:0.10"
+// withStocks is the default mix written out.
+const withStocks = "dca:0.35,cash:0.05,momentum:0.30,drift:0.10,stocks:0.20"
 
 func clearSleeveEnv(t *testing.T) {
 	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
@@ -611,11 +611,11 @@ func TestSleevesFromEnv(t *testing.T) {
 		problems int
 	}{
 		{name: "defaults", want: []sleeve{
-			{"dca", 0.55, 1, false, []string{"360750"}},
-			{"cash", 0.15, 1, true, []string{"153130"}},
-			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
-			{"drift", 0.05, 0.2, false, []string{}},
-			{"stocks", 0.10, 0.25, false, []string{"A000009", "XXXX"}},
+			{"dca", 0.35, 1, false, []string{"360750"}},
+			{"cash", 0.05, 1, true, []string{"153130"}},
+			{"momentum", 0.30, 1, false, []string{"069500", "379800", "153130"}},
+			{"drift", 0.10, 0.2, false, []string{}},
+			{"stocks", 0.20, 0.25, false, []string{"A000009", "XXXX"}},
 		}},
 		{name: "without the stocks sleeve", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"}, want: []sleeve{
 			{"dca", 0.55, 1, false, []string{"360750"}},
@@ -709,16 +709,16 @@ func TestSleevesFromEnv(t *testing.T) {
 	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 || m.Credit != (CreditRule{Cut: 0.5, Level: 4.5, Rise: 0.75}) {
 		t.Fatalf("momentum = %+v", m)
 	}
-	// The trend test is off by default, takes 10 months once named, and a month count alone does not
-	// turn it on.
+	// The trend test runs with both tests over 6 months by default, takes the month count given, and
+	// cash turns it off whatever the month count.
 	for _, tc := range []struct {
 		filter, months string
 		want           TrendRule
 	}{
-		{"", "", TrendRule{}},
+		{"", "", TrendRule{Months: 6, Both: true}},
 		{"cash", "6", TrendRule{}},
-		{"", "6", TrendRule{}},
-		{"ma", "", TrendRule{Months: 10}},
+		{"", "10", TrendRule{Months: 10, Both: true}},
+		{"ma", "", TrendRule{Months: 6}},
 		{"both", "6", TrendRule{Months: 6, Both: true}},
 	} {
 		t.Setenv("STOCKS_TRADING_MOMENTUM_FILTER", tc.filter)

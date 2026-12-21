@@ -61,8 +61,10 @@ var symbolRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.\-]{0,11}$`)
 // kind's position weight within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the
 // drift sleeve and 0.25 of the stocks sleeve). The stocks sleeve joined the default mix with 0.10 out
 // of the cash sleeve's weight (the owner's choice of 2026-12-21, after its backtest met the owner's bar).
+// The mix of 0.35 accumulation and 0.05 cash, the rest split 15:10:5 among momentum, stocks and drift,
+// is the one the sleeve weights' backtest picked on its first half and confirmed on its second.
 const (
-	defaultSleeves         = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,stocks:0.10"
+	defaultSleeves         = "dca:0.35,cash:0.05,momentum:0.30,drift:0.10,stocks:0.20"
 	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
 	defaultCashSymbol      = "153130"        // KODEX 단기채권
 	defaultMomentumSymbols = "069500,379800" // KODEX 200, KODEX 미국S&P500 (the wider list is an option, docs/trading.md 9)
@@ -85,10 +87,10 @@ const (
 	defaultCreditCut   = 0
 	defaultCreditLevel = 5
 	defaultCreditRise  = 1
-	// The dual momentum's trend test (docs/trading.md 9), off unless the owner names it: a pick against
-	// its 10-month moving average (Faber's), at most 12 months as the engine reads about 14 months of
-	// closes (dailySpan).
-	defaultMomentumMAMonths = 10
+	// The dual momentum's trend test (docs/trading.md 9), on with both tests unless the owner names
+	// cash: a pick must beat the cash symbol and its 6-month moving average, at most 12 months as the
+	// engine reads about 14 months of closes (dailySpan).
+	defaultMomentumMAMonths = 6
 	maxMomentumMAMonths     = 12
 )
 
@@ -303,9 +305,9 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				continue
 			}
 			switch filter := strings.TrimSpace(get("STOCKS_TRADING_MOMENTUM_FILTER")); filter {
-			case "", "cash":
-			case "ma", "both":
-				m.Trend.Both = filter == "both"
+			case "cash":
+			case "", "ma", "both":
+				m.Trend.Both = filter != "ma"
 				if m.Trend.Months, ok = intOf(get, "STOCKS_TRADING_MOMENTUM_MA_MONTHS", defaultMomentumMAMonths, 2, maxMomentumMAMonths); !ok {
 					problems = append(problems, fmt.Sprintf("STOCKS_TRADING_MOMENTUM_MA_MONTHS is not 2 to %d: the momentum sleeve is left out",
 						maxMomentumMAMonths))
