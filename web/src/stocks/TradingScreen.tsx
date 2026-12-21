@@ -8,6 +8,7 @@ import type {
   TradingBookRecord,
   TradingComparison,
   TradingCurve,
+  TradingDividend,
   TradingHolding,
   TradingIntent,
   TradingLog,
@@ -135,6 +136,7 @@ function AccountView({ status }: { status: TradingStatus }) {
                   <div><dt>보유 평가액</dt><dd>{won(a.value)}</dd></div>
                   <div><dt>평가 손익</dt><dd><Won value={a.unrealized} /></dd></div>
                   <div><dt>실현 손익</dt><dd><Won value={a.realized} /></dd></div>
+                  <div><dt>분배금(세후)</dt><dd>{won(a.dividends)}</dd></div>
                   <div><dt>오늘 손익</dt><dd><Won value={a.dayPnl} /></dd></div>
                   <div><dt>고점 대비 손실</dt><dd>{a.drawdown === null ? MISSING : formatKrw(a.drawdown)}</dd></div>
                   <div>
@@ -151,7 +153,9 @@ function AccountView({ status }: { status: TradingStatus }) {
                   </div>
                 </dl>
                 <p className="stocks-sub trading-foot">
-                  운용 자금 {won(a.capital)}. 현금은 자금과 실현 손익에서 보유 원가를 뺀 값이고, 수수료·세금은 아직 0원으로 봅니다(페이퍼).
+                  운용 자금 {won(a.capital)}. 현금은 자금과 실현 손익(분배금 포함)에서 보유 원가를 뺀 값입니다. 분배금은 배당락일 전에
+                  든 수량으로 지급 추정일(배당락일 뒤 세 번째 거래일)에 넣고 원천징수(국내 15.4%·미국 15%)를 뺍니다. 수수료와 매매
+                  세금은 아직 0원으로 봅니다(페이퍼).
                 </p>
               </>
             )}
@@ -405,7 +409,7 @@ function Performance({ account, benchmark }: { account: TradingCurve; benchmark:
           </p>
         )}
         <p className="stocks-sub">
-          {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금 재투자를 반영한 종가입니다. `}
+          {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금 재투자를 반영한 종가입니다. 계좌도 분배금을 원천징수 뒤 현금으로 받아 둘 다 총수익입니다(비교 대상은 세전이라 분배금 세금만큼 앞섭니다). `}
           {days === 0 ? '아직 끝난 거래일이 없습니다. ' : `거래일 ${days}일치 기록입니다. `}
           {days < 60 ? '몇 달 쌓이기 전에는 판정하지 않고 참고로만 봅니다.' : '연수익과 최대 낙폭으로 판정합니다.'}
         </p>
@@ -616,6 +620,15 @@ function OrdersView({ status }: { status: TradingStatus }) {
             )}
           </Card>
         ),
+        dividends: log !== null && (
+          <Card title="분배금 입금" meta={`${from} ~ ${to}`}>
+            {log.dividends.length === 0 ? (
+              <CardState kind="empty">이 기간에 넣은 분배금이 없습니다.</CardState>
+            ) : (
+              <ol className="trading-audit">{log.dividends.map((d) => <DividendItem key={d.id} dividend={d} />)}</ol>
+            )}
+          </Card>
+        ),
       } },
     ]]} />
   );
@@ -649,6 +662,21 @@ function IntentItem({ intent, open }: { intent: TradingIntent; open: boolean }) 
           ))}
         </ol>
       </details>
+    </li>
+  );
+}
+
+function DividendItem({ dividend: d }: { dividend: TradingDividend }) {
+  return (
+    <li className="trading-audit-item">
+      <div className="trading-step-head">
+        <strong>{d.symbol} 분배금 {formatKrw(d.net)}</strong>
+        <time className="stocks-sub" dateTime={d.at}>{seoulTime(d.at)}</time>
+      </div>
+      <p>
+        {d.sleeve} · 배당락 {d.exDate} 전 {formatFixed(d.shares, 0)}주 × {priceText(d.amount, d.currency)} · 원천징수{' '}
+        {formatFixed(d.rate * 100, 1)}% {formatKrw(d.tax)} · 지급 추정일 {d.payDate}
+      </p>
     </li>
   );
 }

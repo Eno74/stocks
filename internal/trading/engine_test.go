@@ -690,7 +690,7 @@ func TestPnL(t *testing.T) {
 		// The NYSE session of 2026-12-21 is still that trading day past midnight in Seoul.
 		{intentID: 2, sleeve: "b", symbol: "ZZZZ", currency: "USD", side: SideBuy, quantity: 2, price: 100, fx: 1_400, at: seoul("2026-12-22 01:00:00")},
 		{intentID: 3, sleeve: "a", symbol: "A000001", currency: "KRW", side: SideSell, quantity: 4, price: 1_100, fx: 1, at: seoul("2026-12-22 10:00:00")},
-	})
+	}, nil)
 	a, b := books["a"], books["b"]
 	if l := a.lots["A000001"]; l.qty != 6 || l.cost != 6_000 || a.realized["2026-12-22"] != 400 || b.lots["ZZZZ"].cost != 280_000 ||
 		tradingDay(seoul("2026-12-22 01:00:00")) != "2026-12-21" {

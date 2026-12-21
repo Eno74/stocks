@@ -178,6 +178,11 @@ func (f *tickFeed) share(cfg Config) Config {
 			return once(f, "high yield", func() ([]Observation, error) { return read(ctx) })
 		}
 	}
+	if read := cfg.Dividends; read != nil {
+		cfg.Dividends = func(ctx context.Context, symbols []string, from string) ([]Dividend, error) {
+			return once(f, "dividends "+from+" "+list(symbols), func() ([]Dividend, error) { return read(ctx, symbols, from) })
+		}
+	}
 	return cfg
 }
 

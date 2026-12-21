@@ -59,23 +59,32 @@ func (l *lot) avg() float64 {
 
 // positions are one sleeve's holdings and realized profit, replayed from its fills in order on the
 // average cost method: a buy adds its cost, a sell realizes its won proceeds against the average won
-// cost.
+// cost. A distribution booked to the sleeve is realized too, net of its tax, on its pay date.
 type positions struct {
-	lots     map[string]*lot    // symbol → lot
-	realized map[string]float64 // trading day → realized profit in won
-	filled   map[int64]float64  // intent → shares filled
+	lots      map[string]*lot    // symbol → lot
+	realized  map[string]float64 // trading day → realized profit in won, distributions included
+	filled    map[int64]float64  // intent → shares filled
+	dividends float64            // the won of the distributions booked, net of their tax
 }
 
-// replay is the positions of each sleeve of fills, by sleeve.
-func replay(fills []fill) map[string]*positions {
+// replay is the positions of each sleeve of fills, with the distributions ds booked to them, by sleeve.
+func replay(fills []fill, ds []BookedDividend) map[string]*positions {
 	out := map[string]*positions{}
-	for _, f := range fills {
-		p := out[f.sleeve]
+	of := func(sleeve string) *positions {
+		p := out[sleeve]
 		if p == nil {
 			p = newPositions()
-			out[f.sleeve] = p
+			out[sleeve] = p
 		}
-		p.apply(f)
+		return p
+	}
+	for _, f := range fills {
+		of(f.sleeve).apply(f)
+	}
+	for _, d := range ds {
+		p := of(d.Sleeve)
+		p.realized[d.PayDate] += d.Net
+		p.dividends += d.Net
 	}
 	return out
 }

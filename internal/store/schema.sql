@@ -943,6 +943,46 @@ BEGIN
   SELECT RAISE(ABORT, 'the trading audit is append-only');
 END;
 
+-- The cash distributions a book's ledger booked to its sleeves (internal/trading/dividends.go,
+-- docs/trading.md 8 '분배금'), in order (id): a stored distribution (stock_dividends) of symbol with the
+-- market-local ex_date, booked once per book, broker, sleeve, symbol and ex_date on the shares the sleeve
+-- held before the ex-date (the start of its trading day). amount: per share in currency; rate: the tax
+-- withheld (0.154 for a KRX listing, 0.15 for a US one); fx: the won per unit it was booked at (1 for
+-- KRW); net: the won after the tax, shares × amount × (1 − rate) × fx. pay_date: the estimated pay date,
+-- the trading day the realized profit counts it on. at: Unix ms when the server booked it. Append-only.
+CREATE TABLE IF NOT EXISTS trade_dividends (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  book     TEXT    NOT NULL CHECK (book IN ('A', 'B')),
+  broker   TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  sleeve   TEXT    NOT NULL CHECK (sleeve <> ''),
+  symbol   TEXT    NOT NULL,
+  market   TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  currency TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  ex_date  TEXT    NOT NULL,
+  pay_date TEXT    NOT NULL CHECK (pay_date > ex_date),
+  shares   REAL    NOT NULL CHECK (shares > 0),
+  amount   REAL    NOT NULL CHECK (amount > 0),
+  rate     REAL    NOT NULL CHECK (rate >= 0 AND rate < 1),
+  fx       REAL    NOT NULL CHECK (fx > 0),
+  net      REAL    NOT NULL CHECK (net > 0),
+  at       INTEGER NOT NULL,
+  UNIQUE (book, broker, sleeve, symbol, ex_date),
+  CHECK ((market = 'KR') = (currency = 'KRW')),
+  CHECK (currency = 'USD' OR fx = 1)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS trade_dividends_no_update
+BEFORE UPDATE ON trade_dividends
+BEGIN
+  SELECT RAISE(ABORT, 'booked distributions are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_dividends_no_delete
+BEFORE DELETE ON trade_dividends
+BEGIN
+  SELECT RAISE(ABORT, 'booked distributions are append-only');
+END;
+
 -- The decision ledger (internal/trading/decisions.go, docs/trading.md 13): each engine check, one row per
 -- sleeve whose market had its order window open, so the decision can be replayed. Rows are pruned by
 -- the retention (STOCKS_TRADING_DECISIONS_DAYS, STOCKS_TRADING_DECISIONS_MB), oldest first, and never

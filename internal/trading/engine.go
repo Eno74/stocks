@@ -122,6 +122,9 @@ type Config struct {
 	// Premiums reads the KRX ETFs' premiums (premium.go): the engine records the one read before an
 	// ETF order is sent, Run starts its watch, and the status shows the latest on the holdings (nil: none).
 	Premiums *PremiumWatch
+	// Dividends reads the stored distributions the ledger books on the shares its sleeves held before
+	// their ex-dates (dividends.go; nil: none are booked).
+	Dividends DividendFunc
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -184,18 +187,19 @@ type Engine struct {
 	flagged   map[string]flagged        // symbols whose orders are blocked, by symbol
 	held      map[string]string         // markets whose buys are held, and why
 
-	started    time.Time                // the first saved trading state, zero until read
-	inputsAt   time.Time                // when the strategies' inputs were last read
-	inputsRead time.Time                // when that read ended
-	daily      map[string][]Close       // the strategies' total-return daily closes
-	earnings   []Earnings               // the strategies' earnings reports
-	grades     map[string][]Grade       // the strategies' stored composite grades
-	notices    []Notice                 // the strategies' filings and earnings releases
-	filings    map[string]FilingCover   // how far each symbol's stored filings reach
-	spread     []Observation            // the stored high-yield spread
-	slow       map[string]*sleeveInputs // each sleeve's part of the inputs, by sleeve
-	rests      map[string]string        // each sleeve's latest logged Decision.Rest
-	fillsAt    time.Time                // the newest fill the latest books count
+	started     time.Time                // the first saved trading state, zero until read
+	inputsAt    time.Time                // when the strategies' inputs were last read
+	inputsRead  time.Time                // when that read ended
+	daily       map[string][]Close       // the strategies' total-return daily closes
+	earnings    []Earnings               // the strategies' earnings reports
+	grades      map[string][]Grade       // the strategies' stored composite grades
+	notices     []Notice                 // the strategies' filings and earnings releases
+	filings     map[string]FilingCover   // how far each symbol's stored filings reach
+	spread      []Observation            // the stored high-yield spread
+	slow        map[string]*sleeveInputs // each sleeve's part of the inputs, by sleeve
+	rests       map[string]string        // each sleeve's latest logged Decision.Rest
+	fillsAt     time.Time                // the newest fill the latest books count
+	dividendsAt time.Time                // when the distributions due were last booked
 
 	// The decision ledger (decisions.go) and the adjustment of new buys (adjust.go).
 	decisionConfig *hashed                    // the configuration's document, once a record needs it
@@ -417,9 +421,9 @@ type market struct {
 }
 
 // tick is one check at e.now(): quotes and the data checks on them, the paper fills, the intents in
-// flight (reconciled with the broker first after a start), the day's snapshot, then either the cancels
-// of a halt (and the check that lifts a daily_stale one) or the market checks and the sleeves'
-// strategies.
+// flight (reconciled with the broker first after a start), the distributions due, the day's snapshot,
+// then either the cancels of a halt (and the check that lifts a daily_stale one) or the market checks
+// and the sleeves' strategies.
 func (e *Engine) tick(ctx context.Context) error {
 	now := e.now()
 	e.prune(ctx, now)
@@ -486,6 +490,9 @@ func (e *Engine) tick(ctx context.Context) error {
 	}
 	if !quoted {
 		return nil
+	}
+	if agree, err := e.payDividends(ctx, now, mkt.usdkrw); err != nil || !agree {
+		return err
 	}
 	if st, err = e.ledger.State(ctx); err != nil {
 		return err
@@ -710,10 +717,10 @@ func (e *Engine) openIntents(ctx context.Context) ([]Intent, error) {
 	return out, nil
 }
 
-// books are each sleeve's holdings and profit as the ledger's fills say, by sleeve. fillsAt becomes when
-// the newest of those fills was booked.
+// books are each sleeve's holdings and profit as the ledger's fills and distributions say, by sleeve.
+// fillsAt becomes when the newest of those fills was booked.
 func (e *Engine) books(ctx context.Context) (map[string]*positions, error) {
-	fills, err := e.ledger.fills(ctx, e.name)
+	books, fills, err := e.ledger.books(ctx, e.name)
 	if err != nil {
 		return nil, err
 	}
@@ -723,7 +730,7 @@ func (e *Engine) books(ctx context.Context) (map[string]*positions, error) {
 			e.fillsAt = f.at
 		}
 	}
-	return replay(fills), nil
+	return books, nil
 }
 
 // read reads the quotes of the sleeves' symbols, the holdings and the intents in flight, and the
@@ -813,7 +820,7 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 		return false, err
 	}
 	if agree {
-		if agree, err = e.compare(ctx); err != nil {
+		if agree, err = e.compare(ctx, now); err != nil {
 			return false, err
 		}
 	}
@@ -828,8 +835,9 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 }
 
 // compare reports whether the broker holds at least the shares the ledger's fills give all sleeves
-// together, and has no open order other than the ledger's intents in flight.
-func (e *Engine) compare(ctx context.Context) (bool, error) {
+// together, has no open order other than the ledger's intents in flight, and held at least the shares
+// of each distribution due by now that the ledger's sleeves held before its ex-date (dividendsAgree).
+func (e *Engine) compare(ctx context.Context, now time.Time) (bool, error) {
 	open, err := e.openIntents(ctx)
 	if err != nil {
 		return false, err
@@ -869,7 +877,14 @@ func (e *Engine) compare(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 	}
-	return true, nil
+	if _, past := e.broker.(pastHoldings); !past {
+		return true, nil
+	}
+	ents, err := e.entitlements(ctx, now)
+	if err != nil {
+		return false, err
+	}
+	return e.dividendsAgree(ctx, ents)
 }
 
 // follow settles each intent in flight with the broker (docs/trading.md 7): one whose sending did not

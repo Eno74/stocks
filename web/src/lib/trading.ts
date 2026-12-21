@@ -75,7 +75,7 @@ export async function getTradingLog(from: string, to: string): Promise<TradingLo
   const query = new URLSearchParams({ from, to });
   const body = await readJson(await request(`/api/trading/log?${query}`, { headers: JSON_HEADERS }));
   if (!isRecord(body) || typeof body.from !== 'string' || typeof body.to !== 'string' || !Array.isArray(body.intents) ||
-    !Array.isArray(body.audit) || !body.intents.every((i) => isRecord(i) && typeof i.id === 'number' &&
+    !Array.isArray(body.audit) || !Array.isArray(body.dividends) || !body.intents.every((i) => isRecord(i) && typeof i.id === 'number' &&
       (i.events === undefined || Array.isArray(i.events)))) {
     throw new Error(BAD_SHAPE);
   }

@@ -454,7 +454,7 @@ func TestBacktestCosts(t *testing.T) {
 	if err != nil || len(fills) != 2 {
 		t.Fatalf("fills %+v (%v)", fills, err)
 	}
-	if held := replay(fills)["s"].held("9C0001"); held != 0 {
+	if held := replay(fills, nil)["s"].held("9C0001"); held != 0 {
 		t.Errorf("the ledger's fills leave %v shares", held)
 	}
 	positions, err := l.Positions(context.Background(), "2023-03-07", BrokerPaper)

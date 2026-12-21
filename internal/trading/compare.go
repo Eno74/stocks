@@ -84,11 +84,10 @@ func (a *API) closes(ctx context.Context) ([]curvePointJSON, []fill, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("daily profit: %w", err)
 	}
-	fills, err := a.ledger.fills(ctx, broker)
+	books, fills, err := a.ledger.books(ctx, broker)
 	if err != nil {
-		return nil, nil, fmt.Errorf("fills: %w", err)
+		return nil, nil, err
 	}
-	books := replay(fills)
 	latest := map[string]float64{}
 	for _, row := range rows {
 		latest[row.Sleeve] = row.Capital

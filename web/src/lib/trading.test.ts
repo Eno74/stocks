@@ -22,7 +22,8 @@ afterEach(() => {
 const state = { mode: 'paper', halt: 'halted', reason: 'feed_down', changedAt: '2026-12-21T01:00:00Z', changedBy: 'auto' } as const;
 const status: TradingStatus = {
   ...state, engineMode: 'paper', running: true, reconciled: true, tradingDay: '2026-12-21', quotesAt: null, usdKrw: null,
-  account: { capital: null, cash: null, invested: 0, value: null, realized: 0, unrealized: null, dayPnl: null, drawdown: null, ordersToday: 0 },
+  account: { capital: null, cash: null, invested: 0, value: null, realized: 0, dividends: 0, unrealized: null, dayPnl: null, drawdown: null,
+    ordersToday: 0 },
   sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
 };
 
@@ -47,11 +48,11 @@ describe('trading requests', () => {
   });
 
   it('reads the log of a span, an intent without events as well', async () => {
-    const calls = server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [],
+    const calls = server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [], dividends: [],
       intents: [{ id: 2, state: 'rejected' }, { id: 1, state: 'filled', events: [] }] }));
     expect((await getTradingLog('2026-12-15', '2026-12-21')).intents).toHaveLength(2);
     expect(calls[0]?.path).toBe('/api/trading/log?from=2026-12-15&to=2026-12-21');
-    server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [], intents: [{ id: 1, events: {} }] }));
+    server(() => Response.json({ from: '2026-12-15', to: '2026-12-21', audit: [], dividends: [], intents: [{ id: 1, events: {} }] }));
     await expect(getTradingLog('2026-12-15', '2026-12-21')).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
   });
 
