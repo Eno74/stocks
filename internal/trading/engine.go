@@ -179,6 +179,8 @@ type Engine struct {
 	statusAt  time.Time                 // when status was read
 	statusFor []string                  // the symbols status was read for
 	dailyAt   time.Time                 // when the stored daily bars were last checked
+	dailyOK   int                       // checks in a row that found them back under a daily_stale halt
+	dailyNote string                    // why the latest check kept that halt, as logged ("": it did not)
 	flagged   map[string]flagged        // symbols whose orders are blocked, by symbol
 	held      map[string]string         // markets whose buys are held, and why
 
@@ -416,7 +418,8 @@ type market struct {
 
 // tick is one check at e.now(): quotes and the data checks on them, the paper fills, the intents in
 // flight (reconciled with the broker first after a start), the day's snapshot, then either the cancels
-// of a halt or the market checks and the sleeves' strategies.
+// of a halt (and the check that lifts a daily_stale one) or the market checks and the sleeves'
+// strategies.
 func (e *Engine) tick(ctx context.Context) error {
 	now := e.now()
 	e.prune(ctx, now)
@@ -502,7 +505,10 @@ func (e *Engine) tick(ctx context.Context) error {
 		return err
 	}
 	if st.Halt == HaltHalted {
-		return e.cancelOpen(ctx, open)
+		if err := e.cancelOpen(ctx, open); err != nil {
+			return err
+		}
+		return e.liftDaily(ctx, now, st, mkt)
 	}
 	halted, err := e.watchMarket(ctx, now, mkt, stalled)
 	if err == nil && !halted {

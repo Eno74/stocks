@@ -213,6 +213,48 @@ type DualMomentum struct {
 	Top        int
 	// Credit cuts the picks' new buying under credit stress; the zero value never cuts.
 	Credit CreditRule
+	// Trend tests a pick against its moving average; the zero value keeps the cash test alone.
+	Trend TrendRule
+}
+
+// TrendRule is the dual momentum's trend test of a pick (docs/trading.md 9): with Months set, a slot
+// holds its pick only when the pick's month-end close is above the mean of its last Months month-end
+// closes (movingAverage), in place of the cash test (절대 모멘텀), or with Both as well as it. The
+// ranking is the same. Months 0 (the zero value) keeps the cash test alone.
+type TrendRule struct {
+	Months int
+	Both   bool
+}
+
+// movingAverage is the close of closes on end exactly and the mean of the month-end closes of the
+// months months ending with end's month: end's close and the last close of each month before it. ok is
+// false without end's close or when a month has none.
+func movingAverage(closes []Close, end time.Time, months int) (last, mean float64, ok bool) {
+	endDate := end.Format(shared.DateLayout)
+	month := time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC)
+	key := month.Format("2006-01")
+	var sum float64
+	n := 0
+	for i := len(closes) - 1; i >= 0 && n < months; i-- {
+		c := closes[i]
+		if c.Date > endDate || c.Date[:7] > key {
+			continue
+		}
+		if c.Date[:7] != key || !(c.Close > 0) || (n == 0 && c.Date != endDate) {
+			return 0, 0, false
+		}
+		if n == 0 {
+			last = c.Close
+		}
+		sum += c.Close
+		n++
+		month = month.AddDate(0, -1, 0)
+		key = month.Format("2006-01")
+	}
+	if n < months {
+		return 0, 0, false
+	}
+	return last, sum / float64(months), true
 }
 
 // CreditRule is the dual momentum's cut of new risk under credit stress (docs/trading.md 9): when the
@@ -285,12 +327,20 @@ func CreditStress(rule CreditRule, points []Observation, from, to time.Time, ses
 
 func (m DualMomentum) Name() string { return "dual_momentum" }
 
-// Version is 3 with the credit rule on: it buys differently under credit stress.
+// Version is 2, plus 1 with the credit rule on and 2 with the trend test in place of the cash test or
+// 4 with both tests: each buys differently, so their signals stay apart.
 func (m DualMomentum) Version() int {
+	v := 2
 	if m.Credit.Cut > 0 {
-		return 3
+		v++
 	}
-	return 2
+	switch {
+	case m.Trend.Months > 0 && m.Trend.Both:
+		v += 4
+	case m.Trend.Months > 0:
+		v += 2
+	}
+	return v
 }
 func (m DualMomentum) Symbols() []string {
 	return append(append([]string{}, m.Candidates...), m.Cash)
@@ -383,14 +433,30 @@ func (m DualMomentum) Decide(s Snapshot) Decision {
 	var picks []string
 	picked := map[string]bool{}
 	for _, f := range field[:min(m.Top, len(field))] {
-		if f.ret > cash {
+		pass := f.ret > cash
+		if m.Trend.Months > 0 {
+			last, mean, ok := movingAverage(s.Daily[f.symbol], end, m.Trend.Months)
+			if !ok {
+				return Decision{Rest: "no month-end close of a pick for its moving average"}
+			}
+			ev["ma_gap_"+f.symbol] = last/mean - 1
+			pass = last > mean && (pass || !m.Trend.Both)
+		}
+		if pass {
 			picks = append(picks, f.symbol)
 			picked[f.symbol] = true
 		}
 	}
 	var d Decision
 	if len(picks) == 0 {
-		d.Rest = "the best candidate's return is not above cash: every slot holds the cash symbol"
+		switch {
+		case m.Trend.Months > 0 && m.Trend.Both:
+			d.Rest = "the best candidate is not above both cash and its moving average: every slot holds the cash symbol"
+		case m.Trend.Months > 0:
+			d.Rest = "the best candidate is not above its moving average: every slot holds the cash symbol"
+		default:
+			d.Rest = "the best candidate's return is not above cash: every slot holds the cash symbol"
+		}
 	}
 	keepOf := 1.0 // the part of a pick's slot it buys up to
 	if m.Credit.Cut > 0 {

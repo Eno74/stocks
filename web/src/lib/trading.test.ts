@@ -133,6 +133,7 @@ describe('trading words', () => {
   it('names an automatic trigger and keeps the owner words', () => {
     expect(reasonLabel(state)).toBe('시세 연결 끊김');
     expect(reasonLabel({ ...state, changedBy: 'discord', reason: 'feed_down' })).toBe('feed_down');
+    expect(reasonLabel({ ...state, reason: 'daily_stale_cleared' })).toBe('일봉 수집 회복(자동 해제)');
   });
 
   it('says what the engine may do', () => {

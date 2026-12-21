@@ -133,6 +133,8 @@ const TRIGGER_LABEL: Record<string, string> = {
   token_revoked: '토큰 폐기 반복', clock_skew: '시계 어긋남', feed_down: '시세 연결 끊김', quote_stall: '시세 멈춤',
   price_jump: '가격 급변', price_invalid: '가격 이상(0원 이하)', fx_missing: '환율 누락', daily_stale: '일봉 수집 밀림',
   kr_circuit_breaker: '국내 서킷브레이커(지수 급락 추정)', us_circuit_breaker: '미국 서킷브레이커(SPY 급락 추정)',
+  // The reason of the state the server returned to when it lifted its own daily_stale halt.
+  daily_stale_cleared: '일봉 수집 회복(자동 해제)',
 };
 
 /** "62.3%" of a fraction, '시세 없음' for null. */

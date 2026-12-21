@@ -300,6 +300,103 @@ func TestDualMomentumCredit(t *testing.T) {
 	}
 }
 
+// movingAverage takes the month end's own close and the last close of each month before it, and reads
+// nothing without the month end's close or with a month missing.
+func TestMovingAverage(t *testing.T) {
+	closes := series("2026-10-30", 90, "2026-11-27", 100, "2026-11-30", 110, "2026-12-30", 120, "2027-01-29", 130,
+		"2027-02-01", 999)
+	end := seoul(t, "2027-01-29 00:00:00")
+	for _, tc := range []struct {
+		name       string
+		closes     []Close
+		end        time.Time
+		months     int
+		last, mean float64
+		ok         bool
+	}{
+		{name: "three months", closes: closes, end: end, months: 3, last: 130, mean: 120, ok: true},
+		{name: "four months", closes: closes, end: end, months: 4, last: 130, mean: 112.5, ok: true},
+		{name: "a month before the closes", closes: closes, end: end, months: 5},
+		{name: "no close on the month end", closes: closes, end: seoul(t, "2027-01-28 00:00:00"), months: 2},
+		{name: "a month without a close", closes: series("2026-11-30", 110, "2027-01-29", 130), end: end, months: 3},
+	} {
+		last, mean, ok := movingAverage(tc.closes, tc.end, tc.months)
+		if ok != tc.ok || last != tc.last || math.Abs(mean-tc.mean) > 1e-9 {
+			t.Errorf("%s: %v %v %v, want %v %v %v", tc.name, last, mean, ok, tc.last, tc.mean, tc.ok)
+		}
+	}
+}
+
+// The trend test holds a pick only above its moving average of month-end closes: in place of the cash
+// test it buys a pick below cash that is above its average, with Both it needs the two, and a pick
+// below its average holds the cash ETF either way. The ranking does not change, and only the picks'
+// averages are read.
+func TestDualMomentumTrend(t *testing.T) {
+	ma := DualMomentum{Candidates: []string{"A000001", "A000002"}, Cash: "C000001", Months: 12, Top: 1, Trend: TrendRule{Months: 3}}
+	both := ma
+	both.Trend.Both = true
+	// Both lead at +20%: up ends above its 3-month average (115), down below its own (125).
+	up := series("2026-01-29", 100, "2026-11-30", 110, "2026-12-30", 115, "2027-01-28", 119, "2027-01-29", 120)
+	down := series("2026-01-29", 100, "2026-11-30", 130, "2026-12-30", 125, "2027-01-28", 119, "2027-01-29", 120)
+	gap := series("2026-01-29", 100, "2026-11-30", 110, "2027-01-29", 120)
+	second := series("2026-01-27", 100, "2027-01-29", 110) // +10%, no month-end closes between
+	cash := series("2026-01-29", 100, "2027-01-29", 103)   // +3%
+	rich := series("2026-01-29", 100, "2027-01-29", 125)   // +25%
+	const belowMA = "the best candidate is not above its moving average: every slot holds the cash symbol"
+	const belowBoth = "the best candidate is not above both cash and its moving average: every slot holds the cash symbol"
+	none := map[string]float64{}
+	for _, tc := range []struct {
+		name     string
+		m        DualMomentum
+		a, cash  []Close
+		held     map[string]float64
+		cost     map[string]float64
+		targets  map[string]float64
+		leftover float64
+		rest     string
+	}{
+		{name: "above its average buys", m: ma, a: up, cash: cash, targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "above its average buys below cash", m: ma, a: up, cash: rich, targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "below its average holds the cash ETF", m: ma, a: down, cash: cash, targets: map[string]float64{"C000001": 7},
+			leftover: 50_000, rest: belowMA},
+		{name: "below its average sells the pick", m: ma, a: down, cash: cash, held: map[string]float64{"A000001": 18},
+			cost: map[string]float64{"A000001": 720_000}, targets: map[string]float64{"A000001": 0}, leftover: 30_000, rest: belowMA},
+		{name: "both: above the two buys", m: both, a: up, cash: cash, targets: map[string]float64{"A000001": 18}, leftover: 30_000},
+		{name: "both: below cash holds the cash ETF", m: both, a: up, cash: rich, targets: map[string]float64{"C000001": 7},
+			leftover: 50_000, rest: belowBoth},
+		{name: "both: below its average holds the cash ETF", m: both, a: down, cash: cash, targets: map[string]float64{"C000001": 7},
+			leftover: 50_000, rest: belowBoth},
+		{name: "a pick without its month-end closes holds still", m: ma, a: gap, cash: cash, held: map[string]float64{"A000001": 18},
+			cost: map[string]float64{"A000001": 720_000}, targets: none, rest: "no month-end close of a pick for its moving average"},
+	} {
+		s := Snapshot{Now: seoul(t, "2027-02-03 10:00:00"), Holdings: tc.held, Cost: tc.cost, Capital: 750_000, PositionWeight: 1,
+			Daily:  map[string][]Close{"A000001": tc.a, "A000002": second, "C000001": tc.cash},
+			Quotes: map[string]Quote{"A000001": krQuote(40_000), "A000002": krQuote(40_000), "C000001": krQuote(100_000)}}
+		if s.Holdings == nil {
+			s.Holdings, s.Cost = map[string]float64{}, map[string]float64{}
+		}
+		got := tc.m.Decide(s)
+		checkDecision(t, tc.name, got, tc.targets, tc.leftover, tc.rest, false)
+		if tc.name == "below its average holds the cash ETF" {
+			if ev := got.Targets[0].Evidence; math.Abs(ev["ma_gap_A000001"]+0.04) > 1e-9 {
+				t.Errorf("evidence = %v", ev)
+			}
+		}
+	}
+	credit := CreditRule{Cut: 0.5, Level: 5, Rise: 1}
+	for _, tc := range []struct {
+		m    DualMomentum
+		want int
+	}{
+		{DualMomentum{}, 2}, {DualMomentum{Credit: credit}, 3}, {ma, 4}, {DualMomentum{Trend: ma.Trend, Credit: credit}, 5},
+		{both, 6}, {DualMomentum{Trend: both.Trend, Credit: credit}, 7},
+	} {
+		if got := tc.m.Version(); got != tc.want {
+			t.Errorf("version of %+v %+v = %d, want %d: each rule keeps its signals apart", tc.m.Trend, tc.m.Credit, got, tc.want)
+		}
+	}
+}
+
 // A reading is stored the morning after FRED posts it on the next US weekday, so the reading the credit
 // rule takes (creditLagDays before a month end) is stored before the next session on any weekday.
 func TestStoredFrom(t *testing.T) {
@@ -486,7 +583,8 @@ func clearSleeveEnv(t *testing.T) {
 		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_MOMENTUM_TOP",
 		"STOCKS_TRADING_DRIFT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
 		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER",
-		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE"} {
+		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE",
+		"STOCKS_TRADING_MOMENTUM_FILTER", "STOCKS_TRADING_MOMENTUM_MA_MONTHS"} {
 		t.Setenv(v, "")
 	}
 }
@@ -547,6 +645,10 @@ func TestSleevesFromEnv(t *testing.T) {
 			"STOCKS_TRADING_MOMENTUM_SYMBOLS": "069500,153130"}, problems: 1},
 		{name: "a bad credit cut leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
 			"STOCKS_TRADING_MOMENTUM_CREDIT_CUT": "1.5"}, problems: 1},
+		{name: "an unknown filter leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
+			"STOCKS_TRADING_MOMENTUM_FILTER": "sma"}, problems: 1},
+		{name: "a moving average past the closes read leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "momentum:0.5",
+			"STOCKS_TRADING_MOMENTUM_FILTER": "ma", "STOCKS_TRADING_MOMENTUM_MA_MONTHS": "13"}, problems: 1},
 	} {
 		clearSleeveEnv(t)
 		for k, v := range tc.env {
@@ -602,6 +704,25 @@ func TestSleevesFromEnv(t *testing.T) {
 	got, _ = sleevesFromEnv(watch)
 	if m := got[2].Strategy.(DualMomentum); m.Top != 2 || len(m.Candidates) != 3 || m.Credit != (CreditRule{Cut: 0.5, Level: 4.5, Rise: 0.75}) {
 		t.Fatalf("momentum = %+v", m)
+	}
+	// The trend test is off by default, takes 10 months once named, and a month count alone does not
+	// turn it on.
+	for _, tc := range []struct {
+		filter, months string
+		want           TrendRule
+	}{
+		{"", "", TrendRule{}},
+		{"cash", "6", TrendRule{}},
+		{"", "6", TrendRule{}},
+		{"ma", "", TrendRule{Months: 10}},
+		{"both", "6", TrendRule{Months: 6, Both: true}},
+	} {
+		t.Setenv("STOCKS_TRADING_MOMENTUM_FILTER", tc.filter)
+		t.Setenv("STOCKS_TRADING_MOMENTUM_MA_MONTHS", tc.months)
+		got, problems := sleevesFromEnv(watch)
+		if m := got[2].Strategy.(DualMomentum); len(problems) != 0 || m.Trend != tc.want {
+			t.Errorf("filter %q months %q: trend %+v, problems %q, want %+v", tc.filter, tc.months, m.Trend, problems, tc.want)
+		}
 	}
 }
 

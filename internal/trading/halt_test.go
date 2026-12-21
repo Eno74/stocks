@@ -59,6 +59,10 @@ func TestHaltTriggers(t *testing.T) {
 		if got := trigger.Halt(); got != want {
 			t.Errorf("%s calls for %s, want %s", trigger, got, want)
 		}
+		// Only stored daily bars that fell behind lift by themselves; every other halt is the owner's.
+		if got := trigger.SelfClearing(); got != (trigger == TriggerDailyStale) {
+			t.Errorf("%s self-clearing = %v", trigger, got)
+		}
 	}
 	for _, tc := range []struct {
 		halt             Halt
@@ -133,5 +137,93 @@ func TestApplyHalt(t *testing.T) {
 	want := []string{"web resume", "discord halt", "auto reduce", "web resume"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("audit = %v, want %v", got, want)
+	}
+}
+
+// liftHalt returns the state to the one before the server's own daily_stale halt, and only while that
+// halt is the newest change of the state: another cause or the owner's halt on it takes its place.
+func TestLiftHalt(t *testing.T) {
+	ctx := context.Background()
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	auto := func(trigger HaltTrigger) HaltRequest {
+		return HaltRequest{Actor: autoActor, To: trigger.Halt(), Reason: string(trigger)}
+	}
+	owner := func(actor Actor) HaltRequest {
+		return HaltRequest{Actor: actor, To: HaltHalted, Reason: "made-up reason"}
+	}
+	same := func(a, b State) bool {
+		return a.Mode == b.Mode && a.Halt == b.Halt && a.Reason == b.Reason && a.ChangedBy == b.ChangedBy && a.ChangedAt.Equal(b.ChangedAt)
+	}
+	for _, tc := range []struct {
+		name   string
+		before State         // the state before the halt
+		halt   HaltTrigger   // the server's halt
+		then   []HaltRequest // what comes on the halt
+		lifted bool
+		want   State    // halt, reason and actor after the lift
+		audit  []string // newest first, down to the halt
+	}{
+		{name: "from active", before: State{Halt: HaltActive, Reason: "checked"}, halt: TriggerDailyStale, lifted: true,
+			want: State{Halt: HaltActive, Reason: "daily_stale_cleared", ChangedBy: ActorAuto}, audit: []string{"auto resume", "auto halt"}},
+		{name: "from reducing", before: State{Halt: HaltReducing, Reason: "daily_loss"}, halt: TriggerDailyStale, lifted: true,
+			want: State{Halt: HaltReducing, Reason: "daily_loss", ChangedBy: ActorAuto}, audit: []string{"auto resume", "auto halt"}},
+		{name: "the same trigger and a looser one on it write nothing", before: State{Halt: HaltActive}, halt: TriggerDailyStale,
+			then: []HaltRequest{auto(TriggerDailyStale), auto(TriggerDailyLoss)}, lifted: true,
+			want: State{Halt: HaltActive, Reason: "daily_stale_cleared", ChangedBy: ActorAuto}, audit: []string{"auto resume", "auto halt"}},
+		{name: "another cause on it", before: State{Halt: HaltActive}, halt: TriggerDailyStale, then: []HaltRequest{auto(TriggerMismatch)},
+			want: State{Halt: HaltHalted, Reason: "reconcile_mismatch", ChangedBy: ActorAuto}, audit: []string{"auto halt", "auto halt"}},
+		{name: "the web's halt on it", before: State{Halt: HaltActive}, halt: TriggerDailyStale, then: []HaltRequest{owner(webActor)},
+			want: State{Halt: HaltHalted, Reason: "made-up reason", ChangedBy: ActorWeb}, audit: []string{"web halt", "auto halt"}},
+		{name: "Discord's halt on it", before: State{Halt: HaltActive}, halt: TriggerDailyStale, then: []HaltRequest{owner(discordActor)},
+			want: State{Halt: HaltHalted, Reason: "made-up reason", ChangedBy: ActorDiscord}, audit: []string{"discord halt", "auto halt"}},
+		{name: "a halt on the halt that took its place writes nothing", before: State{Halt: HaltActive}, halt: TriggerDailyStale,
+			then: []HaltRequest{auto(TriggerMismatch), owner(webActor), auto(TriggerDailyStale)},
+			want: State{Halt: HaltHalted, Reason: "reconcile_mismatch", ChangedBy: ActorAuto}, audit: []string{"auto halt", "auto halt"}},
+		{name: "another halt is the owner's", before: State{Halt: HaltActive}, halt: TriggerPriceJump,
+			want: State{Halt: HaltHalted, Reason: "price_jump", ChangedBy: ActorAuto}, audit: []string{"auto halt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, db := newLedger(t)
+			tc.before.Mode = ModePaper
+			if err := l.SetState(ctx, tc.before, webActor, AuditResume, at(0)); err != nil {
+				t.Fatal(err)
+			}
+			if _, changed, err := l.ApplyHalt(ctx, auto(tc.halt), at(1)); err != nil || !changed {
+				t.Fatalf("halt: %v, %v", changed, err)
+			}
+			for _, r := range tc.then {
+				if _, _, err := l.ApplyHalt(ctx, r, at(2)); err != nil && !errors.Is(err, ErrHalt) {
+					t.Fatal(err)
+				}
+			}
+			st, lifted, err := l.liftHalt(ctx, TriggerDailyStale, at(3))
+			if err != nil || lifted != tc.lifted {
+				t.Fatalf("lift = %+v, %v, %v, want lifted %v", st, lifted, err, tc.lifted)
+			}
+			saved, err := l.State(ctx)
+			if err != nil || saved.Mode != ModePaper || saved.Halt != tc.want.Halt || saved.Reason != tc.want.Reason ||
+				saved.ChangedBy != tc.want.ChangedBy || !same(saved, st) || tc.lifted != saved.ChangedAt.Equal(at(3)) {
+				t.Fatalf("state = %+v (returned %+v), %v, want %+v", saved, st, err, tc.want)
+			}
+			audit, err := l.Audit(ctx, len(tc.audit))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range audit {
+				got = append(got, string(e.Actor.Kind)+" "+string(e.Action))
+			}
+			var rows int
+			if err := db.QueryRow(`SELECT count(*) FROM trading_audit`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.audit) || rows != len(tc.audit)+1 {
+				t.Fatalf("audit = %v of %d rows, want %v after the first", got, rows, tc.audit)
+			}
+			// A second lift finds nothing to lift.
+			if again, lifted, err := l.liftHalt(ctx, TriggerDailyStale, at(4)); err != nil || lifted || !same(again, saved) {
+				t.Fatalf("second lift = %+v, %v, %v", again, lifted, err)
+			}
+		})
 	}
 }
