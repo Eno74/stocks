@@ -225,7 +225,33 @@ def kr_bars(key, cache, code, first, last):
 
 # --- US: Wikipedia and Tiingo -----------------------------------------------------------------------
 
+def without_notes(text):
+    """text without its comments and references (<!-- … -->, <ref …/>, <ref …>…</ref>), over lines too."""
+    lower, out, i = text.lower(), [], 0
+    while i < len(text):
+        found = [(p, kind) for kind, p in (("comment", lower.find("<!--", i)), ("ref", lower.find("<ref", i))) if p >= 0]
+        if not found:
+            out.append(text[i:])
+            break
+        p, kind = min(found)
+        out.append(text[i:p])
+        if kind == "comment":
+            end = text.find("-->", p + 4)
+            i = len(text) if end < 0 else end + 3
+            continue
+        close = text.find(">", p)
+        if close < 0:
+            i = len(text)
+        elif text[close - 1] == "/":
+            i = close + 1
+        else:
+            end = lower.find("</ref>", close)
+            i = len(text) if end < 0 else end + len("</ref>")
+    return "".join(out)
+
+
 def wiki_components(content):
+    content = without_notes(content)
     i = content.find("== Components")
     if i < 0:
         i = content.find("==Components")
@@ -242,7 +268,7 @@ def wiki_components(content):
                 cells += [c.strip() for c in line[1:].split("||")]
         if not cells:
             continue
-        c = re.sub(r"<!--.*?-->|<ref.*?(/>|</ref>)", "", cells[0])
+        c = cells[0]
         m = (re.search(r"\{\{\s*(?:NyseSymbol|NasdaqSymbol|nyse|nasdaq|NYSE|NASDAQ)[^|]*\|\s*([A-Za-z.\-]+)", c)
              or re.search(r"\[\[[^\]|]*\|([A-Z.\-]+)\]\]", c) or re.search(r"\[https?://\S+\s+([A-Z.\-]+)\]", c))
         if m:
