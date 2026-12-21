@@ -57,6 +57,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	benchmark := f.String("benchmark", "", "symbol bought with the whole capital and held, to compare (default: the dca sleeve's; - for none)")
 	spreadCSV := f.String("hy-spread", "", "FRED CSV of "+stocks.HighYieldSeries+" (observation_date,value) adding readings older than the stored ones")
 	adjust := f.String("adjust", "", "ewma: run again with the EWMA cut of the momentum sleeve's new buys (ledger in <out>.adjust) and compare")
+	synthetic := f.String("synthetic", "", "CSV of `server synthetic`: stand-in histories read in place of the stored ones before them")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -140,6 +141,11 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 			return fmt.Errorf("-hy-spread %s: %w", *spreadCSV, err)
 		}
 		data.HighYield = mergeReadings(data.HighYield, more)
+	}
+	if *synthetic != "" {
+		if data.Synthetic, err = readSynthetic(*synthetic); err != nil {
+			return fmt.Errorf("-synthetic %s: %w", *synthetic, err)
+		}
 	}
 	// A watchlist stock listed after the run, or never collected, is no candidate of it.
 	if n := trading.KeepCandidates(sleeves, func(s string) bool { return len(data.Prices[s].Bars) > 0 }); n > 0 {
@@ -396,6 +402,13 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
 			"volatility %.2f%%, Sharpe %.2f, Sortino %.2f, Calmar %.2f\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR),
 			b.MaxDrawdown*100, b.Volatility*100, b.Sharpe, b.Sortino, b.Calmar)
+	}
+	if len(r.Synthetic) > 0 {
+		fmt.Fprintln(out, "STAND-IN PRICES (made up from other series, not the symbols' market data):")
+		for _, s := range r.Synthetic {
+			fmt.Fprintf(out, "  %s %s..%s, %d of the run's %d trading days, %d stored bars given way: %s\n", s.Symbol, s.From, s.To,
+				s.Days, r.Days, s.Replaced, s.Source)
+		}
 	}
 	if u := r.Universe; u != nil {
 		type count struct {

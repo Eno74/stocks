@@ -229,16 +229,44 @@ func (h yahooHistory) after(last yahooBar, settled string) ([]yahooBar, bool) {
 
 func samePrice(a, b float64) bool { return math.Abs(a-b) <= 1e-6*math.Max(1, math.Abs(b)) }
 
+// ChartBar is one bar of a Yahoo chart: its local date (a monthly bar's is the first day of its month,
+// or a day in it while the month runs) and its open and close.
+type ChartBar struct {
+	Date        string
+	Open, Close float64
+}
+
+// YahooChart fetches ysym's Yahoo chart (YAHOO_BASE_URL overrides the host) at interval ("1d" or
+// "1mo") from from to to, its bars dated in loc, oldest first; bars without prices are left out. It
+// stores nothing: the backtest's stand-in histories (cmd/server synthetic, docs/trading.md 11) read the
+// KOSPI and the KOSPI 200 through it.
+func YahooChart(ctx context.Context, ysym, interval string, from, to time.Time, loc *time.Location) ([]ChartBar, error) {
+	h, err := newYahooCollector(nil).chart(ctx, ysym, interval, from, to, loc)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChartBar, len(h.bars))
+	for i, b := range h.bars {
+		out[i] = ChartBar{Date: b.date, Open: b.open, Close: b.close}
+	}
+	return out, nil
+}
+
 // fetch asks Yahoo for ysym's daily chart from from to to, spaced by the collector's gap. A 404 is
 // errYahooNotListed; errors carry no URL or body.
 func (c *yahooCollector) fetch(ctx context.Context, ysym string, from, to time.Time, loc *time.Location) (yahooHistory, error) {
+	return c.chart(ctx, ysym, "1d", from, to, loc)
+}
+
+// chart is fetch at interval.
+func (c *yahooCollector) chart(ctx context.Context, ysym, interval string, from, to time.Time, loc *time.Location) (yahooHistory, error) {
 	if err := shared.Sleep(ctx, time.Until(c.last.Add(c.gap))); err != nil {
 		return yahooHistory{}, err
 	}
 	defer func() { c.last = time.Now() }()
 	q := url.Values{
 		"period1": {strconv.FormatInt(from.Unix(), 10)}, "period2": {strconv.FormatInt(to.Unix(), 10)},
-		"interval": {"1d"}, "events": {"div|splits"}, "includeAdjustedClose": {"true"},
+		"interval": {interval}, "events": {"div|splits"}, "includeAdjustedClose": {"true"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v8/finance/chart/"+url.PathEscape(ysym)+"?"+q.Encode(), nil)
 	if err != nil {

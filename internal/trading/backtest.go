@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -69,6 +70,88 @@ type BacktestData struct {
 	// Pool are the stocks a stocks sleeve whose candidates a rule picks picks from each week (their
 	// bars, grades, notices and filings in the fields above).
 	Pool []string
+	// Synthetic are stand-in histories by symbol, read in place of the stored bars and closes up to
+	// their last dates (withSynthetic).
+	Synthetic map[string]Synthetic
+}
+
+// Synthetic is a stand-in history of a symbol for a time its stored one lacks (docs/trading.md 11 '가상
+// 가격'): its market and currency, the bars a trade of a day would see and the total-return closes, made
+// from other series than the symbol's own market data as Source says, oldest first. Only a backtest
+// reads one, and only when given (the engine reads the store, where none is ever written).
+type Synthetic struct {
+	Source   string
+	Market   string
+	Currency string
+	Bars     []Bar
+	Closes   []Close
+}
+
+// SyntheticSpan is what a run read of a symbol's stand-in history: its source, first and last dates,
+// the stored bars it took the place of and the run's trading days up to its last date.
+type SyntheticSpan struct {
+	Symbol   string `json:"symbol"`
+	Source   string `json:"source"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Replaced int    `json:"replaced"`
+	Days     int    `json:"days"`
+}
+
+// withSynthetic is data with the stand-in history of each of symbols (those the run reads) in place of
+// its stored bars and closes up to its last date, and the stored ones after it: the two never interleave,
+// so a stored bar dated before the stand-in's end (an island before a gap) gives way too. The caller's
+// maps stay as they were. A stand-in's bars and closes need ascending dates and prices above 0, and its
+// market and currency those of the stored bars.
+func withSynthetic(data BacktestData, symbols []string) (BacktestData, []SyntheticSpan, error) {
+	if len(data.Synthetic) == 0 {
+		return data, nil, nil
+	}
+	prices, daily := maps.Clone(data.Prices), maps.Clone(data.Daily)
+	if prices == nil {
+		prices = map[string]PriceHistory{}
+	}
+	if daily == nil {
+		daily = map[string][]Close{}
+	}
+	var spans []SyntheticSpan
+	for _, symbol := range slices.Sorted(maps.Keys(data.Synthetic)) {
+		s := data.Synthetic[symbol]
+		if !slices.Contains(symbols, symbol) {
+			continue
+		}
+		ph, ok := prices[symbol]
+		if !ok || len(ph.Bars) == 0 {
+			ph = PriceHistory{Market: s.Market, Currency: s.Currency}
+		}
+		if ph.Market != s.Market || ph.Currency != s.Currency {
+			return data, nil, fmt.Errorf("%w: the stand-in history of %s is of %s %s, its stored bars of %s %s", ErrBacktest, symbol,
+				s.Market, s.Currency, ph.Market, ph.Currency)
+		}
+		if len(s.Bars) == 0 || len(s.Closes) == 0 {
+			return data, nil, fmt.Errorf("%w: the stand-in history of %s lacks bars or closes", ErrBacktest, symbol)
+		}
+		for i, b := range s.Bars {
+			if !(b.Open > 0 && b.Close > 0) || i > 0 && b.Date <= s.Bars[i-1].Date {
+				return data, nil, fmt.Errorf("%w: the stand-in bars of %s are not ascending bars above 0 at %s", ErrBacktest, symbol, b.Date)
+			}
+		}
+		for i, c := range s.Closes {
+			if !(c.Close > 0) || i > 0 && c.Date <= s.Closes[i-1].Date {
+				return data, nil, fmt.Errorf("%w: the stand-in closes of %s are not ascending closes above 0 at %s", ErrBacktest, symbol, c.Date)
+			}
+		}
+		last := s.Bars[len(s.Bars)-1].Date
+		replaced := sort.Search(len(ph.Bars), func(i int) bool { return ph.Bars[i].Date > last })
+		ph.Bars = append(slices.Clone(s.Bars), ph.Bars[replaced:]...)
+		prices[symbol] = ph
+		stored := daily[symbol]
+		lastClose := s.Closes[len(s.Closes)-1].Date
+		daily[symbol] = append(slices.Clone(s.Closes), stored[sort.Search(len(stored), func(i int) bool { return stored[i].Date > lastClose }):]...)
+		spans = append(spans, SyntheticSpan{Symbol: symbol, Source: s.Source, From: s.Bars[0].Date, To: last, Replaced: replaced})
+	}
+	data.Prices, data.Daily = prices, daily
+	return data, spans, nil
 }
 
 // backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
@@ -130,6 +213,7 @@ type BacktestResult struct {
 	Credit        *CreditResult      `json:"credit,omitempty"`
 	Adjust        *AdjustResult      `json:"adjust,omitempty"`
 	Universe      *UniverseResult    `json:"universe,omitempty"`
+	Synthetic     []SyntheticSpan    `json:"synthetic,omitempty"`
 }
 
 // UniverseResult is what a rule picked for a stocks sleeve over a backtest: how many weeks it picked
@@ -254,6 +338,7 @@ type backtest struct {
 	week     string              // the week of the latest pick of the rule-picked stocks sleeves
 	picks    map[string][]string // that pick, by sleeve
 	universe *UniverseResult
+	stand    []SyntheticSpan // the stand-in histories read in place of stored ones
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -286,6 +371,10 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	if cfg.Benchmark != "" && !containsString(symbols, cfg.Benchmark) {
 		symbols = append(symbols, cfg.Benchmark)
 	}
+	data, stand, err := withSynthetic(data, symbols)
+	if err != nil {
+		return BacktestResult{}, err
+	}
 	var missing, dollars []string
 	for _, s := range symbols {
 		ph, ok := data.Prices[s]
@@ -310,7 +399,7 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	b := &backtest{cfg: cfg, data: data, ledger: l, account: ResolveLimits(nil, PaperDefaults, nil),
 		sessions: map[string]map[string]bool{"KR": {}, "US": {}}, books: map[string]*positions{}, today: map[string]*flows{},
 		profit: map[string]float64{}, paid: make([]bool, len(data.Dividends)), orders: map[string]int{}, rests: map[string]string{},
-		pins: map[sleeveSymbol]adjustPin{}}
+		pins: map[sleeveSymbol]adjustPin{}, stand: stand}
 	if cfg.Adjuster != nil {
 		b.adjusted = &AdjustResult{Signals: []AdjustSign{}}
 	}
@@ -1024,6 +1113,10 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 		br.CAGR, br.MaxDrawdown, br.Volatility = curve(b.cfg.Capital, b.bench.equity, years)
 		br.Sharpe, br.Sortino, br.Calmar = ratios(b.cfg.Capital, b.bench.equity, years, br.CAGR, br.MaxDrawdown)
 		r.Benchmark = br
+	}
+	for _, s := range b.stand {
+		s.Days = sort.Search(len(b.days), func(i int) bool { return b.days[i] > s.To })
+		r.Synthetic = append(r.Synthetic, s)
 	}
 	lookback := from.Add(-dailySpan).Format(shared.DateLayout)
 	for _, symbol := range symbols {
