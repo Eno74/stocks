@@ -4,6 +4,7 @@ import { formatFixed, formatKrw, formatLargeAmount, formatSigned, MISSING } from
 import type { TradingUniverse, TradingUniverseWeek } from '../lib/model.ts';
 import { getTradingUniverse, POOL_WHY_LABEL, setUniverseOverride } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { Chevron } from '../ui/Chevron.tsx';
 import { symbolText, useStockNames } from './stockNames.ts';
 import { seoulTime } from './tradingReport.ts';
 
@@ -140,7 +141,7 @@ export function UniverseCard() {
                             <button type="button" className="trading-reason-toggle" aria-expanded={open} aria-controls={rowId}
                               aria-label={`${symbolText(p.symbol, names)} 평가 이유`}
                               onClick={() => fold(p.symbol)}>
-                              <span aria-hidden="true">⌄</span>
+                              <Chevron />
                             </button>
                           </>
                         )}
@@ -191,7 +192,7 @@ export function UniverseCard() {
       {failure !== null && <p className="trading-failure" role="alert">{failure}</p>}
       <p className="stocks-sub trading-foot">
         매주 수집하는 종목(관심 종목과 등급 비교군) 중 조건을 채운 상위 종목이 후보가 되고, 종목 판단 묶음은 그 안에서 월말 등급으로 삽니다.
-        평가의 ⌄를 누르면 그 줄 밑에 평가자의 이유가 펼쳐집니다.
+        평가의 화살표를 누르면 그 줄 밑에 평가자의 이유가 펼쳐집니다.
         들고 있는 종목은 규칙에서 빠져도 후보로 남고, 직접 제외한 종목만 팝니다. 평가자의 보류는 그 주 후보에서 빼기만 하며, 직접 포함한 종목은
         보류돼도 남습니다. 덮어쓰기는 재시작 없이 10분 안에 엔진에 반영되고 변경 기록이 남습니다.
       </p>

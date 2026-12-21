@@ -5,6 +5,7 @@
 import type { HTMLAttributes, ReactNode } from 'react';
 import { useContext, useId, useState } from 'react';
 import { CardFoldContext } from '../lib/cardFold.ts';
+import { Chevron } from './Chevron.tsx';
 
 export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   /** Heading; the card is labelled by it unless aria-label is given. */
@@ -79,9 +80,7 @@ export function Card({
                 title={collapsed ? '펼치기' : '접기'}
                 onClick={() => setOpen(collapsed)}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true" className="is-stroke">
-                  <path d={collapsed ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4'} />
-                </svg>
+                <Chevron />
               </button>
             </span>
           )}
