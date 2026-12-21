@@ -37,7 +37,7 @@ import { filingsHash, type StockSub, stocksHash } from '../lib/route.ts';
 import { addDays, addSessions, daysUntil, kstToday } from './marketSchedule.ts';
 import { eventWarning, sourceNotes, stockEventTitle, stockScheduleEvents } from './stockEvents.ts';
 import { formatFlowAmount } from './flows.ts';
-import { gradeText } from './grades.ts';
+import { gradeText, gradeTitle } from './grades.ts';
 import { useCached } from '../lib/useCached.ts';
 import type { TradingBookId, TradingFill } from '../lib/model.ts';
 import { getTradingFills } from '../lib/trading.ts';
@@ -473,7 +473,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   const notes: Record<StockSub, ReactNode> = {
     overview: (
       <TabNote
-        title={`종합 등급과 ${RANGE_HORIZON}거래일 뒤 종가의 80% 예상 범위`}
+        title={`${gradeTitle(grade)}과 ${RANGE_HORIZON}거래일 뒤 종가의 80% 예상 범위`}
         text={[
           grade !== undefined ? `등급 ${gradeText(grade.grade)}` : gradeState.kind === 'loading' ? null : '등급 없음',
           range === null ? null : `범위 ${plainPrice(range.low, currency)}~${plainPrice(range.high, currency)}`,

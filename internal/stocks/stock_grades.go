@@ -102,7 +102,10 @@ var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "
 // and quality ran the other way and the short volume share had none, so the US grade is momentum, the
 // one tested factor that separated its top. Earnings revision and the domestic investor flows have no
 // record long enough to test: they stay measured and shown as reference until they do. No weights
-// are fitted (about 100 independent rebalance dates); a factor is in or out.
+// are fitted (about 100 independent rebalance dates); a factor is in or out. A second look on
+// 2026-12-21 (the same document's last section) adopted no further factor in either market, and did
+// not find the domestic value and quality figures again from statements used only after their filing
+// deadline; they stay graded until that is decided apart.
 var gradedFactors = map[string][gradeFactorCount]bool{
 	"KR": {factorMomentum: true, factorValue: true, factorQuality: true},
 	"US": {factorMomentum: true},
