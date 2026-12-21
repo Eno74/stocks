@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { caches } from '../lib/cache.ts';
 import {
-  addSessions, ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, weekdaysOf,
+  addSessions, ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, type Venue,
+  venueStatus, venueStatusText, venueStatusWhen, weekdaysOf,
 } from './marketSchedule.ts';
 
 describe('weekdaysOf', () => {
@@ -114,6 +115,8 @@ describe('marketSession', () => {
   });
 });
 
+const venue = (v: Venue, iso: string) => venueStatusText(venueStatus(v, new Date(iso)), new Date(iso));
+
 describe('the server market calendar', () => {
   afterEach(() => {
     caches.stocksCalendar.set({ data: null, fetchedAt: null, error: null });
@@ -122,11 +125,13 @@ describe('the server market calendar', () => {
     data: {
       markets: [
         {
-          market: 'KR', from: '2027-10-20', to: '2027-12-31', closed: ['2027-11-17', '2027-12-27', '2027-12-31'],
+          market: 'KR', from: '2027-10-20', to: '2027-12-31',
+          closed: [{ date: '2027-11-17', name: null }, { date: '2027-12-27', name: '성탄절 대체' }, { date: '2027-12-31', name: '연말 휴장' }],
           hours: [{ date: '2027-11-18', open: '10:00', close: '16:30' }], source: 'toss', fetchedAt: '2027-11-15T22:00:00Z',
         },
         {
-          market: 'US', from: '2027-10-19', to: '2027-12-31', closed: ['2027-11-25', '2027-12-24'],
+          market: 'US', from: '2027-10-19', to: '2027-12-31',
+          closed: [{ date: '2027-11-25', name: '추수감사절' }, { date: '2027-12-24', name: '성탄절 대체' }],
           hours: [{ date: '2027-11-26', open: '09:30', close: '13:00' }], source: null, fetchedAt: null,
         },
       ],
@@ -161,5 +166,66 @@ describe('the server market calendar', () => {
     expect(addSessions('2027-11-16', 1, 'KR')).toBe('2027-11-18');
     expect(addSessions('2027-12-30', 1, 'KR')).toBe('2028-01-03'); // no server date, no table entry
     expect(addSessions('2027-10-01', 1, 'KR')).toBe('2027-10-05'); // the table's 2027-10-04 before the server's dates
+  });
+
+  it('names the holiday a venue is closed for, and moves the venues on special hours', () => {
+    load();
+    expect(venue('KRX', '2027-12-27T03:00:00Z')).toBe('휴장(성탄절 대체) · 장전 시간외까지 20시간 30분'); // Mon noon Seoul
+    expect(venue('NXT', '2027-12-27T03:00:00Z')).toBe('휴장(성탄절 대체) · 프리마켓까지 20시간');
+    expect(venue('NYSE', '2027-11-25T15:00:00Z')).toBe('휴장(추수감사절) · 프리마켓까지 18시간'); // Thanksgiving 10:00 New York
+    // Wed 2027-11-17 noon Seoul, a closure without a name; the exam day after opens at 10:00.
+    expect(venue('KRX', '2027-11-17T03:00:00Z')).toBe('휴장 · 장전 시간외까지 21시간 30분');
+    // Exam day 2027-11-18: KRX 10:00–16:30, NXT without its pre-market, main until 16:20, after from 16:40.
+    expect(venue('KRX', '2027-11-18T00:45:00Z')).toBe('장전 시간외 · 15분 남음'); // 09:45 Seoul
+    expect(venue('NXT', '2027-11-17T23:30:00Z')).toBe('닫힘 · 메인마켓까지 1시간 30분'); // 08:30 Seoul
+    expect(venue('NXT', '2027-11-18T07:25:00Z')).toBe('닫힘 · 애프터마켓까지 15분'); // 16:25 Seoul
+    // Early close 2027-11-26: the regular session ends at 13:00 New York, after-hours at 17:00.
+    expect(venue('NASDAQ', '2027-11-26T18:30:00Z')).toBe('애프터마켓 · 3시간 30분 남음'); // 13:30 New York
+  });
+});
+
+describe('venueStatus', () => {
+  it('walks KRX through its sessions on a usual day', () => {
+    // Mon 2026-12-07 in Seoul.
+    expect(venue('KRX', '2026-12-06T23:00:00Z')).toBe('닫힘 · 장전 시간외까지 30분'); // 08:00
+    expect(venue('KRX', '2026-12-06T23:40:00Z')).toBe('장전 시간외 · 20분 남음'); // 08:40
+    expect(venue('KRX', '2026-12-07T00:47:00Z')).toBe('정규장 · 5시간 43분 남음'); // 09:47
+    expect(venue('KRX', '2026-12-07T06:35:00Z')).toBe('닫힘 · 장후 시간외까지 5분'); // 15:35
+    expect(venue('KRX', '2026-12-07T08:00:00Z')).toBe('장후 시간외 · 1시간 남음'); // 17:00
+    expect(venue('KRX', '2026-12-07T09:00:00Z')).toBe('닫힘 · 장전 시간외까지 14시간 30분'); // 18:00
+  });
+
+  it('walks NXT from its pre-market to its after-market', () => {
+    expect(venue('NXT', '2026-12-06T23:10:00Z')).toBe('프리마켓 · 40분 남음'); // 08:10
+    expect(venue('NXT', '2026-12-06T23:55:00Z')).toBe('닫힘 · 메인마켓까지 5분'); // 08:55
+    expect(venue('NXT', '2026-12-07T06:00:00Z')).toBe('메인마켓 · 20분 남음'); // 15:00
+    expect(venue('NXT', '2026-12-07T06:25:00Z')).toBe('닫힘 · 애프터마켓까지 15분'); // 15:25
+    expect(venue('NXT', '2026-12-07T10:00:00Z')).toBe('애프터마켓 · 1시간 남음'); // 19:00
+    expect(venue('NXT', '2026-12-07T11:00:00Z')).toBe('닫힘 · 프리마켓까지 12시간'); // 20:00
+  });
+
+  it('follows New York with its daylight saving', () => {
+    // Winter: 04:00 New York is 18:00 Seoul.
+    expect(venue('NASDAQ', '2026-12-07T09:00:00Z')).toBe('프리마켓 · 5시간 30분 남음');
+    expect(venue('NYSE', '2026-12-07T15:00:00Z')).toBe('정규장 · 6시간 남음'); // 10:00 New York
+    expect(venue('NYSE', '2026-12-07T22:00:00Z')).toBe('애프터마켓 · 3시간 남음'); // 17:00 New York
+    expect(venue('NYSE', '2026-12-08T01:00:00Z')).toBe('닫힘 · 프리마켓까지 8시간'); // 20:00 New York
+    // Summer: 09:30 New York is 13:30 UTC.
+    expect(venue('NASDAQ', '2027-06-07T13:00:00Z')).toBe('프리마켓 · 30분 남음');
+    expect(venue('NASDAQ', '2027-06-07T13:30:00Z')).toBe('정규장 · 6시간 30분 남음');
+  });
+
+  it('counts a weekend and a holiday from the tables in days', () => {
+    expect(venue('KRX', '2026-12-05T03:00:00Z')).toBe('닫힘 · 장전 시간외까지 1일 20시간'); // Sat noon
+    expect(venue('KRX', '2026-12-25T03:00:00Z')).toBe('휴장 · 장전 시간외까지 2일 20시간'); // Christmas, then the weekend
+    expect(venue('NYSE', '2026-12-25T15:00:00Z')).toBe('휴장 · 프리마켓까지 2일 18시간');
+  });
+
+  it('gives the next change in Seoul time', () => {
+    const at = new Date('2026-12-07T00:47:00Z');
+    expect(venueStatusWhen(venueStatus('KRX', at), at)).toBe('15:30 정규장 끝');
+    expect(venueStatusWhen(venueStatus('NYSE', at), at)).toBe('18:00 프리마켓 시작');
+    const friday = new Date('2026-12-04T10:00:00Z');
+    expect(venueStatusWhen(venueStatus('KRX', friday), friday)).toBe('12/7(월) 08:30 장전 시간외 시작');
   });
 });

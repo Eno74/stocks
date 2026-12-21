@@ -143,6 +143,12 @@ export interface MarketSpecialHour {
   close: string;
 }
 
+/** A closed weekday and its holiday name from the server's built-in tables; null for a closure only the broker's calendar has. */
+export interface MarketClosedDay {
+  date: string;
+  name: string | null;
+}
+
 /**
  * One market's calendar as the server's order sessions use it: the closed weekdays and the days of special
  * hours from `from` through `to` (market-local dates), merged from the broker's calendar and the built-in
@@ -152,7 +158,7 @@ export interface MarketCalendarMarket {
   market: 'KR' | 'US';
   from: string;
   to: string;
-  closed: string[];
+  closed: MarketClosedDay[];
   hours: MarketSpecialHour[];
   source: string | null;
   fetchedAt: string | null;

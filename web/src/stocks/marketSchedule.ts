@@ -112,7 +112,8 @@ const STATIC_CLOSED: Readonly<Record<Market, ReadonlySet<string>>> = { KR: new S
 interface ServerDays {
   from: string;
   to: string;
-  closed: ReadonlySet<string>;
+  /** Closed weekdays and the holiday's name (null when the server has none). */
+  closed: ReadonlyMap<string, string | null>;
   hours: ReadonlyMap<string, readonly [number, number]>;
 }
 
@@ -129,7 +130,7 @@ function serverDays(market: Market): ServerDays | undefined {
     const days: Partial<Record<Market, ServerDays>> = {};
     for (const m of data?.markets ?? []) {
       days[m.market] = {
-        from: m.from, to: m.to, closed: new Set(m.closed),
+        from: m.from, to: m.to, closed: new Map(m.closed.map((c) => [c.date, c.name] as const)),
         hours: new Map(m.hours.map((h) => [h.date, [minutesOf(h.open), minutesOf(h.close)] as const])),
       };
     }
@@ -145,6 +146,18 @@ function isOpen(date: string, market: Market): boolean {
   const server = serverDays(market);
   if (server !== undefined && date >= server.from && date <= server.to) return !server.closed.has(date);
   return !STATIC_CLOSED[market].has(date);
+}
+
+/**
+ * Why a weekday is closed: the holiday's name, null for a closure without one (the tables below, a closure
+ * only the broker's calendar has); undefined on a weekend or a trading day.
+ */
+function holidayOf(date: string, market: Market): string | null | undefined {
+  const dow = weekday(date);
+  if (dow === 0 || dow === 6) return undefined;
+  const server = serverDays(market);
+  if (server !== undefined && date >= server.from && date <= server.to) return server.closed.get(date);
+  return STATIC_CLOSED[market].has(date) ? null : undefined;
 }
 
 /** The regular session of a trading day in market minutes: special hours (a late open, an early close) where the server has them. */
@@ -229,23 +242,129 @@ export function marketSession(market: Market, now: Date): MarketSession {
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
+/** A moment in Seoul time: "23:30" later today, "내일 09:00", or "12/8(월) 09:00". */
+function seoulWhen(epochMs: number, now: Date): string {
+  const at = new Date(epochMs + 9 * 3600_000);
+  const time = `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
+  const date = at.toISOString().slice(0, 10);
+  const today = kstToday(now);
+  if (date === today) return time;
+  if (date === addDays(today, 1)) return `내일 ${time}`;
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}(${WEEKDAYS[at.getUTCDay()]}) ${time}`;
+}
+
+/** Whole minutes from `now` to `epochMs`, rounded up: "58분", "6시간 30분", "2일 15시간". */
+function durationText(epochMs: number, now: Date): string {
+  const left = Math.max(0, Math.ceil((epochMs - now.getTime()) / 60_000));
+  const days = Math.floor(left / 1440);
+  const hours = Math.floor((left % 1440) / 60);
+  const minutes = left % 60;
+  if (days > 0) return hours > 0 ? `${days}일 ${hours}시간` : `${days}일`;
+  if (hours > 0) return minutes > 0 ? `${hours}시간 ${minutes}분` : `${hours}시간`;
+  return `${minutes}분`;
+}
+
 /**
  * The session in Seoul time: "15:30 마감 · 58분 남음" while open; "23:30 개장" later today, "내일 09:00 개장",
  * or "12/8(월) 09:00 개장" while closed.
  */
 export function marketSessionText(session: MarketSession, now: Date): string {
-  const at = new Date(session.next + 9 * 3600_000);
-  const time = `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
-  if (session.open) {
-    const left = Math.max(0, Math.ceil((session.next - now.getTime()) / 60_000));
-    const hours = Math.floor(left / 60);
-    return `${time} 마감 · ${hours > 0 ? `${hours}시간 ` : ''}${left % 60}분 남음`;
+  const when = seoulWhen(session.next, now);
+  return session.open ? `${when} 마감 · ${durationText(session.next, now)} 남음` : `${when} 개장`;
+}
+
+/** The venues of the market hours row: KRX and NXT trade on the Korean calendar, Nasdaq and NYSE on the US one. */
+export type Venue = 'KRX' | 'NXT' | 'NASDAQ' | 'NYSE';
+const VENUE_MARKET: Readonly<Record<Venue, Market>> = { KRX: 'KR', NXT: 'KR', NASDAQ: 'US', NYSE: 'US' };
+
+export type VenuePhase = 'pre' | 'regular' | 'after';
+
+interface VenueSegment {
+  phase: VenuePhase;
+  label: string;
+  /** Market minutes after local midnight. */
+  start: number;
+  end: number;
+}
+
+const NXT_PRE: readonly [number, number] = [8 * 60, 8 * 60 + 50];
+const NXT_AFTER_END = 20 * 60;
+const KRX_USUAL_OPEN = SESSION_MINUTES.KR[0];
+
+/**
+ * A venue's trading sessions on a day its market trades, in market minutes, laid on that day's regular
+ * session (special hours included), so a late open or an early close moves them as the exchanges do:
+ * - KRX: 장전 시간외 from 30 minutes before the open (the opening auction's book and the pre-market
+ *   closing-price trade), the regular session, 장후 시간외 from 10 to 150 minutes after the close (the
+ *   closing-price trade, then the single-price session): 08:30–09:00, 09:00–15:30, 15:40–18:00.
+ * - NXT: 프리마켓 08:00–08:50 only on a day KRX opens at 09:00 (none on a late open), 메인마켓 from the open
+ *   to the start of the KRX closing auction (close − 10), 애프터마켓 from 10 minutes after the KRX close
+ *   (never before 15:40) to 20:00.
+ * - Nasdaq, NYSE: pre-market 04:00 to the open, the regular session, after-hours for four hours from the
+ *   close (16:00–20:00, 13:00–17:00 on an early close), New York time.
+ */
+function venueSegments(venue: Venue, date: string): readonly [VenueSegment, ...VenueSegment[]] {
+  const [open, close] = sessionMinutes(date, VENUE_MARKET[venue]);
+  switch (venue) {
+    case 'KRX':
+      return [
+        { phase: 'pre', label: '장전 시간외', start: open - 30, end: open },
+        { phase: 'regular', label: '정규장', start: open, end: close },
+        { phase: 'after', label: '장후 시간외', start: close + 10, end: close + 150 },
+      ];
+    case 'NXT': {
+      const main: VenueSegment = { phase: 'regular', label: '메인마켓', start: open, end: close - 10 };
+      const after: VenueSegment = { phase: 'after', label: '애프터마켓', start: Math.max(close + 10, 15 * 60 + 40), end: NXT_AFTER_END };
+      return open === KRX_USUAL_OPEN ? [{ phase: 'pre', label: '프리마켓', start: NXT_PRE[0], end: NXT_PRE[1] }, main, after] : [main, after];
+    }
+    case 'NASDAQ':
+    case 'NYSE':
+      return [
+        { phase: 'pre', label: '프리마켓', start: 4 * 60, end: open },
+        { phase: 'regular', label: '정규장', start: open, end: close },
+        { phase: 'after', label: '애프터마켓', start: close, end: close + 240 },
+      ];
   }
-  const date = at.toISOString().slice(0, 10);
-  const today = kstToday(now);
-  if (date === today) return `${time} 개장`;
-  if (date === addDays(today, 1)) return `내일 ${time} 개장`;
-  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}(${WEEKDAYS[at.getUTCDay()]}) ${time} 개장`;
+}
+
+/** A venue at some moment: the session it is in (null when closed) and the next change. */
+export interface VenueStatus {
+  phase: VenuePhase | null;
+  /** '정규장', '프리마켓' … while open; '닫힘', '휴장', '휴장(성탄절)' while closed. */
+  label: string;
+  /** Epoch ms of the end of the open session, or of the start of the next one. */
+  next: number;
+  /** The session that starts at `next`; null while open. */
+  nextLabel: string | null;
+}
+
+/** Where a venue is at `now` on its market's calendar: in a session, or closed until the next one. */
+export function venueStatus(venue: Venue, now: Date): VenueStatus {
+  const market = VENUE_MARKET[venue];
+  const clock = marketClock(market, now);
+  if (isOpen(clock.date, market)) {
+    for (const s of venueSegments(venue, clock.date)) {
+      if (clock.minutes < s.start) return { phase: null, label: '닫힘', next: marketTime(market, clock.date, s.start), nextLabel: s.label };
+      if (clock.minutes < s.end) return { phase: s.phase, label: s.label, next: marketTime(market, clock.date, s.end), nextLabel: null };
+    }
+  }
+  const day = nextOpen(addDays(clock.date, 1), market);
+  const first = venueSegments(venue, day)[0];
+  const holiday = holidayOf(clock.date, market);
+  const label = holiday === undefined ? '닫힘' : holiday === null ? '휴장' : `휴장(${holiday})`;
+  return { phase: null, label, next: marketTime(market, day, first.start), nextLabel: first.label };
+}
+
+/** "정규장 · 2시간 13분 남음" while open, "휴장(성탄절) · 장전 시간외까지 2일 15시간" while closed. */
+export function venueStatusText(status: VenueStatus, now: Date): string {
+  const left = durationText(status.next, now);
+  return status.nextLabel === null ? `${status.label} · ${left} 남음` : `${status.label} · ${status.nextLabel}까지 ${left}`;
+}
+
+/** The next change in Seoul time: "15:30 정규장 끝", "내일 08:30 장전 시간외 시작". */
+export function venueStatusWhen(status: VenueStatus, now: Date): string {
+  const when = seoulWhen(status.next, now);
+  return status.nextLabel === null ? `${when} ${status.label} 끝` : `${when} ${status.nextLabel} 시작`;
 }
 
 /** Today's date in Korea. */

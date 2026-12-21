@@ -76,10 +76,17 @@ type MarketCalendarMarket struct {
 	Market    string              `json:"market"`
 	From      string              `json:"from"`
 	To        string              `json:"to"`
-	Closed    []string            `json:"closed"`
+	Closed    []MarketClosedDay   `json:"closed"`
 	Hours     []MarketSpecialHour `json:"hours"`
 	Source    *string             `json:"source"`
 	FetchedAt *string             `json:"fetchedAt"`
+}
+
+// MarketClosedDay is a closed weekday and the built-in tables' name of the holiday (null for a closure
+// only the fetched calendar has).
+type MarketClosedDay struct {
+	Date string  `json:"date"`
+	Name *string `json:"name"`
 }
 
 // MarketSpecialHour is a trading day whose regular session is not the usual one.
@@ -108,7 +115,7 @@ func marketCalendar(market string, now time.Time) MarketCalendarMarket {
 		last = max(last, y)
 	}
 	to := time.Date(last, 12, 31, 12, 0, 0, 0, loc)
-	out := MarketCalendarMarket{Market: market, From: from.Format(shared.DateLayout), Closed: []string{}, Hours: []MarketSpecialHour{}}
+	out := MarketCalendarMarket{Market: market, From: from.Format(shared.DateLayout), Closed: []MarketClosedDay{}, Hours: []MarketSpecialHour{}}
 	if f, ok := shared.FetchedOf(market); ok {
 		at := f.At.UTC().Format(time.RFC3339)
 		out.Source, out.FetchedAt = &f.Source, &at
@@ -128,7 +135,11 @@ func marketCalendar(market string, now time.Time) MarketCalendarMarket {
 		out.To = d.Format(shared.DateLayout)
 		switch {
 		case !day.Open:
-			out.Closed = append(out.Closed, out.To)
+			closed := MarketClosedDay{Date: out.To}
+			if name := shared.HolidayName(market, d); name != "" {
+				closed.Name = &name
+			}
+			out.Closed = append(out.Closed, closed)
 		case day.Hours != regular:
 			out.Hours = append(out.Hours, MarketSpecialHour{Date: out.To, Open: clock(day.Hours.Open), Close: clock(day.Hours.Close)})
 		}

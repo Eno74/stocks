@@ -371,6 +371,40 @@
 .strip-time { flex: none; color: var(--ink2); }
 .strip-time.stock-live { font-size: inherit; font-weight: var(--weight-medium); }
 
+/* The row of venue hours under the market strip (MarketHours): a green dot in the regular session, a green
+   ring in a pre- or after-market session, grey when closed. Two columns, then one, on narrower screens. */
+.market-hours {
+  padding: var(--space-6) var(--space-24);
+  border-bottom: 1px solid var(--rule);
+  background: var(--well);
+  font-size: var(--size-aux);
+}
+.market-hours ul { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-24); margin: 0; padding: 0; list-style: none; }
+.market-hours li { display: flex; align-items: baseline; gap: var(--space-6); white-space: nowrap; }
+.market-hours-dot {
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rule);
+}
+.market-hours .is-regular > .market-hours-dot { background: var(--stocks-green); }
+.market-hours .is-pre > .market-hours-dot, .market-hours .is-after > .market-hours-dot { border: 1.5px solid var(--stocks-green); background: transparent; }
+.market-hours-state { color: var(--ink2); }
+.market-hours .is-regular > .market-hours-state { color: var(--ink); }
+@media (max-width: 899.98px) {
+  .market-hours { padding-inline: var(--space-14); }
+  .market-hours ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-16); }
+  .market-hours li { white-space: normal; }
+  .market-hours .strip-name { flex: none; }
+}
+@media (max-width: 560px) {
+  .market-hours { padding-inline: var(--space-12); }
+  .market-hours ul { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* Grades (board 4: teal favorable, orange unfavorable, grey neutral; never the price colours) */
 .stocks-grade {
   flex: 1;
