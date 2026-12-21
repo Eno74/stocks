@@ -1156,8 +1156,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 
 /* ---- Home (design D) ----
    The lead: the morning summary's headline as the page's biggest type, labelled lines under it, and the
-   market weather behind a rule. Then 오늘: the treemap, the theses near target, the week strip, the news
-   feed and the alerts. Colour stays with the data: red up, blue down, amber for what needs a look. */
+   market weather behind a rule. Then 오늘: the auto-trading state, the treemap beside the upcoming list, the
+   news feed and the alerts. Colour stays with the data: red up, blue down, amber for what needs a look. */
 .brief .card-title { font-size: var(--size-table); }
 .brief .card-meta { gap: 0 var(--space-14); }
 /* A quiet link or toggle after a section's meta: 장기 일정 보기, 알림 설정. */
@@ -1326,32 +1326,6 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   cursor: pointer;
 }
 .alert-name:hover { text-decoration: underline; text-underline-offset: 3px; }
-
-/* 다가오는 일정: one column per weekday, today shaded; a heavy rule marks a watchlist event. */
-.week-wrap { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; }
-.week {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--rule);
-  border-left: 1px solid var(--hair);
-}
-.week:focus-visible { outline-offset: 2px; }
-.week-col { min-width: 0; min-height: 118px; padding: 8px 10px 12px; border-right: 1px solid var(--hair); border-bottom: 1px solid var(--hair); font-size: 12.5px; }
-.week-col.is-today { background: var(--well); }
-.week-day { display: flex; justify-content: space-between; gap: var(--space-8); margin: 0 0 var(--space-8); color: var(--ink2); font-size: var(--size-aux); }
-.week-day b { color: var(--ink); font-weight: var(--weight-semibold); }
-.is-past .week-day b { color: var(--ink3); }
-.week-events { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.week-ev { padding-left: var(--space-8); border-left: 2px solid var(--rule); line-height: 1.4; overflow-wrap: anywhere; }
-.week-ev.is-mine { border-left-color: var(--ink); }
-.is-past .week-ev { border-left-color: var(--hair); color: var(--ink3); }
-.week-ev small { display: block; overflow: hidden; color: var(--ink3); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
-@container layout (max-width: 640px) {
-  .week { grid-template-columns: repeat(5, minmax(116px, 1fr)); overflow-x: auto; scrollbar-width: thin; }
-}
 
 /* 내 종목 뉴스: the time in a column of its own, the title, then press and symbol. */
 .news-feed { margin: 0; padding: 0; list-style: none; }

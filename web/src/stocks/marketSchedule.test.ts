@@ -2,18 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { caches } from '../lib/cache.ts';
 import {
   addSessions, ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, type Venue,
-  venueStatus, venueStatusText, venueStatusWhen, weekdaysOf,
+  venueStatus, venueStatusText, venueStatusWhen,
 } from './marketSchedule.ts';
-
-describe('weekdaysOf', () => {
-  it('is Monday to Friday of the week, and of the week ahead on a weekend', () => {
-    const week = ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'];
-    expect(weekdaysOf('2026-12-21')).toEqual(week);
-    expect(weekdaysOf('2026-12-25')).toEqual(week);
-    expect(weekdaysOf('2026-12-19')).toEqual(week);
-    expect(weekdaysOf('2026-12-20')).toEqual(week);
-  });
-});
 
 const find = (id: string) => marketEvents('2026-11-20', '2027-12-31').find((e) => e.id === id);
 
