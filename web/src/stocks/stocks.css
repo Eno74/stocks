@@ -1305,6 +1305,11 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .auto-reason { flex-basis: 100%; color: var(--ink2); }
 .auto-stats { margin-top: var(--space-10); grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .auto-head { margin: var(--space-14) 0 var(--space-4); color: var(--ink2); font-size: var(--size-aux); font-weight: var(--weight-medium); }
+/* 최근 주문 and the holdings side by side from tablet width up, stacked below it. */
+.auto-split { display: grid; gap: 0 var(--space-24); }
+@media (min-width: 900px) {
+  .auto-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .auto-list { margin: 0; padding: 0; list-style: none; }
 .auto-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); padding: var(--space-6) 0; border-top: 1px solid var(--hair); font-size: var(--size-table); }
 .auto-item:first-child { border-top: 0; }

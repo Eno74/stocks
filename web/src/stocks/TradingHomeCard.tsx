@@ -95,45 +95,51 @@ function TradingHome({ status }: { status: TradingStatus }) {
         </div>
       </dl>
 
-      <h3 className="auto-head">최근 주문</h3>
-      {recent.length === 0 ? (
-        <p className="card-note">아직 주문이 없습니다.</p>
-      ) : (
-        <ol className="auto-list">
-          {recent.map((intent) => {
-            const outcome = intentOutcome(intent);
-            return (
-              <li key={intent.id} className="auto-item">
-                <span className="auto-what">
-                  {symbolText(intent.symbol, names)}
-                  <small className="auto-when">
-                    <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time> · {intent.side === 'buy' ? '매수' : '매도'}{' '}
-                    {formatFixed(intent.quantity, 0)}주
-                  </small>
-                </span>
-                <span className={`trading-outcome auto-outcome is-${outcome}`}>{OUTCOME_LABEL[outcome]}</span>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      <h3 className="auto-head">보유 {held.length}종목 · 평가 손익 <Won value={status.account.unrealized} /></h3>
-      {held.length === 0 ? (
-        <p className="card-note">보유 없음{status.account.cash === null ? '' : ` · 현금 ${formatKrw(status.account.cash)}`}</p>
-      ) : (
-        <ul className="auto-list">
-          {held.slice(0, HELD).map((h) => (
-            <li key={h.symbol} className="auto-item">
-              <span className="auto-what">{symbolText(h.symbol, names)}</span>
-              <span className="auto-figure">
-                <Won value={h.unrealized} />{' '}
-                <Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} />
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="auto-split">
+        <section>
+          <h3 className="auto-head">최근 주문</h3>
+          {recent.length === 0 ? (
+            <p className="card-note">아직 주문이 없습니다.</p>
+          ) : (
+            <ol className="auto-list">
+              {recent.map((intent) => {
+                const outcome = intentOutcome(intent);
+                return (
+                  <li key={intent.id} className="auto-item">
+                    <span className="auto-what">
+                      {symbolText(intent.symbol, names)}
+                      <small className="auto-when">
+                        <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time> · {intent.side === 'buy' ? '매수' : '매도'}{' '}
+                        {formatFixed(intent.quantity, 0)}주
+                      </small>
+                    </span>
+                    <span className={`trading-outcome auto-outcome is-${outcome}`}>{OUTCOME_LABEL[outcome]}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+  
+        <section>
+          <h3 className="auto-head">보유 {held.length}종목 · 평가 손익 <Won value={status.account.unrealized} /></h3>
+          {held.length === 0 ? (
+            <p className="card-note">보유 없음{status.account.cash === null ? '' : ` · 현금 ${formatKrw(status.account.cash)}`}</p>
+          ) : (
+            <ul className="auto-list">
+              {held.slice(0, HELD).map((h) => (
+                <li key={h.symbol} className="auto-item">
+                  <span className="auto-what">{symbolText(h.symbol, names)}</span>
+                  <span className="auto-figure">
+                    <Won value={h.unrealized} />{' '}
+                    <Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
 
       <p className="auto-books">
         <strong>장부 A·B</strong>{' '}
