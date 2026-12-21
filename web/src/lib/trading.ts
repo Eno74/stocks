@@ -10,6 +10,7 @@ import type {
   TradingActor,
   TradingCurvePoint,
   TradingExposure,
+  TradingFills,
   TradingHalt,
   TradingHaltResult,
   TradingLog,
@@ -88,6 +89,23 @@ export async function getTradingLog(from: string, to: string): Promise<TradingLo
     throw new Error(BAD_SHAPE);
   }
   return body as unknown as TradingLog;
+}
+
+const BOOKS: readonly string[] = ['A', 'B'];
+
+const isFill = (v: unknown) => isRecord(v) && BOOKS.includes(v.book as string) && typeof v.date === 'string' &&
+  typeof v.at === 'string' && isNum(v.quantity) && isNum(v.price) && isRecord(v.intent) && typeof v.intent.id === 'number' &&
+  (v.intent.side === 'buy' || v.intent.side === 'sell') && (v.intent.currency === 'KRW' || v.intent.currency === 'USD') &&
+  (v.intent.signal === undefined || isRecord(v.intent.signal) && (v.intent.signal.note === null || isRecord(v.intent.signal.note))) &&
+  (v.review === null || isRecord(v.review) && typeof v.review.reason === 'string');
+
+/** The fills of a symbol in paper books A and B (GET /api/trading/fills), the latest first. */
+export async function getTradingFills(symbol: string): Promise<TradingFills> {
+  const body = await readJson(await request(`/api/trading/fills?symbol=${encodeURIComponent(symbol)}`, { headers: JSON_HEADERS }));
+  if (!isRecord(body) || typeof body.symbol !== 'string' || !Array.isArray(body.fills) || !body.fills.every(isFill)) {
+    throw new Error(BAD_SHAPE);
+  }
+  return body as unknown as TradingFills;
 }
 
 const isUniverseWeek = (v: unknown) => v === null || isRecord(v) && typeof v.week === 'string' && typeof v.createdAt === 'string' &&

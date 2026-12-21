@@ -720,7 +720,10 @@ CREATE TABLE IF NOT EXISTS trading_limits (
 -- Targets a strategy run produced, one row per symbol: the sleeve, strategy name and version, the mode
 -- it ran under, as_of (Unix ms) the time of the data it judged. target_kind 'quantity' (shares) or
 -- 'weight' (fraction of the sleeve's capital, 0..1). evidence: JSON object of the indicator values it
--- used. created_at Unix ms. Append-only.
+-- used. created_at Unix ms. note: JSON object of what the engine saw around the order it made of the
+-- target (the decision's rest, the shares held, wanted and after the adjustment, the order's shares and
+-- the adjustment that cut new buys; docs/trading.md 8 '화면 API'), NULL for a signal written before it
+-- or outside the engine (a backtest). Append-only.
 CREATE TABLE IF NOT EXISTS trade_signals (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   sleeve      TEXT    NOT NULL CHECK (sleeve <> ''),
@@ -734,6 +737,7 @@ CREATE TABLE IF NOT EXISTS trade_signals (
   evidence    TEXT    NOT NULL CHECK (json_valid(evidence)),
   created_at  INTEGER NOT NULL,
   book        TEXT    NOT NULL DEFAULT 'A' CHECK (book IN ('A', 'B')),
+  note        TEXT    CHECK (note IS NULL OR json_valid(note)),
   CHECK (target_kind = 'quantity' OR target <= 1)
 ) STRICT;
 

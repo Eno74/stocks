@@ -1602,7 +1602,7 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		tr.Verdict = &v
 		if v.Outcome != RiskWait {
-			in, err := e.record(ctx, now, c, v)
+			in, err := e.record(ctx, now, c, v, signalNote(runs[c.run], *tr, c.order))
 			if err != nil {
 				return err
 			}
@@ -1943,9 +1943,19 @@ func (p plan) target(t Target) (TargetRecord, time.Time) {
 	return rec, w.Close
 }
 
-// record writes the signal behind c and its intent with the verdict v: submitting when v passed, with
-// the quantity v allows; rejected otherwise, with the quantity asked.
-func (e *Engine) record(ctx context.Context, now time.Time, c candidate, v RiskVerdict) (Intent, error) {
+// signalNote is what run r saw around the order o it made of target record tr: the decision's rest,
+// the shares, and the adjustment when it cut the target's new buys.
+func signalNote(r ran, tr TargetRecord, o Order) SignalNote {
+	n := SignalNote{Rest: r.d.Rest, Held: tr.Held, Want: tr.Want, Shares: tr.Shares, Order: o.Quantity}
+	if r.adjust.cuts() && tr.Shares < tr.Want {
+		n.Multiplier, n.Source = r.adjust.Multiplier, r.adjust.Source
+	}
+	return n
+}
+
+// record writes the signal behind c with note and its intent with the verdict v: submitting when v
+// passed, with the quantity v allows; rejected otherwise, with the quantity asked.
+func (e *Engine) record(ctx context.Context, now time.Time, c candidate, v RiskVerdict, note SignalNote) (Intent, error) {
 	evidence := []byte("{}")
 	if len(c.target.Evidence) > 0 {
 		var err error
@@ -1953,10 +1963,14 @@ func (e *Engine) record(ctx context.Context, now time.Time, c candidate, v RiskV
 			return Intent{}, err
 		}
 	}
+	noted, err := json.Marshal(note)
+	if err != nil {
+		return Intent{}, err
+	}
 	s := c.sleeve.Strategy
 	signal, err := e.ledger.RecordSignal(ctx, Signal{Sleeve: c.sleeve.ID, Strategy: s.Name(), Version: s.Version(), Mode: e.mode,
 		AsOf: c.quote.At, Symbol: c.target.Symbol, TargetKind: c.target.Kind, Target: c.target.Value, Evidence: evidence,
-		CreatedAt: now})
+		CreatedAt: now, Note: noted})
 	if err != nil {
 		return Intent{}, err
 	}
