@@ -82,6 +82,7 @@ export function waitLabel(p: TradingPendingOrder): string {
     case 'stopped': return '시장 조치로 막힘';
     case 'busy': return '앞 주문 처리 뒤';
     case 'unmeasured': return '손익을 잴 시세가 없어 보류';
+    case 'cash': return '달러 예수금이 모자라거나 읽히지 않아 보류';
     case 'rejected': return at === null ? '위험 검사 거절' : `위험 검사 거절 · ${at} 다시`;
   }
   if (p.outcome === 'reject') return at === null ? '위험 검사 거절' : `위험 검사 거절 · ${at} 다시`;

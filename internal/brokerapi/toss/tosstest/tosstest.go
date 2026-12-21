@@ -68,6 +68,7 @@ type Server struct {
 	stops     []*stop
 	loseStops int
 	last      map[string]float64
+	cash      map[string]string // the buying power by currency, when a test set one
 	streams   map[*websocket.Conn]bool
 	dials     int
 	frames    []string // text frames the clients sent, declarations and pings
@@ -75,7 +76,7 @@ type Server struct {
 
 // New starts the server; it stops with the test.
 func New(t testing.TB) *Server {
-	s := &Server{t: t, held: map[string]float64{}, streams: map[*websocket.Conn]bool{}}
+	s := &Server{t: t, held: map[string]float64{}, cash: map[string]string{}, streams: map[*websocket.Conn]bool{}}
 	srv := httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(srv.Close)
 	s.URL, s.WS = srv.URL, srv.URL+"/ws/v1"
@@ -113,6 +114,14 @@ func (s *Server) Count(method, path string) int {
 		}
 	}
 	return n
+}
+
+// Cash sets the buying power the account has in currency ("KRW" or "USD"), a decimal as Toss writes
+// it. Without one every currency has 1234567.
+func (s *Server) Cash(currency, amount string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cash[currency] = amount
 }
 
 // Tokens is how many access tokens were issued.
@@ -219,7 +228,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		result(w, map[string]any{"items": items})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/buying-power":
-		result(w, map[string]any{"currency": r.URL.Query().Get("currency"), "cashBuyingPower": "1234567"})
+		of := r.URL.Query().Get("currency")
+		cash, ok := s.cash[of]
+		if !ok {
+			cash = "1234567"
+		}
+		result(w, map[string]any{"currency": of, "cashBuyingPower": cash})
 	default:
 		s.t.Errorf("tosstest: unexpected %s %s", r.Method, r.URL.Path)
 		fail(w, http.StatusNotFound, "edge-blocked", requestID)

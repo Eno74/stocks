@@ -284,6 +284,22 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	default:
 		log.Print("broker stop: on: each holding keeps a stop loss at the broker once live orders are allowed and resumed")
 	}
+	switch {
+	case mode != trading.ModeLive:
+		log.Print("dollar cash: off: only the live mode reads the account's dollars (STOCKS_TRADING_USD_*): the paper books order as before")
+	case cfg.Dollars.Unchecked:
+		log.Print("dollar cash: STOCKS_TRADING_USD_CHECK is off: dollar buys go out without a read of the account's dollars")
+	default:
+		log.Print("dollar cash: a dollar buy is sent only when the account's dollars cover the whole order")
+	}
+	switch {
+	case mode != trading.ModeLive:
+	case cfg.Dollars.Target() > 0:
+		log.Printf("dollar target: on: the owner is reminded from %d days before each month's first day while the account's dollars are under it",
+			cfg.Dollars.Days)
+	default:
+		log.Print("dollar target: off (STOCKS_TRADING_USD_MONTHLY, STOCKS_TRADING_USD_ALERT_DAYS): no reminder is sent")
+	}
 	if selector != nil {
 		log.Print("the stocks sleeve's candidates are the rule's weekly pick from the collected stocks")
 	}

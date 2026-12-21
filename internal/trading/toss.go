@@ -198,6 +198,12 @@ func (b *TossBroker) Holdings(ctx context.Context) ([]Holding, error) {
 	return out, nil
 }
 
+// BuyingPower reads the cash the account can buy with in currency, without margin: Toss changes no
+// won into dollars for an order of the Open API, so a dollar buy needs this much in dollars.
+func (b *TossBroker) BuyingPower(ctx context.Context, currency string) (float64, error) {
+	return b.t.BuyingPower(ctx, currency)
+}
+
 // refusal is err as the engine reads a call that changes something at Toss: a *Rejection for a client
 // error Toss answers with an error code, the two that leave an idempotent request's outcome open aside
 // (request-in-progress, idempotency-key-conflict); any other error as it is, the outcome unknown.
