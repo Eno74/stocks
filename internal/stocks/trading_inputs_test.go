@@ -2,6 +2,7 @@ package stocks
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -139,6 +140,73 @@ func TestTradingInputs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(dividends, []Distribution{{"ZZZZ", "2026-02-10", 0.5}}) {
 		t.Fatalf("dividends = %+v (%v)", dividends, err)
 	}
+}
+
+// Toss adjusts a KRX ETF's daily candles for its distributions (every bar before an ex-date times 1 −
+// amount ÷ the close before it, rounded to the won) and a stock's for splits only. A backtest books the
+// stored distributions as cash, so its bars come back adjusted for splits only either way: an ETF's
+// meet Yahoo's split-adjusted ones on the first Toss date and on the dates Toss misses, fall by the
+// distribution on its ex-date and not before it, and still drop the factor of a distribution after to,
+// which Toss has adjusted the bars up to to for, but not of one after Toss's newest bar. Every value is
+// made up.
+func TestTradingPricesSplitAdjusted(t *testing.T) {
+	ctx := context.Background()
+	s, _ := thesesTestServer(t)
+	type bar struct {
+		date        string
+		open, close float64
+	}
+	insert := func(table, symbol string, bars []bar) {
+		t.Helper()
+		for _, b := range bars {
+			q := `INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume) VALUES (?, ?, ?, 0, 0, ?, 0, 0)`
+			if table == "toss" {
+				q = `INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume) VALUES ('stock', ?, ?, ?, 0, 0, ?, 0)`
+			}
+			if _, err := s.db.Exec(q, symbol, b.date, b.open, b.close); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The ETF's prices as traded; 100 goes out on 03-06, 50 on 03-10 (after to) and 10 on 03-11 (after
+	// Toss's newest bar). Toss's bars before 03-10 carry 1 − 50 ÷ 9950, those before 03-06 also 1 − 100 ÷
+	// 10000, and Toss has no bar of 03-04.
+	etf := []bar{{"2026-03-02", 9950, 10000}, {"2026-03-03", 10000, 10000}, {"2026-03-04", 10050, 10100},
+		{"2026-03-05", 10100, 10000}, {"2026-03-06", 9900, 9900}, {"2026-03-09", 9900, 9950}, {"2026-03-10", 9900, 9900},
+		{"2026-03-11", 9890, 9890}}
+	insert("yahoo", "9E0001", etf)
+	insert("toss", "9E0001", []bar{{"2026-03-03", 9850, 9850}, {"2026-03-05", 9949, 9850}, {"2026-03-06", 9850, 9850},
+		{"2026-03-09", 9850, 9900}, {"2026-03-10", 9900, 9900}})
+	// The stock's Toss bars are its prices; Yahoo's close of 03-05 is off by a little.
+	stock := []bar{{"2026-03-03", 20000, 20100}, {"2026-03-05", 20100, 20000}, {"2026-03-06", 19500, 19400}, {"2026-03-09", 19400, 19500}}
+	insert("toss", "9Z0005", stock)
+	insert("yahoo", "9Z0005", []bar{{"2026-03-02", 20000, 20000}, {"2026-03-03", 20000, 20100}, {"2026-03-05", 20100, 20100},
+		{"2026-03-06", 19500, 19400}, {"2026-03-09", 19400, 19500}})
+	for _, q := range []string{`('9E0001', '2026-03-06', 100)`, `('9E0001', '2026-03-10', 50)`, `('9E0001', '2026-03-11', 10)`,
+		`('9Z0005', '2026-03-06', 600)`} {
+		if _, err := s.db.Exec(`INSERT INTO stock_dividends (symbol, date, amount) VALUES ` + q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prices, err := s.TradingPrices(ctx, []string{"9E0001", "9Z0005"}, "2026-03-09")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(symbol string, want []bar, tolerance float64) {
+		t.Helper()
+		got := prices[symbol].Bars
+		if len(got) != len(want) {
+			t.Fatalf("%s bars = %+v, want %+v", symbol, got, want)
+		}
+		for i, w := range want {
+			if g := got[i]; g.Date != w.date || math.Abs(g.Open-w.open) > tolerance || math.Abs(g.Close-w.close) > tolerance {
+				t.Errorf("%s bar %d = %+v, want %+v", symbol, i, g, w)
+			}
+		}
+	}
+	check("9E0001", etf[:6], 1)
+	check("9Z0005", append([]bar{{"2026-03-02", 20000, 20000}}, stock...), 0)
 }
 
 // The engine's data checks read the newest stored bar of each source, and a backtest every stored index.

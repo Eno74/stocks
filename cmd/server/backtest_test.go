@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -130,6 +131,73 @@ func TestRunStrategyBacktest(t *testing.T) {
 		db.Close()
 		if (n > 0) != want {
 			t.Errorf("%s holds %d filled intents", filepath.Base(path), n)
+		}
+	}
+}
+
+// A KRX ETF's Toss candles carry Toss's adjustment for its distributions, its Yahoo bars before them do
+// not, and the run books the stored distribution as cash: held across the first Toss date and the
+// ex-date, the ETF loses only the distribution's withheld tax (and the buy's costs), and held from a
+// Toss date across the ex-date it does not gain the distribution twice. Every price is made up.
+func TestStrategyBacktestCountsADistributionOnce(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "stocks.db")
+	db, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 9E0001 trades at 10,000 until 100 goes out on 2025-04-28, then at 9,900; Toss's bars start in
+	// February, those before the ex-date at 10,000 × (1 − 100 ÷ 10,000).
+	for d := time.Date(2025, 1, 2, 0, 0, 0, 0, shared.Seoul); d.Month() < 7; d = d.AddDate(0, 0, 1) {
+		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		date, price, adj := d.Format(shared.DateLayout), 10_000.0, 9_900.0
+		if date >= "2025-04-28" {
+			price = 9_900
+		}
+		if _, err := tx.Exec(`INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume)
+			VALUES ('9E0001', ?, ?, ?, ?, ?, ?, 1)`, date, price, price, price, price, adj); err != nil {
+			t.Fatal(err)
+		}
+		if date >= "2025-02-03" {
+			if _, err := tx.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+				VALUES ('stock', '9E0001', ?, ?, ?, ?, ?, 1)`, date, adj, adj, adj, adj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO stock_dividends (symbol, date, amount) VALUES ('9E0001', '2025-04-28', 100)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	t.Setenv("STOCKS_TRADING_CASH_SYMBOL", "9E0001")
+	for name, from := range map[string]string{"seam": "2025-01-02", "toss": "2025-03-03"} {
+		var out bytes.Buffer
+		args := []string{"-db", src, "-out", filepath.Join(dir, name+".db"), "-strategy", "cash", "-from", from, "-to", "2025-06-30",
+			"-benchmark", "9E0001", "-json"}
+		if err := runStrategyBacktest(args, &out); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out.String())
+		}
+		var res struct {
+			Benchmark struct {
+				Return, MaxDrawdown float64
+			}
+		}
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out.String())
+		}
+		// The buy costs 0.1% and the commission, the distribution's withheld tax 0.154%.
+		if b := res.Benchmark; b.Return > -0.002 || b.Return < -0.003 || b.MaxDrawdown > 0.003 {
+			t.Errorf("%s: benchmark return %.5f, max drawdown %.5f", name, b.Return, b.MaxDrawdown)
 		}
 	}
 }
