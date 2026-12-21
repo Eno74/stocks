@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"math"
 	"os"
@@ -198,6 +199,117 @@ func TestStrategyBacktestCountsADistributionOnce(t *testing.T) {
 		// The buy costs 0.1% and the commission, the distribution's withheld tax 0.154%.
 		if b := res.Benchmark; b.Return > -0.002 || b.Return < -0.003 || b.MaxDrawdown > 0.003 {
 			t.Errorf("%s: benchmark return %.5f, max drawdown %.5f", name, b.Return, b.MaxDrawdown)
+		}
+	}
+}
+
+// A point-in-time universe file picks the pool from each week's members: a member the store lacks
+// trades on the file's bars, is graded among the members and is sold at its last close once delisted;
+// a member without bars anywhere is counted out. A malformed file is refused. Every price is made up.
+func TestRunStocksBacktestPointInTime(t *testing.T) {
+	for _, name := range []string{"STOCKS_TRADING_STOCKS_UNIVERSE", "STOCKS_TRADING_STOCKS_UNIVERSE_SIZE",
+		"STOCKS_TRADING_STOCKS_MIN_TURNOVER", "STOCKS_TRADING_STOCKS_SYMBOLS", "STOCKS_TRADING_STOCKS_MAX",
+		"STOCKS_TRADING_STOCKS_MIN_GRADE", "STOCKS_TRADING_STOCKS_VETO_DAYS", "STOCKS_TRADING_STOCKS_EARNINGS_BEFORE",
+		"STOCKS_TRADING_STOCKS_EARNINGS_AFTER"} {
+		t.Setenv(name, "")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "stocks.db")
+	db, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bars are the weekday bars from 2022-06-01 up to end of a stock whose price grows by slope a day,
+	// [date, open, close, volume], with a traded value well above the rule's floor.
+	bars := func(slope float64, end string) [][4]any {
+		var out [][4]any
+		i := 0
+		for d := time.Date(2022, 6, 1, 0, 0, 0, 0, shared.Seoul); d.Format(shared.DateLayout) <= end; d = d.AddDate(0, 0, 1) {
+			if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+				continue
+			}
+			i++
+			p := 10_000 * math.Exp(slope*float64(i))
+			out = append(out, [4]any{d.Format(shared.DateLayout), p, p, 2e6})
+		}
+		return out
+	}
+	members := map[string][]map[string]string{}
+	for k, symbol := range []string{"005930", "000660", "373220", "207940", "005380", "000270", "068270", "005490", "035420", "035720"} {
+		for _, b := range bars(0.0001*float64(k-5), "2025-12-31") {
+			if _, err := db.Exec(`INSERT INTO stock_daily_candles (kind, symbol, date, open, high, low, close, volume)
+				VALUES ('stock', ?, ?, ?, ?, ?, ?, ?)`, symbol, b[0], b[1], b[2], b[2], b[2], b[3]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		members[symbol] = []map[string]string{{"from": "2022-06-01", "to": ""}}
+	}
+	db.Close()
+	members["9J0005"] = []map[string]string{{"from": "2024-01-02", "to": "2025-06-02"}}
+	members["9J0006"] = []map[string]string{{"from": "2024-01-02", "to": ""}}
+	file := map[string]any{
+		"members":  map[string]any{"KR": members},
+		"bars":     map[string]any{"9J0005": bars(0.002, "2025-05-30")},
+		"delisted": map[string]string{"9J0005": "2025-06-02"},
+	}
+	universe := filepath.Join(dir, "universe.json.gz")
+	f, err := os.Create(universe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := gzip.NewWriter(f)
+	if err := json.NewEncoder(z).Encode(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	ledger := filepath.Join(dir, "backtest.db")
+	var out bytes.Buffer
+	args := []string{"-db", src, "-out", ledger, "-strategy", "stocks", "-from", "2024-12-21", "-to", "2025-12-19", "-benchmark", "-",
+		"-universe", universe}
+	if err := runStrategyBacktest(args, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"warning: 1 members of the universe file have no daily bars up to 2025-12-19",
+		"delisted holdings sold at the last close before the delisting (0: written off): 1\n  2025-06-02 stocks 9J0005",
+		"that week's members in " + universe} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q:\n%s", want, text)
+		}
+	}
+	db, err = store.Open(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sides string
+	if err := db.QueryRow(`SELECT group_concat(side, ',') FROM (SELECT side FROM trade_intents
+		WHERE symbol = '9J0005' AND state = 'filled' ORDER BY id)`).Scan(&sides); err != nil || sides != "buy,sell" {
+		t.Fatalf("filled orders of the delisted member: %q (%v)\n%s", sides, err, text)
+	}
+
+	for name, bad := range map[string]string{
+		"market":      `{"members": {"JP": {}}}`,
+		"symbol":      `{"members": {"KR": {"AAPL": [{"from": "2024-01-02", "to": ""}]}}}`,
+		"spans":       `{"members": {"KR": {"9J0005": [{"from": "2024-01-02", "to": ""}, {"from": "2025-01-02", "to": ""}]}}}`,
+		"bars":        `{"members": {"KR": {}}, "bars": {"9J0005": [["2024-01-02", 1, 1, 1]]}}`,
+		"bar row":     `{"members": {"KR": {"9J0005": [{"from": "2024-01-02", "to": ""}]}}, "bars": {"9J0005": [["2024-01-02", 0, 1, 1]]}}`,
+		"delisting":   `{"members": {"KR": {}}, "delisted": {"9J0005": "2025-06-02"}}`,
+		"not a date":  `{"members": {"KR": {"9J0005": [{"from": "2024-1-2", "to": ""}]}}}`,
+		"short bar":   `{"members": {"KR": {"9J0005": [{"from": "2024-01-02", "to": ""}]}}, "bars": {"9J0005": [["2024-01-02", 1, 1]]}}`,
+		"not json":    `members`,
+		"unknown key": `{"members": {}, "prices": {}}`,
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".json")
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readPointInTime(path); err == nil {
+			t.Errorf("%s: a malformed universe file is read", name)
 		}
 	}
 }

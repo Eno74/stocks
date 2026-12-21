@@ -633,15 +633,44 @@ func (se *gradeSeries) ownResult(i int) (gradeResult, bool) {
 
 // scoreDay scores every series with a candle on day, against the others as of day.
 func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
+	return scoreDayAmong(all, day, nil)
+}
+
+// percentileWith places x among vals with x added (percentileOf of vals and x).
+func percentileWith(x float64, vals []float64) float64 {
+	below, equal := 0, 1
+	for _, v := range vals {
+		if v < x {
+			below++
+		} else if v == x {
+			equal++
+		}
+	}
+	if len(vals) == 0 {
+		return 0.5
+	}
+	return (float64(below) + float64(equal-1)/2) / float64(len(vals))
+}
+
+// scoreDayAmong is scoreDay with the cross-section limited to the series member names (nil: all of
+// them). Every other series with a candle on day is placed among the members without moving them or
+// the other outsiders: each factor value among the members' values with its own added, then its
+// composite among the members' composites the same way. That is its rank had it joined alone, but for
+// the members' composites, which are not made again with it (a score off by half a rank at most).
+func scoreDayAmong(all []*gradeSeries, day int, member func(k int) bool) map[*gradeSeries]gradeResult {
 	idx := make([]int, len(all))
-	var universe []int
+	var universe, outside []int
 	for k, se := range all {
 		idx[k] = se.indexAt(day)
 		if idx[k] >= 0 && day-se.days[idx[k]] > gradeStaleDays {
 			idx[k] = -1
 		}
 		if idx[k] >= 0 && se.factorCount(idx[k]) >= se.minFactors {
-			universe = append(universe, k)
+			if member == nil || member(k) {
+				universe = append(universe, k)
+			} else {
+				outside = append(outside, k)
+			}
 		}
 	}
 	out := map[*gradeSeries]gradeResult{}
@@ -688,6 +717,18 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 				pcts[k][f], basis[k][f] = all[k].ownPercentile(f, i), "history"
 			}
 		}
+		for _, k := range outside {
+			i := idx[k]
+			switch {
+			case !due(k):
+			case math.IsNaN(all[k].raw[f][i]):
+				pcts[k][f] = math.NaN()
+			case len(vals[bucket(k)])+1 >= gradeMinPeers:
+				pcts[k][f], basis[k][f] = percentileWith(all[k].raw[f][i], vals[bucket(k)]), "peers"
+			default:
+				pcts[k][f], basis[k][f] = all[k].ownPercentile(f, i), "history"
+			}
+		}
 	}
 	comps := map[int]float64{}
 	var vals []float64
@@ -700,18 +741,28 @@ func scoreDay(all []*gradeSeries, day int) map[*gradeSeries]gradeResult {
 	if len(vals) < gradeMinPeers {
 		return ownAll()
 	}
-	for k, c := range comps {
-		if !due(k) {
-			continue
-		}
+	result := func(k int, c float64, score float64, count int) {
 		rank := 1
 		for _, v := range vals {
 			if v > c {
 				rank++
 			}
 		}
-		out[all[k]] = gradeResult{score: percentileOf(c, vals), basis: "peers", rank: rank, count: len(vals),
+		out[all[k]] = gradeResult{score: score, basis: "peers", rank: rank, count: count,
 			factors: all[k].factorsOf(idx[k], pcts[k], basis[k])}
+	}
+	for k, c := range comps {
+		if due(k) {
+			result(k, c, percentileOf(c, vals), len(vals))
+		}
+	}
+	for _, k := range outside {
+		if !due(k) {
+			continue
+		}
+		if c := all[k].composite(pcts[k]); !math.IsNaN(c) {
+			result(k, c, percentileWith(c, vals), len(vals)+1)
+		}
 	}
 	return out
 }

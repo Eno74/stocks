@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -65,6 +66,8 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	gainsTaxed := f.String("gains-taxed", "", "KRX symbols whose sales pay -gains-tax on their gain (domestic listings of foreign indices or bonds)")
 	stop := f.Float64("stop", 0, "broker stop: sell a holding whole once it trades this fraction below its average price (0: none)")
 	stopReentry := f.Int("stop-reentry", 30, "days a symbol a -stop sold is not bought again")
+	universePath := f.String("universe", "", "point-in-time universe file (JSON, .gz for gzip): the grade universe of each date, "+
+		"the bars of stocks the store lacks and the delistings, instead of today's universe")
 	asJSON := f.Bool("json", false, "print JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -98,6 +101,13 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	if *stopReentry < 0 {
 		return fmt.Errorf("-stop-reentry %d: want 0 or more days", *stopReentry)
 	}
+	var pit *pointInTime
+	if *universePath != "" {
+		var err error
+		if pit, err = readPointInTime(*universePath); err != nil {
+			return fmt.Errorf("-universe %s: %w", *universePath, err)
+		}
+	}
 	ctx := context.Background()
 	src, err := sql.Open("sqlite", "file:"+*path+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -120,7 +130,11 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	trading.PricePools(sleeves, *capital)
 	var pool []string
 	if _, ok := trading.PoolStocks(sleeves); ok {
-		pool = market.Pool(watch)
+		if pit != nil {
+			pool = pit.symbols()
+		} else {
+			pool = market.Pool(watch)
+		}
 	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
 		Benchmark: *benchmark, Guard: guard, Rebalance: reset, Stop: trading.StopRule{Width: *stop, Reentry: *stopReentry},
@@ -150,9 +164,21 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		symbols = append(symbols, cfg.Benchmark)
 	}
 	judged := trading.FilingSymbols(sleeves)
-	data, err := backtestData(ctx, market, symbols, judged, pool, *to)
+	data, err := backtestData(ctx, market, symbols, judged, pool, *to, pit)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *path, err)
+	}
+	if pit != nil {
+		unpriced := 0
+		for _, s := range pit.symbols() {
+			if len(data.Prices[s].Bars) == 0 {
+				unpriced++
+			}
+		}
+		if unpriced > 0 {
+			fmt.Fprintf(out, "warning: %d members of the universe file have no daily bars up to %s: no grade, no pick, out of "+
+				"every day's ranking\n", unpriced, *to)
+		}
 	}
 	if *spreadCSV != "" {
 		more, err := readFredCSV(*spreadCSV)
@@ -220,16 +246,181 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	if adjusted != nil {
 		printAdjusted(out, adjustedPath, res, *adjusted)
 	}
+	among := "among today's grade universe"
+	if pit != nil {
+		among = "among the members of each day in " + *universePath
+	}
 	if len(judged) > 0 {
-		fmt.Fprintln(out, "\nstocks: ranked by the price-only grade (momentum as of each day, among today's grade universe), not by "+
+		fmt.Fprintln(out, "\nstocks: ranked by the price-only grade (momentum as of each day, "+among+"), not by "+
 			"the stored composite grade; its candidates are today's watchlist (survivorship bias); only filings dated before a day "+
 			"veto on it, and no announced earnings date")
 	}
-	if len(pool) > 0 {
+	switch {
+	case len(pool) > 0 && pit != nil:
+		fmt.Fprintln(out, "\nstocks pool: the rule picks each week from that week's members in "+*universePath+" with bars, by the "+
+			"price-only grade; a delisted holding is sold at its last close before the delisting; a stock without stored filings "+
+			"counts as a company that filed nothing adverse")
+	case len(pool) > 0:
 		fmt.Fprintln(out, "\nstocks pool: the rule picks each week from today's watchlist and grade universe (survivorship bias), by "+
 			"the price-only grade; a stock without stored filings counts as a company that filed nothing adverse")
 	}
 	return nil
+}
+
+// pointInTime is a point-in-time universe file (docs/trading.md 11 '시점별 종목 범위'), built outside
+// the repository from the sources the document names: by market ("KR", "US"), each member stock with
+// the market-local dates it was a member ([from, to) spans, to "" still one); the daily bars of stocks
+// the store may lack, each [date, open, close, volume] adjusted for splits, oldest first; and the first
+// day each delisted stock was no longer listed.
+type pointInTime struct {
+	Members  map[string]map[string][]trading.Span `json:"members"`
+	Bars     map[string][]pitBar                  `json:"bars"`
+	Delisted map[string]string                    `json:"delisted"`
+	market   map[string]string                    // symbol → market
+}
+
+// pitBar is one [date, open, close, volume] row of a universe file.
+type pitBar struct {
+	Date                string
+	Open, Close, Volume float64
+}
+
+func (b *pitBar) UnmarshalJSON(data []byte) error {
+	var row []any
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	if len(row) != 4 {
+		return fmt.Errorf("bar %s: want [date, open, close, volume]", data)
+	}
+	date, ok := row[0].(string)
+	if !ok {
+		return fmt.Errorf("bar %s: date is not a string", data)
+	}
+	b.Date = date
+	for i, v := range []*float64{&b.Open, &b.Close, &b.Volume} {
+		n, ok := row[i+1].(float64)
+		if !ok {
+			return fmt.Errorf("bar %s: want numbers after the date", data)
+		}
+		*v = n
+	}
+	return nil
+}
+
+// readPointInTime reads and checks a universe file: known markets, symbols of their market's form,
+// dated spans in order, bars of members only with dated rows in order and positive prices, and
+// delistings of members.
+func readPointInTime(path string) (*pointInTime, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		r = z
+	}
+	var p pointInTime
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return nil, err
+	}
+	date := func(s string) bool {
+		_, err := time.Parse(shared.DateLayout, s)
+		return err == nil
+	}
+	p.market = map[string]string{}
+	for market, members := range p.Members {
+		if market != "KR" && market != "US" {
+			return nil, fmt.Errorf("market %q: want KR or US", market)
+		}
+		for symbol, spans := range members {
+			if m, ok := stocks.SymbolMarket(symbol); !ok || m != market {
+				return nil, fmt.Errorf("%s %q: not a symbol of that market", market, symbol)
+			}
+			if _, ok := p.market[symbol]; ok {
+				return nil, fmt.Errorf("%s: a member of two markets", symbol)
+			}
+			p.market[symbol] = market
+			for i, s := range spans {
+				if !date(s.From) || s.To != "" && (!date(s.To) || s.To <= s.From) || i > 0 && (spans[i-1].To == "" || s.From < spans[i-1].To) {
+					return nil, fmt.Errorf("%s: spans must be dated, each [from, to) after the one before", symbol)
+				}
+			}
+		}
+	}
+	for symbol, bars := range p.Bars {
+		if _, ok := p.market[symbol]; !ok {
+			return nil, fmt.Errorf("bars of %s, which is no member", symbol)
+		}
+		for i, b := range bars {
+			if !date(b.Date) || i > 0 && b.Date <= bars[i-1].Date || !(b.Open > 0) || !(b.Close > 0) || b.Volume < 0 {
+				return nil, fmt.Errorf("bars of %s: want dated rows in order with prices above 0 (row %d)", symbol, i+1)
+			}
+		}
+	}
+	for symbol, d := range p.Delisted {
+		if _, ok := p.market[symbol]; !ok || !date(d) {
+			return nil, fmt.Errorf("delisting of %s: want a member and a date", symbol)
+		}
+	}
+	return &p, nil
+}
+
+// symbols are every member of either market, sorted.
+func (p *pointInTime) symbols() []string {
+	out := make([]string, 0, len(p.market))
+	for s := range p.market {
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// spans are every member's spans by symbol.
+func (p *pointInTime) spans() map[string][]trading.Span {
+	out := make(map[string][]trading.Span, len(p.market))
+	for _, members := range p.Members {
+		for symbol, spans := range members {
+			out[symbol] = spans
+		}
+	}
+	return out
+}
+
+// universe is the file as the grades read it.
+func (p *pointInTime) universe() stocks.PointInTimeUniverse {
+	spans := p.spans()
+	bars := make(map[string][]stocks.PriceBar, len(p.Bars))
+	for symbol, rows := range p.Bars {
+		for _, b := range rows {
+			bars[symbol] = append(bars[symbol], stocks.PriceBar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume})
+		}
+	}
+	return stocks.PointInTimeUniverse{Symbols: p.symbols(), Bars: bars,
+		Member: func(symbol, date string) bool { return trading.MemberOn(spans[symbol], date) }}
+}
+
+// history is symbol's bars in the file up to the date to (inclusive), as a backtest reads them; false
+// without any.
+func (p *pointInTime) history(symbol, to string) (trading.PriceHistory, bool) {
+	ph := trading.PriceHistory{Market: p.market[symbol], Currency: "KRW"}
+	if ph.Market == "US" {
+		ph.Currency = "USD"
+	}
+	for _, b := range p.Bars[symbol] {
+		if b.Date <= to {
+			ph.Bars = append(ph.Bars, trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume})
+		}
+	}
+	return ph, len(ph.Bars) > 0
 }
 
 // backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store;
@@ -237,8 +428,10 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 // (the stored grades are not what was stored on a past day) and the notices of the stored filings. A
 // rule-picked stocks sleeve's pool adds its stocks' bars, grades and notices; a pool stock without
 // stored filings is taken for a company whose filings reach back to its first bar and hold nothing
-// adverse (stored filings cover the watchlist's and the recent picks' only).
-func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, pool []string, to string) (trading.BacktestData, error) {
+// adverse (stored filings cover the watchlist's and the recent picks' only). With a point-in-time
+// universe file (pit), a stock the store has no bars of takes the file's, the grades rank among each
+// day's members of the file, and the pool's members and the delistings come from it.
+func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, pool []string, to string, pit *pointInTime) (trading.BacktestData, error) {
 	var data trading.BacktestData
 	data.Pool = pool
 	prices, err := market.TradingPrices(ctx, append(slices.Clone(symbols), pool...), to)
@@ -252,6 +445,22 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, p
 			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume, Low: b.Low}
 		}
 		data.Prices[symbol] = ph
+	}
+	grades := tradingGrades(market.PriceGrades)
+	if pit != nil {
+		for _, symbol := range append(slices.Clone(symbols), pool...) {
+			if _, ok := data.Prices[symbol]; ok {
+				continue
+			}
+			if ph, ok := pit.history(symbol, to); ok {
+				data.Prices[symbol] = ph
+			}
+		}
+		data.Members, data.Delisted = pit.spans(), pit.Delisted
+		u := pit.universe()
+		grades = tradingGrades(func(ctx context.Context, symbols []string, _ string) (map[string][]stocks.TradingGrade, error) {
+			return market.PointInTimeGrades(ctx, symbols, u)
+		})
 	}
 	if data.Daily, err = tradingDaily(market)(ctx, symbols, ""); err != nil {
 		return data, err
@@ -285,7 +494,7 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, p
 	if len(graded) == 0 {
 		return data, nil
 	}
-	if data.Grades, err = tradingGrades(market.PriceGrades)(ctx, graded, ""); err != nil {
+	if data.Grades, err = grades(ctx, graded, ""); err != nil {
 		return data, err
 	}
 	if data.Notices, data.Filings, err = tradingNotices(market)(ctx, graded, ""); err != nil {
@@ -449,12 +658,18 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 		sort.Slice(counts, func(i, j int) bool {
 			return counts[i].weeks > counts[j].weeks || counts[i].weeks == counts[j].weeks && counts[i].symbol < counts[j].symbol
 		})
-		fmt.Fprintf(out, "stocks pool: %d weekly picks, %.1f stocks a week, %d stocks picked at least once:", u.Weeks, u.MeanPicks,
-			len(counts))
+		fmt.Fprintf(out, "stocks pool: %d weekly picks, %.1f stocks a week out of %.1f with bars, %d stocks picked at least once:",
+			u.Weeks, u.MeanPicks, u.MeanPool, len(counts))
 		for _, c := range counts {
 			fmt.Fprintf(out, " %s(%d)", c.symbol, c.weeks)
 		}
 		fmt.Fprintln(out)
+	}
+	if len(r.Delisted) > 0 {
+		fmt.Fprintf(out, "delisted holdings sold at the last close before the delisting (0: written off): %d\n", len(r.Delisted))
+		for _, d := range r.Delisted {
+			fmt.Fprintf(out, "  %s %s %s %g shares at %g\n", d.Date, d.Sleeve, d.Symbol, d.Shares, d.Price)
+		}
 	}
 	if c := r.Credit; c != nil {
 		span := "none"
