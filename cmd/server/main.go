@@ -228,7 +228,7 @@ func run() error {
 	}
 	// The API takes book B's daily summary before the engine checks.
 	api := trading.NewAPI(db, engine, alerts, webIdentity)
-	api.MinDays = abMinDays()
+	api.Bar = ownerBar()
 	api.Universe, api.Questions = selector, trading.NewQuestions(db, hook, alerts)
 	// The alerts and the Discord replies name stocks as the page does: 이름(코드).
 	api.Names = market.StockNames

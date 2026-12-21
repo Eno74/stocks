@@ -189,7 +189,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 			Base     trading.BacktestResult `json:"base"`
 			Adjusted trading.BacktestResult `json:"adjusted"`
 			Verdict  trading.BarVerdict     `json:"verdict"`
-		}{res, *adjusted, trading.JudgeBar(res.CAGR, res.MaxDrawdown, adjusted.CAGR, adjusted.MaxDrawdown)})
+		}{res, *adjusted, ownerBar().Judge(res.Metrics(), adjusted.Metrics())})
 	}
 	printStrategyBacktest(out, *strategy, *ledgerPath, cfg, res)
 	if adjusted != nil {
@@ -354,13 +354,13 @@ func printAdjusted(out io.Writer, ledgerPath string, base, adj trading.BacktestR
 		fmt.Fprintf(out, "%-9s %14s %9s %9s %8.2f%% %8.2f%% %7.2f %7.2f %7.2f %9.2f %7d\n", r.name, won(r.r.Equity), pct(r.r.Return),
 			pct(r.r.CAGR), r.r.MaxDrawdown*100, r.r.Volatility*100, r.r.Sharpe, r.r.Sortino, r.r.Calmar, r.r.Turnover, r.r.Orders)
 	}
-	v := trading.JudgeBar(base.CAGR, base.MaxDrawdown, adj.CAGR, adj.MaxDrawdown)
+	v := ownerBar().Judge(base.Metrics(), adj.Metrics())
 	verdict := "FAIL"
 	if v.Pass {
 		verdict = "PASS"
 	}
-	fmt.Fprintf(out, "bar (0.5 points of CAGR for each point of max drawdown cut): drawdown cut %+.2f points, CAGR given up %+.2f "+
-		"points, allowed %.2f: %s\n", v.DrawdownGain*100, v.ReturnCost*100, math.Max(0, v.Allowed)*100, verdict)
+	fmt.Fprintf(out, "bar (higher CAGR, higher Sharpe, max drawdown at most %.3g points deeper): CAGR %+.2f points, Sharpe %+.2f, "+
+		"max drawdown %+.2f points: %s\n", v.DrawdownLimit*100, v.ReturnGain*100, v.SharpeGain, v.DrawdownRise*100, verdict)
 }
 
 // won formats a won amount with thousands separators.

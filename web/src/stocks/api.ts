@@ -1323,13 +1323,16 @@ function isWeeklyCounts(v: unknown): v is WeeklyCount[] {
 }
 
 function isWeeklyABBook(v: unknown): boolean {
-  return isRecord(v) && isNum(v.return) && isNum(v.cagr) && isNum(v.maxDrawdown) && isNum(v.volatility) && isNum(v.turnover);
+  return isRecord(v) && isNum(v.return) && isNum(v.cagr) && isNum(v.maxDrawdown) && isNum(v.volatility) && isNum(v.sharpe) &&
+    isNum(v.sortino) && isNum(v.calmar) && isNum(v.turnover);
 }
+
+const WEEKLY_DECISIONS: readonly string[] = ['adopt', 'keep', 'early', ''];
 
 function isWeeklyAB(v: unknown): boolean {
   return isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isNum(v.days) && isNum(v.minDays) &&
-    typeof v.enough === 'boolean' && isWeeklyABBook(v.a) && isWeeklyABBook(v.b) && isNum(v.drawdownGain) && isNum(v.returnCost) &&
-    isNum(v.allowed) && typeof v.pass === 'boolean';
+    typeof v.enough === 'boolean' && isWeeklyABBook(v.a) && isWeeklyABBook(v.b) && isNum(v.returnGain) && isNum(v.sharpeGain) &&
+    isNum(v.drawdownRise) && isNum(v.drawdownLimit) && typeof v.pass === 'boolean' && WEEKLY_DECISIONS.includes(v.decision as string);
 }
 
 function isWeeklyTrading(v: unknown): v is WeeklyTrading {

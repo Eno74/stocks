@@ -15,6 +15,7 @@ import {
 import type {
   TradingAccount,
   TradingAuditEntry,
+  TradingBar,
   TradingBenchmark,
   TradingBookRecord,
   TradingComparison,
@@ -46,6 +47,7 @@ import { UniverseCard } from './UniverseCard.tsx';
 import {
   accountEquity,
   auditText,
+  barText,
   COMMON_GUARDS,
   comparisonVerdict,
   curveStats,
@@ -465,7 +467,7 @@ function StrategyView({ status }: { status: TradingStatus }) {
                 페이퍼 엔진이 아직 시작하지 않았습니다. 처음 돈 거래일부터 계좌와 S&amp;P 500 ETF 보유의 곡선을 그립니다.
               </CardState>
             ) : (
-              <Performance account={perf.account} benchmark={perf.benchmark} held={held} />
+              <Performance account={perf.account} benchmark={perf.benchmark} held={held} bar={perf.bar} />
             )}
           </Card>
         ),
@@ -493,8 +495,12 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
               <tr>
                 <th scope="col">장부</th>
                 <th scope="col">누적 수익</th>
+                <th scope="col">연수익</th>
                 <th scope="col">최대 낙폭</th>
                 <th scope="col">변동성(연)</th>
+                <th scope="col">샤프</th>
+                <th scope="col">소르티노</th>
+                <th scope="col">칼마</th>
                 <th scope="col">회전율(연)</th>
                 <th scope="col">체결 주문</th>
                 <th scope="col">상태</th>
@@ -505,8 +511,12 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
                 <tr key={r.book}>
                   <th scope="row">{BOOK_LABEL[r.book]}</th>
                   <td><Rate value={r.return} /></td>
+                  <td><Rate value={r.cagr} /></td>
                   <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
                   <td>{formatFixed(r.volatility * 100, 2)}%</td>
+                  <td>{formatFixed(r.sharpe, 2)}</td>
+                  <td>{formatFixed(r.sortino, 2)}</td>
+                  <td>{formatFixed(r.calmar, 2)}</td>
                   <td>{formatFixed(r.turnover, 2)}</td>
                   <td>{r.orders}건</td>
                   <td><span className={`trading-halt is-${r.halt}`}>{HALT_LABEL[r.halt]}</span></td>
@@ -518,12 +528,14 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
         <div className="trading-memo">
           {verdict.warning !== null && <p><strong>{verdict.warning}</strong></p>}
           <p>
-            <strong>판정</strong> {verdict.line}
+            <strong>판정: {verdict.decision}</strong> {verdict.line}
             {verdict.warning === null ? '' : '(참고)'}
           </p>
           <p className="stocks-sub">
             두 장부는 같은 시세와 같은 확인 시각으로 돌고 가짜 주문 처리기·현금·보유·손익은 따로입니다. 장부 B가 시작한 뒤 둘 다 끝난 거래일만
-            비교하고, 각 장부는 그 직전 자산에서 잽니다. 기준은 최대 낙폭 1%p 개선당 연수익 0.5%p 양보이며, 낙폭을 줄이지 못하면 통과가 아닙니다.
+            비교하고, 각 장부는 그 직전 자산에서 잽니다. 기준은 {barText(comparison.verdict.drawdownLimit)}입니다: 연수익이 더 높고 샤프 비율도
+            같이 높아야 하며, 최대 낙폭이 장부 A보다 그만큼 넘게 커지면 탈락입니다. 거래일 {comparison.minDays}일이 차면 'B 채택'이나 '유지'로
+            판정하고 그 전에는 '판단 이르다'입니다. 채택은 표시만 하고 설정은 바꾸지 않습니다.
             {comparison.trial === '' ? '' : ` 장부 B의 보정: ${comparison.trial}.`}
           </p>
         </div>
@@ -533,11 +545,16 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
 }
 
 /** `held` names the benchmark's line: "가람 미국대형주(0DTF01) 보유". */
-function Performance({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
+function Performance({ account, benchmark, held, bar }: {
+  account: TradingCurve;
+  benchmark: TradingBenchmark | null;
+  held: string;
+  bar: TradingBar;
+}) {
   const acc = curveStats(account.points, account.capital);
   const bench = benchmark === null ? null : curveStats(benchmark.points, account.capital);
   const days = account.points.filter((p) => p.kind === 'close').length;
-  const y = bench === null ? null : yardstick(acc, bench);
+  const y = bench === null ? null : yardstick(acc, bench, bar.drawdownRise);
   return (
     <div className="trading-performance">
       {account.points.length < 2 ? (
@@ -554,6 +571,7 @@ function Performance({ account, benchmark, held }: { account: TradingCurve; benc
               <th scope="col">지금</th>
               <th scope="col">누적 수익</th>
               <th scope="col">최대 낙폭</th>
+              <th scope="col">샤프</th>
             </tr>
           </thead>
           <tbody>
@@ -563,18 +581,20 @@ function Performance({ account, benchmark, held }: { account: TradingCurve; benc
               <td>{formatKrw(account.points.at(-1)?.equity ?? account.capital)}</td>
               <td><Rate value={acc.returnRate} /></td>
               <td>{percentText(acc.maxDrawdown)}</td>
+              <td>{acc.sharpe === null ? MISSING : formatFixed(acc.sharpe, 2)}</td>
             </tr>
             <tr>
               <th scope="row"><span className="trading-key is-benchmark" aria-hidden="true" />
                 {held}</th>
               {benchmark === null || bench === null ? (
-                <td colSpan={4} className="is-left">비교할 종가가 없습니다(시작 전 종가, 정기 적립 묶음의 종목).</td>
+                <td colSpan={5} className="is-left">비교할 종가가 없습니다(시작 전 종가, 정기 적립 묶음의 종목).</td>
               ) : (
                 <>
                   <td>{formatKrw(account.capital)}</td>
                   <td>{formatKrw(benchmark.points.at(-1)?.equity ?? account.capital)}</td>
                   <td><Rate value={bench.returnRate} /></td>
                   <td>{percentText(bench.maxDrawdown)}</td>
+                  <td>{bench.sharpe === null ? MISSING : formatFixed(bench.sharpe, 2)}</td>
                 </>
               )}
             </tr>
@@ -583,20 +603,22 @@ function Performance({ account, benchmark, held }: { account: TradingCurve; benc
       </div>
       <div className="trading-memo">
         <p>
-          <strong>판정 기준</strong> 최대 낙폭을 1%p 줄일 때마다 연수익 0.5%p까지 양보한다(소유자 결정, 백테스트와 같은 기준).
-          낙폭을 줄이지 못하면 수익이 높아도 통과로 보지 않는다.
+          <strong>판정 기준</strong> {barText(bar.drawdownRise)}(소유자 결정, 백테스트·장부 비교와 같은 기준). 수익이 더 높고 샤프 비율도
+          같이 높아야 하며, 최대 낙폭이 비교 대상보다 그만큼 넘게 커지면 탈락이다.
         </p>
-        {y !== null && y.meets !== null && (
+        {y !== null && y.meets !== null && y.sharpeGap !== null && (
           <p>
-            지금: 낙폭 {formatPointChange(y.drawdownGain)} {y.drawdownGain >= 0 ? '개선' : '악화'} · 수익 차이{' '}
-            {formatPointChange(y.returnGap)} · 양보 한도 {formatFixed(y.allowed, 1)}%p
-            {y.meets ? ' → 기준 안' : ' → 기준 밖'}{days < 60 ? '(참고)' : ''}
+            지금: 수익 차이 {formatPointChange(y.returnGap)} · 샤프 차이 {formatSigned(y.sharpeGap, 2)} · 낙폭{' '}
+            {formatPointChange(y.drawdownRise)}(허용 +{Number(y.limit.toPrecision(3))}%p)
+            {y.meets ? ' → 기준 안' : ' → 기준 밖'}{days < bar.minDays ? '(참고)' : ''}
           </p>
         )}
         <p className="stocks-sub">
           {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금 재투자를 반영한 종가입니다. 계좌도 분배금을 원천징수 뒤 현금으로 받아 둘 다 총수익입니다(비교 대상은 세전이라 분배금 세금만큼 앞섭니다). `}
           {days === 0 ? '아직 끝난 거래일이 없습니다. ' : `거래일 ${days}일치 기록입니다. `}
-          {days < 60 ? '몇 달 쌓이기 전에는 판정하지 않고 참고로만 봅니다.' : '연수익과 최대 낙폭으로 판정합니다.'}
+          {days < bar.minDays
+            ? `거래일 ${bar.minDays}일이 쌓이기 전에는 판정하지 않고 참고로만 봅니다.`
+            : '수익·샤프 비율·최대 낙폭으로 판정합니다.'}
         </p>
       </div>
     </div>

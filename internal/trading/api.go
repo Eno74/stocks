@@ -44,9 +44,8 @@ type API struct {
 	// ref is the audit reference of a request's web identity (IdentityRef).
 	ref func(*http.Request) []byte
 	now func() time.Time
-	// MinDays is how many trading days the books' comparison needs before it is judged
-	// (STOCKS_TRADING_AB_MIN_DAYS; 0: the default).
-	MinDays int
+	// Bar is the owner's bar on the books' comparison (OwnerBarFromEnv; zero: DefaultOwnerBar).
+	Bar OwnerBar
 	// Universe is the rule selection of the stocks sleeve's candidates (nil: none picks by rule),
 	// Questions the owner's Discord questions to the outside reviewer (nil: none).
 	Universe  *Selector

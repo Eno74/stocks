@@ -6,6 +6,7 @@ import type {
   TradingAuditEntry,
   TradingComparison,
   TradingCurvePoint,
+  TradingDecision,
   TradingIntent,
   TradingPremium,
   TradingRiskCheck,
@@ -86,21 +87,29 @@ export function percentText(fraction: number): string {
   return `${formatFixed(fraction * 100, 1)}%`;
 }
 
+export const DECISION_LABEL: Record<TradingDecision, string> = { adopt: 'B 채택', keep: '유지', early: '판단 이르다' };
+
+/** The owner's bar in words: "연수익↑·샤프↑, 최대 낙폭 +5%p 이내". */
+export function barText(drawdownRise: number): string {
+  return `연수익↑·샤프↑, 최대 낙폭 +${Number((drawdownRise * 100).toPrecision(3))}%p 이내`;
+}
+
 /**
- * The owner's bar on the paper books' comparison, as the screens write it: what book B gave and took
- * against book A in percent points, whether that passes, and the warning of a sample too short to judge
- * (null with enough days).
+ * The owner's bar on the paper books' comparison, as the screens write it: what it says of book B
+ * ('' for a weekly review made under the earlier bar, which has no decision of this one), what book B
+ * gained against book A in percent points and Sharpe ratio and whether that passes, and the warning of
+ * a sample too short to judge (null with enough days).
  */
-export function comparisonVerdict(c: Pick<TradingComparison, 'days' | 'minDays' | 'enough' | 'verdict'>): {
-  line: string;
-  pass: boolean;
-  warning: string | null;
-} {
+export function comparisonVerdict(c: Pick<TradingComparison, 'days' | 'minDays' | 'enough' | 'verdict'> & {
+  decision: TradingDecision | '';
+}): { decision: string; line: string; pass: boolean; warning: string | null } {
+  if (c.decision === '') return { decision: '판정 없음', line: '이전 기준으로 만든 회고라 지금 기준의 판정이 없습니다.', pass: false, warning: null };
   const v = c.verdict;
   const points = (fraction: number) => `${formatSigned(fraction * 100, 2)}%p`;
   return {
-    line: `낙폭 ${points(v.drawdownGain)} ${v.drawdownGain > 0 ? '개선' : v.drawdownGain < 0 ? '악화' : '변화 없음'} · 연수익 ${
-      points(-v.returnCost)} · 양보 한도 ${formatFixed(Math.max(0, v.allowed) * 100, 2)}%p → ${v.pass ? '통과' : '미통과'}`,
+    decision: DECISION_LABEL[c.decision],
+    line: `연수익 ${points(v.returnGain)} · 샤프 ${formatSigned(v.sharpeGain, 2)} · 최대 낙폭 ${points(v.drawdownRise)}(허용 +${
+      Number((v.drawdownLimit * 100).toPrecision(3))}%p) → ${v.pass ? '통과' : '미통과'}`,
     pass: v.pass,
     warning: c.enough ? null : `표본 부족: 거래일 ${c.days}일 / 최소 ${c.minDays}일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.`,
   };
@@ -121,6 +130,11 @@ export interface CurveStats {
   returnRate: number | null;
   /** The deepest fall from a running peak (the capital at first), as a positive fraction. */
   maxDrawdown: number;
+  /**
+   * The yearly Sharpe ratio of the day-end returns from the start (the mean over the standard
+   * deviation, × √252, no risk-free return); null before two days' ends or without a spread.
+   */
+  sharpe: number | null;
 }
 
 export function curveStats(points: readonly TradingCurvePoint[], capital: number): CurveStats {
@@ -130,29 +144,47 @@ export function curveStats(points: readonly TradingCurvePoint[], capital: number
     peak = Math.max(peak, p.equity);
     if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - p.equity) / peak);
   }
+  const returns: number[] = [];
+  let prev = capital;
+  for (const p of points) {
+    if (p.kind !== 'close') continue;
+    if (prev > 0) returns.push(p.equity / prev - 1);
+    prev = p.equity;
+  }
+  let sharpe: number | null = null;
+  if (returns.length >= 2) {
+    const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
+    const sd = Math.sqrt(returns.reduce((s, r) => s + (r - mean) ** 2, 0) / (returns.length - 1));
+    if (sd > 0) sharpe = mean / sd * Math.sqrt(252);
+  }
   const last = points.at(-1);
-  return { returnRate: points.length < 2 || last === undefined || capital <= 0 ? null : last.equity / capital - 1, maxDrawdown };
+  return { returnRate: points.length < 2 || last === undefined || capital <= 0 ? null : last.equity / capital - 1, maxDrawdown, sharpe };
 }
 
 /**
- * The owner's yardstick (docs/trading.md 11 '해석할 때'): each percentage point of maximum drawdown the
- * account saves against the benchmark is worth giving up half a point of return. `drawdownGain` and
- * `returnGap` are percentage points (the account's return less the benchmark's); `allowed` is the
- * return the drawdown saved may cost. `meets` is null until the curves have a day's end to compare.
+ * The owner's bar (docs/trading.md 11 '해석할 때') on the account against the benchmark: a higher
+ * return, a higher Sharpe ratio, and a maximum drawdown at most `limit` deeper. `returnGap`,
+ * `drawdownRise` and `limit` are percentage points (the account's less the benchmark's), `sharpeGap` the
+ * Sharpe ratios' difference. `meets` is null until both curves have the two days' ends a Sharpe ratio needs.
  */
 export interface Yardstick {
-  drawdownGain: number;
   returnGap: number;
-  allowed: number;
+  sharpeGap: number | null;
+  drawdownRise: number;
+  limit: number;
   meets: boolean | null;
 }
 
-export function yardstick(account: CurveStats, benchmark: CurveStats): Yardstick {
-  const drawdownGain = (benchmark.maxDrawdown - account.maxDrawdown) * 100;
-  const allowed = Math.max(0, drawdownGain) * 0.5;
-  if (account.returnRate === null || benchmark.returnRate === null) return { drawdownGain, returnGap: 0, allowed, meets: null };
+/** `drawdownRise` is the bar's (TradingBar), a fraction. */
+export function yardstick(account: CurveStats, benchmark: CurveStats, drawdownRise: number): Yardstick {
+  const rise = (account.maxDrawdown - benchmark.maxDrawdown) * 100;
+  const limit = drawdownRise * 100;
+  if (account.returnRate === null || benchmark.returnRate === null || account.sharpe === null || benchmark.sharpe === null) {
+    return { returnGap: 0, sharpeGap: null, drawdownRise: rise, limit, meets: null };
+  }
   const returnGap = (account.returnRate - benchmark.returnRate) * 100;
-  return { drawdownGain, returnGap, allowed, meets: drawdownGain >= 0 && returnGap >= -allowed };
+  const sharpeGap = account.sharpe - benchmark.sharpe;
+  return { returnGap, sharpeGap, drawdownRise: rise, limit, meets: returnGap > 0 && sharpeGap > 0 && rise <= limit + 1e-9 };
 }
 
 // ---- weights ----

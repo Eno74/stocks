@@ -138,11 +138,12 @@ func weeklyTrading(api *trading.API) stocks.WeeklyTradingFunc {
 		if c := w.AB; c != nil {
 			book := func(r trading.BookRecord) stocks.WeeklyABBook {
 				return stocks.WeeklyABBook{Return: r.Return, CAGR: r.CAGR, MaxDrawdown: r.MaxDrawdown, Volatility: r.Volatility,
-					Turnover: r.Turnover}
+					Sharpe: r.Sharpe, Sortino: r.Sortino, Calmar: r.Calmar, Turnover: r.Turnover}
 			}
+			v := c.Verdict
 			out.AB = &stocks.WeeklyAB{From: c.From, To: c.To, Days: c.Days, MinDays: c.MinDays, Enough: c.Enough, A: book(c.A),
-				B: book(c.B), DrawdownGain: c.Verdict.DrawdownGain, ReturnCost: c.Verdict.ReturnCost, Allowed: c.Verdict.Allowed,
-				Pass: c.Verdict.Pass}
+				B: book(c.B), ReturnGain: v.ReturnGain, SharpeGain: v.SharpeGain, DrawdownRise: v.DrawdownRise,
+				DrawdownLimit: v.DrawdownLimit, Pass: v.Pass, Decision: string(c.Decision)}
 		}
 		return out, nil
 	}

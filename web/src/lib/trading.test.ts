@@ -58,14 +58,17 @@ describe('trading requests', () => {
   });
 
   it('reads the performance before the start and after it', async () => {
-    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null, comparison: null }));
+    const bar = { minDays: 60, drawdownRise: 0.05 };
+    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null, comparison: null, bar }));
     expect((await getTradingPerformance()).account).toBeNull();
     const curve = { capital: 5_000_000, points: [{ date: '2026-12-21', kind: 'start', equity: 5_000_000 }] };
-    const book = { halt: 'active', return: 0.01, cagr: 0.3, maxDrawdown: 0.004, volatility: 0.06, turnover: 0.4, orders: 3 };
-    const comparison = { from: '2026-12-21', to: '2026-12-22', days: 2, minDays: 126, enough: false, trial: 'ewma/1',
-      a: { ...book, book: 'A' }, b: { ...book, book: 'B' }, verdict: { drawdownGain: 0, returnCost: 0, allowed: 0, pass: false } };
+    const book = { halt: 'active', return: 0.01, cagr: 0.3, maxDrawdown: 0.004, volatility: 0.06, sharpe: 1.2, sortino: 1.8, calmar: 75,
+      turnover: 0.4, orders: 3 };
+    const comparison = { from: '2026-12-21', to: '2026-12-22', days: 2, minDays: 60, enough: false, trial: 'ewma/1',
+      a: { ...book, book: 'A' }, b: { ...book, book: 'B' },
+      verdict: { returnGain: 0, sharpeGain: 0, drawdownRise: 0, drawdownLimit: 0.05, pass: false }, decision: 'early' };
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [{ ...curve, id: 'dca' }],
-      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison }));
+      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison, bar }));
     const read = await getTradingPerformance();
     expect(read.benchmark?.symbol).toBe('0DTF01');
     expect(read.comparison?.b.book).toBe('B');

@@ -93,39 +93,61 @@ type WeeklyTrading struct {
 }
 
 // WeeklyAB is the paper books' comparison (trading.Comparison) over the Days trading days From to To
-// both closed since book B started: Enough whether Days reaches MinDays, the least a judgment needs;
-// DrawdownGain how much smaller book B's maximum drawdown is, ReturnCost how much lower its yearly
-// return, Allowed the cost the owner's bar lets that gain pay for and Pass its verdict. Fractions.
+// both closed since book B started: Enough whether Days reaches MinDays, the least a decision needs.
+// The owner's bar (docs/trading.md 11 '해석할 때'): ReturnGain how much higher book B's yearly return
+// is, SharpeGain how much higher its Sharpe ratio, DrawdownRise how much deeper its maximum drawdown,
+// DrawdownLimit the deepening allowed (fractions but the ratio), Pass the verdict and Decision what it
+// says of book B: adopt, keep or early. Decision is "" in reviews made under the earlier bar, whose
+// Pass is not this bar's.
 type WeeklyAB struct {
-	From         string       `json:"from"`
-	To           string       `json:"to"`
-	Days         int          `json:"days"`
-	MinDays      int          `json:"minDays"`
-	Enough       bool         `json:"enough"`
-	A            WeeklyABBook `json:"a"`
-	B            WeeklyABBook `json:"b"`
-	DrawdownGain float64      `json:"drawdownGain"`
-	ReturnCost   float64      `json:"returnCost"`
-	Allowed      float64      `json:"allowed"`
-	Pass         bool         `json:"pass"`
+	From          string       `json:"from"`
+	To            string       `json:"to"`
+	Days          int          `json:"days"`
+	MinDays       int          `json:"minDays"`
+	Enough        bool         `json:"enough"`
+	A             WeeklyABBook `json:"a"`
+	B             WeeklyABBook `json:"b"`
+	ReturnGain    float64      `json:"returnGain"`
+	SharpeGain    float64      `json:"sharpeGain"`
+	DrawdownRise  float64      `json:"drawdownRise"`
+	DrawdownLimit float64      `json:"drawdownLimit"`
+	Pass          bool         `json:"pass"`
+	Decision      string       `json:"decision"`
 }
 
 // WeeklyABBook is one paper book over the compared days: its return, that return a year, its deepest
-// fall from a high, its yearly volatility and its yearly turnover.
+// fall from a high, its yearly volatility, its yearly Sharpe, Sortino and Calmar ratios and its yearly
+// turnover (the ratios are 0 in reviews made before they were kept).
 type WeeklyABBook struct {
 	Return      float64 `json:"return"`
 	CAGR        float64 `json:"cagr"`
 	MaxDrawdown float64 `json:"maxDrawdown"`
 	Volatility  float64 `json:"volatility"`
+	Sharpe      float64 `json:"sharpe"`
+	Sortino     float64 `json:"sortino"`
+	Calmar      float64 `json:"calmar"`
 	Turnover    float64 `json:"turnover"`
 }
 
-// abVerdict is the comparison's verdict in the review's words.
+// abDecisionText is a decision on book B in the review's words.
+var abDecisionText = map[string]string{"adopt": "B 채택", "keep": "유지", "early": "판단 이르다"}
+
+// abBar is the owner's bar in the review's words.
+func abBar(ab *WeeklyAB) string {
+	return fmt.Sprintf("연수익↑·샤프↑, 최대 낙폭 +%.3g%%p 이내, 최소 %d거래일", ab.DrawdownLimit*100, ab.MinDays)
+}
+
+// abVerdict is the comparison's decision and verdict in the review's words.
 func abVerdict(ab *WeeklyAB) string {
-	verdict := "미통과"
-	if ab.Pass {
-		verdict = "통과"
+	if ab.Decision == "" {
+		return "판정 없음(이전 기준으로 만든 회고)"
 	}
+	pass := "미통과"
+	if ab.Pass {
+		pass = "통과"
+	}
+	verdict := fmt.Sprintf("%s · 연수익 %+.2f%%p · 샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p) → %s", abDecisionText[ab.Decision],
+		ab.ReturnGain*100, ab.SharpeGain, ab.DrawdownRise*100, ab.DrawdownLimit*100, pass)
 	if !ab.Enough {
 		verdict += fmt.Sprintf(" (표본 부족 %d일/최소 %d일, 참고만)", ab.Days, ab.MinDays)
 	}
@@ -502,10 +524,11 @@ func weeklyPrompt(rep WeeklyReport) string {
 				name string
 				book WeeklyABBook
 			}{{"A(현행 규칙)", ab.A}, {"B(시험 설정)", ab.B}} {
-				fmt.Fprintf(&b, "- 페이퍼 장부 %s, 비교 %d거래일: 누적 %+.2f%%, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 회전율 %.2f\n", s.name, ab.Days,
-					s.book.Return*100, s.book.MaxDrawdown*100, s.book.Volatility*100, s.book.Turnover)
+				fmt.Fprintf(&b, "- 페이퍼 장부 %s, 비교 %d거래일: 누적 %+.2f%%, 연수익 %+.2f%%, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, "+
+					"소르티노 %.2f, 칼마 %.2f, 회전율 %.2f\n", s.name, ab.Days, s.book.Return*100, s.book.CAGR*100, s.book.MaxDrawdown*100,
+					s.book.Volatility*100, s.book.Sharpe, s.book.Sortino, s.book.Calmar, s.book.Turnover)
 			}
-			fmt.Fprintf(&b, "- 장부 비교 판정(낙폭 1%%p 개선당 연수익 0.5%%p 양보): %s\n", abVerdict(ab))
+			fmt.Fprintf(&b, "- 장부 비교 판정(%s): %s\n", abBar(ab), abVerdict(ab))
 		}
 	}
 	th := rep.Theses
@@ -728,11 +751,11 @@ func weeklyTradingLines(t *WeeklyTrading) []string {
 			name string
 			book WeeklyABBook
 		}{{"A", ab.A}, {"B", ab.B}} {
-			lines = append(lines, fmt.Sprintf("- %s 누적 %+.2f%% · 최대 낙폭 %.2f%% · 변동성 %.2f%% · 회전율 %.2f", s.name, s.book.Return*100,
-				s.book.MaxDrawdown*100, s.book.Volatility*100, s.book.Turnover))
+			lines = append(lines, fmt.Sprintf("- %s 누적 %+.2f%% · 연수익 %+.2f%% · 최대 낙폭 %.2f%% · 샤프 %.2f · 소르티노 %.2f · 칼마 %.2f · "+
+				"회전율 %.2f", s.name, s.book.Return*100, s.book.CAGR*100, s.book.MaxDrawdown*100, s.book.Sharpe, s.book.Sortino, s.book.Calmar,
+				s.book.Turnover))
 		}
-		lines = append(lines, fmt.Sprintf("판정 %s · 낙폭 %+.2f%%p 개선, 연수익 %+.2f%%p 양보(허용 %.2f%%p)", abVerdict(ab),
-			ab.DrawdownGain*100, ab.ReturnCost*100, max(0, ab.Allowed)*100))
+		lines = append(lines, "판정: "+abVerdict(ab))
 	}
 	return lines
 }
