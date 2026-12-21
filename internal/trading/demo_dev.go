@@ -202,7 +202,32 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	}
 	e.seen.Store(&seenMarket{at: now.Add(-20 * time.Second), mkt: market{quotes: quotes, usdkrw: demoUSDKRW}})
 	e.reconciled.Store(true)
+	e.next.Store(demoOutlook(now, 3))
+	e.trial.next.Store(demoOutlook(now, 2))
 	return e, selector, nil
+}
+
+// demoOutlook is a made-up outlook of the demo's sleeves at now: the dca installment waiting for the
+// KRX order window (or for the order ahead of it while the window is open), the momentum sleeve's cash
+// slot topping up cashShares, and the other sleeves resting for reasons their strategies log.
+func demoOutlook(now time.Time, cashShares float64) *Outlook {
+	limits := ResolveLimits(nil, PaperDefaults, nil)
+	at, skip := nextOpen("KR", now, limits), skipWindow
+	if !at.After(now) {
+		at, skip = now.Add(tradeEvery), skipBusy
+	}
+	next := nextMonth(now)
+	return &Outlook{At: now.Add(-20 * time.Second), Halt: HaltActive, Sleeves: []SleeveOutlook{
+		{ID: "dca", Strategy: "accumulate", Due: next,
+			Orders: []PendingOrder{{Symbol: "0DTF01", Market: "KR", Side: SideBuy, Shares: 10, Skip: skip, At: at}}},
+		{ID: "cash", Strategy: "park"},
+		{ID: "momentum", Strategy: "dual_momentum", Due: next,
+			Rest:   "the best candidate's return is not above cash: every slot holds the cash symbol",
+			Orders: []PendingOrder{{Symbol: "0DTF02", Market: "KR", Side: SideBuy, Shares: cashShares, Skip: skip, At: at}}},
+		{ID: "drift", Strategy: "earnings_drift", Leftover: 41_200,
+			Rest: "1 of 1 candidates' latest reports have no estimate stored before the release"},
+		{ID: "stocks", Strategy: "stocks", Due: next, Leftover: 23_400, Rest: "1 of 2 picks wait on a veto (earnings 1)"},
+	}}
 }
 
 // demoSelector is a rule selection of made-up stocks for the page: this week's pick, reviewed, and two

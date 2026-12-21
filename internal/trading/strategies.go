@@ -126,23 +126,51 @@ func (a Accumulate) installments(start, now time.Time) int {
 	start, now = start.In(shared.Seoul), now.In(shared.Seoul)
 	k := 0
 	for m := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, shared.Seoul); !m.After(now) && k < a.Months; m = m.AddDate(0, 1, 0) {
-		last := m.AddDate(0, 1, -1).Day()
-		due := time.Date(m.Year(), m.Month(), min(max(a.Day, 1), last), 0, 0, 0, 0, shared.Seoul)
-		if due.Before(start) {
-			due = start
-		}
-		if !now.Before(due) {
+		if !now.Before(a.dueIn(start, m)) {
 			k++
 		}
 	}
 	return k
 }
 
-func (a Accumulate) Decide(s Snapshot) Decision {
-	start := a.Start
-	if start.IsZero() {
-		start = s.Started
+// dueIn is when the installment of the month that begins at m (Seoul) is due: Day of the month (its
+// last day when it is shorter), not before start.
+func (a Accumulate) dueIn(start, m time.Time) time.Time {
+	last := m.AddDate(0, 1, -1).Day()
+	due := time.Date(m.Year(), m.Month(), min(max(a.Day, 1), last), 0, 0, 0, 0, shared.Seoul)
+	if due.Before(start) {
+		return start
 	}
+	return due
+}
+
+// start is the first installment's month as of s.
+func (a Accumulate) start(s Snapshot) time.Time {
+	if a.Start.IsZero() {
+		return s.Started
+	}
+	return a.Start
+}
+
+// due is when the next installment after s.Now is due; zero once all Months are due or without a start.
+func (a Accumulate) due(s Snapshot) time.Time {
+	start := a.start(s)
+	if start.IsZero() {
+		return time.Time{}
+	}
+	start = start.In(shared.Seoul)
+	m := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, shared.Seoul)
+	for range a.Months {
+		if due := a.dueIn(start, m); s.Now.Before(due) {
+			return due
+		}
+		m = m.AddDate(0, 1, 0)
+	}
+	return time.Time{}
+}
+
+func (a Accumulate) Decide(s Snapshot) Decision {
+	start := a.start(s)
 	if start.IsZero() || a.Months < 1 {
 		return Decision{Rest: "no start month or installment count"}
 	}
@@ -326,6 +354,15 @@ func CreditStress(rule CreditRule, points []Observation, from, to time.Time, ses
 }
 
 func (m DualMomentum) Name() string { return "dual_momentum" }
+
+// due is when the month-end signal changes next: the first of the next Seoul month.
+func (m DualMomentum) due(s Snapshot) time.Time { return nextMonth(s.Now) }
+
+// nextMonth is the first of the Seoul month after now's.
+func nextMonth(now time.Time) time.Time {
+	l := now.In(shared.Seoul)
+	return time.Date(l.Year(), l.Month()+1, 1, 0, 0, 0, 0, shared.Seoul)
+}
 
 // Version is 2, plus 1 with the credit rule on and 2 with the trend test in place of the cash test or
 // 4 with both tests: each buys differently, so their signals stay apart.

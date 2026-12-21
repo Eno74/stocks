@@ -1382,6 +1382,15 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .auto-outcome { flex: none; white-space: nowrap; }
 .auto-when { display: block; color: var(--ink2); font-size: var(--size-aux); }
 .auto-books { margin: var(--space-14) 0 0; padding: var(--space-8) var(--space-10); border-radius: var(--radius-control); background: var(--well); font-size: var(--size-table); }
+/* 다음 주문 and each sleeve's reason to rest, under the state: a label column, then lines that wrap. */
+.auto-next { margin-top: var(--space-10); padding: var(--space-8) var(--space-10); border-radius: var(--radius-control); background: var(--well); font-size: var(--size-table); }
+.auto-next-line, .auto-rest { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--space-8); }
+.auto-next-line { margin: 0; }
+.auto-rests { margin: var(--space-6) 0 0; padding: 0; list-style: none; }
+.auto-rest { padding: var(--space-4) 0; border-top: 1px solid var(--hair); }
+.auto-sleeve { color: var(--ink2); }
+.auto-trial { display: block; color: var(--ink2); font-size: var(--size-aux); }
+.auto-next-note { margin: var(--space-6) 0 0; color: var(--ink3); font-size: var(--size-aux); }
 
 .alert-name {
   min-width: 0;

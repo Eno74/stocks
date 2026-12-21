@@ -1,6 +1,7 @@
-// 자동매매 현황 on the home: what the engine is doing, read from the trading status the market strip
-// already shares, today's order log and the paper books' comparison. Nothing here orders; the state
-// opens the trading panel, the link the record's performance screen.
+// 자동매매 현황 on the home: what the engine is doing and will do next (each sleeve's latest decision
+// and why it rests), read from the trading status the market strip already shares, today's order log
+// and the paper books' comparison. Nothing here orders; the state opens the trading panel, the link the
+// record's performance screen.
 import { formatFixed, formatKrw, formatSigned, MISSING } from '../lib/format.ts';
 import type { TradingStatus } from '../lib/model.ts';
 import { tradingHash } from '../lib/route.ts';
@@ -16,6 +17,7 @@ import {
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { symbolText, useStockNames } from './stockNames.ts';
+import { nextLines, outlookSymbols, sleeveRows } from './tradingOutlook.ts';
 import { Rate, useRead, Won } from './TradingScreen.tsx';
 import {
   comparisonVerdict,
@@ -55,7 +57,10 @@ function TradingHome({ status }: { status: TradingStatus }) {
   const perf = useRead(day, getTradingPerformance, '장부 비교를 읽지 못했습니다.');
   const recent = status.recentIntents.slice(0, RECENT);
   const held = heldSymbols(status);
-  const names = useStockNames([...recent.map((i) => i.symbol), ...held.slice(0, HELD).map((h) => h.symbol)]);
+  const names = useStockNames([...recent.map((i) => i.symbol), ...held.slice(0, HELD).map((h) => h.symbol),
+    ...outlookSymbols(status)]);
+  const next = nextLines(status, names);
+  const rows = sleeveRows(status, names);
   const counts = log !== null && 'value' in log ? dayCounts(log.value.intents) : null;
   const total = totalReturn(status);
   const comparison = perf !== null && 'value' in perf ? perf.value.comparison : null;
@@ -78,6 +83,32 @@ function TradingHome({ status }: { status: TradingStatus }) {
           <span className="auto-reason">{why}</span>
         )}
       </p>
+
+      {next !== null && status.outlook !== null && (
+        <section className="auto-next" aria-label="다음 할 일">
+          <p className="auto-next-line">
+            <strong>다음 주문</strong>
+            <span>
+              {next.a}
+              {next.b !== null && <small className="auto-trial">장부 B: {next.b}</small>}
+            </span>
+          </p>
+          <ul className="auto-rests">
+            {rows.map((row) => (
+              <li key={row.id} className="auto-rest">
+                <span className="auto-sleeve">{row.label}</span>
+                <span>
+                  {row.line}
+                  {row.trial !== null && <small className="auto-trial">장부 B: {row.trial}</small>}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="auto-next-note">
+            엔진의 마지막 판단(<time dateTime={status.outlook.at}>{seoulTime(status.outlook.at)}</time>) 기준입니다.
+          </p>
+        </section>
+      )}
 
       <dl className="stocks-stats auto-stats">
         <div>

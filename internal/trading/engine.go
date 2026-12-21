@@ -183,6 +183,8 @@ type Engine struct {
 	seen atomic.Pointer[seenMarket]
 	// watch is the data and market checks' state after the latest tick, for the API (guard.go).
 	watch atomic.Pointer[watchState]
+	// next is the outlook of the latest check that decided, for the API (outlook.go).
+	next atomic.Pointer[Outlook]
 
 	reconciled atomic.Bool
 	mismatch   bool                       // the latest reconciliation failed, logged and alerted once
@@ -1486,9 +1488,11 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 	}
 	var queue []candidate
 	seen, queued := map[sleeveSymbol]bool{}, map[sleeveSymbol]bool{}
+	plans := make([]plan, len(runs))
 	for ri := range runs {
 		r := &runs[ri]
 		p := e.plan(ctx, now, halt, r, mkt, account, last)
+		plans[ri] = p
 		for _, t := range r.d.Targets {
 			key := sleeveSymbol{r.sleeve.ID, t.Symbol}
 			if seen[key] {
@@ -1539,6 +1543,7 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 	if rerr := e.recordDecisions(ctx, now, halt, runs, mkt, account, saved); rerr != nil {
 		err = errors.Join(err, fmt.Errorf("decision ledger: %w", rerr))
 	}
+	e.next.Store(e.outlookOf(now, halt, runs, plans, mkt, account))
 	return err
 }
 

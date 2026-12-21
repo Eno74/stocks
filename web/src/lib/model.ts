@@ -289,6 +289,51 @@ export interface TradingStatus extends TradingState {
   alerts: { on: boolean; haltFailures: number };
   /** The account's S&P 500 exposure, shown only: no risk check reads it. */
   sp500: TradingExposure;
+  /** What the engine's latest check decided for each sleeve; null before one (or without the engine). */
+  outlook: TradingOutlook | null;
+  /** The same of book B; null without one. */
+  trialOutlook: TradingOutlook | null;
+}
+
+/**
+ * What one book's latest check decided (internal/trading/outlook.go): each strategy sleeve in the
+ * configuration's order, under the halt state it decided with.
+ */
+export interface TradingOutlook {
+  at: string;
+  halt: TradingHalt;
+  sleeves: TradingSleeveOutlook[];
+}
+
+export interface TradingSleeveOutlook {
+  id: string;
+  strategy: string;
+  /** Why the strategy holds still, in whole or in part, as the engine logs it (English); '' when it does not. */
+  rest: string;
+  /** An input it needs was missing this check. */
+  partial: boolean;
+  /** It did not decide: the sweep sleeve waits while another sleeve's decision is partial. */
+  waits: boolean;
+  /** Won its whole shares leave unbought (a share costs more than the room left). */
+  leftover: number;
+  /** When its rule next wants more without new data (the next installment, the next month's signal). */
+  due: string | null;
+  orders: TradingPendingOrder[];
+}
+
+/**
+ * An order a target asks for that did not go out: `skip` is why ('window' while its market is closed,
+ * 'halt', 'stopped', 'busy', 'rejected', …; '' when the risk check decided: `outcome`), `at` when it
+ * may go next (null when nothing tells). `side` is '' when the check does not hold the order.
+ */
+export interface TradingPendingOrder {
+  symbol: string;
+  market: string;
+  side: 'buy' | 'sell' | '';
+  shares: number;
+  skip: string;
+  outcome: '' | 'pass' | 'reject' | 'wait';
+  at: string | null;
 }
 
 /**

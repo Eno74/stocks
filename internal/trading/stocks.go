@@ -151,6 +151,9 @@ func (j Stocks) veto(s Snapshot, symbol string, q Quote) string {
 	return ""
 }
 
+// due is when the month-end ranking changes next: the first of the next Seoul month.
+func (j Stocks) due(s Snapshot) time.Time { return nextMonth(s.Now) }
+
 func (j Stocks) Decide(s Snapshot) Decision {
 	candidate := map[string]bool{}
 	for _, c := range j.Candidates {
