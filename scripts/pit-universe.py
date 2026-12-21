@@ -38,7 +38,7 @@ import urllib.request
 
 # Wikimedia asks for a contact in the User-Agent: the repository's address.
 UA = "stocks-backtest-universe/1 (https://github.com/Eno74/stocks; personal research)"
-KR_API = "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
+KR_API = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 TIINGO_API = "https://api.tiingo.com/tiingo/daily/"
 
