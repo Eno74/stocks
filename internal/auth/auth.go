@@ -55,6 +55,9 @@ type Config struct {
 	// SummaryToken is the bearer token of GET /api/summary, shared with the dashboard server.
 	// Empty or shorter than summaryTokenMin: that route is off.
 	SummaryToken string
+	// ReviewKey is the bearer key of the outside reviewer's routes (ReviewPath, AnswerPath), which also
+	// signs the review webhook's posts. Empty or shorter than summaryTokenMin: those routes are off.
+	ReviewKey string
 	// DiscordPublicKey is the public key (hex) of the stocks bot's Discord application, which signs the
 	// slash commands posted to DiscordPath. Empty or malformed: that route is off (discord.go).
 	DiscordPublicKey string
@@ -70,6 +73,8 @@ type Server struct {
 	csrfKey []byte
 	// summary is the SHA-256 of the summary token; nil: the summary route is off (summary.go).
 	summary []byte
+	// review is the SHA-256 of the review key; nil: the reviewer's routes are off (review.go).
+	review []byte
 	// discord is the Discord application's public key; nil: the interactions route is off (discord.go).
 	discord ed25519.PublicKey
 }
@@ -103,6 +108,7 @@ func New(db *sql.DB, cfg Config) (*Server, error) {
 		csrfKey: key,
 		// Only the hash of the summary token is kept.
 		summary: summaryHash(cfg.SummaryToken),
+		review:  summaryHash(cfg.ReviewKey),
 		discord: discordKey(cfg.DiscordPublicKey),
 	}, nil
 }
@@ -260,7 +266,7 @@ func (s *Server) Guard(next http.Handler) http.Handler {
 			site := r.Header.Get("Sec-Fetch-Site")
 			allowed = !strings.HasPrefix(r.URL.Path, "/api/") || site == "" || site == "same-origin" || site == "none" ||
 				r.Header.Get("Sec-Fetch-Mode") == "navigate"
-		case r.Method == http.MethodPost && r.URL.Path == DiscordPath:
+		case r.Method == http.MethodPost && (r.URL.Path == DiscordPath || isReviewPath(r.URL.Path)):
 		default:
 			allowed = s.sameOrigin(r)
 		}

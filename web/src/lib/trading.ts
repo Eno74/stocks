@@ -13,8 +13,10 @@ import type {
   TradingLog,
   TradingMode,
   TradingPerformance,
+  TradingPoolWhy,
   TradingState,
   TradingStatus,
+  TradingUniverse,
 } from './model.ts';
 
 const HALTS: readonly string[] = ['active', 'reducing', 'halted'];
@@ -81,6 +83,55 @@ export async function getTradingLog(from: string, to: string): Promise<TradingLo
   }
   return body as unknown as TradingLog;
 }
+
+const isUniverseWeek = (v: unknown) => v === null || isRecord(v) && typeof v.week === 'string' && typeof v.createdAt === 'string' &&
+  isStrOrNull(v.reviewDue) && isStrOrNull(v.closedAt) && isRecord(v.reviews) && Array.isArray(v.picks) &&
+  v.picks.every((p) => isRecord(p) && typeof p.symbol === 'string' && isNum(p.rank) && isNum(p.grade) && isNum(p.score) &&
+    isNum(p.priceKrw) && isNum(p.turnoverKrw) && typeof p.picked === 'boolean');
+
+/** The fields of GET /api/trading/universe the page reads. */
+export function isTradingUniverse(v: unknown): v is TradingUniverse {
+  return isRecord(v) && isRecord(v.rule) && isNum(v.rule.size) && isNum(v.rule.minTurnover) && isNum(v.rule.maxPrice) &&
+    isNum(v.minGrade) && isNum(v.vetoDays) && typeof v.reviewer === 'boolean' && isUniverseWeek(v.latest) &&
+    isUniverseWeek(v.effective) && Array.isArray(v.overrides) && Array.isArray(v.changes);
+}
+
+/**
+ * GET /api/trading/universe: the rule's weekly pick of the judgment sleeve's candidates; null when no
+ * judgment sleeve picks by rule on this server (503).
+ */
+export async function getTradingUniverse(): Promise<TradingUniverse | null> {
+  let response: Response;
+  try {
+    response = await request('/api/trading/universe', { headers: JSON_HEADERS });
+  } catch (err) {
+    if (err instanceof ServerError && err.status === 503) return null;
+    throw err;
+  }
+  const body = await readJson(response);
+  if (!isTradingUniverse(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/**
+ * PUT /api/trading/universe/overrides: always a candidate ('include'), never one ('exclude'), or back to
+ * the rule ('clear'), with the owner's reason; the engine follows it within ten minutes. A refusal keeps
+ * the server's reason.
+ */
+export async function setUniverseOverride(symbol: string, action: 'include' | 'exclude' | 'clear',
+  reason: string): Promise<TradingUniverse> {
+  const response = await request('/api/trading/universe/overrides',
+    { method: 'PUT', headers: JSON_BODY_HEADERS, body: JSON.stringify({ symbol, action, reason }) }, true);
+  const body = await readJson(response);
+  if (!isTradingUniverse(body)) throw new Error(BAD_SHAPE);
+  return body;
+}
+
+/** Why the rule did not pick a stock, in words. */
+export const POOL_WHY_LABEL: Record<TradingPoolWhy, string> = {
+  '': '선정', size: '순위 밖', price: '1주 가격 초과', turnover: '거래대금 부족', grade: '등급 미달', filing: '악재 공시',
+  fund: '회사 아님(펀드)', 'no grade': '등급 없음', 'no bars': '일봉 부족', fx: '환율 없음',
+};
 
 async function changeHalt(path: string, sent: { reason: string; confirm?: true }): Promise<TradingHaltResult> {
   const response = await request(path, { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify(sent) }, true);

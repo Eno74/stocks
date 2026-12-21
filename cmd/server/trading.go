@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"maps"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"stocks/internal/auth"
@@ -34,7 +38,8 @@ type liveArmer func(tc *toss.Client) (func() (trading.Adapter, error), error)
 // STOCKS_TRADING_MODE=live, a current STOCKS_TRADING_LIVE_ACK, the account and a build with live; the
 // engine it gives still builds no order capability before the owner allows live orders on the web. A
 // process that does not start in live mode withdraws that permission, so the next live start asks again.
-func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer) (*trading.Engine, *trading.Alerts) {
+func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer,
+	hook *trading.ReviewHook) (*trading.Engine, *trading.Alerts, *trading.Selector) {
 	watch, err := market.OwnerWatchlist(context.Background())
 	cfg, problems := trading.ConfigFromEnv(watch)
 	trial, bookB, more := trading.TrialFromEnv(cfg, watch)
@@ -48,8 +53,9 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	market.WatchReleases(trading.EarningsSymbols(append(slices.Clone(cfg.Sleeves), trial.Sleeves...)))
 	var engine *trading.Engine
 	var alerts *trading.Alerts
+	var selector *trading.Selector
 	judged := slices.ContainsFunc(append(slices.Clone(cfg.Sleeves), trial.Sleeves...),
-		func(s trading.Sleeve) bool { _, ok := s.Strategy.(trading.Judgment); return ok })
+		func(s trading.Sleeve) bool { j, ok := s.Strategy.(trading.Judgment); return ok && j.Pool == nil })
 	if err != nil && judged {
 		// Without its candidates the judgment sleeve would sell what it holds.
 		log.Printf("read the owner's watchlist: %v: auto-trading is off", err)
@@ -58,49 +64,131 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 		if bookB {
 			b = &trial
 		}
-		engine, alerts = buildEngine(db, tc, market, publicURL, live, cfg, b, problems)
+		engine, alerts, selector = buildEngine(db, tc, market, publicURL, live, cfg, b, problems, hook)
 	}
 	if engine == nil || engine.Mode() != trading.ModeLive {
 		switch revoked, err := trading.NewLedger(db).RevokeLive(context.Background(), time.Now()); {
 		case err != nil:
 			log.Printf("withdraw the permission for live orders: %v: auto-trading is off", err)
-			return nil, nil
+			return nil, nil, nil
 		case revoked:
 			log.Print("this server did not start in live mode: the saved permission for live orders is withdrawn")
 		}
 	}
-	return engine, alerts
+	return engine, alerts, selector
+}
+
+// reviewHook is the outside reviewer of STOCKS_TRADING_REVIEW_WEBHOOK (an http or https URL) and
+// STOCKS_TRADING_REVIEW_KEY (at least 32 characters; the same key opens the reviewer's routes), with
+// the public origin its routes are named under; nil, why logged by variable name, without both.
+func reviewHook(publicURL string) *trading.ReviewHook {
+	raw, key := strings.TrimSpace(os.Getenv("STOCKS_TRADING_REVIEW_WEBHOOK")), strings.TrimSpace(os.Getenv("STOCKS_TRADING_REVIEW_KEY"))
+	if raw == "" {
+		log.Print("STOCKS_TRADING_REVIEW_WEBHOOK is empty: the weekly candidates and the Discord questions go to no reviewer")
+		return nil
+	}
+	if u, err := url.Parse(raw); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		log.Print("STOCKS_TRADING_REVIEW_WEBHOOK is not an http or https URL: no reviewer is asked")
+		return nil
+	}
+	if len(key) < 32 {
+		log.Print("STOCKS_TRADING_REVIEW_KEY is empty or shorter than 32 characters: no reviewer is asked")
+		return nil
+	}
+	return &trading.ReviewHook{URL: raw, Key: key, Link: publicURL}
+}
+
+// poolSource reads the rule selection's pool from market's store (the owner's watchlist and the grade
+// universe, their Toss daily candles, grades and stored filings) and the USD/KRW rate through the
+// market-data capability of tc.
+func poolSource(market *stocks.Server, tc *toss.Client) trading.PoolSource {
+	return trading.PoolSource{
+		Symbols: func(ctx context.Context) ([]string, error) {
+			watch, err := market.OwnerWatchlist(ctx)
+			return market.Pool(watch), err
+		},
+		Bars: func(ctx context.Context, symbols []string, from string) (map[string]trading.PriceHistory, error) {
+			got, err := market.PoolBars(ctx, symbols, from)
+			if err != nil {
+				return nil, err
+			}
+			return tradingHistories(got), nil
+		},
+		Grades:  poolGrades(market),
+		Notices: tradingNotices(market),
+		USDKRW:  trading.TossUSDKRW(tc.Market()),
+	}
+}
+
+// tradingHistories are market's price histories as the strategies read them.
+func tradingHistories(got map[string]stocks.PriceHistory) map[string]trading.PriceHistory {
+	out := make(map[string]trading.PriceHistory, len(got))
+	for symbol, h := range got {
+		ph := trading.PriceHistory{Market: h.Market, Currency: h.Currency, Bars: make([]trading.Bar, len(h.Bars))}
+		for i, b := range h.Bars {
+			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume}
+		}
+		out[symbol] = ph
+	}
+	return out
+}
+
+// poolGrades reads the grades of a rule-picked judgment sleeve: the owner's stored grades of the
+// watchlist's stocks, and the pool's composite grades (Server.PoolGrades) of the others.
+func poolGrades(market *stocks.Server) trading.GradesFunc {
+	stored, pool := tradingGrades(market.StoredGrades), tradingGrades(market.PoolGrades)
+	return func(ctx context.Context, symbols []string, from string) (map[string][]trading.Grade, error) {
+		out, err := stored(ctx, symbols, from)
+		if err != nil {
+			return nil, err
+		}
+		var rest []string
+		for _, s := range symbols {
+			if _, ok := out[s]; !ok {
+				rest = append(rest, s)
+			}
+		}
+		if len(rest) == 0 {
+			return out, nil
+		}
+		more, err := pool(ctx, rest, from)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, more)
+		return out, nil
+	}
 }
 
 // buildEngine is the engine of cfg in the mode of the environment; in paper mode with trial, book B's
 // configuration (STOCKS_TRADING_BOOK_B), the pair of paper books. Live mode runs no book B.
 func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string, live liveArmer, cfg trading.Config,
-	trial *trading.Config, problems []string) (*trading.Engine, *trading.Alerts) {
+	trial *trading.Config, problems []string, hook *trading.ReviewHook) (*trading.Engine, *trading.Alerts, *trading.Selector) {
 	mode, err := trading.ModeFromEnv()
 	if err != nil {
 		log.Printf("%v: auto-trading is off", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	if mode == trading.ModeOff {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if tc == nil {
 		log.Print("TOSS_CLIENT_ID or TOSS_CLIENT_SECRET is empty: auto-trading is off")
-		return nil, nil
+		return nil, nil, nil
 	}
 	var arm func() (trading.Adapter, error)
 	if mode == trading.ModeLive {
 		if live == nil {
 			log.Print("STOCKS_TRADING_MODE: this build has no live mode: auto-trading is off")
-			return nil, nil
+			return nil, nil, nil
 		}
 		if err := trading.LiveAckFromEnv(time.Now()); err != nil {
 			log.Printf("%v: auto-trading is off", err)
-			return nil, nil
+			return nil, nil, nil
 		}
 		if arm, err = live(tc); err != nil {
 			log.Printf("%v: auto-trading is off", err)
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	for _, p := range problems {
@@ -115,6 +203,19 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
 	cfg.Dividends = tradingDividends(market)
 	cfg.Alerts = tradingAlerts(publicURL)
+	var selector *trading.Selector
+	var trialSleeves []trading.Sleeve
+	if trial != nil && mode != trading.ModeLive {
+		trialSleeves = trial.Sleeves
+	}
+	if j, ok := trading.PoolJudgment(cfg.Sleeves, trialSleeves); ok {
+		// The judgment sleeve's candidates are the rule's weekly pick: the grades of stocks beyond the
+		// watchlist are the pool's, and the filings of the picks are kept fresh for the entry veto.
+		cfg.Grades = poolGrades(market)
+		selector = trading.NewSelector(db, j, poolSource(market, tc), hook, cfg.Alerts)
+		cfg.Pool = selector.View
+		market.KeepFilingsOf(selector.Watched)
+	}
 	if market.HasKIS() {
 		cfg.Status = tradingStatus(market)
 		limits, problems := trading.PremiumLimitsFromEnv()
@@ -139,7 +240,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	}
 	if err != nil {
 		log.Printf("%v: auto-trading is off", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	if mode == trading.ModeLive {
 		log.Printf("LIVE trading: %d sleeves; no order capability until live orders are allowed on the web, then halted until "+
@@ -151,7 +252,10 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 		log.Printf("paper book B beside it: %d sleeves on the same checks and readings, a ledger and paper broker of its own",
 			len(trial.Sleeves))
 	}
-	return engine, cfg.Alerts
+	if selector != nil {
+		log.Print("the judgment sleeve's candidates are the rule's weekly pick from the collected stocks")
+	}
+	return engine, cfg.Alerts, selector
 }
 
 // abMinDays is how many trading days the comparison of the paper books needs before it is judged

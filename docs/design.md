@@ -48,7 +48,7 @@
 | 주소 | `tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock` → `https://ser8.<tailnet>.ts.net:10000`(`STOCKS_PUBLIC_URL`). 443은 대시보드, 8443은 vaultwarden이 쓴다 | tailnet 밖에서는 닿지 않는다. TLS 인증서는 tailscale이 만든다 |
 | 신원 | `tailscale serve`가 요청마다 붙이는 `Tailscale-User-Login`. 요청이 보낸 같은 이름의 헤더는 tailscale serve가 지우고 다시 쓴다. 태그 기기에는 붙지 않는다 | 로그인·세션·쿠키가 필요 없다 |
 | 헤더를 믿는 곳 | 화면과 API는 **Unix 소켓**(`STOCKS_TAILNET_SOCKET`, 컨테이너 안 `/run/stocks/stocks.sock`)에서만 답한다. 소켓은 0600이고 디렉터리(`/home/apps/stocks/run`)는 apps만 들어갈 수 있으므로 연결할 수 있는 것은 apps와 root(tailscaled)뿐이다. TCP 포트(`127.0.0.1:8092`)는 요약 경로와 디스코드 인터랙션 경로만 답하고 신원 헤더를 보지 않는다. 요약 경로는 로그인 대신 토큰으로 열리므로 소켓에서도 답한다 | rootless 컨테이너 안에서는 연결한 프로세스의 계정을 알 수 없다(pasta로 들어온 연결은 모두 `127.0.0.1`에서 온다). 같은 기계의 다른 계정이나 남아 있는 공개 터널이 `127.0.0.1:8092`로 헤더를 꾸며 보내도 화면에 닿지 않는다 |
-| 허용 | `Tailscale-User-Login`이 정확히 하나이고 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나, 대소문자 무시)과 같을 때만. 아니면 정적 파일까지 모두 403(요약 경로만 토큰으로 열린다) | |
+| 허용 | `Tailscale-User-Login`이 정확히 하나이고 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나, 대소문자 무시)과 같을 때만. 아니면 정적 파일까지 모두 403(요약 경로는 요약 토큰, 외부 평가자의 두 경로는 평가 키로만 열린다, `trading.md` 9절 '평가 거부권') | |
 | 계정 | 그 로그인은 `STOCKS_OWNER_EMAIL`의 계정(`users.email`)을 쓴다. Google 로그인 때 만든 행을 그대로 잇고, 없으면 첫 요청에 만든다 | 관심 종목·논지·거래 원장이 그 계정에 붙어 있다 |
 | 다른 사이트 막기 | tailnet 신원은 쿠키와 달리 어느 사이트가 일으킨 요청에도 실린다(SameSite가 없다). `auth.Guard`: 쓰기는 `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 (없으면) `Sec-Fetch-Site: same-origin`. `/api/` 읽기는 브라우저가 다른 사이트에서 왔다고 표시한 요청이면 주소 이동(`navigate`)만 | 다른 페이지가 API를 이미지·스크립트·fetch로 부를 수 없다 |
 | CSRF 토큰 | 쓰기마다 `X-CSRF-Token`(HMAC-SHA256(프로세스마다 새 키, 로그인)). `GET /api/auth/me`가 준다. 서버가 다시 뜨면 바뀌므로 화면은 거절된 쓰기를 새 토큰으로 한 번만 다시 보낸다 | 출처 검사가 뚫려도(브라우저 버그) 토큰을 읽지 못하면 쓸 수 없다 |

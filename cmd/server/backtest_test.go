@@ -208,6 +208,7 @@ func TestStrategyBacktestCountsADistributionOnce(t *testing.T) {
 // filings are not, and a watchlist stock without stored bars is left out. Every price and filing is
 // made up, also those under the universe's codes.
 func TestRunJudgmentBacktest(t *testing.T) {
+	t.Setenv("STOCKS_TRADING_JUDGMENT_UNIVERSE", "watchlist")
 	dir := t.TempDir()
 	src := filepath.Join(dir, "stocks.db")
 	db, err := store.Open(src)

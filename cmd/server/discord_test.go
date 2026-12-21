@@ -157,7 +157,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	if rec := discordPost(s.localRoutes(), priv, `{"type":1}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("without a key = %d", rec.Code)
 	}
-	if s.discord = discordCommands(context.Background(), s.auth, s.trading.Chat("")); s.discord != nil ||
+	if s.discord = discordCommands(context.Background(), s.auth, s.trading.Chat(""), nil); s.discord != nil ||
 		!strings.Contains(logged.String(), "STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off") {
 		t.Fatalf("commands without a key: %v, logged %q", s.discord, logged.String())
 	}
@@ -193,7 +193,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	t.Cleanup(cancel)
 	s.auth = signIn
 	logged.Reset()
-	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
+	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")), nil)
 	h := s.localRoutes()
 	if out := logged.String(); !strings.Contains(out, "STOCKS_DISCORD_OWNER_ID is empty or not a user ID: the Discord commands refuse everyone") {
 		t.Fatalf("logged %q", out)
@@ -206,7 +206,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	}
 
 	t.Setenv("STOCKS_DISCORD_OWNER_ID", owner)
-	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
+	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")), nil)
 	h = s.localRoutes()
 	if rec := discordPost(h, priv, `{"type":1}`); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"type":1}` {
 		t.Fatalf("ping = %d %s", rec.Code, rec.Body.String())

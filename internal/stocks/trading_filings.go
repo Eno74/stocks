@@ -153,6 +153,10 @@ func (s *Server) KeepFilings(symbols []string) {
 	s.filings = uniqueSymbols(append(slices.Clone(s.filings), symbols...))
 }
 
+// KeepFilingsOf keeps fresh, beside those of KeepFilings, the stored filings of the symbols more names
+// at each refresh (a failed read keeps only KeepFilings' this time). Call it before Start.
+func (s *Server) KeepFilingsOf(more func(context.Context) ([]string, error)) { s.moreFilings = more }
+
 // keepFilings refreshes the kept filings now and every filingKeepEvery until ctx ends.
 func (s *Server) keepFilings(ctx context.Context) {
 	ticker := time.NewTicker(filingKeepEvery)
@@ -172,7 +176,15 @@ func (s *Server) keepFilings(ctx context.Context) {
 // Symbols stay out of the log.
 func (s *Server) refreshFilings(ctx context.Context, now time.Time) {
 	d := s.disclosures
-	for _, symbol := range s.filings {
+	symbols := s.filings
+	if s.moreFilings != nil {
+		more, err := s.moreFilings(ctx)
+		if err != nil {
+			log.Printf("trading filings: %v", err)
+		}
+		symbols = uniqueSymbols(append(slices.Clone(symbols), more...))
+	}
+	for _, symbol := range symbols {
 		if ctx.Err() != nil {
 			return
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -125,6 +126,10 @@ type Config struct {
 	// Dividends reads the stored distributions the ledger books on the shares its sleeves held before
 	// their ex-dates (dividends.go; nil: none are booked).
 	Dividends DividendFunc
+	// Pool reads the rule's pick in effect and the owner's overrides (universe.go), which a judgment
+	// sleeve whose candidates a rule picks composes its candidates from (nil: such a sleeve's
+	// candidates are what it holds).
+	Pool func(ctx context.Context) (UniverseView, error)
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -161,6 +166,16 @@ type Engine struct {
 	// busy is held through a tick and through a halt state change of the API, so once a halt returns
 	// no tick that read the state before it is still deciding.
 	busy chan struct{}
+	// sleeves is cfg.Sleeves for the API, which reads it between ticks: a rule-picked judgment sleeve's
+	// candidates change at a tick (compose).
+	sleeves atomic.Pointer[[]Sleeve]
+	// The rule-picked judgment sleeves (compose): allowed is the configured Universe the candidates are
+	// added to, view the latest pick and overrides read and poolAt when; pooled is set when a sleeve's
+	// candidates are picked by a rule.
+	pooled  bool
+	allowed map[string]bool
+	view    *UniverseView
+	poolAt  time.Time
 	// seen is what the latest tick that read quotes saw, for the API.
 	seen atomic.Pointer[seenMarket]
 	// watch is the data and market checks' state after the latest tick, for the API (guard.go).
@@ -239,12 +254,83 @@ func newPaperEngine(db *sql.DB, book BookID, cfg Config) *Engine {
 
 func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
 	cfg.Guard = cfg.Guard.withDefaults()
-	return &Engine{ledger: NewBookLedger(db, book), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
+	_, pooled := PoolJudgment(cfg.Sleeves)
+	e := &Engine{ledger: NewBookLedger(db, book), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
 		waiting: map[sleeveSymbol]time.Time{}, holds: map[sleeveSymbol]BookHold{}, rests: map[string]string{},
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
-		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{}}
+		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
+		pooled: pooled, allowed: cfg.Universe}
+	sleeves := cfg.Sleeves
+	e.sleeves.Store(&sleeves)
+	return e
+}
+
+// Sleeves are the engine's sleeves as its latest tick decided with them.
+func (e *Engine) Sleeves() []Sleeve { return *e.sleeves.Load() }
+
+// compose sets the candidates of each judgment sleeve whose candidates a rule picks (docs/trading.md 9
+// '종목 자동 선정'): the pick in effect and the owner's overrides, read at most every inputsEvery (the
+// last read when a read fails; none before the first, which leaves only the holdings), with the
+// stocks the sleeve holds (UniverseView.candidates). The risk check lets the engine trade them and the
+// sleeve's holdings (an excluded one is sold) beside the configured symbols. A change reads the
+// strategies' inputs again at once and records the configuration anew.
+func (e *Engine) compose(ctx context.Context, now time.Time, books map[string]*positions) {
+	if !e.pooled {
+		return
+	}
+	if e.cfg.Pool != nil && (e.poolAt.IsZero() || now.Sub(e.poolAt) >= inputsEvery || now.Before(e.poolAt)) {
+		e.poolAt = now
+		if v, err := e.cfg.Pool(ctx); err != nil {
+			log.Printf("trading: universe: %v", err)
+		} else {
+			e.view = &v
+		}
+	}
+	var view UniverseView
+	if e.view != nil {
+		view = *e.view
+	}
+	sleeves := slices.Clone(e.cfg.Sleeves)
+	allowed := maps.Clone(e.allowed)
+	if allowed == nil {
+		allowed = map[string]bool{}
+	}
+	changed := false
+	for i, s := range sleeves {
+		j, ok := s.Strategy.(Judgment)
+		if !ok || j.Pool == nil {
+			continue
+		}
+		var held []string
+		if p := books[s.ID]; p != nil {
+			for symbol, l := range p.lots {
+				if l.qty != 0 {
+					held = append(held, symbol)
+					allowed[symbol] = true
+				}
+			}
+		}
+		candidates := view.candidates(*j.Pool, held)
+		for _, symbol := range candidates {
+			allowed[symbol] = true
+		}
+		if !slices.Equal(candidates, j.Candidates) {
+			j.Candidates = candidates
+			sleeves[i].Strategy = j
+			changed = true
+		}
+	}
+	if changed {
+		e.cfg.Sleeves = sleeves
+		e.sleeves.Store(&sleeves)
+		e.inputsAt = time.Time{}
+	}
+	if changed || !maps.Equal(allowed, e.cfg.Universe) {
+		e.cfg.Universe = allowed
+		e.decisionConfig, e.configStored = nil, false
+	}
 }
 
 // NewLiveEngine is the engine of the live mode on db (docs/trading.md 5): its orders go to the real
@@ -456,6 +542,7 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	e.compose(ctx, now, books)
 	mkt, err := e.read(ctx, open, books)
 	quoted := err == nil
 	if !quoted {

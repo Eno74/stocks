@@ -412,8 +412,9 @@ func (s script) Decide(snap Snapshot) Decision {
 // ledger keeps it all in the paper format, and the benchmark holds the symbol from the first session.
 func TestBacktestCosts(t *testing.T) {
 	data := BacktestData{Prices: map[string]PriceHistory{"9C0001": {Market: "KR", Currency: "KRW", Bars: []Bar{
-		{"2023-03-06", 10_000, 10_050}, {"2023-03-07", 10_100, 10_150}, {"2023-03-08", 10_200, 10_250},
-		{"2023-03-09", 10_300, 10_350}, {"2023-03-10", 10_400, 10_450},
+		{Date: "2023-03-06", Open: 10_000, Close: 10_050}, {Date: "2023-03-07", Open: 10_100, Close: 10_150},
+		{Date: "2023-03-08", Open: 10_200, Close: 10_250}, {Date: "2023-03-09", Open: 10_300, Close: 10_350},
+		{Date: "2023-03-10", Open: 10_400, Close: 10_450},
 	}}}, Dividends: []Dividend{{"9C0001", "2023-03-08", 100}}}
 	cfg := BacktestConfig{Sleeves: []Sleeve{{ID: "s", Weight: 1, PositionWeight: 1, Strategy: script{"2023-03-06": 10, "2023-03-09": 0}}},
 		Capital: 1_000_000, From: "2023-03-01", To: "2023-03-12", Benchmark: "9C0001",
@@ -497,6 +498,7 @@ func TestBacktestRefuses(t *testing.T) {
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].ID != "momentum" {
 		t.Fatalf("momentum alone: %+v (%v)", sleeves, err)
 	}
+	t.Setenv("STOCKS_TRADING_JUDGMENT_UNIVERSE", "watchlist")
 	sleeves, _, err = BacktestSleeves("judgment", []string{"9C0001", "CUS"})
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 0.25 ||
 		!reflect.DeepEqual(sleeves[0].Strategy.Symbols(), []string{"9C0001", "CUS"}) {

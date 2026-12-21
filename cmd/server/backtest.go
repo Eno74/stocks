@@ -101,6 +101,11 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	trading.PricePools(sleeves, *capital)
+	var pool []string
+	if _, ok := trading.PoolJudgment(sleeves); ok {
+		pool = market.Pool(watch)
+	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
 		Benchmark: *benchmark, Guard: guard,
 		Costs: trading.Costs{FeeKR: *feeKR, FeeUS: *feeUS, SellTaxKR: *sellTax, DividendTax: *dividendTax, TaxFree: map[string]bool{}}}
@@ -125,7 +130,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		symbols = append(symbols, cfg.Benchmark)
 	}
 	judged := trading.FilingSymbols(sleeves)
-	data, err := backtestData(ctx, market, symbols, judged, *to)
+	data, err := backtestData(ctx, market, symbols, judged, pool, *to)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *path, err)
 	}
@@ -195,15 +200,23 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 			"the stored composite grade; its candidates are today's watchlist (survivorship bias); only filings dated before a day "+
 			"veto on it, and no announced earnings date")
 	}
+	if len(pool) > 0 {
+		fmt.Fprintln(out, "\njudgment pool: the rule picks each week from today's watchlist and grade universe (survivorship bias), by "+
+			"the price-only grade; a stock without stored filings counts as a company that filed nothing adverse")
+	}
 	return nil
 }
 
 // backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store;
 // for judged, the judgment sleeve's candidates, also the grades made from the stored candles alone
-// (the stored grades are not what was stored on a past day) and the notices of the stored filings.
-func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []string, to string) (trading.BacktestData, error) {
+// (the stored grades are not what was stored on a past day) and the notices of the stored filings. A
+// rule-picked judgment sleeve's pool adds its stocks' bars, grades and notices; a pool stock without
+// stored filings is taken for a company whose filings reach back to its first bar and hold nothing
+// adverse (stored filings cover the watchlist's and the recent picks' only).
+func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, pool []string, to string) (trading.BacktestData, error) {
 	var data trading.BacktestData
-	prices, err := market.TradingPrices(ctx, symbols, to)
+	data.Pool = pool
+	prices, err := market.TradingPrices(ctx, append(slices.Clone(symbols), pool...), to)
 	if err != nil {
 		return data, err
 	}
@@ -211,7 +224,7 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []
 	for symbol, h := range prices {
 		ph := trading.PriceHistory{Market: h.Market, Currency: h.Currency, Bars: make([]trading.Bar, len(h.Bars))}
 		for i, b := range h.Bars {
-			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close}
+			ph.Bars[i] = trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close, Volume: b.Volume}
 		}
 		data.Prices[symbol] = ph
 	}
@@ -243,14 +256,22 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []
 			data.Indices[name] = append(data.Indices[name], trading.Bar{Date: b.Date, Open: b.Open, Close: b.Close})
 		}
 	}
-	if len(judged) == 0 {
+	graded := append(slices.Clone(judged), pool...)
+	if len(graded) == 0 {
 		return data, nil
 	}
-	if data.Grades, err = tradingGrades(market.PriceGrades)(ctx, judged, ""); err != nil {
+	if data.Grades, err = tradingGrades(market.PriceGrades)(ctx, graded, ""); err != nil {
 		return data, err
 	}
-	data.Notices, data.Filings, err = tradingNotices(market)(ctx, judged, "")
-	return data, err
+	if data.Notices, data.Filings, err = tradingNotices(market)(ctx, graded, ""); err != nil {
+		return data, err
+	}
+	for _, symbol := range pool {
+		if _, ok := data.Filings[symbol]; !ok && len(data.Prices[symbol].Bars) > 0 {
+			data.Filings[symbol] = trading.FilingCover{From: data.Prices[symbol].Bars[0].Date, Company: true}
+		}
+	}
+	return data, nil
 }
 
 // readFredCSV reads a FRED download (fredgraph.csv: a header, then date,value rows, '.' or empty for a
@@ -324,13 +345,14 @@ func printAdjusted(out io.Writer, ledgerPath string, base, adj trading.BacktestR
 			fmt.Fprintf(out, "  %s %s x%.2f\n", s.Key, s.Sleeve, s.Multiplier)
 		}
 	}
-	fmt.Fprintf(out, "\n%-9s %14s %9s %9s %9s %9s %9s %7s\n", "run", "equity", "return", "CAGR", "max DD", "vol", "turnover", "orders")
+	fmt.Fprintf(out, "\n%-9s %14s %9s %9s %9s %9s %7s %7s %7s %9s %7s\n", "run", "equity", "return", "CAGR", "max DD", "vol", "Sharpe",
+		"Sortino", "Calmar", "turnover", "orders")
 	for _, r := range []struct {
 		name string
 		r    trading.BacktestResult
 	}{{"base", base}, {"adjusted", adj}} {
-		fmt.Fprintf(out, "%-9s %14s %9s %9s %8.2f%% %8.2f%% %9.2f %7d\n", r.name, won(r.r.Equity), pct(r.r.Return), pct(r.r.CAGR),
-			r.r.MaxDrawdown*100, r.r.Volatility*100, r.r.Turnover, r.r.Orders)
+		fmt.Fprintf(out, "%-9s %14s %9s %9s %8.2f%% %8.2f%% %7.2f %7.2f %7.2f %9.2f %7d\n", r.name, won(r.r.Equity), pct(r.r.Return),
+			pct(r.r.CAGR), r.r.MaxDrawdown*100, r.r.Volatility*100, r.r.Sharpe, r.r.Sortino, r.r.Calmar, r.r.Turnover, r.r.Orders)
 	}
 	v := trading.JudgeBar(base.CAGR, base.MaxDrawdown, adj.CAGR, adj.MaxDrawdown)
 	verdict := "FAIL"
@@ -367,11 +389,32 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 		cfg.Costs.DividendTax*100)
 	fmt.Fprintf(out, "\nequity %s won (%s), CAGR %s, max drawdown %.2f%%, volatility %.2f%%, turnover %.2f a year\n",
 		won(r.Equity), pct(r.Return), pct(r.CAGR), r.MaxDrawdown*100, r.Volatility*100, r.Turnover)
+	fmt.Fprintf(out, "Sharpe %.2f, Sortino %.2f, Calmar %.2f (daily returns, no risk-free return)\n", r.Sharpe, r.Sortino, r.Calmar)
 	fmt.Fprintf(out, "orders %d, commissions %s won, taxes %s won, distributions %s won\n",
 		r.Orders, won(r.Fees), won(r.Taxes), won(r.Distributions))
 	if b := r.Benchmark; b != nil {
 		fmt.Fprintf(out, "benchmark: %s bought at the first session and held: equity %s won (%s), CAGR %s, max drawdown %.2f%%, "+
-			"volatility %.2f%%\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR), b.MaxDrawdown*100, b.Volatility*100)
+			"volatility %.2f%%, Sharpe %.2f, Sortino %.2f, Calmar %.2f\n", b.Symbol, won(b.Equity), pct(b.Return), pct(b.CAGR),
+			b.MaxDrawdown*100, b.Volatility*100, b.Sharpe, b.Sortino, b.Calmar)
+	}
+	if u := r.Universe; u != nil {
+		type count struct {
+			symbol string
+			weeks  int
+		}
+		var counts []count
+		for s, n := range u.Picked {
+			counts = append(counts, count{s, n})
+		}
+		sort.Slice(counts, func(i, j int) bool {
+			return counts[i].weeks > counts[j].weeks || counts[i].weeks == counts[j].weeks && counts[i].symbol < counts[j].symbol
+		})
+		fmt.Fprintf(out, "judgment pool: %d weekly picks, %.1f stocks a week, %d stocks picked at least once:", u.Weeks, u.MeanPicks,
+			len(counts))
+		for _, c := range counts {
+			fmt.Fprintf(out, " %s(%d)", c.symbol, c.weeks)
+		}
+		fmt.Fprintln(out)
 	}
 	if c := r.Credit; c != nil {
 		span := "none"

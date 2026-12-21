@@ -124,9 +124,9 @@ func TestTradingInputs(t *testing.T) {
 	}
 	prices, err := s.TradingPrices(ctx, []string{"9Z0001", "ZZZZ", "9Z0003"}, "2027-01-29")
 	wantPrices := map[string]PriceHistory{
-		"9Z0001": {"KR", "KRW", []PriceBar{{"2026-01-28", 100, 100}, {"2026-01-29", 102, 103}, {"2026-01-30", 104, 105},
-			{"2027-01-29", 120, 120}}},
-		"ZZZZ": {"US", "USD", []PriceBar{{"2026-01-29", 10, 11}}},
+		"9Z0001": {"KR", "KRW", []PriceBar{{"2026-01-28", 100, 100, 1}, {"2026-01-29", 102, 103, 0}, {"2026-01-30", 104, 105, 0},
+			{"2027-01-29", 120, 120, 1}}},
+		"ZZZZ": {"US", "USD", []PriceBar{{"2026-01-29", 10, 11, 0}}},
 	}
 	if err != nil || !reflect.DeepEqual(prices, wantPrices) {
 		t.Fatalf("prices = %+v (%v)", prices, err)
@@ -237,7 +237,8 @@ func TestTradingCollectedAndIndexBars(t *testing.T) {
 		t.Fatalf("collected = %+v (%v)", got, err)
 	}
 	bars, err := s.TradingIndexBars(ctx, "2026-12-18")
-	wantBars := map[string][]PriceBar{"KOSPI": {{"2026-12-17", 100, 101}, {"2026-12-18", 102, 103}}, "SPX": {{"2026-12-18", 500, 501}}}
+	wantBars := map[string][]PriceBar{"KOSPI": {{"2026-12-17", 100, 101, 0}, {"2026-12-18", 102, 103, 0}},
+		"SPX": {{"2026-12-18", 500, 501, 0}}}
 	if err != nil || !reflect.DeepEqual(bars, wantBars) {
 		t.Fatalf("index bars = %+v (%v)", bars, err)
 	}

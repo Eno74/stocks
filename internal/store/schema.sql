@@ -1119,3 +1119,99 @@ CREATE TABLE IF NOT EXISTS market_events (
   fetched_at INTEGER NOT NULL,
   PRIMARY KEY (kind, market, date, symbol)
 ) STRICT;
+
+-- The auto-trading judgment sleeve's candidates picked by a rule each week (internal/trading/universe.go,
+-- docs/trading.md 9 '종목 자동 선정'). week: the Monday (Seoul, YYYY-MM-DD) of the trading day the pick was
+-- made on; created_at Unix ms; rule the JSON of the rule's values (size, minTurnover, maxPrice, review,
+-- minGrade, vetoDays, the USD/KRW it priced dollar stocks at). review_due: Unix ms until which the outside
+-- reviewer may judge the week's candidates, NULL when none was asked (no reviewer, the webhook failed, no
+-- candidate). closed_at: Unix ms when the pick took effect (every candidate reviewed, the review due, or
+-- at once without a review); NULL while the review is open. The engine follows the newest week that took
+-- effect or whose review is past due.
+CREATE TABLE IF NOT EXISTS trading_universe_runs (
+  week       TEXT    NOT NULL PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  rule       TEXT    NOT NULL CHECK (json_valid(rule)),
+  review_due INTEGER,
+  closed_at  INTEGER
+) STRICT;
+
+-- How the rule judged each stock of the pool (the owner's watchlist and the grade universe) in a week:
+-- rank among the graded by grade then score (NULL without a grade, as are grade and score), the latest
+-- close and the average traded value of the latest 20 sessions in won (0 unknown), picked 1 for the
+-- first `size` that passed, and why not: 'size' (passed, beyond the size), 'price', 'turnover', 'grade',
+-- 'filing' (an adverse filing within the veto days), 'fund' (its filings name no company), 'no grade',
+-- 'no bars' (too few or stale bars), 'fx' (no USD/KRW for a dollar stock).
+CREATE TABLE IF NOT EXISTS trading_universe_picks (
+  week         TEXT    NOT NULL REFERENCES trading_universe_runs (week),
+  symbol       TEXT    NOT NULL,
+  market       TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  rank         INTEGER,
+  grade        INTEGER,
+  score        REAL,
+  price_krw    REAL    NOT NULL,
+  turnover_krw REAL    NOT NULL,
+  picked       INTEGER NOT NULL CHECK (picked IN (0, 1)),
+  why          TEXT    NOT NULL,
+  PRIMARY KEY (week, symbol),
+  CHECK ((picked = 1) = (why = ''))
+) STRICT, WITHOUT ROWID;
+
+-- The outside reviewer's verdict on a candidate of a week (a picked or owner-included stock): 'pass' or
+-- 'hold' (taken out of that week's candidates of the books that apply the review), a one-line reason,
+-- at Unix ms. A later verdict of the same week replaces it while the review is open.
+CREATE TABLE IF NOT EXISTS trading_universe_reviews (
+  week    TEXT    NOT NULL REFERENCES trading_universe_runs (week),
+  symbol  TEXT    NOT NULL,
+  verdict TEXT    NOT NULL CHECK (verdict IN ('pass', 'hold')),
+  reason  TEXT    NOT NULL,
+  at      INTEGER NOT NULL,
+  PRIMARY KEY (week, symbol)
+) STRICT, WITHOUT ROWID;
+
+-- The owner's standing overrides of the rule (덮어쓰기): a stock always a candidate ('include') or never
+-- one ('exclude'), with the reason, changed_at Unix ms. They come before the rule and the review. Each
+-- change appends a trading_universe_changes row in the same transaction.
+CREATE TABLE IF NOT EXISTS trading_universe_overrides (
+  symbol     TEXT    NOT NULL PRIMARY KEY,
+  action     TEXT    NOT NULL CHECK (action IN ('include', 'exclude')),
+  reason     TEXT    NOT NULL,
+  changed_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- The audit of the overrides: at Unix ms, the stock, what was set ('clear' dropped the override), the
+-- reason, and the owner's account and tailnet login reference (SHA-256, as trading_audit.session).
+-- Append-only.
+CREATE TABLE IF NOT EXISTS trading_universe_changes (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at      INTEGER NOT NULL,
+  symbol  TEXT    NOT NULL,
+  action  TEXT    NOT NULL CHECK (action IN ('include', 'exclude', 'clear')),
+  reason  TEXT    NOT NULL,
+  user_id INTEGER NOT NULL,
+  session BLOB    NOT NULL CHECK (length(session) = 32)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS trading_universe_changes_no_update
+BEFORE UPDATE ON trading_universe_changes
+BEGIN
+  SELECT RAISE(ABORT, 'the universe audit is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trading_universe_changes_no_delete
+BEFORE DELETE ON trading_universe_changes
+BEGIN
+  SELECT RAISE(ABORT, 'the universe audit is append-only');
+END;
+
+-- The owner's Discord questions about a stock (/질문), handed to the outside reviewer's webhook, and its
+-- answer: asked_at and answered_at Unix ms (NULL, with answer, until it answers). One answer each.
+CREATE TABLE IF NOT EXISTS trading_questions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol      TEXT    NOT NULL,
+  question    TEXT    NOT NULL,
+  asked_at    INTEGER NOT NULL,
+  answer      TEXT,
+  answered_at INTEGER,
+  CHECK ((answer IS NULL) = (answered_at IS NULL))
+) STRICT;

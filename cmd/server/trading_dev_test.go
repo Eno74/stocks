@@ -22,11 +22,11 @@ func TestDevBuildHasNoLiveMode(t *testing.T) {
 	t.Setenv("TOSS_ACCOUNT_SEQ", "7")
 	client := toss.New("made-up-id", "made-up-secret", "http://127.0.0.1:9")
 	t.Setenv("STOCKS_TRADING_MODE", "live")
-	if engine, alerts, run := newTrading(db, client, s.stocks, ""); engine != nil || alerts != nil || run {
+	if engine, alerts, _, run := newTrading(db, client, s.stocks, "", nil); engine != nil || alerts != nil || run {
 		t.Fatalf("live in a dev build: engine %v, run %v", engine != nil, run)
 	}
 	t.Setenv("STOCKS_TRADING_MODE", "paper")
-	if engine, _, run := newTrading(db, client, s.stocks, ""); engine == nil || engine.Mode() != trading.ModePaper || !run {
+	if engine, _, _, run := newTrading(db, client, s.stocks, "", nil); engine == nil || engine.Mode() != trading.ModePaper || !run {
 		t.Fatalf("paper in a dev build: engine %v, run %v", engine != nil, run)
 	}
 }
@@ -36,11 +36,12 @@ func TestDevBuildHasNoLiveMode(t *testing.T) {
 func TestDemoTrading(t *testing.T) {
 	t.Setenv("STOCKS_DEMO", "1")
 	s, db := newTestServer(t, "")
-	engine, alerts, run := newTrading(db, nil, s.stocks, "")
-	if engine == nil || alerts != nil || run {
-		t.Fatalf("demo trading: engine %v, alerts %v, run %v", engine != nil, alerts != nil, run)
+	engine, alerts, selector, run := newTrading(db, nil, s.stocks, "", nil)
+	if engine == nil || alerts != nil || selector == nil || run {
+		t.Fatalf("demo trading: engine %v, alerts %v, selector %v, run %v", engine != nil, alerts != nil, selector != nil, run)
 	}
 	s.trading = trading.NewAPI(db, engine, nil, webIdentity)
+	s.trading.Universe = selector
 	h := s.routes()
 	token := testLogin
 	csrf := csrfOf(t, h)

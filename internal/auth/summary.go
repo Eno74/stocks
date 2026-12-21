@@ -31,19 +31,26 @@ func (s *Server) SummaryEnabled() bool { return s.summary != nil }
 // client gets limit requests per window (429 beyond, counted before the token check so guesses
 // are bounded too) and 401 for a missing or wrong token. Nothing of the request is logged.
 func (s *Server) Summary(limit *ratelimit.Limiter, h http.HandlerFunc) http.HandlerFunc {
+	return bearer(limit, s.summary, "summary token required", "summary not configured", h)
+}
+
+// bearer guards h with the token whose SHA-256 is want (nil: the route is off, 503 with off):
+// `Authorization: Bearer <token>` compared by hash in constant time, limit requests per window counted
+// before the check, 401 with required for a missing or wrong token, and every answer no-store.
+func bearer(limit *ratelimit.Limiter, want []byte, required, off string, h http.HandlerFunc) http.HandlerFunc {
 	checked := limit.Wrap(func(w http.ResponseWriter, r *http.Request) {
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(hashToken(token), s.summary) != 1 {
+		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(hashToken(token), want) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "summary token required", http.StatusUnauthorized)
+			http.Error(w, required, http.StatusUnauthorized)
 			return
 		}
 		h(w, r)
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if s.summary == nil {
-			http.Error(w, "summary not configured", http.StatusServiceUnavailable)
+		if want == nil {
+			http.Error(w, off, http.StatusServiceUnavailable)
 			return
 		}
 		checked(w, r)

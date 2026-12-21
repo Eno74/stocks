@@ -65,7 +65,7 @@ func TestTradingEngineRunsOnlyBehindItsLocks(t *testing.T) {
 		t.Setenv("STOCKS_TRADING_MODE", tc.mode)
 		t.Setenv("STOCKS_TRADING_LIVE_ACK", tc.ack)
 		checked = 0
-		engine, alerts := tradingEngine(db, tc.client, market, "", tc.live)
+		engine, alerts, _ := tradingEngine(db, tc.client, market, "", tc.live, nil)
 		got := trading.ModeOff
 		if engine != nil {
 			got = engine.Mode()
@@ -112,7 +112,7 @@ func TestStartingWithoutLiveWithdrawsThePermission(t *testing.T) {
 
 	allow()
 	t.Setenv("STOCKS_TRADING_MODE", "live")
-	if engine, _ := tradingEngine(db, client, market, "", arm); engine == nil || saved().Mode != trading.ModeLive {
+	if engine, _, _ := tradingEngine(db, client, market, "", arm, nil); engine == nil || saved().Mode != trading.ModeLive {
 		t.Fatalf("a live start: engine %v, saved %+v", engine != nil, saved())
 	}
 	for _, mode := range []string{"paper", "off", "", "live"} {
@@ -122,7 +122,7 @@ func TestStartingWithoutLiveWithdrawsThePermission(t *testing.T) {
 		if mode == "live" {
 			live = nil // the mode without the build
 		}
-		tradingEngine(db, client, market, "", live)
+		tradingEngine(db, client, market, "", live, nil)
 		if st := saved(); st.Mode != trading.ModePaper || st.Halt != trading.HaltHalted {
 			t.Fatalf("after a start in mode %q: saved %+v", mode, st)
 		}

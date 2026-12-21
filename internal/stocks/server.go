@@ -77,7 +77,12 @@ type Server struct {
 	trading  []string
 	filings  []string
 	releases []string
-	gradesMu sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
+	// moreFilings, when set, names more symbols whose filings are kept fresh at each refresh
+	// (KeepFilingsOf): the auto-trading rule's picks, which change by the week.
+	moreFilings func(context.Context) ([]string, error)
+	// poolGrades caches the composite grades of the pool (PoolGrades).
+	poolGrades poolGradeCache
+	gradesMu   sync.Mutex // one updateGrades at a time: the candle, consensus and fundamentals runs start it
 	// alertsOn is set once PriceAlerts started the Discord alerts: GET /api/stocks/alerts reports it.
 	alertsOn atomic.Bool
 	// morningAt is set once RunMorningSummary started: GET /api/stocks/morning-summary reports it.
@@ -136,7 +141,7 @@ func (s *Server) Start(ctx context.Context) {
 	if s.digests != nil {
 		go s.digests.run(ctx)
 	}
-	if s.disclosures != nil && len(s.filings) > 0 {
+	if s.disclosures != nil && (len(s.filings) > 0 || s.moreFilings != nil) {
 		go s.keepFilings(ctx)
 	}
 	if s.stocks != nil && (s.stocks.toss != nil || s.stocks.kis != nil) {

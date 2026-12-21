@@ -27,6 +27,7 @@ import {
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { UniverseCard } from './UniverseCard.tsx';
 import {
   accountEquity,
   auditText,
@@ -291,6 +292,7 @@ function StrategyView({ status }: { status: TradingStatus }) {
         [{ size: 'F' as const, cards: { books: <BooksCard comparison={perf.comparison} /> } }],
       ]),
       [{ size: 'F', cards: { weights: <WeightsCard status={status} perf={perf} /> } }],
+      [{ size: 'F', cards: { universe: <UniverseCard /> } }],
     ]} />
   );
 }

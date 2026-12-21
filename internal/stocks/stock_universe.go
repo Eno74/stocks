@@ -89,6 +89,12 @@ func gradeGroups(own, universe []*gradeSeries) (groups [][]*gradeSeries, inUnive
 	if len(universe) == 0 {
 		return [][]*gradeSeries{own}, false
 	}
+	return marketGroups(own, universe), true
+}
+
+// marketGroups are own and universe split by market: each market's own series with that market's
+// universe series; a market without own series has no group.
+func marketGroups(own, universe []*gradeSeries) (groups [][]*gradeSeries) {
 	for _, market := range []string{"KR", "US"} {
 		var group []*gradeSeries
 		for _, se := range own {
@@ -106,7 +112,7 @@ func gradeGroups(own, universe []*gradeSeries) (groups [][]*gradeSeries, inUnive
 		}
 		groups = append(groups, group)
 	}
-	return groups, true
+	return groups
 }
 
 // scoreGroups scores day in every group and keeps the results of own, the account's (or a preview's)

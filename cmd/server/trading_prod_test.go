@@ -59,7 +59,7 @@ func TestProductionBuildStartsLiveOnlyWithEveryLock(t *testing.T) {
 		t.Setenv("STOCKS_TRADING_MODE", tc.mode)
 		t.Setenv("STOCKS_TRADING_LIVE_ACK", tc.ack)
 		t.Setenv("TOSS_ACCOUNT_SEQ", tc.account)
-		engine, _, run := newTrading(db, client, market, "")
+		engine, _, _, run := newTrading(db, client, market, "", nil)
 		if got := engine != nil && engine.Mode() == trading.ModeLive; got != tc.live || run != (engine != nil) {
 			t.Errorf("mode %q, ack %q, account %q: live %v, run %v", tc.mode, tc.ack, tc.account, got, run)
 		}

@@ -110,10 +110,11 @@ func (s *Server) StoredGrades(ctx context.Context, symbols []string, from string
 // PriceGrades grades symbols on each of their stored trading days from the daily candles alone, for a
 // backtest of the strategies: the stored grades reach back gradeHistoryDays only and are rewritten by
 // a rebuild, so they are not what was stored on a past day. It is the grade backtest's reconstruction
-// (stock_backtest.go): the momentum factor, ranked as the daily run ranks it as of that day (among the
-// grade universe of the symbol's market when symbols are fewer than gradeMinPeers, with the
-// hysteresis). That is the whole US grade and one of the three graded domestic factors; the universe
-// is today's list. The grades dated from on, oldest first, by symbol.
+// (stock_backtest.go): the momentum factor, ranked as the daily run ranks it as of that day among the
+// grade universe of the symbol's market (as an account under gradeMinPeers symbols is graded; with
+// the hysteresis), whatever the number of symbols, so a symbol's grade does not depend on what else is
+// asked. That is the whole US grade and one of the three graded domestic factors; the universe is
+// today's list. The grades dated from on, oldest first, by symbol.
 func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string) (map[string][]TradingGrade, error) {
 	symbols = uniqueSymbols(symbols)
 	own, err := loadBacktestSeries(ctx, s.db, symbols)
@@ -121,7 +122,7 @@ func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string)
 		return nil, err
 	}
 	var universe []*gradeSeries
-	if len(symbols) > 0 && len(symbols) < gradeMinPeers {
+	if len(symbols) > 0 {
 		var others []string
 		for _, market := range []string{"KR", "US"} {
 			if !slices.ContainsFunc(symbols, func(sym string) bool { return stockMarketOf(sym) == market }) {
@@ -138,6 +139,10 @@ func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string)
 		}
 	}
 	groups, inUniverse := gradeGroups(own, universe)
+	if s.universe != nil {
+		// Symbols that are the universe themselves still rank within their market.
+		groups, inUniverse = marketGroups(own, universe), true
+	}
 	var days []int
 	for _, se := range own {
 		days = append(days, se.days...)
@@ -239,11 +244,12 @@ func (s *Server) EarningsReports(ctx context.Context, symbols []string) ([]Earni
 	return out, rows.Err()
 }
 
-// PriceBar is one stored daily bar of a symbol: its market-local date and the open and close adjusted
-// for splits only.
+// PriceBar is one stored daily bar of a symbol: its market-local date, the open and close adjusted for
+// splits only, and the shares traded.
 type PriceBar struct {
 	Date        string
 	Open, Close float64
+	Volume      float64
 }
 
 // PriceHistory is a symbol's market ("KR" or "US"), currency and stored daily bars, oldest first.
@@ -279,10 +285,10 @@ func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string)
 		}
 		return st
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT 1, symbol, date, open, close FROM stock_daily_candles
+	rows, err := s.db.QueryContext(ctx, `SELECT 1, symbol, date, open, close, volume FROM stock_daily_candles
 		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1))
 		UNION ALL
-		SELECT 0, symbol, date, open, close FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1))
+		SELECT 0, symbol, date, open, close, volume FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1))
 		ORDER BY 2, 3`, string(list))
 	if err != nil {
 		return nil, err
@@ -292,7 +298,7 @@ func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string)
 		var toss bool
 		var symbol string
 		var b PriceBar
-		if err := rows.Scan(&toss, &symbol, &b.Date, &b.Open, &b.Close); err != nil {
+		if err := rows.Scan(&toss, &symbol, &b.Date, &b.Open, &b.Close, &b.Volume); err != nil {
 			return nil, err
 		}
 		if st := of(symbol); toss {
@@ -394,7 +400,7 @@ func splitAdjusted(toss, yahoo []PriceBar, dists []Distribution) []PriceBar {
 	}
 	out := make([]PriceBar, len(toss))
 	for i, b := range toss {
-		out[i] = PriceBar{Date: b.Date, Open: b.Open / factors[i], Close: b.Close / factors[i]}
+		out[i] = PriceBar{Date: b.Date, Open: b.Open / factors[i], Close: b.Close / factors[i], Volume: b.Volume}
 	}
 	return out
 }

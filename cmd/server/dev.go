@@ -84,17 +84,18 @@ func newMarket(db *sql.DB) (*stocks.Server, func(context.Context), brokerClients
 // newTrading is, in demo mode, the demo's auto-trading engine on a ledger of made-up orders, which
 // never runs and sends no alert; otherwise what a production build runs, without the live mode: a dev
 // build builds no order capability.
-func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string) (*trading.Engine, *trading.Alerts, bool) {
+func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL string,
+	hook *trading.ReviewHook) (*trading.Engine, *trading.Alerts, *trading.Selector, bool) {
 	if demo() {
-		engine, err := trading.NewDemoEngine(db, time.Now())
+		engine, selector, err := trading.NewDemoEngine(db, time.Now())
 		if err != nil {
 			log.Printf("demo trading: %v", err)
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
-		return engine, nil, false
+		return engine, nil, selector, false
 	}
-	engine, alerts := tradingEngine(db, tc, market, publicURL, nil)
-	return engine, alerts, engine != nil
+	engine, alerts, selector := tradingEngine(db, tc, market, publicURL, nil, hook)
+	return engine, alerts, selector, engine != nil
 }
 
 // checkBuild lets a dev build start without the tailnet socket: the local port serves the page.

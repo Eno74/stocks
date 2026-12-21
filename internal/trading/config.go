@@ -328,10 +328,39 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not a symbol list: the judgment sleeve is left out")
 				continue
 			}
-			if len(symbols) == 0 {
-				symbols = watch
+			j := Judgment{}
+			switch source := strings.TrimSpace(get("STOCKS_TRADING_JUDGMENT_UNIVERSE")); source {
+			case "watchlist":
+				if len(symbols) == 0 {
+					symbols = watch
+				}
+				j.Candidates = symbols
+			case "", "rule":
+				rule := &UniverseRule{}
+				if rule.Size, ok = intOf(get, "STOCKS_TRADING_JUDGMENT_UNIVERSE_SIZE", defaultUniverseSize, 1, 50); !ok {
+					problems = append(problems, "STOCKS_TRADING_JUDGMENT_UNIVERSE_SIZE is not 1 to 50: the judgment sleeve is left out")
+					continue
+				}
+				if rule.MinTurnover, ok = floatOf(get, "STOCKS_TRADING_JUDGMENT_MIN_TURNOVER", defaultUniverseTurnover, 0, 1e15); !ok {
+					problems = append(problems, "STOCKS_TRADING_JUDGMENT_MIN_TURNOVER is not a won amount: the judgment sleeve is left out")
+					continue
+				}
+				switch review := strings.TrimSpace(get("STOCKS_TRADING_JUDGMENT_REVIEW")); review {
+				case "", "on":
+					rule.Review = true
+				case "off":
+				default:
+					problems = append(problems, "STOCKS_TRADING_JUDGMENT_REVIEW is not on or off: the judgment sleeve is left out")
+					continue
+				}
+				if len(symbols) > 0 {
+					problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not read while STOCKS_TRADING_JUDGMENT_UNIVERSE is rule")
+				}
+				j.Pool = rule
+			default:
+				problems = append(problems, "STOCKS_TRADING_JUDGMENT_UNIVERSE is not watchlist or rule: the judgment sleeve is left out")
+				continue
 			}
-			j := Judgment{Candidates: symbols}
 			for _, v := range []struct {
 				name             string
 				to               *int
@@ -381,6 +410,31 @@ func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error
 		return nil, problems, fmt.Errorf("%w: no sleeve runs", ErrBacktest)
 	}
 	return sleeves, problems, nil
+}
+
+// PricePools sets the share price limit of each judgment sleeve whose candidates a rule picks: its
+// share of a stock at capital won of trading capital (the sleeve's weight of it, times the smaller of
+// its position weight and 1/Max), so a picked stock is one it can buy a share of.
+func PricePools(sleeves []Sleeve, capital float64) {
+	for i, s := range sleeves {
+		j, ok := s.Strategy.(Judgment)
+		if !ok || j.Pool == nil {
+			continue
+		}
+		rule := *j.Pool
+		rule.MaxPrice = math.Floor(capital * s.Weight * math.Min(s.PositionWeight, 1/float64(max(j.Max, 1))))
+		j.Pool = &rule
+		sleeves[i].Strategy = j
+	}
+}
+
+// poolCapital is the trading capital a rule's share price limit is measured on: the capital cap, else
+// the paper default.
+func poolCapital(caps map[string]float64) float64 {
+	if c, ok := caps[LimitCapitalKRW]; ok {
+		return c
+	}
+	return PaperDefaults[LimitCapitalKRW]
 }
 
 // ETFSymbols are the symbols of the sleeves of ETF kinds: a backtest charges no KRX transaction tax on
@@ -525,6 +579,7 @@ func ConfigFromEnv(watch []string) (Config, []string) {
 	if n := KeepCandidates(sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
 	}
+	PricePools(sleeves, poolCapital(cfg.Caps))
 	outside := 0
 	for _, s := range SleeveSymbols(sleeves) {
 		if !cfg.Universe[s] {

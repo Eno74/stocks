@@ -456,3 +456,70 @@ export interface TradingLimits {
   keys: TradingLimitKey[];
   sleeves: TradingSleeveLimits[];
 }
+
+/** Why the rule did not pick a stock of the pool (docs/trading.md 9 '종목 자동 선정'); '' for a pick. */
+export type TradingPoolWhy = '' | 'size' | 'price' | 'turnover' | 'grade' | 'filing' | 'fund' | 'no grade' | 'no bars' | 'fx';
+
+/** How the rule judged one stock in a week; the won amounts are 0 when unknown. */
+export interface TradingPoolPick {
+  symbol: string;
+  market: 'KR' | 'US';
+  rank: number;
+  grade: number;
+  score: number;
+  priceKrw: number;
+  turnoverKrw: number;
+  picked: boolean;
+  why?: TradingPoolWhy;
+}
+
+/** The outside reviewer's verdict on a candidate of a week. */
+export interface TradingUniverseReview {
+  symbol: string;
+  verdict: 'pass' | 'hold';
+  reason: string;
+  at: string;
+}
+
+/** One week's pick: made at createdAt, reviewed until reviewDue (null: none asked), in effect from closedAt. */
+export interface TradingUniverseWeek {
+  week: string;
+  createdAt: string;
+  reviewDue: string | null;
+  closedAt: string | null;
+  picks: TradingPoolPick[];
+  reviews: Record<string, TradingUniverseReview>;
+}
+
+/** The owner's standing override of a stock: always a candidate or never one. */
+export interface TradingUniverseOverride {
+  symbol: string;
+  action: 'include' | 'exclude';
+  reason: string;
+  changedAt: string;
+}
+
+/** One change of the overrides' audit ('clear' dropped one). */
+export interface TradingUniverseChange {
+  at: string;
+  symbol: string;
+  action: 'include' | 'exclude' | 'clear';
+  reason: string;
+}
+
+/**
+ * GET /api/trading/universe: the rule (a share at most maxPrice won, at least minTurnover won traded a
+ * session, the grade floor, no adverse filing within vetoDays; the first size picked), the newest week
+ * and the one in effect, and the overrides. PUT /api/trading/universe/overrides takes
+ * { symbol, action: 'include' | 'exclude' | 'clear', reason } and answers the same.
+ */
+export interface TradingUniverse {
+  rule: { size: number; minTurnover: number; maxPrice: number; review?: boolean };
+  minGrade: number;
+  vetoDays: number;
+  reviewer: boolean;
+  latest: TradingUniverseWeek | null;
+  effective: TradingUniverseWeek | null;
+  overrides: TradingUniverseOverride[];
+  changes: TradingUniverseChange[];
+}

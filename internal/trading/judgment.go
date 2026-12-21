@@ -46,6 +46,10 @@ const (
 // fund has none). A holding that does not rank (its grade or its filings are missing) is held still,
 // and so is every holding while no candidate ranks: a missing input never sells. Only a holding
 // Candidates no longer names is sold whatever is missing.
+//
+// With a Pool rule, Candidates are not configured: each week the rule picks them from the collected
+// stocks (universe.go) and the engine (or a backtest) sets them before each decision, with the stocks
+// the sleeve holds.
 type Judgment struct {
 	Candidates []string
 	Max        int
@@ -53,10 +57,20 @@ type Judgment struct {
 	VetoDays   int
 	Before     int
 	After      int
+	Pool       *UniverseRule `json:"pool,omitempty"`
 }
 
-func (j Judgment) Name() string      { return "judgment" }
-func (j Judgment) Version() int      { return 1 }
+func (j Judgment) Name() string { return "judgment" }
+
+// Version is 2 for a sleeve whose candidates a rule picks, so its signals stay apart from those of the
+// watchlist's candidates.
+func (j Judgment) Version() int {
+	if j.Pool != nil {
+		return 2
+	}
+	return 1
+}
+
 func (j Judgment) Symbols() []string { return append([]string{}, j.Candidates...) }
 
 // dayOf is the day number of a 'YYYY-MM-DD' date.
@@ -141,6 +155,9 @@ func (j Judgment) Decide(s Snapshot) Decision {
 	d := Decision{Targets: sellOthers(s, candidate)}
 	if len(j.Candidates) == 0 || j.Max < 1 {
 		d.Rest = "no candidates"
+		if j.Pool != nil {
+			d.Rest = "no candidates picked yet"
+		}
 		return d
 	}
 	end, ok := monthEnd(s.Calendar, s.Now)

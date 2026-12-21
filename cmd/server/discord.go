@@ -157,7 +157,7 @@ const tradingPanelPath = "/#trading"
 // behind the application's signature). Nil, why logged by variable name only, without the
 // application's public key, the bot token or the trading channel. Without a valid
 // STOCKS_DISCORD_OWNER_ID every command is refused.
-func discordCommands(ctx context.Context, access *auth.Server, chat *trading.Chat) http.Handler {
+func discordCommands(ctx context.Context, access *auth.Server, chat *trading.Chat, questions *trading.Questions) http.Handler {
 	if !access.DiscordEnabled() {
 		log.Print("STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off")
 		return nil
@@ -177,19 +177,20 @@ func discordCommands(ctx context.Context, access *auth.Server, chat *trading.Cha
 		log.Print("STOCKS_DISCORD_OWNER_ID is empty or not a user ID: the Discord commands refuse everyone")
 		owner = ""
 	}
-	cmds := tradingCommands(chat)
+	cmds := tradingCommands(chat, questions)
 	go func() {
 		if err := bot.RegisterCommands(ctx, cmds); err != nil {
 			log.Printf("Discord commands: %v", err)
 			return
 		}
-		log.Print("Discord commands /정지 /상태 /오늘 registered in the trading channel's server")
+		log.Print("Discord commands /정지 /상태 /오늘 /질문 registered in the trading channel's server")
 	}()
 	return discord.NewCommands(ctx, bot, owner, cmds)
 }
 
-// tradingCommands is the slash commands of chat. Discord cannot resume: that stays on the web.
-func tradingCommands(chat *trading.Chat) []discord.Command {
+// tradingCommands is the slash commands of chat and questions. Discord cannot resume: that stays on the
+// web.
+func tradingCommands(chat *trading.Chat, questions *trading.Questions) []discord.Command {
 	return []discord.Command{
 		{Name: "정지", Description: "자동투자를 바로 정지합니다. 재개는 웹에서만 합니다",
 			Option: &discord.Option{Name: "사유", Description: "정지 사유(감사 기록과 거래 알림에 남습니다)", MaxLength: 200},
@@ -198,6 +199,9 @@ func tradingCommands(chat *trading.Chat) []discord.Command {
 			Run: func(ctx context.Context, _ string) string { return chat.Status(ctx) }},
 		{Name: "오늘", Description: "오늘의 판단·주문·체결·거절 요약",
 			Run: func(ctx context.Context, _ string) string { return chat.Today(ctx) }},
+		{Name: "질문", Description: "종목 질문을 평가자에게 넘깁니다. 답은 거래 채널에 올라옵니다",
+			Option: &discord.Option{Name: "내용", Description: "종목과 질문(예: NVDA 다음 분기 실적에서 볼 것은?)", MaxLength: 520},
+			Run:    questions.Ask},
 	}
 }
 
