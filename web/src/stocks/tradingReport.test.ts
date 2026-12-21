@@ -66,7 +66,8 @@ describe('comparisonVerdict', () => {
   });
 });
 
-const book = { capital: 1_000_000, cash: 0, invested: 0, value: 0, realized: 0, unrealized: 0, dayPnl: 0, drawdown: 0, ordersToday: 0 };
+const book = { capital: 1_000_000, cash: 0, invested: 0, value: 0, realized: 0, dividends: 0, unrealized: 0, dayPnl: 0, drawdown: 0,
+  ordersToday: 0 };
 
 it('weighs each sleeve’s holdings against the account’s equity', () => {
   const status = {

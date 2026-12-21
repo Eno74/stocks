@@ -217,6 +217,28 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 			return err
 		}
 	}
+	// A made-up distribution of the cash sleeve's ETF on 11 shares, of the latest KRX ex-date whose
+	// estimated pay date has come, booked at the start of that day.
+	today := tradingDay(now)
+	ex := now.In(shared.Seoul)
+	for {
+		ex = ex.AddDate(0, 0, -1)
+		if day, _ := shared.TableDay("KR", ex); day.Open && payDate("KR", ex.Format(shared.DateLayout)) <= today {
+			break
+		}
+	}
+	pay := payDate("KR", ex.Format(shared.DateLayout))
+	booked, _ := exCutoff(pay)
+	d := BookedDividend{Broker: BrokerPaper, Sleeve: "cash", Symbol: "0DTF02", Market: "KR", Currency: "KRW",
+		ExDate: ex.Format(shared.DateLayout), PayDate: pay, Shares: 11, Amount: 35, Rate: DividendTaxKR, FX: 1,
+		At: booked.Add(time.Minute)}
+	if d.At.After(now) {
+		d.At = now
+	}
+	d.Net = d.gross() * (1 - d.Rate)
+	if _, err := l.bookDividends(ctx, []BookedDividend{d}); err != nil {
+		return err
+	}
 	// The two trading days before today, at made-up closes.
 	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {2_500, 4_100}, "drift": {-900, 650}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {

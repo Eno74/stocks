@@ -37,8 +37,8 @@ export interface TradingBook {
   /** Null when the capital limit is unset. */
   capital: number | null;
   /**
-   * The capital and the realized profit less the cost of the holdings; null without a capital. The
-   * sweep sleeve's can be below 0: it spends the other sleeves' leftovers.
+   * The capital and the realized profit (distributions included) less the cost of the holdings; null
+   * without a capital. The sweep sleeve's can be below 0: it spends the other sleeves' leftovers.
    */
   cash: number | null;
   /** Cost of the holdings plus the unfilled part of open buys. */
@@ -46,7 +46,10 @@ export interface TradingBook {
   /** Market value, unrealized profit, today's profit and the loss from the peak (positive): null
    * while a holding has no quote. */
   value: number | null;
+  /** Sells against their average cost, plus the distributions booked (`dividends`). */
   realized: number;
+  /** The distributions booked to the holdings, net of the tax withheld; part of `realized`. */
+  dividends: number;
   unrealized: number | null;
   dayPnl: number | null;
   drawdown: number | null;
@@ -321,14 +324,39 @@ export interface TradingAudit {
 }
 
 /**
+ * A distribution the ledger booked to a sleeve (internal/trading dividends.go): `shares` held before
+ * the ex-date, `amount` per share in `currency`, `rate` the tax withheld, `fx` the won per unit it was
+ * booked at; `gross`, `tax` and `net` are won, `net` counted on `payDate` (estimated).
+ */
+export interface TradingDividend {
+  id: number;
+  /** When the server booked it. */
+  at: string;
+  sleeve: string;
+  symbol: string;
+  currency: 'KRW' | 'USD';
+  exDate: string;
+  payDate: string;
+  shares: number;
+  amount: number;
+  rate: number;
+  fx: number;
+  gross: number;
+  tax: number;
+  net: number;
+}
+
+/**
  * GET /api/trading/log?from=&to=: the trading days from..to (inclusive, at most 92), the engine's
- * broker's intents with their signals and events, and the audit rows; both newest first.
+ * broker's intents with their signals and events, the audit rows and the distributions booked; all
+ * newest first.
  */
 export interface TradingLog {
   from: string;
   to: string;
   intents: TradingIntent[];
   audit: TradingAuditEntry[];
+  dividends: TradingDividend[];
 }
 
 /** One point of an equity curve: the capital at the start, a trading day's end, or the latest quotes. */

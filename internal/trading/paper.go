@@ -191,9 +191,13 @@ func (p *PaperBroker) OpenOrders(ctx context.Context) ([]OrderStatus, error) {
 }
 
 // Holdings are the filled paper orders replayed in fill order, by symbol.
-func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) {
+func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) { return p.holdings(ctx, "") }
+
+// holdings are the filled paper orders that also meet the SQL condition and (an empty one or one
+// starting with AND, its arguments in args) replayed in fill order, by symbol.
+func (p *PaperBroker) holdings(ctx context.Context, and string, args ...any) ([]Holding, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT symbol, currency, side, quantity, avg_price, filled_at
-		FROM paper_orders WHERE book = ? AND state = 'filled' ORDER BY filled_at, id`, p.book)
+		FROM paper_orders WHERE book = ? AND state = 'filled' `+and+` ORDER BY filled_at, id`, append([]any{p.book}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +216,7 @@ func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) {
 		return nil, err
 	}
 	var out []Holding
-	if p := replay(fills)[""]; p != nil {
+	if p := replay(fills, nil)[""]; p != nil {
 		for symbol, l := range p.lots {
 			if l.qty > 0 {
 				out = append(out, Holding{Symbol: symbol, Currency: l.currency, Quantity: l.qty, AvgPrice: l.avg()})

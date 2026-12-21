@@ -136,9 +136,13 @@ func TestTradingInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dividends, err := s.TradingDividends(ctx, []string{"ZZZZ"}, "2027-01-29")
+	dividends, err := s.TradingDividends(ctx, []string{"ZZZZ"}, "", "2027-01-29")
 	if err != nil || !reflect.DeepEqual(dividends, []Distribution{{"ZZZZ", "2026-02-10", 0.5}}) {
 		t.Fatalf("dividends = %+v (%v)", dividends, err)
+	}
+	dividends, err = s.TradingDividends(ctx, []string{"ZZZZ", "9Z0002"}, "2026-03-10", "")
+	if err != nil || !reflect.DeepEqual(dividends, []Distribution{{"9Z0002", "2026-03-10", 300}, {"ZZZZ", "2027-02-10", 0.5}}) {
+		t.Fatalf("dividends since a date = %+v (%v)", dividends, err)
 	}
 }
 

@@ -113,6 +113,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Daily, cfg.Earnings = tradingDaily(market), tradingEarnings(market)
 	cfg.Grades, cfg.Notices = tradingGrades(market.StoredGrades), tradingNotices(market)
 	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
+	cfg.Dividends = tradingDividends(market)
 	cfg.Alerts = tradingAlerts(publicURL)
 	if market.HasKIS() {
 		cfg.Status = tradingStatus(market)
@@ -190,6 +191,22 @@ func tradingDaily(market *stocks.Server) trading.DailyFunc {
 			for _, c := range closes {
 				out[symbol] = append(out[symbol], trading.Close{Date: c.Date, Close: c.Close})
 			}
+		}
+		return out, nil
+	}
+}
+
+// tradingDividends reads the distributions stored with market's Yahoo history, which the ledger books
+// (docs/trading.md 8 '분배금').
+func tradingDividends(market *stocks.Server) trading.DividendFunc {
+	return func(ctx context.Context, symbols []string, from string) ([]trading.Dividend, error) {
+		got, err := market.TradingDividends(ctx, symbols, from, "")
+		if err != nil {
+			return nil, err
+		}
+		out := make([]trading.Dividend, len(got))
+		for i, d := range got {
+			out[i] = trading.Dividend{Symbol: d.Symbol, Date: d.Date, Amount: d.Amount}
 		}
 		return out, nil
 	}

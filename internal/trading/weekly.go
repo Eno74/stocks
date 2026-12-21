@@ -155,11 +155,10 @@ func (a *API) weekBooks(ctx context.Context, w *Week, st statusJSON, broker Brok
 	if err != nil {
 		return fmt.Errorf("daily profit: %w", err)
 	}
-	fills, err := a.ledger.fills(ctx, broker)
+	books, fills, err := a.ledger.books(ctx, broker)
 	if err != nil {
-		return fmt.Errorf("fills: %w", err)
+		return err
 	}
-	books := replay(fills)
 	before := map[string]bool{}
 	for _, f := range fills {
 		if f.at.Before(start) {

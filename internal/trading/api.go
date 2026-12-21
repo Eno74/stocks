@@ -133,13 +133,15 @@ func stateOut(st State) stateJSON {
 // bookJSON is the money of a sleeve or the account, in won. Value, Unrealized, DayPnL and Drawdown are
 // null while a holding has no quote (or a dollar holding no rate). Cash is the capital and the realized
 // profit less the cost of the holdings, null without a capital; the sweep sleeve's can go below 0, as
-// it spends the other sleeves' leftovers.
+// it spends the other sleeves' leftovers. Realized holds Dividends, the distributions booked net of
+// their tax.
 type bookJSON struct {
 	Capital     *float64 `json:"capital"`
 	Cash        *float64 `json:"cash"`
 	Invested    float64  `json:"invested"`
 	Value       *float64 `json:"value"`
 	Realized    float64  `json:"realized"`
+	Dividends   float64  `json:"dividends"`
 	Unrealized  *float64 `json:"unrealized"`
 	DayPnL      *float64 `json:"dayPnl"`
 	Drawdown    *float64 `json:"drawdown"`
@@ -330,6 +332,7 @@ func measure(ps []*positions, open []Intent, rows []DailyPnL, quotes map[string]
 		for _, v := range p.realized {
 			b.Realized += v
 		}
+		b.Dividends += p.dividends
 		for symbol, l := range p.lots {
 			if l.qty == 0 {
 				continue
@@ -379,9 +382,9 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 	if err != nil {
 		return statusJSON{}, nil, fmt.Errorf("limits: %w", err)
 	}
-	fills, err := a.ledger.fills(ctx, broker)
+	books, _, err := a.ledger.books(ctx, broker)
 	if err != nil {
-		return statusJSON{}, nil, fmt.Errorf("fills: %w", err)
+		return statusJSON{}, nil, err
 	}
 	inFlight, err := a.ledger.OpenIntents(ctx)
 	if err != nil {
@@ -399,7 +402,6 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 	if err != nil {
 		return statusJSON{}, nil, fmt.Errorf("recent intents: %w", err)
 	}
-	books := replay(fills)
 	var open []Intent
 	for _, in := range inFlight {
 		if in.Broker == broker {

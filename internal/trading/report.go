@@ -106,11 +106,10 @@ func (a *API) performance(ctx context.Context) (performanceJSON, error) {
 	if err != nil {
 		return out, fmt.Errorf("daily profit: %w", err)
 	}
-	fills, err := a.ledger.fills(ctx, broker)
+	books, _, err := a.ledger.books(ctx, broker)
 	if err != nil {
-		return out, fmt.Errorf("fills: %w", err)
+		return out, err
 	}
-	books := replay(fills)
 
 	// latest is each sleeve's newest row: its capital when the configuration has none.
 	latest := map[string]DailyPnL{}
@@ -268,9 +267,35 @@ func auditOut(e AuditEntry) auditJSON {
 	return auditJSON{ID: e.ID, At: *stamp(e.At), Actor: e.Actor.Kind, Action: e.Action, Detail: rawJSON(e.Detail)}
 }
 
+// dividendJSON is one distribution the ledger booked to a sleeve (dividends.go): Shares held before
+// the ex-date, Amount per share in Currency, Rate the tax withheld and FX the won per unit it was
+// booked at; Gross, Tax and Net are won (Net = Gross − Tax, counted on PayDate).
+type dividendJSON struct {
+	ID       int64   `json:"id"`
+	At       string  `json:"at"`
+	Sleeve   string  `json:"sleeve"`
+	Symbol   string  `json:"symbol"`
+	Currency string  `json:"currency"`
+	ExDate   string  `json:"exDate"`
+	PayDate  string  `json:"payDate"`
+	Shares   float64 `json:"shares"`
+	Amount   float64 `json:"amount"`
+	Rate     float64 `json:"rate"`
+	FX       float64 `json:"fx"`
+	Gross    float64 `json:"gross"`
+	Tax      float64 `json:"tax"`
+	Net      float64 `json:"net"`
+}
+
+func dividendOut(d BookedDividend) dividendJSON {
+	return dividendJSON{ID: d.ID, At: *stamp(d.At), Sleeve: d.Sleeve, Symbol: d.Symbol, Currency: d.Currency, ExDate: d.ExDate,
+		PayDate: d.PayDate, Shares: d.Shares, Amount: d.Amount, Rate: d.Rate, FX: d.FX, Gross: d.gross(), Tax: d.gross() - d.Net,
+		Net: d.Net}
+}
+
 // getLog is the order log of the trading days from to to (inclusive, default the last defaultLogDays,
-// at most maxLogDays): the engine's broker's intents, each with its signal and events, and the audit
-// rows (halts, resumes, modes, limits), both newest first.
+// at most maxLogDays): the engine's broker's intents, each with its signal and events, the audit rows
+// (halts, resumes, modes, limits) and the distributions booked, all newest first.
 func (a *API) getLog(w http.ResponseWriter, r *http.Request, _ int64) {
 	from, to, start, end, ok := a.dayRange(r, defaultLogDays, maxLogDays)
 	if !ok {
@@ -295,16 +320,22 @@ func (a *API) getLog(w http.ResponseWriter, r *http.Request, _ int64) {
 		shared.InternalError(w, "read trading audit", err)
 		return
 	}
+	dividends, err := a.ledger.dividendsBetween(ctx, a.broker(), start, end)
+	if err != nil {
+		shared.InternalError(w, "read distributions", err)
+		return
+	}
 	byID := make(map[int64]Signal, len(signals))
 	for _, s := range signals {
 		byID[s.ID] = s
 	}
 	out := struct {
-		From    string       `json:"from"`
-		To      string       `json:"to"`
-		Intents []intentJSON `json:"intents"`
-		Audit   []auditJSON  `json:"audit"`
-	}{from, to, make([]intentJSON, 0, len(intents)), make([]auditJSON, 0, len(audit))}
+		From      string         `json:"from"`
+		To        string         `json:"to"`
+		Intents   []intentJSON   `json:"intents"`
+		Audit     []auditJSON    `json:"audit"`
+		Dividends []dividendJSON `json:"dividends"`
+	}{from, to, make([]intentJSON, 0, len(intents)), make([]auditJSON, 0, len(audit)), make([]dividendJSON, 0, len(dividends))}
 	for _, in := range slices.Backward(intents) {
 		j, err := a.withEvents(ctx, in)
 		if err != nil {
@@ -318,6 +349,9 @@ func (a *API) getLog(w http.ResponseWriter, r *http.Request, _ int64) {
 	}
 	for _, e := range audit {
 		out.Audit = append(out.Audit, auditOut(e))
+	}
+	for _, d := range dividends {
+		out.Dividends = append(out.Dividends, dividendOut(d))
 	}
 	shared.WriteJSON(w, http.StatusOK, out)
 }

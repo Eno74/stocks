@@ -218,7 +218,7 @@ func backtestData(ctx context.Context, market *stocks.Server, symbols, judged []
 	if data.Daily, err = tradingDaily(market)(ctx, symbols, ""); err != nil {
 		return data, err
 	}
-	dividends, err := market.TradingDividends(ctx, symbols, to)
+	dividends, err := market.TradingDividends(ctx, symbols, "", to)
 	if err != nil {
 		return data, err
 	}

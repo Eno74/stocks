@@ -407,15 +407,17 @@ type Distribution struct {
 	Amount float64
 }
 
-// TradingDividends reads the stored dividends of symbols with an ex-date up to to (inclusive), oldest
-// first.
-func (s *Server) TradingDividends(ctx context.Context, symbols []string, to string) ([]Distribution, error) {
+// TradingDividends reads the stored dividends of symbols with an ex-date from from to to (inclusive;
+// "" leaves that end open), oldest first: a backtest's up to its end, the trading ledger's since its
+// first fill.
+func (s *Server) TradingDividends(ctx context.Context, symbols []string, from, to string) ([]Distribution, error) {
 	list, err := json.Marshal(symbols)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, amount FROM stock_dividends
-		WHERE symbol IN (SELECT value FROM json_each(?)) AND date <= ? ORDER BY date, symbol`, string(list), to)
+		WHERE symbol IN (SELECT value FROM json_each(?)) AND date >= ? AND (? = '' OR date <= ?) ORDER BY date, symbol`,
+		string(list), from, to, to)
 	if err != nil {
 		return nil, err
 	}
