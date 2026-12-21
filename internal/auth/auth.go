@@ -9,6 +9,7 @@ package auth
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -54,6 +55,9 @@ type Config struct {
 	// SummaryToken is the bearer token of GET /api/summary, shared with the dashboard server.
 	// Empty or shorter than summaryTokenMin: that route is off.
 	SummaryToken string
+	// DiscordPublicKey is the public key (hex) of the stocks bot's Discord application, which signs the
+	// slash commands posted to DiscordPath. Empty or malformed: that route is off (discord.go).
+	DiscordPublicKey string
 }
 
 // Server resolves a request's tailnet login to its account.
@@ -66,6 +70,8 @@ type Server struct {
 	csrfKey []byte
 	// summary is the SHA-256 of the summary token; nil: the summary route is off (summary.go).
 	summary []byte
+	// discord is the Discord application's public key; nil: the interactions route is off (discord.go).
+	discord ed25519.PublicKey
 }
 
 // devIdentity is set by dev.go, which only a build with the "dev" tag contains. In every other
@@ -97,6 +103,7 @@ func New(db *sql.DB, cfg Config) (*Server, error) {
 		csrfKey: key,
 		// Only the hash of the summary token is kept.
 		summary: summaryHash(cfg.SummaryToken),
+		discord: discordKey(cfg.DiscordPublicKey),
 	}, nil
 }
 
@@ -224,7 +231,8 @@ const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; object-
 // through the owner's browser. The tailnet login goes with every request from the owner's device,
 // whatever page asked, so: a state-changing request must come from the service's own page, and an API
 // read the browser marks as coming from another site is refused unless it is a navigation (a followed
-// link), so no other page can load the API as an image, a script or a fetch.
+// link), so no other page can load the API as an image, a script or a fetch. Discord's signed posts to
+// DiscordPath are no page's and skip the same-origin check (the route checks Discord's signature).
 func (s *Server) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -247,11 +255,12 @@ func (s *Server) Guard(next http.Handler) http.Handler {
 			}
 		}
 		allowed := true
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		switch {
+		case r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions:
 			site := r.Header.Get("Sec-Fetch-Site")
 			allowed = !strings.HasPrefix(r.URL.Path, "/api/") || site == "" || site == "same-origin" || site == "none" ||
 				r.Header.Get("Sec-Fetch-Mode") == "navigate"
+		case r.Method == http.MethodPost && r.URL.Path == DiscordPath:
 		default:
 			allowed = s.sameOrigin(r)
 		}

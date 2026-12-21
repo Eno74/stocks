@@ -26,7 +26,7 @@ system 유닛 `stocks`(계정 `stocks`, `/home/stocks/stocks`, `deploy/stocks.se
 
 옛 유닛은 `IPAddressDeny=`로 사설·CGNAT·링크 로컬 대역을 막았다. 컨테이너에서는 harness의 `apps-egress` 규칙(nftables, uid 1008이 사설 대역으로 여는 새 연결을 버림)이 그 일을 한다. 이미 study 때 설치되어 있고 `cutover.sh`는 `apps-egress.service`가 active인지 본다.
 
-stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: 디스코드(`discord.com`, gateway `gateway.discord.gg`와 Discord가 알려 주는 재개 주소), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`), 야후 파이낸스(`query1.finance.yahoo.com`, #20에서 더함). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 야후를 뺀 위 주소 전부에 TCP 연결이 열리는 것을 확인했다(야후는 그 뒤에 더해 apps 계정에서는 확인하지 않았다. 닿지 않으면 야후 수집만 한 번 로그를 남기고 건너뛴다). 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
+stocks가 나가는 곳은 모두 공인 주소의 HTTPS다: 디스코드(`discord.com`), 토스증권(`openapi.tossinvest.com`, 실시간 `openapi-ws.tossinvest.com`), 한국투자증권(`openapi.koreainvestment.com:9443`), OpenDART(`opendart.fss.or.kr`, `dart.fss.or.kr`), 공공데이터포털(`apis.data.go.kr`), Alpha Vantage, SEC(`www.sec.gov`, `data.sec.gov`), FINRA(`cdn.finra.org`), FRED(`api.stlouisfed.org`), ECOS(`ecos.bok.or.kr`), 야후 파이낸스(`query1.finance.yahoo.com`, #20에서 더함). LAN·tailnet·호스트의 루프백에 있는 것을 부르지 않는다(대시보드가 stocks를 부르고, stocks는 대시보드를 부르지 않는다). 그래서 **규칙은 바꾸지 않아도 된다.** 2026-12-03 apps 계정에서 야후를 뺀 위 주소 전부에 TCP 연결이 열리는 것을 확인했다(야후는 그 뒤에 더해 apps 계정에서는 확인하지 않았다. 닿지 않으면 야후 수집만 한 번 로그를 남기고 건너뛴다). 토스의 허용 IP는 ser8의 공인 IP 그대로다(pasta는 호스트의 소켓으로 나간다).
 
 ## 한 번에: `deploy/podman/cutover.sh` (eno74)
 
@@ -168,9 +168,9 @@ deploy/podman/deploy.sh --rollback       # 직전 이미지(:previous)로 되돌
 | 소켓 | 호스트 `/home/apps/stocks/run/stocks.sock`(디렉터리 700 apps, 소켓 600) = 컨테이너 `/run/stocks/stocks.sock`(`STOCKS_TAILNET_SOCKET`). 서버가 뜰 때 만들고 남은 것은 지운다 |
 | 허용 로그인 | `server.env`의 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나). 값은 커밋하지 않는다. 비면 서버가 뜨지 않는다 |
 | 루프백 포트 | `127.0.0.1:8092`는 `GET /api/summary`(대시보드 요약 카드, 토큰)만 답한다. 다른 경로는 404이고 `Tailscale-User-Login`을 보내도 화면이 열리지 않는다. 요약 경로는 tailnet 주소에서도 토큰으로 답한다 |
-| 대시보드 | 대시보드의 링크와 요약 카드는 `DASHBOARD_STOCKS_URL`(비우면 `https://stocks.eno74.party`) 하나를 쓴다. 공개 경로를 지우기 전에 대시보드 `server.env`의 그 값을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다(대시보드 쪽 작업, 소유자) |
-| 공개 주소 | 없다. Cloudflare의 `stocks.eno74.party` 경로(대시보드 터널의 공개 호스트 이름)와 DNS 레코드는 지운다(Cloudflare 대시보드, 소유자). 지우기 전에도 그 경로는 루프백 포트로 가므로 요약 경로 말고는 404다 |
-| 디스코드 명령 | 봇의 gateway 연결로 받는다. 서버가 뜰 때 애플리케이션의 Interactions Endpoint URL을 비운다(`trading.md` 6절 '디스코드 명령') |
+| 대시보드 | 대시보드의 링크와 요약 카드는 `DASHBOARD_STOCKS_URL`(비우면 `https://stocks.eno74.party`) 하나를 쓴다. 공개 주소에서는 요약과 화면이 더 답하지 않으므로 대시보드 `server.env`의 그 값을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다(대시보드 쪽 작업, 소유자). 요약 경로는 tailnet 주소에서 토큰으로 답한다 |
+| 공개 주소 | `https://stocks.eno74.party/api/discord/interactions` 하나(디스코드 명령, 서명 검사). 대시보드 터널의 공개 호스트 이름 `stocks.eno74.party` → `http://127.0.0.1:8092`와 DNS 레코드는 남기고, 터널 경로를 `/api/discord/interactions`로 좁힌다(Cloudflare 대시보드, 소유자, `owner-checklist.md` 15). 좁히기 전에도 서버는 터널이 넘긴 요청(`CF-Connecting-IP`·`CF-Ray`)에 그 경로 말고는 404로 답한다 |
+| 디스코드 명령 | 디스코드가 공개 경로로 보낸다(`trading.md` 6절 '디스코드 명령'). Interactions Endpoint URL은 그대로 `https://stocks.eno74.party/api/discord/interactions` |
 
 확인(eno74, 배포 뒤):
 
@@ -179,8 +179,10 @@ tailscale serve status                                                          
 curl -s -o /dev/null -w '%{http_code}\n' https://ser8.<tailnet>.ts.net:10000/   # 200 (소유자 tailnet 계정의 기기에서), 다른 계정이면 403
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: x' http://127.0.0.1:8092/   # 404 (루프백 포트는 화면을 답하지 않는다)
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8092/api/summary      # 401 (토큰 없음)
-curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 https://stocks.eno74.party/   # 공개 경로를 지운 뒤에는 응답 없음·530
-ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -E 'listening|discord gateway'
+curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/                       # 404 (화면은 공개 주소에 없다)
+curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/api/summary            # 404 (요약도 공개가 아니다)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://stocks.eno74.party/api/discord/interactions   # 401 (서명 없음)
+ssh apps@localhost journalctl --user -u stocks -n 30 --no-pager | grep -E 'listening|Discord commands'
 ```
 
 ## 정리 (소유자, 컨테이너로 며칠 문제없이 돈 뒤)

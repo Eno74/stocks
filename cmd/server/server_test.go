@@ -149,18 +149,39 @@ func TestEveryRouteNeedsTheTailnetLogin(t *testing.T) {
 	}
 }
 
-// The local port serves the summary route and nothing else: a TCP connection never carries a
-// tailnet login, whatever its headers say.
-func TestLocalPortServesOnlyTheSummary(t *testing.T) {
+// The local port serves the summary route and Discord's interactions and nothing else: a TCP connection
+// never carries a tailnet login, whatever its headers say. What the Cloudflare tunnel forwards gets the
+// interactions route alone.
+func TestLocalPortServesOnlyTheSummaryAndDiscord(t *testing.T) {
 	s, _ := newTestServer(t, newWebDir(t))
-	h := s.summaryRoutes()
+	h := s.localRoutes()
+	tunnel := func(req *http.Request) *httptest.ResponseRecorder {
+		req.Header.Set("CF-Connecting-IP", "203.0.113.9")
+		req.Header.Set("CF-Ray", "made-up-ray")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
 	for _, tc := range append(tailnetRoutes, struct{ method, path string }{"GET", "/"}, struct{ method, path string }{"GET", "/index.html"}) {
 		rec := do(h, tc.method, tc.path, `[]`, testLogin, "")
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "<title>") {
 			t.Errorf("%s %s on the local port = %d", tc.method, tc.path, rec.Code)
 		}
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`[]`))
+		req.Header.Set("Origin", testOrigin)
+		req.Header.Set(auth.LoginHeader, testLogin)
+		if rec := tunnel(req); rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s through the tunnel = %d", tc.method, tc.path, rec.Code)
+		}
 	}
 	expect(t, summary(h, "Bearer "+testSummaryToken), http.StatusOK)
+	// The summary is not public: through the tunnel, even with its token, it does not exist.
+	req := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+	req.Header.Set("Authorization", "Bearer "+testSummaryToken)
+	expect(t, tunnel(req), http.StatusNotFound)
+	// The interactions route is there, off without the application's key (TestDiscordCommandsRoute).
+	expect(t, tunnel(httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(`{"type":1}`))), http.StatusServiceUnavailable)
+	expect(t, tunnel(httptest.NewRequest(http.MethodGet, auth.DiscordPath, nil)), http.StatusNotFound)
 }
 
 func TestWritesNeedTheCSRFToken(t *testing.T) {

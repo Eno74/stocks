@@ -28,7 +28,7 @@ func summary(h http.Handler, authorization string) *httptest.ResponseRecorder {
 
 func TestSummaryNeedsItsTokenAndNothingElse(t *testing.T) {
 	s, _ := newTestServer(t, "")
-	h := s.summaryRoutes()
+	h := s.localRoutes()
 	for name, authorization := range map[string]string{
 		"no header":      "",
 		"empty token":    "Bearer ",
@@ -79,7 +79,7 @@ func TestSummaryNeedsItsTokenAndNothingElse(t *testing.T) {
 
 func TestSummaryTokenOpensNoOtherRoute(t *testing.T) {
 	s, _ := newTestServer(t, "")
-	for _, h := range []http.Handler{s.routes(), s.summaryRoutes()} {
+	for _, h := range []http.Handler{s.routes(), s.localRoutes()} {
 		for _, tc := range tailnetRoutes {
 			for _, asLogin := range []bool{false, true} {
 				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`[]`))
@@ -107,7 +107,7 @@ func TestSummaryIsOffWithoutAUsableToken(t *testing.T) {
 	short := strings.Repeat("s", 31)
 	for name, configured := range map[string]string{"unset": "", "blank": strings.Repeat(" ", 40), "31 characters": short, "padded short": short + "   "} {
 		s, _ := newTestServerWithSummaryToken(t, "", configured)
-		h := s.summaryRoutes()
+		h := s.localRoutes()
 		if s.auth.SummaryEnabled() {
 			t.Fatalf("%s: summary enabled", name)
 		}
@@ -121,12 +121,12 @@ func TestSummaryIsOffWithoutAUsableToken(t *testing.T) {
 	// 32 characters is enough.
 	exact := strings.Repeat("s", 32)
 	s, _ := newTestServerWithSummaryToken(t, "", exact)
-	expect(t, summary(s.summaryRoutes(), "Bearer "+exact), http.StatusOK)
+	expect(t, summary(s.localRoutes(), "Bearer "+exact), http.StatusOK)
 }
 
 func TestSummaryIsLimitedPerMinute(t *testing.T) {
 	s, _ := newTestServer(t, "")
-	h := s.summaryRoutes()
+	h := s.localRoutes()
 	// Wrong tokens count too: guessing is bounded by the same window.
 	for i := range 60 {
 		authorization, want := "Bearer "+testSummaryToken, http.StatusOK
@@ -147,7 +147,7 @@ func TestSummaryIsLimitedPerMinute(t *testing.T) {
 
 func TestSummaryIsTheOwnersListOnly(t *testing.T) {
 	s, db := newTestServer(t, "")
-	h := s.summaryRoutes()
+	h := s.localRoutes()
 	account(t, db, "sub-b", "b@example.com")
 	account(t, db, "sub-a", "a@example.com")
 	for sub, symbols := range map[string][]string{"sub-a": {"005930", "AAPL"}, "sub-b": {"TSLA", "000660"}} {
@@ -193,7 +193,7 @@ func TestSummaryLogsNoToken(t *testing.T) {
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	s, db := newTestServer(t, "")
-	h := s.summaryRoutes()
+	h := s.localRoutes()
 	guess := "guessed-token-that-is-long-enough-000000"
 	expect(t, summary(h, "Bearer "+testSummaryToken), http.StatusOK)
 	expect(t, summary(h, "Bearer "+guess), http.StatusUnauthorized)

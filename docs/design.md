@@ -17,7 +17,7 @@
 | `internal/economy/` (ECOS) | `internal/economy/` | 기록과 함께 옮김. 홈 탭의 경제 지표 카드와 보조 심리 지표가 쓴다 |
 | `web/src/stocks/`, `web/src/widgets/StockChange.tsx` | `web/src/stocks/` | 기록과 함께 옮김. import 경로와 탭 해시만 바꿈 |
 | `docs/grade-backtest-analysis.md`, `LICENSE` | 같은 경로 | 기록과 함께 옮김 |
-| `internal/shared`, `internal/ratelimit` | 같은 경로 | 복제. `ratelimit`은 터널이 붙이는 `CF-Connecting-IP`를 루프백 연결에서만 믿게 바꿨다가, 터널을 없애며 연결 주소만 보게 함 |
+| `internal/shared`, `internal/ratelimit` | 같은 경로 | 복제. `ratelimit`은 터널이 붙이는 `CF-Connecting-IP`를 루프백 연결에서만 믿게 바꿈(사설망 주소 상수 제거) |
 | `internal/store` | `internal/store` | 새로 씀. 스키마는 `users`·`sessions`와 주식 테이블만. 대시보드의 옛 DB용 마이그레이션은 뺌(새 DB에서 시작) |
 | `internal/auth` + `internal/oauth` + `cmd/server/origin.go` | `internal/auth` | 새로 씀(4절). 캘린더·메일용 refresh token 봉인은 필요 없어 없음 |
 | `cmd/server/main.go`, `static.go`, `backup.go` | `cmd/server/` | `main.go`는 새로 씀, 나머지는 복제 |
@@ -47,7 +47,7 @@
 |---|---|---|
 | 주소 | `tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock` → `https://ser8.<tailnet>.ts.net:10000`(`STOCKS_PUBLIC_URL`). 443은 대시보드, 8443은 vaultwarden이 쓴다 | tailnet 밖에서는 닿지 않는다. TLS 인증서는 tailscale이 만든다 |
 | 신원 | `tailscale serve`가 요청마다 붙이는 `Tailscale-User-Login`. 요청이 보낸 같은 이름의 헤더는 tailscale serve가 지우고 다시 쓴다. 태그 기기에는 붙지 않는다 | 로그인·세션·쿠키가 필요 없다 |
-| 헤더를 믿는 곳 | 화면과 API는 **Unix 소켓**(`STOCKS_TAILNET_SOCKET`, 컨테이너 안 `/run/stocks/stocks.sock`)에서만 답한다. 소켓은 0600이고 디렉터리(`/home/apps/stocks/run`)는 apps만 들어갈 수 있으므로 연결할 수 있는 것은 apps와 root(tailscaled)뿐이다. TCP 포트(`127.0.0.1:8092`)는 요약 경로 하나만 답하고 신원 헤더를 보지 않는다. 요약 경로는 로그인 대신 토큰으로 열리므로 소켓에서도 답한다 | rootless 컨테이너 안에서는 연결한 프로세스의 계정을 알 수 없다(pasta로 들어온 연결은 모두 `127.0.0.1`에서 온다). 같은 기계의 다른 계정이나 남아 있는 공개 터널이 `127.0.0.1:8092`로 헤더를 꾸며 보내도 화면에 닿지 않는다 |
+| 헤더를 믿는 곳 | 화면과 API는 **Unix 소켓**(`STOCKS_TAILNET_SOCKET`, 컨테이너 안 `/run/stocks/stocks.sock`)에서만 답한다. 소켓은 0600이고 디렉터리(`/home/apps/stocks/run`)는 apps만 들어갈 수 있으므로 연결할 수 있는 것은 apps와 root(tailscaled)뿐이다. TCP 포트(`127.0.0.1:8092`)는 요약 경로와 디스코드 인터랙션 경로만 답하고 신원 헤더를 보지 않는다. 요약 경로는 로그인 대신 토큰으로 열리므로 소켓에서도 답한다 | rootless 컨테이너 안에서는 연결한 프로세스의 계정을 알 수 없다(pasta로 들어온 연결은 모두 `127.0.0.1`에서 온다). 같은 기계의 다른 계정이나 남아 있는 공개 터널이 `127.0.0.1:8092`로 헤더를 꾸며 보내도 화면에 닿지 않는다 |
 | 허용 | `Tailscale-User-Login`이 정확히 하나이고 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나, 대소문자 무시)과 같을 때만. 아니면 정적 파일까지 모두 403(요약 경로만 토큰으로 열린다) | |
 | 계정 | 그 로그인은 `STOCKS_OWNER_EMAIL`의 계정(`users.email`)을 쓴다. Google 로그인 때 만든 행을 그대로 잇고, 없으면 첫 요청에 만든다 | 관심 종목·논지·거래 원장이 그 계정에 붙어 있다 |
 | 다른 사이트 막기 | tailnet 신원은 쿠키와 달리 어느 사이트가 일으킨 요청에도 실린다(SameSite가 없다). `auth.Guard`: 쓰기는 `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 (없으면) `Sec-Fetch-Site: same-origin`. `/api/` 읽기는 브라우저가 다른 사이트에서 왔다고 표시한 요청이면 주소 이동(`navigate`)만 | 다른 페이지가 API를 이미지·스크립트·fetch로 부를 수 없다 |
@@ -56,7 +56,7 @@
 
 - 권한은 두 겹이다. `auth`가 허용된 로그인인지 보고, `stocks`가 소유자 계정인지 한 번 더 본다(옮겨 온 코드의 검사를 그대로 둠). 계정별 자료는 관심 종목(과 그것으로 매기는 등급)과 투자 가설이고 모든 SQL이 계정의 `user_id`로 한정한다.
 - 자동투자의 재개와 실주문 허용은 로그인 시각 대신 그 순간의 명시적 확인을 요구한다: 화면의 확인창에서 사유를 적고 확인한 요청(`{"reason", "confirm": true}`)만 받는다(`trading.md` 6절).
-- 디스코드 명령은 공개 주소로 받지 않고 봇의 gateway 연결(나가는 웹소켓)로 받는다(`architecture.md` '디스코드 명령').
+- 공개 주소에 남는 것은 디스코드 슬래시 명령의 `POST /api/discord/interactions` 하나다(소유자 결정, 디스코드 개발자 포털의 Interactions Endpoint URL이 바뀌지 않게). Cloudflare 터널이 루프백 포트로 넘기고, 그 포트는 터널이 넘긴 요청(`CF-Connecting-IP`·`CF-Ray`)에 이 경로 말고는 404로 답한다. 이 경로는 애플리케이션 키의 Ed25519 서명과 5분 안의 시각으로만 열리고 `Tailscale-User-Login`을 보지 않는다(`trading.md` 6절 '디스코드 명령'). 터널의 경로 자체도 이 경로로 좁힌다(`owner-checklist.md` 15).
 - 로그는 실패한 단계만 적는다. 로그인, 토큰, 상위 응답 본문은 남기지 않는다.
 - 로컬 확인: `-tags dev` 빌드는 TCP 포트에서 같은 기계의 브라우저가 직접 보낸 요청에 `STOCKS_TAILNET_LOGIN`을 붙여 준다(`internal/auth/dev.go`). 설정으로 켜는 길이 없고, dev 빌드는 루프백 주소에서만 뜨며, 터널이나 프록시를 거친 요청에는 붙이지 않는다. CI가 배포용 실행 파일에 dev 코드가 없는지 확인한다.
 

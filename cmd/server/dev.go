@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"stocks/internal/auth"
 	"stocks/internal/brokerapi/toss"
 	"stocks/internal/shared"
 	"stocks/internal/stocks"
@@ -99,7 +100,16 @@ func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL st
 // checkBuild lets a dev build start without the tailnet socket: the local port serves the page.
 func checkBuild(string) error { return nil }
 
-// localHandler is what the local port serves in a dev build: the page, the API and the summary, as on
-// the tailnet socket, with the tailnet login added to a browser on the same machine
-// (auth.Server.DevIdentity).
-func localHandler(s *server) http.Handler { return s.auth.DevIdentity(s.routes()) }
+// localHandler is what the local port serves in a dev build: the Discord interactions as in a
+// production build, and the page, the API and the summary as on the tailnet socket, with the tailnet
+// login added to a browser on the same machine (auth.Server.DevIdentity).
+func localHandler(s *server) http.Handler {
+	local, page := s.localRoutes(), s.auth.DevIdentity(s.routes())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == auth.DiscordPath {
+			local.ServeHTTP(w, r)
+			return
+		}
+		page.ServeHTTP(w, r)
+	})
+}

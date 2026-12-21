@@ -60,5 +60,5 @@ func checkBuild(socket string) error {
 	return nil
 }
 
-// localHandler is what the local port serves: the summary route alone.
-func localHandler(s *server) http.Handler { return s.summaryRoutes() }
+// localHandler is what the local port serves: the summary and the Discord interactions (localRoutes).
+func localHandler(s *server) http.Handler { return s.localRoutes() }

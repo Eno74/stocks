@@ -34,6 +34,7 @@ type server struct {
 	auth    *auth.Server   // the tailnet login check of every route but the summary
 	stocks  *stocks.Server // /api/stocks/* and the market data collectors
 	trading *trading.API   // /api/trading/*
+	discord http.Handler   // the Discord slash commands; nil when off
 }
 
 // routes is the page and the API, served on the Unix socket tailscale serve proxies to
@@ -83,9 +84,40 @@ func (s *server) summaryRoute() http.Handler {
 	return mux
 }
 
-// summaryRoutes is what the local port (STOCKS_ADDR) serves in a production build: the summary route
-// and nothing else. No tailnet login is ever taken from a TCP connection, whoever made it.
-func (s *server) summaryRoutes() http.Handler { return s.auth.Guard(s.summaryRoute()) }
+// localRoutes is what the local port (STOCKS_ADDR) serves in a production build, and nothing else: no
+// tailnet login is ever taken from a TCP connection, whoever made it.
+//   - POST /api/discord/interactions: the stocks bot's slash commands, which Discord posts to the
+//     public address (the Cloudflare tunnel forwards it here), signed with the application's key;
+//   - GET /api/summary, to a client on the same machine only (the dashboard server).
+//
+// A request the tunnel forwarded (cloudflared sets CF-Connecting-IP and CF-Ray on every one) gets the
+// interactions route alone: everything else is not public.
+func (s *server) localRoutes() http.Handler {
+	commands := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "discord commands not configured", http.StatusServiceUnavailable)
+	})
+	if s.discord != nil {
+		commands = s.discord.ServeHTTP
+	}
+	interactions := s.auth.Discord(ratelimit.New(60, time.Minute), commands)
+	summary := s.summaryRoute()
+	return s.auth.Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == auth.DiscordPath && r.Method == http.MethodPost:
+			interactions(w, r)
+		case r.URL.Path == summaryPath && !viaTunnel(r):
+			summary.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+// viaTunnel reports whether the Cloudflare tunnel forwarded r. Only ever used to refuse: a client that
+// sends these headers itself only shuts itself out.
+func viaTunnel(r *http.Request) bool {
+	return r.Header.Get("CF-Connecting-IP") != "" || r.Header.Get("CF-Ray") != ""
+}
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -149,6 +181,8 @@ func run() error {
 		Login:        os.Getenv("STOCKS_TAILNET_LOGIN"),
 		Account:      os.Getenv("STOCKS_OWNER_EMAIL"),
 		SummaryToken: os.Getenv("STOCKS_SUMMARY_TOKEN"),
+		// The Discord slash commands' route, the one public path (through the Cloudflare tunnel).
+		DiscordPublicKey: os.Getenv("STOCKS_DISCORD_PUBLIC_KEY"),
 	})
 	if err != nil {
 		return err
@@ -190,10 +224,8 @@ func run() error {
 	if weekly := weeklyReview(market, api, os.Getenv("STOCKS_PUBLIC_URL")); weekly != nil {
 		go weekly(ctx)
 	}
-	if commands := discordCommands(ctx, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL")))); commands != nil {
-		go commands.Run(ctx)
-	}
-	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: access, stocks: market, trading: api}
+	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: access, stocks: market, trading: api,
+		discord: discordCommands(ctx, access, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
 
 	local, err := net.Listen("tcp", addr)
 	if err != nil {

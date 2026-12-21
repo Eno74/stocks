@@ -234,9 +234,8 @@ stocks를 공개 주소에서 내리고 tailnet 안에서만 연다. 서버 쪽(
 
 1. **tailscale serve**(ser8, root 또는 tailscale operator, 한 번): `sudo tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock`. 확인: `tailscale serve status`에 `:10000`이 보이고, tailnet 기기의 브라우저에서 `https://ser8.<tailnet>.ts.net:10000`이 로그인 없이 열린다.
 2. **대시보드 링크와 요약 카드**: 대시보드 `server.env`의 `DASHBOARD_STOCKS_URL`을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다. 확인: 대시보드의 주식 카드에 요약이 나오고 링크가 tailnet 주소로 간다.
-3. **Cloudflare**(2를 한 뒤): <https://one.dash.cloudflare.com/> → **Networks → Tunnels** → 대시보드 터널 → **Public Hostname**(Published application routes)에서 `stocks.eno74.party` 줄 삭제. 그다음 <https://dash.cloudflare.com/> → `eno74.party` → **DNS → Records**에서 `stocks`의 CNAME(`<터널 ID>.cfargotunnel.com`) 삭제. 확인: `curl -s -o /dev/null -w '%{http_code}\n' --max-time 10 https://stocks.eno74.party/`가 `000`(이름 없음)이나 530.
-4. **Google OAuth 클라이언트**: Google Cloud 콘솔 → **API 및 서비스 → 사용자 인증 정보**에서 stocks 전용 "웹 애플리케이션" 클라이언트(리디렉션 URI `https://stocks.eno74.party/api/auth/callback`)를 삭제한다. 서버는 더 읽지 않는다. `server.env`의 `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`STOCKS_DISCORD_PUBLIC_KEY` 줄은 지워도 된다(남아 있어도 읽지 않는다).
-5. **디스코드**: 할 일 없음. 서버가 뜰 때 주식 봇 애플리케이션의 Interactions Endpoint URL을 비우고 gateway로 명령을 받는다. 로그에 `Interactions Endpoint URL not removed`가 있으면 개발자 포털 → General Information에서 그 칸을 비우고 저장한다.
+3. **Cloudflare**(2를 한 뒤): 공개 주소에는 디스코드 명령 경로 하나만 남긴다(디스코드 개발자 포털의 Interactions Endpoint URL `https://stocks.eno74.party/api/discord/interactions`는 그대로 둔다). <https://one.dash.cloudflare.com/> → **Networks → Tunnels** → 대시보드 터널 → **Public Hostname**(Published application routes)의 `stocks.eno74.party` 줄 → **Edit** → **Path**에 `^/api/discord/interactions$`를 넣고 저장한다(서비스는 그대로 `http://127.0.0.1:8092`). DNS 레코드(`stocks` CNAME)는 지우지 않는다. 서버는 이미 터널이 넘긴 다른 경로에 404로 답하므로 이 단계는 한 겹 더 막는 것이다. 확인: `curl -s -o /dev/null -w '%{http_code}\n' https://stocks.eno74.party/`가 404, `-X POST https://stocks.eno74.party/api/discord/interactions`가 401(서명 없음), 디스코드에서 `/상태`가 답한다.
+4. **Google OAuth 클라이언트**: Google Cloud 콘솔 → **API 및 서비스 → 사용자 인증 정보**에서 stocks 전용 "웹 애플리케이션" 클라이언트(리디렉션 URI `https://stocks.eno74.party/api/auth/callback`)를 삭제한다. 서버는 더 읽지 않는다. `server.env`의 `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET` 줄은 지워도 된다(남아 있어도 읽지 않는다).
 
 ## 되돌리기 한눈에
 

@@ -16,8 +16,8 @@
 ## 코드 규칙
 
 - 표준 `net/http`만 쓴다. 경로 값은 `r.PathValue`. DB를 쓰는 핸들러는 그 패키지 서버 구조체의 메서드다.
-- 오류는 `http.Error`로 보낸다: 입력 오류 400, 토큰 없음 401(요약 경로), tailnet 로그인·출처·CSRF 거부 403, 없음 404, 상위 API 실패 502, 미설정 503. JSON은 `shared.WriteJSON`.
-- tailnet 로그인 확인·CSRF·응답 헤더는 `internal/auth` 한 곳에만 둔다. 새 라우트는 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 tailnet 로그인 필요 목록(`tailnetRoutes`)에 넣는다. 화면과 API는 tailscale serve가 닿는 Unix 소켓에서만 답하고, 루프백 TCP 포트는 요약 경로 말고는 답하지 않는다(`docs/design.md` 4절).
+- 오류는 `http.Error`로 보낸다: 입력 오류 400, 토큰·서명 없음 401(요약·디스코드 경로), tailnet 로그인·출처·CSRF 거부 403, 없음 404, 상위 API 실패 502, 미설정 503. JSON은 `shared.WriteJSON`.
+- tailnet 로그인 확인·CSRF·응답 헤더는 `internal/auth` 한 곳에만 둔다. 새 라우트는 `auth.Authed`로 감싸고 `cmd/server/server_test.go`의 tailnet 로그인 필요 목록(`tailnetRoutes`)에 넣는다. 화면과 API는 tailscale serve가 닿는 Unix 소켓에서만 답하고, 루프백 TCP 포트는 요약 경로와 디스코드 인터랙션 경로 말고는 답하지 않는다(`docs/design.md` 4절).
 - 의존 방향: `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy`·`internal/discord` → `internal/store`·`internal/shared`. `auth`와 `stocks`, `stocks`와 `discord`는 서로 import하지 않는다. 자동투자 패키지(`internal/trading`, `internal/brokerapi`)는 `docs/trading.md` 3절의 방향을 따른다.
 - 웹 import 방향: `stocks` → `ui`·`layout` → `lib`. `lib`은 캐시 등록 지점(`lib/cache.ts`)에서만 `stocks`를 import한다. 자료를 가져오는 방법은 `bootstrap.ts`만 안다.
 - 카드 배치(순서·폭)는 화면마다 `Grid`(`web/src/layout/Grid.tsx`)에 넘기는 행에 쓴다. 사용자가 바꾸는 배치는 두지 않는다.

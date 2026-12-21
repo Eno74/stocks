@@ -130,15 +130,15 @@ flowchart LR
   collect -- "조회만" --> providers
   live -- "조회만" --> providers
   api -- "보내기만, 봇 토큰" --> discordch
-  discordch -- "슬래시 명령 (봇의 gateway 연결)" --> api
+  discordch -- "슬래시 명령 POST, Ed25519 서명 (공개 경로 하나, 터널)" --> auth
 ```
 
 | 경로 | 맡은 일 |
 |---|---|
 | `cmd/server` | 실행 파일: 조립, 정적 파일, 일일 백업. `server backtest …`는 DB 파일로 백테스트(등급, `-strategy`면 자동투자 전략)만 돌리고, `server replay …`는 자동투자 결정 원장을 같은 코드나 다른 설정으로 다시 돌리며, `server import …`는 대시보드 백업에서 주식 자료를 가져온다 |
-| `internal/auth` | `tailscale serve`가 붙이는 tailnet 로그인 확인과 소유자 계정 잇기, CSRF·응답 보안 헤더, 요약 API의 토큰 검사 |
+| `internal/auth` | `tailscale serve`가 붙이는 tailnet 로그인 확인과 소유자 계정 잇기, CSRF·응답 보안 헤더, 요약 API의 토큰 검사, 디스코드 명령의 서명 검사 |
 | `internal/stocks` | `/api/stocks/*`와 수집기(일봉, 컨센서스, 재무, 수급, 일정, 공시, 뉴스, 시장 날씨, 심리 지표), 등급·백테스트·범위 계산, 디스코드 아침 요약과 가격·가설·중요 공시·속보 알림, 공시 AI 요약, 주간 회고 |
-| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST), 봇의 gateway 연결로 소유자의 슬래시 명령 받기·답하기와 등록 |
+| `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST), 소유자의 슬래시 명령에 답하기와 등록 |
 | `internal/economy` | 한국은행 ECOS 조회 |
 | `internal/store`, `internal/shared`, `internal/ratelimit` | SQLite 열기와 스키마, 공용 도우미, 요청 수 제한 |
 | `internal/trading` | 자동투자: 원장, 위험 검사·긴급 정지·주문용 장 시간 판정, 데이터 이상·시장 조치(서킷브레이커·사이드카·VI·투자경고·관리종목)의 자동 정지와 종목 주문 금지, 묶음별 엔진과 서버 안의 페이퍼 브로커(`STOCKS_TRADING_MODE=paper`), 잠긴 채의 토스 실주문 어댑터(`live`, `docs/trading.md` 5절 '실주문 잠금'), 첫 묶음 조합의 전략(정기 적립·현금·듀얼 모멘텀·실적 드리프트)과 관심 종목의 개별 주식을 저장된 종합 등급으로 고르는 종합 판단 묶음, `/api/trading/*`(상태·정지·재개·원장 로그·한도 조이기), 디스코드 거래 알림과 명령(`/정지`·`/상태`·`/오늘`, 재개는 웹만), 저장된 일봉으로 같은 전략을 돌리는 백테스트, 결정마다의 입력·설정·출력을 남기는 결정 원장과 재생기, 신규 매수 보정 훅(기본 없음) |
@@ -162,13 +162,13 @@ flowchart LR
 
 ### 접근과 요청 보호
 
-- 공개 주소가 없다. 화면은 `tailscale serve`(`https://<기기>.<tailnet>.ts.net:10000`)로만 열리고, 서버는 tailscale serve가 프록시하는 Unix 소켓에서만 화면과 API를 답한다. 소켓 디렉터리는 서버 계정만 들어갈 수 있어, 연결할 수 있는 것은 그 계정과 tailscaled(root)뿐이다.
+- 화면과 API에는 공개 주소가 없다(남는 공개 경로는 아래의 디스코드 명령 하나). 화면은 `tailscale serve`(`https://<기기>.<tailnet>.ts.net:10000`)로만 열리고, 서버는 tailscale serve가 프록시하는 Unix 소켓에서만 화면과 API를 답한다. 소켓 디렉터리는 서버 계정만 들어갈 수 있어, 연결할 수 있는 것은 그 계정과 tailscaled(root)뿐이다.
 - 누가 쓰는지는 tailscale serve가 붙이는 `Tailscale-User-Login`이 정한다(요청이 보낸 같은 헤더는 tailscale serve가 지운다). 그 값이 소유자 tailnet 로그인(`STOCKS_TAILNET_LOGIN`) 하나와 같을 때만 답하고, 아니면 정적 파일까지 403이다. 그 로그인은 소유자 계정(`STOCKS_OWNER_EMAIL`)의 자료를 쓴다.
 - tailnet 신원은 어느 사이트가 일으킨 요청에도 실리므로, 상태를 바꾸는 요청은 ① `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 `Sec-Fetch-Site: same-origin`이고 ② `X-CSRF-Token`이 맞아야 하며, 다른 사이트에서 온 API 읽기는 링크 이동이 아니면 거절한다.
 - 자동투자의 재개와 실주문 허용은 그 순간의 명시적 확인(확인창에 사유를 적고 확인)을 요구한다(`docs/trading.md` 6절).
 - 모든 응답에 CSP(`default-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS.
 - 다른 서버가 읽는 경로는 `GET /api/summary` 하나다. tailnet 로그인 대신 32자 이상의 Bearer 토큰으로 열리고(없으면 꺼져 있다), 그 토큰은 다른 경로를 열지 못한다. 같은 기계의 루프백 포트는 이 경로 말고는 답하지 않는다.
-- 디스코드 슬래시 명령은 봇이 붙어 있는 gateway 연결(나가는 웹소켓)로 받고 소유자의 디스코드 사용자 ID만 받는다. 할 수 있는 쓰기는 정지 하나이고 재개는 웹에서만 한다(`docs/trading.md` 6절).
+- 공개 주소에 남는 경로는 디스코드가 보내는 슬래시 명령(`POST https://stocks.eno74.party/api/discord/interactions`) 하나다. Cloudflare 터널이 루프백 포트로 넘기고, 그 포트는 터널이 넘긴 다른 경로에 404로 답한다. 이 경로는 tailnet 신원 헤더를 보지 않고 애플리케이션 키의 Ed25519 서명과 5분 안의 시각으로 검사하며, 소유자의 디스코드 사용자 ID만 받는다. 할 수 있는 쓰기는 정지 하나이고 재개는 웹에서만 한다(`docs/trading.md` 6절).
 - 증권사 키는 서버 환경변수로만 읽는다. 지금은 시세 조회에만 쓰고, 주문은 앞으로도 거래 게이트 뒤에서만 낸다(`docs/trading.md`). 키·토큰·상위 응답 본문은 로그에 남기지 않는다.
 - 운영은 `apps` 계정의 rootless Podman 컨테이너(`deploy/podman/stocks.container`)로 돈다(옮기는 절차: `docs/container-cutover.md`): 실행 파일과 화면만 든 distroless 이미지, 읽기 전용 루트에 `data/`만 쓰고, 권한 없이 메모리·프로세스 한도 안에서, tailscale serve가 닿는 소켓과 요약 경로만 답하는 루프백 포트로만 열린다. 사설 대역으로 나가는 연결은 apps 계정 전체에 거는 nftables 규칙이 막는다. 옮기기 전의 system 유닛(`deploy/stocks.service`)은 전용 계정으로 돌고 같은 대역을 커널에서 막았다.
 

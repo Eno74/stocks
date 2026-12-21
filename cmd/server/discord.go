@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 
+	"stocks/internal/auth"
 	"stocks/internal/discord"
 	"stocks/internal/stocks"
 	"stocks/internal/trading"
@@ -151,10 +153,15 @@ const tradingPanelPath = "/#trading"
 
 // discordCommands answers the stocks bot's slash commands /정지, /상태 and /오늘 (docs/trading.md 6)
 // through chat, replying with the trading channel's bot, and registers them in that channel's server in
-// the background. The commands arrive on the bot's gateway connection once the caller runs them
-// (discord.Commands.Run). Nil, why logged by variable name only, without the bot token or the trading
-// channel. Without a valid STOCKS_DISCORD_OWNER_ID every command is refused.
-func discordCommands(ctx context.Context, chat *trading.Chat) *discord.Commands {
+// the background. Discord posts them to the public address (the interactions route of the local port,
+// behind the application's signature). Nil, why logged by variable name only, without the
+// application's public key, the bot token or the trading channel. Without a valid
+// STOCKS_DISCORD_OWNER_ID every command is refused.
+func discordCommands(ctx context.Context, access *auth.Server, chat *trading.Chat) http.Handler {
+	if !access.DiscordEnabled() {
+		log.Print("STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off")
+		return nil
+	}
 	bot, err := discord.NewChannel(os.Getenv("STOCKS_DISCORD_BOT_TOKEN"), os.Getenv("STOCKS_DISCORD_TRADE_CHANNEL_ID"),
 		"STOCKS_DISCORD_TRADE_CHANNEL_ID")
 	if err != nil {

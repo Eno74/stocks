@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -20,11 +21,12 @@ const (
 	// commandTimeout bounds one command's run and its answer; Discord keeps a deferred reply open for
 	// 15 minutes.
 	commandTimeout = 2 * time.Minute
-	// callbackTimeout bounds the answer to an interaction; Discord wants it within 3 seconds.
-	callbackTimeout = 10 * time.Second
+	maxInteraction = 64 << 10
 
 	// The interaction and response types of Discord's interactions API.
+	interactionPing    = 1
 	interactionCommand = 2
+	responsePong       = 1
 	responseMessage    = 4
 	responseDeferred   = 5
 	// flagEphemeral shows a reply to the one who asked only.
@@ -55,10 +57,10 @@ type Option struct {
 	MaxLength   int
 }
 
-// Commands answers the interactions Discord sends on the bot's gateway connection (Run, gateway.go):
-// a slash command of the owner by deferring an ephemeral reply, running the command in the background
-// and then editing the reply through the interaction's webhook. A command from anyone else, or any
-// command while the owner is unset, is refused at once.
+// Commands answers the interactions Discord posts to the endpoint (after auth.Server.Discord checked
+// their signature): a ping with a pong, and a slash command of the owner by deferring an ephemeral
+// reply, running the command in the background and then editing the reply through the interaction's
+// webhook. A command from anyone else, or any command while the owner is unset, is refused at once.
 type Commands struct {
 	client *Client
 	owner  string
@@ -78,7 +80,6 @@ func NewCommands(base context.Context, client *Client, owner string, cmds []Comm
 }
 
 type interaction struct {
-	ID            string `json:"id"`
 	Type          int    `json:"type"`
 	ApplicationID string `json:"application_id"`
 	Token         string `json:"token"`
@@ -138,57 +139,39 @@ func clip(s string) string {
 	return string(r[:maxContent-1]) + "…"
 }
 
-// interact answers one INTERACTION_CREATE event through the interaction's callback (POST
-// /interactions/{id}/{token}/callback, which needs no bot token), then runs a deferred command. An
-// interaction it does not answer (not a slash command, malformed) gets no callback and Discord shows
-// the user that the application did not respond; the log has no content.
-func (c *Commands) interact(raw json.RawMessage) {
+// ServeHTTP answers one signed interaction.
+func (c *Commands) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in interaction
-	if json.Unmarshal(raw, &in) != nil || !snowflakeRe.MatchString(in.ID) || !tokenRe.MatchString(in.Token) {
-		log.Print("discord: unreadable interaction")
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInteraction)).Decode(&in); err != nil {
+		http.Error(w, "bad interaction", http.StatusBadRequest)
 		return
 	}
-	resp, run := c.answer(in)
-	if resp == nil {
-		log.Print("discord: interaction not answered")
+	switch in.Type {
+	case interactionPing:
+		writeResponse(w, response{Type: responsePong})
+		return
+	case interactionCommand:
+	default:
+		http.Error(w, "unsupported interaction", http.StatusBadRequest)
 		return
 	}
-	body, err := json.Marshal(resp)
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(c.base, callbackTimeout)
-	_, err = c.client.call(ctx, http.MethodPost, "/interactions/"+in.ID+"/"+in.Token+"/callback", body, false)
-	cancel()
-	if err != nil {
-		log.Printf("discord: the answer to an interaction: %v", err)
-		return
-	}
-	if run != nil {
-		c.wg.Go(run)
-	}
-}
-
-// answer is the response to in and, for the owner's command, what runs after it (nil otherwise); a nil
-// response for an interaction it does not answer.
-func (c *Commands) answer(in interaction) (*response, func()) {
-	if in.Type != interactionCommand {
-		return nil, nil
-	}
-	reply := func(text string) *response {
+	reply := func(text string) {
 		m := newMessage(text, flagEphemeral)
-		return &response{Type: responseMessage, Data: &m}
+		writeResponse(w, response{Type: responseMessage, Data: &m})
 	}
 	if c.owner == "" || in.userID() != c.owner {
 		log.Print("discord: a command from someone other than STOCKS_DISCORD_OWNER_ID was refused")
-		return reply("이 명령은 서비스 소유자만 쓸 수 있습니다."), nil
+		reply("이 명령은 서비스 소유자만 쓸 수 있습니다.")
+		return
 	}
 	cmd, ok := c.byName[in.Data.Name]
 	if !ok {
-		return reply("모르는 명령입니다."), nil
+		reply("모르는 명령입니다.")
+		return
 	}
-	if !snowflakeRe.MatchString(in.ApplicationID) {
-		return nil, nil
+	if !snowflakeRe.MatchString(in.ApplicationID) || !tokenRe.MatchString(in.Token) {
+		http.Error(w, "bad interaction", http.StatusBadRequest)
+		return
 	}
 	option := ""
 	if cmd.Option != nil {
@@ -199,14 +182,22 @@ func (c *Commands) answer(in interaction) (*response, func()) {
 		}
 	}
 	deferred := newMessage("", flagEphemeral)
-	return &response{Type: responseDeferred, Data: &deferred}, func() {
+	writeResponse(w, response{Type: responseDeferred, Data: &deferred})
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
 		ctx, cancel := context.WithTimeout(c.base, commandTimeout)
 		defer cancel()
 		text := cmd.Run(ctx, strings.TrimSpace(option))
 		if err := c.client.editReply(ctx, in.ApplicationID, in.Token, text); err != nil {
 			log.Printf("discord: the reply to /%s: %v", cmd.Name, err)
 		}
-	}
+	}()
+}
+
+func writeResponse(w http.ResponseWriter, resp response) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // editReply sets the content of the deferred reply of an interaction (PATCH
