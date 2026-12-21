@@ -98,6 +98,14 @@ func newTrading(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL st
 	return engine, alerts, selector, engine != nil
 }
 
+// realAccount is, in demo mode, a made-up account; otherwise the owner's real Toss account (tossAccount).
+func realAccount(tc *toss.Client) *trading.RealAccount {
+	if demo() {
+		return trading.DemoAccount()
+	}
+	return tossAccount(tc)
+}
+
 // checkBuild lets a dev build start without the tailnet socket: the local port serves the page.
 func checkBuild(string) error { return nil }
 

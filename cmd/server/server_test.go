@@ -129,7 +129,7 @@ var tailnetRoutes = []struct{ method, path string }{
 	{"GET", "/api/trading/intents"}, {"GET", "/api/trading/signals"}, {"GET", "/api/trading/pnl"},
 	{"GET", "/api/trading/audit"}, {"GET", "/api/trading/performance"}, {"GET", "/api/trading/log"},
 	{"GET", "/api/trading/limits"}, {"PUT", "/api/trading/limits"},
-	{"GET", "/api/trading/universe"}, {"PUT", "/api/trading/universe/overrides"},
+	{"GET", "/api/trading/universe"}, {"PUT", "/api/trading/universe/overrides"}, {"GET", "/api/trading/account"},
 }
 
 func TestEveryRouteNeedsTheTailnetLogin(t *testing.T) {

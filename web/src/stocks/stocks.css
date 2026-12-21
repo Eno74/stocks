@@ -1767,6 +1767,16 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-sleeve .trading-table :is(th, td):first-child { width: 24%; }
 .trading-premium-over { color: var(--note); font-weight: var(--weight-medium); }
 
+/* The real Toss account: a group heading row per market, a secondary line under names and dollar amounts. */
+.trading-real-table :is(th, td) small { display: block; font-size: var(--size-aux); font-weight: 400; }
+.stocks-table.trading-real-table th.trading-real-group { padding-top: var(--space-12); color: var(--ink2); font-weight: var(--weight-semibold); }
+.stocks-table.trading-real-table tbody tr.is-link { cursor: pointer; }
+.stocks-table.trading-real-table tbody tr.is-link:hover { background: var(--well); }
+.trading-real-table tr.is-link a { color: inherit; text-decoration: none; }
+.trading-real-table tr.is-link a:hover, .trading-real-table tr.is-link a:focus-visible { text-decoration: underline; }
+.trading-real-table tr.trading-real-sum :is(th, td) { color: var(--ink2); font-weight: var(--weight-medium); }
+.trading-real-table tfoot tr.trading-real-sum :is(th, td) { border-bottom: 0; color: var(--ink); font-weight: var(--weight-semibold); }
+
 /* ---- 계좌 세금 비교 (stocks/AccountTaxScreen.tsx): the form, the result table, the yearly chart ---- */
 .tax-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: var(--space-10) var(--space-12); margin: 0; }
 .tax-form label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: var(--size-table); }
