@@ -105,17 +105,6 @@ func TestDiscordJobsAreOffUnlessFullyConfigured(t *testing.T) {
 	}
 }
 
-// discordPost posts body to the interactions route as Discord's servers do: no Origin, signed by priv.
-func discordPost(h http.Handler, priv ed25519.PrivateKey, body string) *httptest.ResponseRecorder {
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
-	req := httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(body))
-	req.Header.Set("X-Signature-Timestamp", stamp)
-	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(ed25519.Sign(priv, []byte(stamp+body))))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
 // lockedBuffer is a log output read while a background registration may still write to it.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -140,6 +129,17 @@ func (b *lockedBuffer) Reset() {
 	b.buf.Reset()
 }
 
+// discordPost posts body to the interactions route as Discord's servers do: no Origin, signed by priv.
+func discordPost(h http.Handler, priv ed25519.PrivateKey, body string) *httptest.ResponseRecorder {
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req := httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(body))
+	req.Header.Set("X-Signature-Timestamp", stamp)
+	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(ed25519.Sign(priv, []byte(stamp+body))))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
 func TestDiscordCommandsRoute(t *testing.T) {
 	var logged lockedBuffer
 	log.SetOutput(&logged)
@@ -153,8 +153,8 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	}
 	s, db := newTestServer(t, "")
 
-	// Off without the application's key: 503, neither a cross-origin refusal nor a session check.
-	if rec := discordPost(s.routes(), priv, `{"type":1}`); rec.Code != http.StatusServiceUnavailable {
+	// Off without the application's key: 503, neither a cross-origin refusal nor a login check.
+	if rec := discordPost(s.localRoutes(), priv, `{"type":1}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("without a key = %d", rec.Code)
 	}
 	if s.discord = discordCommands(context.Background(), s.auth, s.trading.Chat("")); s.discord != nil ||
@@ -184,7 +184,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	t.Setenv("STOCKS_DISCORD_BOT_TOKEN", token)
 	t.Setenv("STOCKS_DISCORD_TRADE_CHANNEL_ID", channel)
 	t.Setenv("STOCKS_DISCORD_OWNER_ID", "not an id")
-	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, ClientID: "cid", ClientSecret: "csecret", Allowed: s.stocks.Allowed,
+	signIn, err := auth.New(db, auth.Config{PublicURL: testOrigin, Login: testLogin, Account: "a@example.com",
 		DiscordPublicKey: hex.EncodeToString(pub)})
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	s.auth = signIn
 	logged.Reset()
 	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
-	h := s.routes()
+	h := s.localRoutes()
 	if out := logged.String(); !strings.Contains(out, "STOCKS_DISCORD_OWNER_ID is empty or not a user ID: the Discord commands refuse everyone") {
 		t.Fatalf("logged %q", out)
 	}
@@ -207,7 +207,7 @@ func TestDiscordCommandsRoute(t *testing.T) {
 
 	t.Setenv("STOCKS_DISCORD_OWNER_ID", owner)
 	s.discord = discordCommands(ctx, signIn, s.trading.Chat(tradingLink(testOrigin+"/")))
-	h = s.routes()
+	h = s.localRoutes()
 	if rec := discordPost(h, priv, `{"type":1}`); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"type":1}` {
 		t.Fatalf("ping = %d %s", rec.Code, rec.Body.String())
 	}
@@ -217,12 +217,32 @@ func TestDiscordCommandsRoute(t *testing.T) {
 	select {
 	case reply := <-replies:
 		// Trading is off in the test server and a fresh ledger is halted: the reply points to the web.
-		if !strings.Contains(reply, "모드: 꺼짐") || !strings.Contains(reply, "재개는 웹에서만 합니다(로그인한 지 15분 안): "+testOrigin+"/#trading") {
+		if !strings.Contains(reply, "모드: 꺼짐") || !strings.Contains(reply, "재개는 웹에서만 합니다(확인창에 사유를 적고 확인): "+testOrigin+"/#trading") {
 			t.Fatalf("reply = %s", reply)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no reply")
 	}
+	// Through the tunnel, as Discord's posts arrive: the same answer.
+	req := httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(`{"type":1}`))
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set("X-Signature-Timestamp", stamp)
+	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(ed25519.Sign(priv, []byte(stamp+`{"type":1}`))))
+	req.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	req.Header.Set("CF-Ray", "made-up-ray")
+	// A tailnet login header changes nothing here: the route never reads it.
+	req.Header.Set(auth.LoginHeader, testLogin)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"type":1}` {
+		t.Fatalf("ping through the tunnel = %d %s", rec.Code, rec.Body.String())
+	}
+	unsigned := httptest.NewRequest(http.MethodPost, auth.DiscordPath, strings.NewReader(`{"type":1}`))
+	unsigned.Header.Set(auth.LoginHeader, testLogin)
+	unsigned.Header.Set("CF-Ray", "made-up-ray")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, unsigned)
+	expect(t, rec, http.StatusUnauthorized)
 	if out := logged.String(); strings.Contains(out, token) || strings.Contains(out, owner) || strings.Contains(out, "made-up-token") {
 		t.Fatalf("logged a value: %q", out)
 	}

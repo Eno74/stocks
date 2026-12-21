@@ -1,5 +1,7 @@
 # 다음 단계 계획: 배포, 데이터 이전, 대시보드 정리
 
+> **2026-12-21부터 stocks는 tailnet 안에서만 열린다.** 공개 주소(`stocks.eno74.party`, Cloudflare 터널)와 Google 로그인은 없어졌다(`design.md` 4절, `container-cutover.md` 'tailnet'). 이 문서의 Google OAuth·터널·로그인·401 확인 단계는 그 전의 기록이다.
+
 이 문서는 운영으로 옮기는 순서와 그 이유를 적는다. 소유자가 순서대로 따라 할 명령과 확인은 `owner-checklist.md`, 설치·배포·전환 스크립트는 `deploy.md`, 대시보드 정리는 `dashboard-cleanup.md`다. 설계 배경은 `design.md`.
 
 2026-11-30 현재: ①과 ②는 끝났다. stocks는 ser8에서 돌고(`https://stocks.eno74.party`, 대시보드 터널에 경로를 더한 방식), 11-29자 대시보드 백업의 자료를 가져왔고, 요약 API가 배포돼 있다. 제공자 키와 요약 토큰은 아직 비어 있다. 대시보드에는 전환 스위치·링크·요약 카드(dashboard #107)가 배포돼 있고 스위치는 아직 꺼져 있다. 남은 것은 ③(명령 하나, `deploy/switch-over.sh`)부터다.

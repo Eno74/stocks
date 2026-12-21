@@ -17,13 +17,13 @@ import {
   tradingHash,
   useShownHash,
 } from '../lib/route.ts';
-import { signOut, useActiveAccount } from '../lib/session.ts';
+import { useActiveAccount } from '../lib/session.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card } from '../ui/Card.tsx';
 import { AccountTaxScreen } from './AccountTaxScreen.tsx';
 import { FilingsScreen } from './FilingsScreen.tsx';
 import { HaltButton } from '../ui/HaltButton.tsx';
-import { LoginPanel } from '../ui/LoginPanel.tsx';
+import { AccessPanel } from '../ui/AccessPanel.tsx';
 import { HOME_ALERTS_ID, RungAlertsLink } from './Alerts.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
 import { MarketHours } from './MarketHours.tsx';
@@ -244,12 +244,6 @@ export function StocksPage() {
         <RungAlertsLink href={HOME_HASH} onOpen={() => setAlertsAsk((count) => count + 1)} />
         <ThemeButton />
         <HaltButton />
-        <button type="button" className="pill pill-quiet" title={account.email} onClick={() => void signOut()}>
-          <svg viewBox="0 0 14 14" aria-hidden="true">
-            <path d="M8.5 2.5h-5v9h5M6 7h6.5M10.5 4.8 12.7 7l-2.2 2.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-          </svg>
-          <span className="pill-label">로그아웃</span>
-        </button>
       </div>
     </>
   );
@@ -257,7 +251,7 @@ export function StocksPage() {
   return (
     <PageShell className="stocks" bar={bar} strip={<><MarketStrip /><MarketHours /></>}>
       {account === null ? (
-        <LoginPanel session={session} />
+        <AccessPanel session={session} />
       ) : (
         <>
           {tab === 'home' && <StocksHome rail={railColumn ? rail : null} selected={symbol} onOpen={openSymbol} />}

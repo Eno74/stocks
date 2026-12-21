@@ -90,15 +90,15 @@ type HaltRequest struct {
 	Actor  Actor
 	To     Halt
 	Reason string // the trigger for ActorAuto, the owner's words otherwise
-	// RecentLogin and Reconciled gate loosening: the web session signed in within the recent-login
-	// window, and the latest reconciliation with the broker passed.
-	RecentLogin bool
-	Reconciled  bool
+	// Confirmed and Reconciled gate loosening: the owner confirmed the change on the page with a
+	// reason, and the latest reconciliation with the broker passed.
+	Confirmed  bool
+	Reconciled bool
 }
 
 // NextHalt applies the rules of docs/trading.md 6 to r from cur and returns the state after and the
 // audit action of the change ("" when the state stays). Tightening is open to the web and to the server
-// itself; Discord may only halt. Loosening (resume) is the web's alone, and only with a recent login
+// itself; Discord may only halt. Loosening (resume) is the web's alone, and only with the owner's confirmation
 // and a passed reconciliation: the one loosening the server does, lifting its own self-clearing halt,
 // is not a request and goes through Ledger.liftHalt. A refused request is a wrapped ErrHalt.
 func NextHalt(cur Halt, r HaltRequest) (Halt, AuditAction, error) {
@@ -124,8 +124,8 @@ func NextHalt(cur Halt, r HaltRequest) (Halt, AuditAction, error) {
 		return r.To, AuditReduce, nil
 	case r.Actor.Kind != ActorWeb:
 		return cur, "", fmt.Errorf("%w: only the web resumes", ErrHalt)
-	case !r.RecentLogin || !r.Reconciled:
-		return cur, "", fmt.Errorf("%w: resume needs a recent login and a passed reconciliation", ErrHalt)
+	case !r.Confirmed || !r.Reconciled:
+		return cur, "", fmt.Errorf("%w: resume needs the owner's confirmation and a passed reconciliation", ErrHalt)
 	}
 	return r.To, AuditResume, nil
 }

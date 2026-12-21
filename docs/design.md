@@ -39,35 +39,32 @@
 - 커밋 작성자 메일 주소는 개인 주소 대신 GitHub의 noreply 주소로 통일했다(`--mailmap`). 공개 저장소의 기록에 개인 메일을 새로 싣지 않기 위해서다.
 - 올리기 전에 남은 기록 전체(커밋 56개, blob 542개)를 검사했다: gitleaks 8.21.2는 0건. 따로 돌린 검사에서 이메일은 `a@example.com` 같은 예시뿐, 계좌번호 모양은 테스트 자리표시자(`12345678-01`)뿐, 사설·tailnet IP와 호스트 이름은 없었고(`ser8`이라는 낱말만 분석 문서에 있음), 키·토큰 모양의 문자열은 API 경로와 XBRL 태그 이름뿐이었다. 지금은 없는 보유·매매 기록 기능의 옛 테스트도 지어낸 값(수량 1, 가격 100)만 쓴다.
 
-## 4. 로그인
+## 4. 접근: tailnet 로그인
 
-소유자 한 사람이 쓰는 서비스다. 대시보드의 로그인을 가져오지 않고 새로 썼다. 구현은 `internal/auth`, 계약은 `architecture.md` 3절이다.
+소유자 한 사람이 쓰는 서비스다. 처음에는 전용 Google OAuth 클라이언트로 로그인하고 공개 주소(`stocks.eno74.party`, Cloudflare 터널)로 열었다. 2026-12-21 소유자 결정으로 대시보드(dashboard#135)와 같이 **소유자의 tailnet 안에서만** 열리고 로그인이 없다. 구현은 `internal/auth`와 `cmd/server/main.go`, 계약은 `architecture.md` 3절이다.
 
-| 항목 | 대시보드 | 이 서비스 | 이유 |
-|---|---|---|---|
-| Google 클라이언트 | 대시보드의 것 | 전용 클라이언트(`https://stocks.eno74.party/api/auth/callback` 하나) | 비밀값 분리. 한쪽이 새도 다른 쪽 로그인을 흉내 낼 수 없다 |
-| 범위 | `openid email` + 캘린더 | `openid email`뿐, `access_type=offline` 없음 | 필요한 것은 "누구인가"뿐이다. Google 토큰을 받아도 저장하지 않으므로 봉인 키도 없다 |
-| 허용 목록 | 새 계정을 만들 때만 확인 | 소유자 계정(`STOCKS_OWNER_EMAIL`) 하나. 로그인할 때와 **모든 요청에서** 확인 | 소유자 주소를 바꾸면 이전 계정이 세션 만료(최대 90일)까지 남지 않게 |
-| redirect 주소·origin | `GOOGLE_REDIRECT_URL`, CSRF 검사는 요청의 `Host` 기준 | `STOCKS_PUBLIC_URL` 하나에서 둘 다 계산 | 터널이 넘겨주는 `Host`를 믿지 않는다 |
-| 세션 | 서버 저장, 쿠키 값의 SHA-256만 보관, 30일(연장)·최대 90일 | 같음 | |
-| 쿠키 | `__Host-` 접두어, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, Domain 없음 | 같음(`__Host-stocks_session`, `__Host-stocks_oauth`) | `__Host-`는 `*.eno74.party`의 다른 사이트(대시보드 포함)가 이 쿠키를 심거나 읽지 못하게 한다 |
-| 쓰기 요청 1 | `Origin`이 있으면 같아야 함. 없으면 쿠키가 있을 때만 `Sec-Fetch-Site` 요구 | `Origin`이 같거나, 없으면 `Sec-Fetch-Site: same-origin`. 둘 다 없으면 쿠키와 무관하게 거부 | 이 API에 쓰는 것은 이 페이지뿐이다 |
-| 쓰기 요청 2 | 없음 | 세션에 묶인 CSRF 토큰(`X-CSRF-Token`, HMAC-SHA256(세션 값)) | 1이 뚫려도(브라우저 버그, 같은 사이트의 다른 출처) 세션 쿠키를 읽지 못하면 쓸 수 없다 |
-| 응답 헤더 | `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin` | CSP `default-src 'self'`(인라인·외부 출처 없음), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, HSTS | 뉴스 제목·공시 이름 같은 상위 문자열이 화면에 나온다. 텍스트로만 그리지만 한 겹 더 막는다 |
-| 로그인 요청 제한 | 클라이언트별 분당 20회 | 같음. `CF-Connecting-IP`는 루프백 연결에서만 믿음 | |
+| 항목 | 내용 | 이유 |
+|---|---|---|
+| 주소 | `tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock` → `https://ser8.<tailnet>.ts.net:10000`(`STOCKS_PUBLIC_URL`). 443은 대시보드, 8443은 vaultwarden이 쓴다 | tailnet 밖에서는 닿지 않는다. TLS 인증서는 tailscale이 만든다 |
+| 신원 | `tailscale serve`가 요청마다 붙이는 `Tailscale-User-Login`. 요청이 보낸 같은 이름의 헤더는 tailscale serve가 지우고 다시 쓴다. 태그 기기에는 붙지 않는다 | 로그인·세션·쿠키가 필요 없다 |
+| 헤더를 믿는 곳 | 화면과 API는 **Unix 소켓**(`STOCKS_TAILNET_SOCKET`, 컨테이너 안 `/run/stocks/stocks.sock`)에서만 답한다. 소켓은 0600이고 디렉터리(`/home/apps/stocks/run`)는 apps만 들어갈 수 있으므로 연결할 수 있는 것은 apps와 root(tailscaled)뿐이다. TCP 포트(`127.0.0.1:8092`)는 요약 경로와 디스코드 인터랙션 경로만 답하고 신원 헤더를 보지 않는다. 요약 경로는 로그인 대신 토큰으로 열리므로 소켓에서도 답한다 | rootless 컨테이너 안에서는 연결한 프로세스의 계정을 알 수 없다(pasta로 들어온 연결은 모두 `127.0.0.1`에서 온다). 같은 기계의 다른 계정이나 남아 있는 공개 터널이 `127.0.0.1:8092`로 헤더를 꾸며 보내도 화면에 닿지 않는다 |
+| 허용 | `Tailscale-User-Login`이 정확히 하나이고 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나, 대소문자 무시)과 같을 때만. 아니면 정적 파일까지 모두 403(요약 경로만 토큰으로 열린다) | |
+| 계정 | 그 로그인은 `STOCKS_OWNER_EMAIL`의 계정(`users.email`)을 쓴다. Google 로그인 때 만든 행을 그대로 잇고, 없으면 첫 요청에 만든다 | 관심 종목·논지·거래 원장이 그 계정에 붙어 있다 |
+| 다른 사이트 막기 | tailnet 신원은 쿠키와 달리 어느 사이트가 일으킨 요청에도 실린다(SameSite가 없다). `auth.Guard`: 쓰기는 `Origin`이 `STOCKS_PUBLIC_URL`과 같거나 (없으면) `Sec-Fetch-Site: same-origin`. `/api/` 읽기는 브라우저가 다른 사이트에서 왔다고 표시한 요청이면 주소 이동(`navigate`)만 | 다른 페이지가 API를 이미지·스크립트·fetch로 부를 수 없다 |
+| CSRF 토큰 | 쓰기마다 `X-CSRF-Token`(HMAC-SHA256(프로세스마다 새 키, 로그인)). `GET /api/auth/me`가 준다. 서버가 다시 뜨면 바뀌므로 화면은 거절된 쓰기를 새 토큰으로 한 번만 다시 보낸다 | 출처 검사가 뚫려도(브라우저 버그) 토큰을 읽지 못하면 쓸 수 없다 |
+| 응답 헤더 | CSP `default-src 'self'`(인라인·외부 출처 없음), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, HSTS | 뉴스 제목·공시 이름 같은 상위 문자열이 화면에 나온다. 텍스트로만 그리지만 한 겹 더 막는다 |
 
-- `SameSite=Lax`인 이유: Google에서 돌아오는 콜백은 다른 사이트에서 시작한 이동이라 `Strict`면 state 쿠키가 실리지 않는다. 세션 쿠키도 `Lax`여야 대시보드의 링크로 들어왔을 때 로그인 상태로 열린다. `Lax`가 남기는 틈(최상위 GET 이동)은 GET이 상태를 바꾸지 않으므로 문제가 되지 않는다.
-- 권한은 두 겹이다. `auth`가 소유자 계정인지 보고, `stocks`가 한 번 더 본다(옮겨 온 코드의 검사를 그대로 둠). 계정별 자료는 관심 종목(과 그것으로 매기는 등급)과 투자 가설이고 모든 SQL이 세션의 `user_id`로 한정한다.
-- 로그아웃은 CSRF 토큰 없이 받는다. 위조돼도 로그아웃될 뿐이고 1의 출처 검사는 그대로 적용된다.
-- 로그는 실패한 단계만 적는다. 이메일, 토큰, 상위 응답 본문은 남기지 않는다.
-- 테스트 로그인(`/dev`, `POST /api/dev/login`)은 `-tags dev` 빌드에만 컴파일된다. 설정으로 켜는 길이 없고, dev 빌드는 루프백 주소에서만 뜨며, 터널이나 프록시를 거친 요청에는 답하지 않는다. CI가 배포용 실행 파일에 이 경로가 없는지 확인한다.
-- 확인하지 못한 것: 실제 Google과의 로그인. 전용 OAuth 클라이언트가 아직 없어 Google을 흉내 낸 테스트 서버로만 흐름을 검증했다(`internal/auth/auth_test.go`).
+- 권한은 두 겹이다. `auth`가 허용된 로그인인지 보고, `stocks`가 소유자 계정인지 한 번 더 본다(옮겨 온 코드의 검사를 그대로 둠). 계정별 자료는 관심 종목(과 그것으로 매기는 등급)과 투자 가설이고 모든 SQL이 계정의 `user_id`로 한정한다.
+- 자동투자의 재개와 실주문 허용은 로그인 시각 대신 그 순간의 명시적 확인을 요구한다: 화면의 확인창에서 사유를 적고 확인한 요청(`{"reason", "confirm": true}`)만 받는다(`trading.md` 6절).
+- 공개 주소에 남는 것은 디스코드 슬래시 명령의 `POST /api/discord/interactions` 하나다(소유자 결정, 디스코드 개발자 포털의 Interactions Endpoint URL이 바뀌지 않게). Cloudflare 터널이 루프백 포트로 넘기고, 그 포트는 터널이 넘긴 요청(`CF-Connecting-IP`·`CF-Ray`)에 이 경로 말고는 404로 답한다. 이 경로는 애플리케이션 키의 Ed25519 서명과 5분 안의 시각으로만 열리고 `Tailscale-User-Login`을 보지 않는다(`trading.md` 6절 '디스코드 명령'). 터널의 경로 자체도 이 경로로 좁힌다(`owner-checklist.md` 15).
+- 로그는 실패한 단계만 적는다. 로그인, 토큰, 상위 응답 본문은 남기지 않는다.
+- 로컬 확인: `-tags dev` 빌드는 TCP 포트에서 같은 기계의 브라우저가 직접 보낸 요청에 `STOCKS_TAILNET_LOGIN`을 붙여 준다(`internal/auth/dev.go`). 설정으로 켜는 길이 없고, dev 빌드는 루프백 주소에서만 뜨며, 터널이나 프록시를 거친 요청에는 붙이지 않는다. CI가 배포용 실행 파일에 dev 코드가 없는지 확인한다.
 
 ## 5. 데이터베이스
 
 - 전용 SQLite 파일(`STOCKS_DB`, 기본 `stocks.db`). 대시보드 DB를 열지 않는다.
 - 스키마는 대시보드의 주식 테이블 정의를 그대로 가져왔다. 운영 데이터를 테이블째 복사할 수 있게 열 이름·순서·제약을 바꾸지 않았다.
-- `users`의 식별자는 Google `sub`다. 전용 OAuth 클라이언트에서도 같은 Google 계정의 `sub`는 같으므로, 이전할 때 계정을 `sub`로 이어 붙일 수 있다(`migration-plan.md`).
+- `users`의 식별자는 Google `sub`였다. 전용 OAuth 클라이언트에서도 같은 Google 계정의 `sub`는 같으므로, 이전할 때 계정을 `sub`로 이어 붙였다(`migration-plan.md`). tailnet 로그인으로 바뀐 뒤에는 계정을 이메일(`STOCKS_OWNER_EMAIL`)로 찾는다(4절).
 - 일일 백업(`VACUUM INTO`, 최근 5개)은 대시보드와 같다.
 
 ## 6. 환경변수
@@ -79,10 +76,11 @@
 | `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `KIS_APP_KEY`, `KIS_APP_SECRET`, `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY`, `FRED_API_KEY`, `ECOS_API_KEY` | 같은 이름 | 값만 옮긴다 |
 | `DASHBOARD_STOCKS_EMAIL` | `STOCKS_OWNER_EMAIL` | 같은 값 |
 | `DASHBOARD_STOCKS_MEMBERS` | 없음 | 구성원 계정은 쓰지 않는다(8절) |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 같은 이름, **다른 값** | 전용 클라이언트 |
-| `GOOGLE_REDIRECT_URL` | `STOCKS_PUBLIC_URL` | origin만 적는다 |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 없음 | 처음에는 전용 클라이언트였고, tailnet 로그인으로 바꾸며 없앴다(4절) |
+| `GOOGLE_REDIRECT_URL` | `STOCKS_PUBLIC_URL` | origin만 적는다(지금은 tailscale serve 주소) |
+| `DASHBOARD_TAILNET_LOGINS`(dashboard#135) | `STOCKS_TAILNET_LOGIN` | 소유자 tailnet 로그인 하나 |
 | `DASHBOARD_DB`, `DASHBOARD_BACKUP_DIR`, `DASHBOARD_WEB_DIR` | `STOCKS_DB`, `STOCKS_BACKUP_DIR`, `STOCKS_WEB_DIR` | |
-| (코드에 고정된 사설망 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092` | 터널만 닿는 루프백 |
+| (코드에 고정된 사설망 주소) | `STOCKS_ADDR`, 기본 `127.0.0.1:8092`, 그리고 `STOCKS_TAILNET_SOCKET` | 루프백 포트는 요약 경로만, 화면은 tailscale serve가 닿는 소켓 |
 | `DASHBOARD_STOCKS_SUMMARY_TOKEN`(전환 스위치 `DASHBOARD_STOCKS_URL`과 함께, dashboard #107) | `STOCKS_SUMMARY_TOKEN` | 요약 API의 Bearer 토큰, 양쪽에 같은 값(7절) |
 | `DASHBOARD_TOKEN_KEY`, `DASHBOARD_ALLOWED_EMAILS`, `DASHBOARD_BROKER_KEY` | 없음 | 저장하는 토큰이 없고, 허용 목록은 `STOCKS_OWNER_EMAIL` 하나다 |
 
@@ -91,9 +89,9 @@
 ## 7. 대시보드와의 경계
 
 - 코드: 서로 import하지 않는다. 공용 코드는 복제했고 이후 따로 바뀐다.
-- 실행: 다른 OS 계정, 다른 systemd 유닛, 다른 환경 파일, 다른 DB, 다른 Google 클라이언트, 다른 쿠키 이름.
-- 브라우저: 출처가 다르다(`dash.eno74.party` 대 `stocks.eno74.party`). 쿠키와 `localStorage`를 같이 쓰지 않는다. 이 서비스는 CORS 헤더를 내지 않으므로 대시보드 페이지의 스크립트가 이 API를 읽을 수 없다.
-- 대시보드에 남길 것(2026-11-29 소유자 결정): 주식 위젯 자리에 `https://stocks.eno74.party`로 가는 링크와 요약 카드. 요약은 아래 API로 받는다. 정리 순서는 `dashboard-cleanup.md`.
+- 실행: 다른 OS 계정, 다른 유닛, 다른 환경 파일, 다른 DB.
+- 브라우저: 출처가 다르다(대시보드는 tailnet 주소의 443, 이 서비스는 10000). `localStorage`를 같이 쓰지 않는다. 이 서비스는 CORS 헤더를 내지 않으므로 대시보드 페이지의 스크립트가 이 API를 읽을 수 없고, 다른 출처에서 온 API 읽기는 거절한다(4절).
+- 대시보드에 남길 것(2026-11-29 소유자 결정): 주식 위젯 자리에 이 서비스로 가는 링크와 요약 카드. 요약은 아래 API로 받는다. 정리 순서는 `dashboard-cleanup.md`.
 - 요약 API(`internal/auth/summary.go`, `internal/stocks/summary.go`): 대시보드 **서버**가 이 서비스의 읽기 전용 엔드포인트 하나를 부른다. 브라우저끼리는 연결하지 않는다.
 
   ```
@@ -107,10 +105,10 @@
   401 토큰 없음·불일치   429 분당 60회 초과   503 꺼짐(토큰 미설정·32자 미만, 또는 소유자 미설정)
   ```
 
-  소유자의 관심 종목 순서대로 최대 20개. 계정을 고르는 인자는 없다(소유자 것만. DB에 다른 계정의 행이 있어도 섞이지 않는다). 쓰기 없음, 세션 쿠키와 무관, 이 경로 하나만 여는 토큰. 대시보드는 지금처럼 소유자 계정에만 보여 줘야 한다(시세를 다른 계정에 보여 주면 `architecture.md` 5절의 약관 문제가 그대로 생긴다).
+  소유자의 관심 종목 순서대로 최대 20개. 계정을 고르는 인자는 없다(소유자 것만. DB에 다른 계정의 행이 있어도 섞이지 않는다). 쓰기 없음, tailnet 로그인과 무관, 이 경로 하나만 여는 토큰. 대시보드 서버는 이 서비스의 주소(`DASHBOARD_STOCKS_URL`: 링크와 요약의 origin, tailnet 주소)로 부른다. 같은 기계의 루프백 포트(`http://127.0.0.1:8092`)도 이 경로만 답한다. 대시보드는 지금처럼 소유자 계정에만 보여 줘야 한다(시세를 다른 계정에 보여 주면 `architecture.md` 5절의 약관 문제가 그대로 생긴다).
 
   - **꺼진 상태가 기본이다.** `STOCKS_SUMMARY_TOKEN`이 없거나 앞뒤 공백을 뺀 길이가 32자 미만이면 어떤 `Authorization`에도 503 `summary not configured`로 답한다(이 저장소의 '미설정은 503' 규칙). 서버는 시작할 때 변수 이름만 적은 한 줄을 로그에 남긴다. 토큰은 `openssl rand -base64 48`(64자)로 만든다.
-  - **인증.** `Authorization: Bearer <토큰>`만 본다(스킴은 대소문자 무시). 서버는 시작할 때 토큰의 SHA-256만 남기고, 받은 값의 SHA-256과 상수 시간으로 비교한다. 쿠키·`X-CSRF-Token`·쿼리 인자는 보지 않으므로 소유자의 세션으로도 열리지 않고, 다른 어느 경로도 이 토큰을 받지 않는다(Bearer를 보내도 401). 토큰과 `Authorization` 헤더는 로그에 남기지 않는다.
+  - **인증.** `Authorization: Bearer <토큰>`만 본다(스킴은 대소문자 무시). 서버는 시작할 때 토큰의 SHA-256만 남기고, 받은 값의 SHA-256과 상수 시간으로 비교한다. `Tailscale-User-Login`·`X-CSRF-Token`·쿼리 인자는 보지 않고, 다른 어느 경로도 이 토큰을 받지 않는다(화면 쪽 소켓에서는 이 경로가 없고, 다른 경로는 Bearer를 보내도 403). 토큰과 `Authorization` 헤더는 로그에 남기지 않는다.
   - **제한.** 클라이언트 주소별 분당 60회, 넘으면 `Retry-After`와 함께 429. 토큰이 틀린 요청도 같은 창에서 센다(추측 횟수 제한). 모든 응답(401·429·503 포함)은 `Cache-Control: no-store`다.
   - **값.** `changeRate`는 **퍼센트**다(1.71 = +1.71%, `/api/stocks/quotes`와 같은 단위). 토스 키가 있으면 `price`·`changeRate`·`name`은 토스 현재가(직전 종가 대비)이고 `asOf`는 그 체결 시각이다. 키가 없거나 토스가 실패했거나 토스가 답하지 않은 종목은 저장된 일봉의 마지막 종가와 그 앞 종가 대비 등락률로 채우고, 그 종가의 시각은 그 날짜의 정규장 마감(국내 15:30 서울, 미국 16:00 뉴욕)으로 본다. `asOf`는 종목들의 시각 중 가장 늦은 것(UTC)이고 지금보다 뒤로는 적지 않는다(장중에 저장된 그날 봉). **모르는 값은 `null`이고 0으로 채우지 않는다**: 저장된 종가가 없으면 `price`·`changeRate`, 종가가 하루치뿐이면 `changeRate`, 소유자의 등급 행이 없으면 `grade`, 가격이 하나도 없으면 `asOf`. `name`은 토스가 알려 준 이름이고, 키가 없는 동안에는 저장된 종목 이름이 없어 `symbol`과 같다.
   - `weather`는 시장 날씨(`/api/stocks/market-weather`)의 `clear`·`partly-cloudy`·`rain`을 `clear`·`partly`·`rain`으로 옮긴 것이고, 신호가 다 모이지 않았으면 `null`이다. `grade`는 소유자 계정에 저장된 최신 등급이다.

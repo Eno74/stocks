@@ -153,10 +153,12 @@ const tradingPanelPath = "/#trading"
 
 // discordCommands answers the stocks bot's slash commands /정지, /상태 and /오늘 (docs/trading.md 6)
 // through chat, replying with the trading channel's bot, and registers them in that channel's server in
-// the background. Nil, why logged by variable name only, without the application's public key, the
-// bot token or the trading channel. Without a valid STOCKS_DISCORD_OWNER_ID every command is refused.
-func discordCommands(ctx context.Context, signIn *auth.Server, chat *trading.Chat) http.Handler {
-	if !signIn.DiscordEnabled() {
+// the background. Discord posts them to the public address (the interactions route of the local port,
+// behind the application's signature). Nil, why logged by variable name only, without the
+// application's public key, the bot token or the trading channel. Without a valid
+// STOCKS_DISCORD_OWNER_ID every command is refused.
+func discordCommands(ctx context.Context, access *auth.Server, chat *trading.Chat) http.Handler {
+	if !access.DiscordEnabled() {
 		log.Print("STOCKS_DISCORD_PUBLIC_KEY is empty or not a public key: the Discord commands are off")
 		return nil
 	}

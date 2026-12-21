@@ -8,7 +8,6 @@ import {
   activeAccount,
   canRefresh,
   checkSession,
-  consumeLoginResult,
   getSession,
   subscribeSession,
   watchSession,
@@ -54,9 +53,8 @@ export function startApp(): () => void {
   // Card layouts saved while cards could be moved, hidden and folded, and the cache of the ECOS card that
   // is gone: nothing reads them any more.
   removeStoredValues((key) => key.startsWith('stocks:cards:') || key === 'stocks:cache:economy');
-  consumeLoginResult();
   const unwatchSession = watchSession();
-  // Nothing is fetched for a browser that is not signed in.
+  // Nothing is fetched for a device the server has not let in.
   const guarded = (refresh: Refresher): Refresher => () => (canRefresh() ? refresh() : Promise.resolve(false));
   registerRefreshers({
     stocksMarket: guarded(refreshStocksMarket),

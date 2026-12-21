@@ -82,47 +82,44 @@ export async function getTradingLog(from: string, to: string): Promise<TradingLo
   return body as unknown as TradingLog;
 }
 
-async function changeHalt(path: string, reason: string): Promise<TradingHaltResult> {
-  const response = await request(path, { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify({ reason }) }, true);
+async function changeHalt(path: string, sent: { reason: string; confirm?: true }): Promise<TradingHaltResult> {
+  const response = await request(path, { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify(sent) }, true);
   const body = await readJson(response);
   if (!isRecord(body) || typeof body.changed !== 'boolean' || !isTradingState(body.state)) throw new Error(BAD_SHAPE);
   return { changed: body.changed, state: body.state };
 }
 
-/** POST /api/trading/halt: halts (the default of the route); any session. */
+/** POST /api/trading/halt: halts (the default of the route); the reason may be empty. */
 export function haltTrading(reason: string): Promise<TradingHaltResult> {
-  return changeHalt('/api/trading/halt', reason);
+  return changeHalt('/api/trading/halt', { reason });
 }
 
-/** POST /api/trading/resume: back to active; a sign-in within 15 minutes and a passed reconciliation. */
+/**
+ * POST /api/trading/resume: back to active. Sent only from the owner's confirmation on the page, with
+ * the reason written there (the server refuses a resume without both), and after a passed reconciliation.
+ */
 export function resumeTrading(reason: string): Promise<TradingHaltResult> {
-  return changeHalt('/api/trading/resume', reason);
+  return changeHalt('/api/trading/resume', { reason, confirm: true });
 }
 
-/** Why a halt or a resume failed: the page's words, the server's own reason, and whether signing in again helps. */
+/** Why a halt or a resume failed: the page's words and the server's own reason. */
 export interface TradingFailure {
   message: string;
   reason: string | null;
-  signIn: boolean;
 }
-
-export const RESUME_NEEDS_SIGN_IN = '재개는 로그인한 지 15분 안에만 할 수 있습니다. 다시 로그인한 뒤 재개하세요.';
 
 export function tradingFailure(error: unknown, action: 'halt' | 'resume'): TradingFailure {
   if (!(error instanceof ServerError)) {
-    return { message: error instanceof Error ? error.message : '요청하지 못했습니다.', reason: null, signIn: false };
+    return { message: error instanceof Error ? error.message : '요청하지 못했습니다.', reason: null };
   }
   const { status, reason } = error;
-  if (status === 401) return { message: '로그인이 끝났습니다. 다시 로그인하세요.', reason, signIn: true };
-  if (status === 403 && action === 'resume' && reason?.includes('recent sign-in')) {
-    return { message: RESUME_NEEDS_SIGN_IN, reason, signIn: true };
-  }
-  if (status === 403) return { message: '서버가 요청을 거절했습니다. 페이지를 새로 고친 뒤 다시 시도하세요.', reason, signIn: false };
+  if (status === 400 && action === 'resume') return { message: '재개 사유를 적고 확인하세요.', reason };
+  if (status === 403) return { message: '서버가 요청을 거절했습니다. 페이지를 새로 고친 뒤 다시 시도하세요.', reason };
   if (status === 409 && action === 'resume') {
-    return { message: '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 1분쯤 뒤 다시 시도하세요.', reason, signIn: false };
+    return { message: '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 1분쯤 뒤 다시 시도하세요.', reason };
   }
-  if (status === 503) return { message: '이 서버에서 자동투자가 꺼져 있습니다.', reason, signIn: false };
-  return { message: error.message, reason, signIn: false };
+  if (status === 503) return { message: '이 서버에서 자동투자가 꺼져 있습니다.', reason };
+  return { message: error.message, reason };
 }
 
 // ---- words ----

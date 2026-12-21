@@ -20,7 +20,8 @@ WorkingDirectory=/home/stocks/stocks
 # Settings that are not secret live here. server.env holds the secrets and
 # the accounts; a name set there overrides the same name here, so the
 # template leaves these out.
-Environment=STOCKS_PUBLIC_URL=https://stocks.eno74.party
+# tailscale serve proxies the page to this socket (docs/container-cutover.md 'tailnet').
+Environment=STOCKS_TAILNET_SOCKET=/home/stocks/stocks/data/stocks.sock
 Environment=STOCKS_ADDR=127.0.0.1:8092
 Environment=STOCKS_DB=/home/stocks/stocks/data/stocks.db
 Environment=STOCKS_BACKUP_DIR=/home/stocks/stocks/data/backups

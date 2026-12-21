@@ -31,7 +31,7 @@ jobs:
       - name: The production binary holds no dev code
         run: |
           go build -trimpath -o "$RUNNER_TEMP/server" ./cmd/server
-          for marker in "api/dev/login" "STOCKS_DEMO" "demo@example.com"; do
+          for marker in "DEV BUILD" "STOCKS_DEMO" "demo@example.com"; do
             if grep -a -q "$marker" "$RUNNER_TEMP/server"; then
               echo "the production binary contains dev code ($marker)"; exit 1
             fi

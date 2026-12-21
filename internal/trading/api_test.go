@@ -12,13 +12,11 @@ import (
 	"time"
 )
 
-// apiRig serves the API of a rig's engine as the signed-in owner (user 7), whose sign-in is recent
-// while recent is set.
+// apiRig serves the API of a rig's engine as the owner (user 7).
 type apiRig struct {
 	*rig
-	api    *API
-	h      http.Handler
-	recent bool
+	api *API
+	h   http.Handler
 }
 
 func newAPIRig(t *testing.T, alerts *Alerts, sleeves ...Sleeve) *apiRig {
@@ -26,10 +24,8 @@ func newAPIRig(t *testing.T, alerts *Alerts, sleeves ...Sleeve) *apiRig {
 	r := newRig(t, sleeves...)
 	r.cfg.Alerts = alerts
 	r.restart()
-	a := &apiRig{rig: r, recent: true}
-	a.api = NewAPI(r.db, r.e, alerts, func(*http.Request) WebSession {
-		return WebSession{Ref: SessionRef([]byte("made-up token hash")), Recent: a.recent}
-	})
+	a := &apiRig{rig: r}
+	a.api = NewAPI(r.db, r.e, alerts, func(*http.Request) []byte { return IdentityRef("owner@example.com") })
 	a.api.now = func() time.Time { return r.clock }
 	mux := http.NewServeMux()
 	a.api.Register(mux, func(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
@@ -141,33 +137,36 @@ func TestAPIHaltAndResume(t *testing.T) {
 
 	// Before the first tick reconciles, nothing resumes.
 	a.at("2026-12-21 09:59:00")
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusConflict, nil)
+	a.call("POST", "/api/trading/resume", `{"reason":"checked","confirm":true}`, http.StatusConflict, nil)
 	a.quote("A000001", 10_000, time.Second)
 	a.tick()
 	drain(alerts)
 
-	a.recent = false
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusForbidden, nil)
-	a.recent = true
-	a.call("POST", "/api/trading/resume", `{"to":"halted"}`, http.StatusBadRequest, nil)
+	// A resume needs the owner's confirmation with a reason.
+	for _, body := range []string{``, `{}`, `{"reason":"checked"}`, `{"reason":"checked","confirm":false}`, `{"confirm":true}`, `{"reason":"  ","confirm":true}`} {
+		a.call("POST", "/api/trading/resume", body, http.StatusBadRequest, nil)
+	}
+	a.call("POST", "/api/trading/resume", `{"to":"halted","reason":"x","confirm":true}`, http.StatusBadRequest, nil)
 	a.call("POST", "/api/trading/resume", `{"to":"active","extra":1}`, http.StatusBadRequest, nil)
-	a.call("POST", "/api/trading/resume", `{"reason":"`+strings.Repeat("가", maxReason+1)+`"}`, http.StatusBadRequest, nil)
-	a.call("POST", "/api/trading/resume", `{"to":"reducing","reason":"sells first"}`, http.StatusOK, &got)
+	a.call("POST", "/api/trading/resume", `{"reason":"`+strings.Repeat("가", maxReason+1)+`","confirm":true}`, http.StatusBadRequest, nil)
+	if st := a.state(); st.Halt != HaltHalted {
+		t.Fatalf("a refused resume changed the state: %+v", st)
+	}
+	a.call("POST", "/api/trading/resume", `{"to":"reducing","reason":"sells first","confirm":true}`, http.StatusOK, &got)
 	if !got.Changed || got.State.Halt != HaltReducing || got.State.Reason != "sells first" || got.State.ChangedBy != ActorWeb {
 		t.Fatalf("resume to reducing = %+v", got)
 	}
-	// Empty body: active.
-	a.call("POST", "/api/trading/resume", ``, http.StatusOK, &got)
+	// No "to": active.
+	a.call("POST", "/api/trading/resume", `{"reason":"all clear","confirm":true}`, http.StatusOK, &got)
 	if !got.Changed || got.State.Halt != HaltActive {
 		t.Fatalf("resume = %+v", got)
 	}
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusOK, &got)
+	a.call("POST", "/api/trading/resume", `{"reason":"all clear","confirm":true}`, http.StatusOK, &got)
 	if got.Changed {
 		t.Fatalf("resume of an active engine changed it: %+v", got)
 	}
 
-	// A halt only tightens; it needs no recent sign-in.
-	a.recent = false
+	// A halt only tightens; it needs no confirmation.
 	a.call("POST", "/api/trading/halt", `{"to":"active"}`, http.StatusBadRequest, nil)
 	a.call("POST", "/api/trading/halt", `{"to":"reducing"}`, http.StatusOK, &got)
 	a.call("POST", "/api/trading/halt", `{"reason":"check"}`, http.StatusOK, &got)
@@ -175,12 +174,11 @@ func TestAPIHaltAndResume(t *testing.T) {
 		t.Fatalf("halt = %+v", got)
 	}
 	a.call("POST", "/api/trading/halt", `{"to":"reducing"}`, http.StatusConflict, nil)
-	a.recent = true
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusOK, &got)
-	a.call("POST", "/api/trading/resume", `{"to":"reducing"}`, http.StatusConflict, nil)
+	a.call("POST", "/api/trading/resume", `{"reason":"again","confirm":true}`, http.StatusOK, &got)
+	a.call("POST", "/api/trading/resume", `{"to":"reducing","reason":"again","confirm":true}`, http.StatusConflict, nil)
 
-	want := []string{"재개: 신규 매수 정지(REDUCING): 주체: 웹 · 이유: sells first", "재개: 정상(ACTIVE): 주체: 웹",
-		"정지 상태: 신규 매수 정지(REDUCING): 주체: 웹", "정지 상태: 정지(HALTED): 주체: 웹 · 이유: check", "재개: 정상(ACTIVE): 주체: 웹"}
+	want := []string{"재개: 신규 매수 정지(REDUCING): 주체: 웹 · 이유: sells first", "재개: 정상(ACTIVE): 주체: 웹 · 이유: all clear",
+		"정지 상태: 신규 매수 정지(REDUCING): 주체: 웹", "정지 상태: 정지(HALTED): 주체: 웹 · 이유: check", "재개: 정상(ACTIVE): 주체: 웹 · 이유: again"}
 	if got := drain(alerts); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("alerts =\n%s", strings.Join(got, "\n"))
 	}
@@ -392,15 +390,15 @@ func TestPriceText(t *testing.T) {
 }
 
 // POST /api/trading/live is the web half of the live lock: only an engine started in live mode takes
-// it, from a recent sign-in, and it leaves the engine halted.
-func TestAPIAllowsLiveOnlyOnALiveEngineFromARecentSignIn(t *testing.T) {
+// it, with the owner's confirmation, and it leaves the engine halted.
+func TestAPIAllowsLiveOnlyOnALiveEngineWithTheOwnersConfirmation(t *testing.T) {
 	a := newAPIRig(t, nil, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
 	a.at("2026-12-21 10:00:00")
 	if st := a.statusOf(); st.EngineMode != ModePaper {
 		t.Fatalf("engine mode = %q", st.EngineMode)
 	}
 	// A paper engine: nothing to allow.
-	a.call("POST", "/api/trading/live", `{}`, http.StatusConflict, nil)
+	a.call("POST", "/api/trading/live", `{"reason":"x","confirm":true}`, http.StatusConflict, nil)
 
 	l := newLiveRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: hold("A000001", 20)})
 	l.at("2026-12-21 10:00:00")
@@ -409,19 +407,20 @@ func TestAPIAllowsLiveOnlyOnALiveEngineFromARecentSignIn(t *testing.T) {
 		t.Fatalf("status before the permission = %+v", st)
 	}
 	a.call("POST", "/api/trading/live", `{"allow":true}`, http.StatusBadRequest, nil)
-	a.call("POST", "/api/trading/live", `{"reason":"`+strings.Repeat("가", maxReason+1)+`"}`, http.StatusBadRequest, nil)
-	a.recent = false
-	a.call("POST", "/api/trading/live", `{}`, http.StatusForbidden, nil)
+	a.call("POST", "/api/trading/live", `{"reason":"`+strings.Repeat("가", maxReason+1)+`","confirm":true}`, http.StatusBadRequest, nil)
+	a.call("POST", "/api/trading/live", `{"to":"active","reason":"x","confirm":true}`, http.StatusBadRequest, nil)
+	for _, body := range []string{``, `{}`, `{"reason":"made-up reason"}`, `{"confirm":true}`} {
+		a.call("POST", "/api/trading/live", body, http.StatusBadRequest, nil)
+	}
 	if st := l.state(); !st.ChangedAt.IsZero() || l.armed != 0 {
 		t.Fatalf("a refused permission changed the state: %+v", st)
 	}
-	a.recent = true
 	var res changeJSON
-	a.call("POST", "/api/trading/live", `{"reason":"made-up reason"}`, http.StatusOK, &res)
+	a.call("POST", "/api/trading/live", `{"reason":"made-up reason","confirm":true}`, http.StatusOK, &res)
 	if !res.Changed || res.State.Mode != ModeLive || res.State.Halt != HaltHalted || res.State.Reason != "made-up reason" || res.State.ChangedBy != ActorWeb {
 		t.Fatalf("permission = %+v", res)
 	}
-	a.call("POST", "/api/trading/live", ``, http.StatusOK, &res)
+	a.call("POST", "/api/trading/live", `{"reason":"again","confirm":true}`, http.StatusOK, &res)
 	if res.Changed || res.State.Mode != ModeLive {
 		t.Fatalf("a second permission = %+v", res)
 	}
@@ -430,14 +429,14 @@ func TestAPIAllowsLiveOnlyOnALiveEngineFromARecentSignIn(t *testing.T) {
 		t.Fatalf("audit = %+v, %v", audit, err)
 	}
 	// Allowed is not resumed: that waits for the reconciliation.
-	a.call("POST", "/api/trading/resume", `{}`, http.StatusConflict, nil)
+	a.call("POST", "/api/trading/resume", `{"reason":"x","confirm":true}`, http.StatusConflict, nil)
 	if l.armed != 0 || len(l.fake.Requests()) != 0 {
 		t.Fatal("the permission alone reached the broker")
 	}
 
-	off := NewAPI(l.db, nil, nil, func(*http.Request) WebSession { return WebSession{Recent: true} })
+	off := NewAPI(l.db, nil, nil, func(*http.Request) []byte { return IdentityRef("owner@example.com") })
 	rec := httptest.NewRecorder()
-	off.postLive(rec, httptest.NewRequest("POST", "/api/trading/live", strings.NewReader(`{}`)), 7)
+	off.postLive(rec, httptest.NewRequest("POST", "/api/trading/live", strings.NewReader(`{"reason":"x","confirm":true}`)), 7)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("without an engine: %d", rec.Code)
 	}

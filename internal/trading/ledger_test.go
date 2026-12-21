@@ -267,7 +267,7 @@ func TestStateLimitsAndAudit(t *testing.T) {
 	if err != nil || st.Mode != ModeOff || st.Halt != HaltHalted || !st.ChangedAt.IsZero() {
 		t.Fatalf("unsaved state = %+v, %v", st, err)
 	}
-	web := Actor{Kind: ActorWeb, UserID: 3, Session: SessionRef([]byte("made-up token hash"))}
+	web := Actor{Kind: ActorWeb, UserID: 3, Session: IdentityRef("owner@example.com")}
 	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltActive}, web, AuditResume, t0); err != nil {
 		t.Fatal(err)
 	}

@@ -81,7 +81,7 @@ func (l *liveRig) step() {
 
 func (l *liveRig) allow() {
 	l.t.Helper()
-	st, changed, err := l.e.AllowLive(l.ctx, LiveRequest{Actor: webActor, Reason: "made-up reason", RecentLogin: true}, l.clock)
+	st, changed, err := l.e.AllowLive(l.ctx, LiveRequest{Actor: webActor, Reason: "made-up reason", Confirmed: true}, l.clock)
 	if err != nil || !changed || st.Mode != ModeLive || st.Halt != HaltHalted {
 		l.t.Fatalf("allow live = %+v, %v, %v", st, changed, err)
 	}
@@ -133,8 +133,8 @@ func TestLiveEngineBuildsNoOrderCapabilityUntilTheOwnerAllowsIt(t *testing.T) {
 	}
 	for _, r := range []LiveRequest{
 		{Actor: webActor},
-		{Actor: Actor{Kind: ActorAuto}, RecentLogin: true},
-		{Actor: Actor{Kind: ActorDiscord}, RecentLogin: true},
+		{Actor: Actor{Kind: ActorAuto}, Confirmed: true},
+		{Actor: Actor{Kind: ActorDiscord}, Confirmed: true},
 	} {
 		if _, changed, err := l.e.AllowLive(ctx, r, l.clock); !errors.Is(err, ErrLive) || changed {
 			t.Fatalf("allow live by %+v: %v, %v", r, changed, err)
@@ -146,7 +146,7 @@ func TestLiveEngineBuildsNoOrderCapabilityUntilTheOwnerAllowsIt(t *testing.T) {
 	}
 
 	l.allow()
-	if _, changed, err := l.e.AllowLive(ctx, LiveRequest{Actor: webActor, RecentLogin: true}, l.clock); err != nil || changed {
+	if _, changed, err := l.e.AllowLive(ctx, LiveRequest{Actor: webActor, Confirmed: true}, l.clock); err != nil || changed {
 		t.Fatalf("allowing twice: %v, %v", changed, err)
 	}
 	audit, err := l.ledger.Audit(ctx, 10)
@@ -526,7 +526,7 @@ func TestLiveEngineHasNoDefaultLimits(t *testing.T) {
 // A paper engine cannot be told to allow live orders.
 func TestOnlyALiveEngineAllowsLive(t *testing.T) {
 	r := newRig(t, core)
-	if _, changed, err := r.e.AllowLive(context.Background(), LiveRequest{Actor: webActor, RecentLogin: true}, r.clock); !errors.Is(err, ErrLive) || changed {
+	if _, changed, err := r.e.AllowLive(context.Background(), LiveRequest{Actor: webActor, Confirmed: true}, r.clock); !errors.Is(err, ErrLive) || changed {
 		t.Fatalf("allow live on a paper engine: %v, %v", changed, err)
 	}
 	if st := r.state(); st.Mode != ModeOff || !st.ChangedAt.IsZero() {

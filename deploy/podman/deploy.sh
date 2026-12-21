@@ -23,7 +23,7 @@
 # Environment:
 #   DEPLOY_TARGET  ssh destination of the apps account (default apps@localhost);
 #                  "local" runs the remote part as the current user, for tests
-#   DEPLOY_QUADLET, DEPLOY_IMAGE, DEPLOY_HEALTH_URL, DEPLOY_REQUIRED, DEPLOY_REPLACES
+#   DEPLOY_QUADLET, DEPLOY_IMAGE, DEPLOY_HEALTH_URL, DEPLOY_SOCKET, DEPLOY_REQUIRED, DEPLOY_REPLACES
 #                  replace the settings below, for a test copy on another port and name
 set -euo pipefail
 
@@ -52,8 +52,11 @@ root=$(git -C "$dir" rev-parse --show-toplevel)
 quadlet=${DEPLOY_QUADLET:-$dir/stocks.container}
 # Image name in the apps account; this script adds the tags (commit, current, previous).
 IMAGE=${DEPLOY_IMAGE:-localhost/stocks}
-# Answers 200 without a session once the server is up: the page.
-HEALTH_URL=${DEPLOY_HEALTH_URL:-http://127.0.0.1:8092/}
+# The local port, which serves the summary route alone: any HTTP answer (401 without the token) means
+# the server is up. The page is on the tailnet socket, which the script checks exists.
+HEALTH_URL=${DEPLOY_HEALTH_URL:-http://127.0.0.1:8092/api/summary}
+# The socket tailscale serve proxies the page to, under the apps home; empty skips the check.
+SOCKET=${DEPLOY_SOCKET-stocks/run/stocks.sock}
 # Paths under the apps home that the unit needs; this script does not create them.
 REQUIRED=${DEPLOY_REQUIRED-stocks/server.env stocks/data}
 # System unit this container replaces. While it is active, only --install-only runs: both would
@@ -100,8 +103,9 @@ health() {
 	step "health check $HEALTH_URL (up to 60 s)" && return 0
 	local i
 	for i in $(seq 60); do
-		if curl -fs -o /dev/null --max-time 2 "$HEALTH_URL"; then
-			say "healthy after ${i} s"
+		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$HEALTH_URL" || true)
+		if [ "${code:-000}" != 000 ] && { [ -z "$SOCKET" ] || remote "test -S \"\$HOME/$SOCKET\""; }; then
+			say "healthy after ${i} s (HTTP $code${SOCKET:+, tailnet socket present})"
 			return 0
 		fi
 		sleep 1
@@ -169,6 +173,7 @@ step "in $target: $IMAGE:current becomes :previous, $tag becomes :current; other
 step "install $name into $target:~/.config/containers/systemd/ and daemon-reload" || remote "
 	set -e
 	mkdir -p ~/.config/containers/systemd
+	if [ -n \"$SOCKET\" ]; then mkdir -p \"\$HOME/\$(dirname $SOCKET)\" && chmod 700 \"\$HOME/\$(dirname $SOCKET)\"; fi
 	cat > ~/.config/containers/systemd/$name.new
 	mv -f ~/.config/containers/systemd/$name.new ~/.config/containers/systemd/$name
 	systemctl --user daemon-reload

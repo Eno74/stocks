@@ -6,6 +6,9 @@
 -- what the owner's Discord messages said; the trading_* and trade_* tables are the owner's auto-trading
 -- ledger; every other table is market data shared by all accounts.
 
+-- Accounts. google_sub: the account's unique key, the Google subject of an account the former Google
+-- sign-in made, 'tailnet:' and the tailnet login for one made on the tailnet login's first request. The
+-- tailnet login uses the account whose email is STOCKS_OWNER_EMAIL.
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   google_sub TEXT    NOT NULL UNIQUE,
@@ -13,16 +16,9 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 ) STRICT;
 
--- token_hash: SHA-256 of the session cookie value. The cookie itself is not stored.
--- created_at caps renewal: a session never lives past created_at + 90 days.
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash BLOB    PRIMARY KEY,
-  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL DEFAULT 0
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+-- The former Google sign-in's sessions; the page is opened through tailscale serve without one.
+DROP INDEX IF EXISTS sessions_user;
+DROP TABLE IF EXISTS sessions;
 
 -- Stock watchlist of an account; position is the display order and the whole list is replaced on save.
 CREATE TABLE IF NOT EXISTS stock_watchlist (
@@ -918,8 +914,9 @@ CREATE TABLE IF NOT EXISTS trade_pnl_daily (
   PRIMARY KEY (date, book, broker, sleeve)
 ) STRICT, WITHOUT ROWID;
 
--- Changes to a book's trading state, limits and stuck symbols, in order (id): at Unix ms, actor 'web' (a
--- signed-in session: user_id and session, the SHA-256 of the session's token_hash), 'discord' or 'auto'
+-- Changes to a book's trading state, limits and stuck symbols, in order (id): at Unix ms, actor 'web' (the
+-- owner's page: user_id and session, the SHA-256 of the tailnet login, or of the Google sign-in session's
+-- token_hash in rows from before the tailnet), 'discord' or 'auto'
 -- (the server, e.g. a loss limit or a reconciliation mismatch). action 'mode', 'limit', 'halt',
 -- 'reduce', 'resume' or 'release' (a stuck symbol cleared). detail: JSON of what changed. Append-only.
 CREATE TABLE IF NOT EXISTS trading_audit (

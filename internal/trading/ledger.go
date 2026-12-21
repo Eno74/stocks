@@ -165,12 +165,14 @@ type State struct {
 type Actor struct {
 	Kind    ActorKind
 	UserID  int64
-	Session []byte // SessionRef of the signed-in session
+	Session []byte // IdentityRef of the web identity (trading_audit.session)
 }
 
-// SessionRef is what the audit keeps of a session: the SHA-256 of its token hash (sessions.token_hash).
-func SessionRef(tokenHash []byte) []byte {
-	sum := sha256.Sum256(tokenHash)
+// IdentityRef is what the audit keeps of the web identity a change came from: the SHA-256 of its
+// tailnet login. Rows from before the tailnet (the Google sign-in) hold the SHA-256 of their session's
+// token hash instead.
+func IdentityRef(login string) []byte {
+	sum := sha256.Sum256([]byte("tailnet login\n" + login))
 	return sum[:]
 }
 

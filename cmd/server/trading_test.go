@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -130,40 +129,36 @@ func TestStartingWithoutLiveWithdrawsThePermission(t *testing.T) {
 	}
 }
 
-// The owner's halt is audited with the session it came from; a resume needs a sign-in within
-// auth.RecentLogin, then an engine (none runs here).
-func TestTradingHaltAndResumeCarryTheSession(t *testing.T) {
+// The owner's halt is audited with the tailnet login it came from; a resume or an allowing of live
+// orders needs the owner's confirmation with a reason and the CSRF token, then an engine (none runs here).
+func TestTradingHaltAndResumeCarryTheLogin(t *testing.T) {
 	s, db := newTestServer(t, "")
 	h := s.routes()
-	token := session(t, db, "sub-a", "a@example.com")
-	csrf := csrfOf(t, h, token)
+	csrf := csrfOf(t, h)
 	if err := trading.NewLedger(db).SetState(context.Background(), trading.State{Mode: trading.ModePaper, Halt: trading.HaltActive},
 		trading.Actor{Kind: trading.ActorAuto}, trading.AuditMode, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"check"}`, token, ""), http.StatusForbidden)
-	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"check"}`, token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"check"}`, testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"check"}`, testLogin, csrf), http.StatusOK)
 	var ref []byte
 	if err := db.QueryRow(`SELECT session FROM trading_audit WHERE action = 'halt'`).Scan(&ref); err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256([]byte(token))
-	if string(ref) != string(trading.SessionRef(hash[:])) {
-		t.Fatal("the halt's audit row does not hold the session's reference")
+	if string(ref) != string(trading.IdentityRef(testLogin)) {
+		t.Fatal("the halt's audit row does not hold the login's reference")
 	}
 
-	// A fresh sign-in may resume or allow live orders; without an engine there is nothing to do either to.
-	expect(t, do(h, "POST", "/api/trading/resume", `{}`, token, csrf), http.StatusServiceUnavailable)
-	expect(t, do(h, "POST", "/api/trading/live", `{}`, token, ""), http.StatusForbidden)
-	expect(t, do(h, "POST", "/api/trading/live", `{}`, token, csrf), http.StatusServiceUnavailable)
-	// Signed in 20 minutes ago: not recent.
-	if _, err := db.Exec(`UPDATE sessions SET created_at = ?`, shared.NowMillis()-(20*time.Minute).Milliseconds()); err != nil {
-		t.Fatal(err)
+	confirmed := `{"reason":"checked the books","confirm":true}`
+	for _, path := range []string{"/api/trading/resume", "/api/trading/live"} {
+		expect(t, do(h, "POST", path, confirmed, testLogin, ""), http.StatusForbidden)
+		expect(t, do(h, "POST", path, `{"reason":"checked the books"}`, testLogin, csrf), http.StatusBadRequest)
+		expect(t, do(h, "POST", path, `{"confirm":true}`, testLogin, csrf), http.StatusBadRequest)
+		// Confirmed: without an engine there is nothing to do either to.
+		expect(t, do(h, "POST", path, confirmed, testLogin, csrf), http.StatusServiceUnavailable)
 	}
-	expect(t, do(h, "POST", "/api/trading/resume", `{}`, token, csrf), http.StatusForbidden)
-	expect(t, do(h, "POST", "/api/trading/live", `{}`, token, csrf), http.StatusForbidden)
-	if st, err := trading.NewLedger(db).State(context.Background()); err != nil || st.Mode != trading.ModePaper {
+	if st, err := trading.NewLedger(db).State(context.Background()); err != nil || st.Mode != trading.ModePaper || st.Halt != trading.HaltHalted {
 		t.Fatalf("saved state = %+v, %v", st, err)
 	}
 }

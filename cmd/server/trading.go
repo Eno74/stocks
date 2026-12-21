@@ -175,12 +175,8 @@ func marketCalendar(db *sql.DB, tc *toss.Client, alerts *trading.Alerts) *tradin
 	return trading.NewCalendarRefresher(db, trading.TossCalendarDay(tc.Market()), trading.CalendarSourceToss, alerts)
 }
 
-// webSession is what the trading API reads of a request's session: its audit reference and whether
-// it signed in recently (auth.RecentLogin).
-func webSession(r *http.Request) trading.WebSession {
-	s, _ := auth.SessionOf(r)
-	return trading.WebSession{Ref: trading.SessionRef(s.TokenHash), Recent: s.Recent(time.Now())}
-}
+// webIdentity is the audit reference of the tailnet login of a request that passed auth.Authed.
+func webIdentity(r *http.Request) []byte { return trading.IdentityRef(auth.LoginOf(r)) }
 
 // tradingDaily reads the strategies' total-return closes from market's Yahoo history.
 func tradingDaily(market *stocks.Server) trading.DailyFunc {

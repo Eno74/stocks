@@ -1,20 +1,24 @@
 // Requests to the server that served this page (same origin, /api/...). Errors
 // carry only a fixed description and the HTTP status; the response body is
 // never read into an error or a log, except the plain-text reason this server
-// gives for refusing a request that asks for it (`withReason`), which the
-// trading panel shows.
+// gives for refusing a request: a 403's is compared with the server's own
+// refusals of the tailnet login and the CSRF token, and any is kept for a
+// request that asks for it (`withReason`), which the trading panel shows.
 import { isNum, isRecord } from './guards.ts';
 import type { Account, RatePoint } from './model.ts';
 
 export const TIMEOUT_MS = 10_000;
-export const LOGIN_PATH = '/api/auth/login';
 const ACCOUNT_PATH = '/api/auth/me';
 const CSRF_HEADER = 'X-CSRF-Token';
+/** The server's reasons (internal/auth) for refusing a tailnet login and a CSRF token. */
+const LOGIN_REFUSED = 'tailnet login not allowed';
+const CSRF_REFUSED = 'missing or wrong CSRF token';
 
-let unauthorizedHandler: (() => void) | null = null;
+let deniedHandler: (() => void) | null = null;
 
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
-  unauthorizedHandler = handler;
+/** Called when the server refuses this device's tailnet login. */
+export function setDeniedHandler(handler: (() => void) | null): void {
+  deniedHandler = handler;
 }
 
 /**
@@ -55,8 +59,8 @@ function send(path: string, init: RequestInit): Promise<Response> {
 }
 
 /**
- * The session's CSRF token (GET /api/auth/me). The server refuses every write without it; it is
- * kept in memory only and fetched again after a reload.
+ * The CSRF token (GET /api/auth/me). The server refuses every write without it; it is kept in memory
+ * only and fetched again after a reload, and once more when the server refused it (a restart changes it).
  */
 let csrf: string | null = null;
 
@@ -70,7 +74,7 @@ function isRead(init: RequestInit): boolean {
 }
 
 /** `withReason` keeps the server's plain-text reason of a refusal on the ServerError. */
-export async function request(path: string, init: RequestInit, withReason = false): Promise<Response> {
+export async function request(path: string, init: RequestInit, withReason = false, retried = false): Promise<Response> {
   const read = isRead(init);
   let response: Response;
   try {
@@ -90,9 +94,18 @@ export async function request(path: string, init: RequestInit, withReason = fals
     // The kind tells apart a timeout (TimeoutError), a cancelled request (AbortError) and a network failure (TypeError).
     throw new Error(`서버에 연결할 수 없습니다. (${err instanceof Error ? err.name : 'unknown'})`);
   }
-  if (response.status === 401) {
-    csrf = null;
-    unauthorizedHandler?.();
+  if (response.status === 403) {
+    const reason = await reasonOf(response);
+    if (reason === CSRF_REFUSED && !read && !retried) {
+      // The server refused the token before acting: a write is safe to send again with a fresh one.
+      csrf = null;
+      return request(path, init, withReason, true);
+    }
+    if (reason === LOGIN_REFUSED) {
+      csrf = null;
+      deniedHandler?.();
+    }
+    throw new ServerError(response.status, withReason ? reason : null);
   }
   if (!response.ok) throw new ServerError(response.status, withReason ? await reasonOf(response) : null);
   return response;
@@ -118,31 +131,19 @@ export function isAccount(value: unknown): value is Account {
     value.id > 0 && typeof value.email === 'string';
 }
 
-/** The signed-in account, or null without a session. Also learns the session's CSRF token. */
+/** The account of this device's tailnet login, or null when the server refuses the login. Also learns the CSRF token. */
 export async function getAccount(): Promise<Account | null> {
   let response: Response;
   try {
     response = await request(ACCOUNT_PATH, { headers: JSON_HEADERS });
   } catch (error) {
-    if (error instanceof ServerError && error.status === 401) return null;
+    if (error instanceof ServerError && error.status === 403) return null;
     throw error;
   }
   const body = await readJson(response);
   if (!isRecord(body) || !isAccount(body) || typeof body.csrf !== 'string') throw new Error(BAD_SHAPE);
   csrf = body.csrf;
   return { id: body.id, email: body.email };
-}
-
-/** Ends this session. Sent directly: the server asks no CSRF token for it. */
-export async function logout(): Promise<void> {
-  let response: Response;
-  try {
-    response = await send('/api/auth/logout', { method: 'POST' });
-  } catch (err) {
-    throw new Error(`서버에 연결할 수 없습니다. (${err instanceof Error ? err.name : 'unknown'})`);
-  }
-  if (response.status !== 204) throw new ServerError(response.status);
-  csrf = null;
 }
 
 // ---- Bank of Korea ECOS ----

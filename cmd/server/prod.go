@@ -6,10 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"os"
 	"strings"
 
-	"stocks/internal/auth"
 	"stocks/internal/brokerapi/toss"
 	"stocks/internal/stocks"
 	"stocks/internal/trading"
@@ -51,10 +51,14 @@ func armLive(tc *toss.Client) (func() (trading.Adapter, error), error) {
 	}, nil
 }
 
-// checkBuild refuses to start a production build that could not sign anyone in.
-func checkBuild(signIn *auth.Server) error {
-	if !signIn.Configured() {
-		return errors.New("missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET")
+// checkBuild refuses to start a production build that nobody could open: the page is served on the
+// tailnet socket alone.
+func checkBuild(socket string) error {
+	if socket == "" {
+		return errors.New("STOCKS_TAILNET_SOCKET is empty: the page would be served nowhere")
 	}
 	return nil
 }
+
+// localHandler is what the local port serves: the summary and the Discord interactions (localRoutes).
+func localHandler(s *server) http.Handler { return s.localRoutes() }

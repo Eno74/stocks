@@ -9,7 +9,6 @@ import {
   modeLabel,
   modeShort,
   reasonLabel,
-  RESUME_NEEDS_SIGN_IN,
   resumeTrading,
   sp500Label,
   tradingFailure,
@@ -88,17 +87,37 @@ describe('trading requests', () => {
     expect(headers?.['X-CSRF-Token']).toBe('made-up-csrf');
   });
 
-  it('shows the server reason of a resume refused for an old sign-in, and asks to sign in again', async () => {
-    // What Go's http.Error sends: plain text, not JSON.
-    server(() => new Response('resume needs a recent sign-in\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
-    const error = await resumeTrading('').catch((err: unknown) => err);
-    expect(tradingFailure(error, 'resume')).toEqual({ message: RESUME_NEEDS_SIGN_IN, reason: 'resume needs a recent sign-in', signIn: true });
+  it('resumes only with the confirmation and the reason', async () => {
+    const calls = server(() => Response.json({ changed: true, state }));
+    await resumeTrading('점검 끝');
+    expect(calls[0]?.path).toBe('/api/trading/resume');
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ reason: '점검 끝', confirm: true });
   });
 
-  it('tells a refused CSRF token from an old sign-in', async () => {
-    server(() => new Response('missing or wrong CSRF token\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
-    const failure = tradingFailure(await resumeTrading('').catch((err: unknown) => err), 'resume');
-    expect(failure.signIn).toBe(false);
+  it('sends a write again once with a fresh CSRF token after the server refused the token', async () => {
+    let tokens = 0;
+    const sent: (string | undefined)[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/auth/me') {
+        tokens += 1;
+        return Response.json({ id: 1, email: 'a@example.com', csrf: `made-up-csrf-${tokens}` });
+      }
+      const csrf = (init?.headers as Record<string, string> | undefined)?.['X-CSRF-Token'];
+      sent.push(csrf);
+      // The server restarted: only the token it issued last is its own.
+      return csrf === `made-up-csrf-${tokens}`
+        ? Response.json({ changed: true, state })
+        : new Response('missing or wrong CSRF token\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }));
+    expect((await haltTrading('점검')).changed).toBe(true);
+    // The earlier tests left the token of another server in memory.
+    expect(sent).toEqual(['made-up-csrf', 'made-up-csrf-1']);
+  });
+
+  it('does not repeat a write the server refused for its CSRF token twice', async () => {
+    const calls = server(() => new Response('missing or wrong CSRF token\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    const failure = tradingFailure(await resumeTrading('점검').catch((err: unknown) => err), 'resume');
+    expect(calls).toHaveLength(2);
     expect(failure.reason).toBe('missing or wrong CSRF token');
   });
 

@@ -35,7 +35,7 @@ func discordRig(t *testing.T, key string) (http.Handler, ed25519.PrivateKey, *in
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := New(db, Config{PublicURL: testOrigin, Allowed: func(string) bool { return true }, DiscordPublicKey: key})
+	s, err := New(db, Config{PublicURL: testOrigin, Login: testLogin, Account: testAccount, DiscordPublicKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}

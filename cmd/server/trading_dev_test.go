@@ -40,10 +40,10 @@ func TestDemoTrading(t *testing.T) {
 	if engine == nil || alerts != nil || run {
 		t.Fatalf("demo trading: engine %v, alerts %v, run %v", engine != nil, alerts != nil, run)
 	}
-	s.trading = trading.NewAPI(db, engine, nil, webSession)
+	s.trading = trading.NewAPI(db, engine, nil, webIdentity)
 	h := s.routes()
-	token := session(t, db, "sub-a", "a@example.com")
-	csrf := csrfOf(t, h, token)
+	token := testLogin
+	csrf := csrfOf(t, h)
 
 	rec := do(h, "GET", "/api/trading/status", "", token, "")
 	expect(t, rec, http.StatusOK)
@@ -84,5 +84,5 @@ func TestDemoTrading(t *testing.T) {
 		t.Fatalf("demo performance = %s", rec.Body.String())
 	}
 	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)
-	expect(t, do(h, "POST", "/api/trading/resume", `{}`, token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/resume", `{"reason":"demo","confirm":true}`, token, csrf), http.StatusOK)
 }

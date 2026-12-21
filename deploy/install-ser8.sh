@@ -11,14 +11,15 @@
 #   2. /home/stocks/stocks with data/, data/backups/, web/ (owner stocks, mode 700)
 #   3. --ssh-key: the deploying account's public key in ~stocks/.ssh/authorized_keys
 #      (scripts/deploy.sh logs in as stocks to swap files)
-#   4. server.env from deploy/server.env.example and tunnel.env, empty, mode 600, only when
-#      missing. An existing file is never read or rewritten; only its owner and mode are set.
-#   5. /etc/systemd/system/stocks.service and stocks-tunnel.service; stocks is enabled, not
-#      started (there is no binary before the first deploy); the tunnel is neither (no token yet)
+#   4. server.env from deploy/server.env.example, empty, mode 600, only when missing. An existing
+#      file is never read or rewritten; only its owner and mode are set.
+#   5. /etc/systemd/system/stocks.service, enabled, not started (there is no binary before the
+#      first deploy). The Cloudflare tunnel unit stocks-tunnel.service of the former public address
+#      is gone; --undo still removes one left behind.
 #   6. /etc/sudoers.d/stocks: the stocks user may run `systemctl restart stocks`, nothing else
 #
-# --undo stops and removes both units and the sudoers file. It keeps the user, its home, the
-# database and both env files; removing those is a separate, deliberate step
+# --undo stops and removes the units and the sudoers file. It keeps the user, its home, the
+# database and the env files; removing those is a separate, deliberate step
 # (docs/owner-checklist.md, "되돌리기").
 set -euo pipefail
 
@@ -81,7 +82,7 @@ if [ "$undo" = 1 ]; then
 	exit 0
 fi
 
-for f in stocks.service stocks-tunnel.service server.env.example; do
+for f in stocks.service server.env.example; do
 	[ -f "$here/$f" ] || { echo "missing $here/$f: run from a checkout of the repository" >&2; exit 1; }
 done
 if [ -n "$key" ]; then
@@ -117,7 +118,7 @@ else
 	echo "skipped (no --ssh-key)"
 fi
 
-echo "--- 4. env files"
+echo "--- 4. env file"
 # Existing files are left as they are: only owner and mode are set, the contents are not read.
 if [ -e "$dir/server.env" ]; then
 	echo "server.env exists; keeping its contents"
@@ -126,21 +127,9 @@ if [ -e "$dir/server.env" ]; then
 else
 	run install -o "$user" -g "$user" -m 600 "$here/server.env.example" "$dir/server.env"
 fi
-if [ -e "$dir/tunnel.env" ]; then
-	echo "tunnel.env exists; keeping its contents"
-	run chown "$user:$user" "$dir/tunnel.env"
-	run chmod 600 "$dir/tunnel.env"
-elif [ "$dry" = 1 ]; then
-	echo "+ write $dir/tunnel.env: TUNNEL_TOKEN= (owner $user, mode 600)"
-else
-	(umask 077 && printf 'TUNNEL_TOKEN=\n' >"$dir/tunnel.env")
-	chown "$user:$user" "$dir/tunnel.env"
-fi
 
-echo "--- 5. units"
-for unit in stocks stocks-tunnel; do
-	run install -o root -g root -m 644 "$here/$unit.service" "$units/$unit.service"
-done
+echo "--- 5. unit"
+run install -o root -g root -m 644 "$here/stocks.service" "$units/stocks.service"
 run "$systemctl" daemon-reload
 run "$systemctl" enable stocks.service
 
@@ -159,7 +148,6 @@ fi
 [ "$dry" = 1 ] && exit 0
 echo "--- result"
 id "$user"
-stat -c '%A %U:%G %n' "$dir" "$dir/data" "$dir/web" "$dir/server.env" "$dir/tunnel.env" "$sudoers"
+stat -c '%A %U:%G %n' "$dir" "$dir/data" "$dir/web" "$dir/server.env" "$sudoers"
 echo "stocks.service: $("$systemctl" is-enabled stocks.service) / $("$systemctl" is-active stocks.service || true)"
-echo "stocks-tunnel.service: $("$systemctl" is-enabled stocks-tunnel.service || true) / $("$systemctl" is-active stocks-tunnel.service || true)"
 echo "next: fill $dir/server.env with sudoedit, then scripts/deploy.sh (docs/owner-checklist.md)"

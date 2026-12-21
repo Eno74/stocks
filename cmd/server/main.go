@@ -1,4 +1,4 @@
-// Command server is the stocks service: sign-in, /api/stocks/* with its market data collectors,
+// Command server is the stocks service: the tailnet login check, /api/stocks/* with its market data collectors,
 // /api/trading/* with the trading engine (paper, or live behind its locks), and the built page.
 // `server backtest ...` runs the grade backtest over a database file instead (with -strategy, the
 // trading strategies' backtest), `server replay ...` runs the trading engine's decision records of a
@@ -31,12 +31,16 @@ import (
 type server struct {
 	webDir string // built page directory; empty serves no page
 
-	auth    *auth.Server   // /api/auth/* and the session check of every other route
+	auth    *auth.Server   // the tailnet login check of every route but the summary
 	stocks  *stocks.Server // /api/stocks/* and the market data collectors
 	trading *trading.API   // /api/trading/*
 	discord http.Handler   // the Discord slash commands; nil when off
 }
 
+// routes is the page and the API, served on the Unix socket tailscale serve proxies to
+// (STOCKS_TAILNET_SOCKET): every request, the page's files included, needs the allowed tailnet login,
+// except the summary, which its token opens (summaryRoute) for the dashboard server at the tailnet
+// address.
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -44,11 +48,10 @@ func (s *server) routes() http.Handler {
 	// would conflict with the "/api/" catch-all.
 	mux.HandleFunc("/", s.serveStatic)
 
-	// Sign-in is one login plus one callback per attempt, limited per client.
-	s.auth.Register(mux, ratelimit.New(20, time.Minute))
+	s.auth.Register(mux)
 	authed := s.auth.Authed
 
-	// Watchlists are per account; the only account that signs in is the owner.
+	// Watchlists are per account; the only account is the owner's.
 	s.stocks.Register(mux, authed)
 	// Auto-trading: its state, the owner's halt and resume, its ledger and limits.
 	s.trading.Register(mux, authed)
@@ -56,24 +59,64 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/economy/indicators", authed(economy.GetIndicators))
 	mux.HandleFunc("GET /api/economy/usdkrw", authed(economy.GetUsdKrwHistory))
 
-	// The stocks bot's slash commands: Discord's servers post them, signed with the application's key,
-	// instead of a page. Without them the route answers 503.
+	// An unknown API path is a 404, never the page.
+	mux.HandleFunc("/api/", http.NotFound)
+
+	page, summary := s.auth.Gate(mux), s.summaryRoute()
+	return s.auth.Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == summaryPath {
+			summary.ServeHTTP(w, r)
+			return
+		}
+		page.ServeHTTP(w, r)
+	}))
+}
+
+// summaryPath is the one route another server reads: the dashboard server's summary card.
+const summaryPath = "/api/summary"
+
+// summaryRoute is the summary card's route: the owner's watchlist, read-only, behind the summary
+// token instead of a tailnet login.
+func (s *server) summaryRoute() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+summaryPath, s.auth.Summary(ratelimit.New(60, time.Minute), s.stocks.GetSummary))
+	mux.HandleFunc("/", http.NotFound)
+	return mux
+}
+
+// localRoutes is what the local port (STOCKS_ADDR) serves in a production build, and nothing else: no
+// tailnet login is ever taken from a TCP connection, whoever made it.
+//   - POST /api/discord/interactions: the stocks bot's slash commands, which Discord posts to the
+//     public address (the Cloudflare tunnel forwards it here), signed with the application's key;
+//   - GET /api/summary, to a client on the same machine only (the dashboard server).
+//
+// A request the tunnel forwarded (cloudflared sets CF-Connecting-IP and CF-Ray on every one) gets the
+// interactions route alone: everything else is not public.
+func (s *server) localRoutes() http.Handler {
 	commands := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "discord commands not configured", http.StatusServiceUnavailable)
 	})
 	if s.discord != nil {
 		commands = s.discord.ServeHTTP
 	}
-	mux.HandleFunc("POST "+auth.DiscordPath, s.auth.Discord(ratelimit.New(60, time.Minute), commands))
+	interactions := s.auth.Discord(ratelimit.New(60, time.Minute), commands)
+	summary := s.summaryRoute()
+	return s.auth.Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == auth.DiscordPath && r.Method == http.MethodPost:
+			interactions(w, r)
+		case r.URL.Path == summaryPath && !viaTunnel(r):
+			summary.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
 
-	// The dashboard server's summary card: the owner's watchlist, read-only, behind the summary
-	// token instead of a session. No other route accepts that token.
-	mux.HandleFunc("GET /api/summary", s.auth.Summary(ratelimit.New(60, time.Minute), s.stocks.GetSummary))
-
-	// An unknown API path is a 404, never the page.
-	mux.HandleFunc("/api/", http.NotFound)
-
-	return s.auth.Guard(mux)
+// viaTunnel reports whether the Cloudflare tunnel forwarded r. Only ever used to refuse: a client that
+// sends these headers itself only shuts itself out.
+func viaTunnel(r *http.Request) bool {
+	return r.Header.Get("CF-Connecting-IP") != "" || r.Header.Get("CF-Ray") != ""
 }
 
 func envOr(key, fallback string) string {
@@ -133,24 +176,25 @@ func run() error {
 		return err
 	}
 	// Errors from here name the variable, never its value.
-	signIn, err := auth.New(db, auth.Config{
-		PublicURL:        os.Getenv("STOCKS_PUBLIC_URL"),
-		ClientID:         os.Getenv("GOOGLE_CLIENT_ID"),
-		ClientSecret:     os.Getenv("GOOGLE_CLIENT_SECRET"),
-		Allowed:          market.Allowed,
-		SummaryToken:     os.Getenv("STOCKS_SUMMARY_TOKEN"),
+	access, err := auth.New(db, auth.Config{
+		PublicURL:    os.Getenv("STOCKS_PUBLIC_URL"),
+		Login:        os.Getenv("STOCKS_TAILNET_LOGIN"),
+		Account:      os.Getenv("STOCKS_OWNER_EMAIL"),
+		SummaryToken: os.Getenv("STOCKS_SUMMARY_TOKEN"),
+		// The Discord slash commands' route, the one public path (through the Cloudflare tunnel).
 		DiscordPublicKey: os.Getenv("STOCKS_DISCORD_PUBLIC_KEY"),
 	})
 	if err != nil {
-		return fmt.Errorf("STOCKS_PUBLIC_URL: %w", err)
+		return err
 	}
-	if err := checkBuild(signIn); err != nil {
+	socket := os.Getenv("STOCKS_TAILNET_SOCKET")
+	if err := checkBuild(socket); err != nil {
 		return err
 	}
 	if !market.Enabled() {
-		log.Print("STOCKS_OWNER_EMAIL is empty: nobody can sign in")
+		log.Print("STOCKS_OWNER_EMAIL is empty: nobody can use the page")
 	}
-	if !signIn.SummaryEnabled() {
+	if !access.SummaryEnabled() {
 		log.Print("STOCKS_SUMMARY_TOKEN is empty or shorter than 32 characters: GET /api/summary is off")
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
@@ -165,7 +209,7 @@ func run() error {
 		go loop(ctx)
 	}
 	// The API takes book B's daily summary before the engine checks.
-	api := trading.NewAPI(db, engine, alerts, webSession)
+	api := trading.NewAPI(db, engine, alerts, webIdentity)
 	api.MinDays = abMinDays()
 	if alerts != nil {
 		go alerts.Run(ctx)
@@ -180,35 +224,84 @@ func run() error {
 	if weekly := weeklyReview(market, api, os.Getenv("STOCKS_PUBLIC_URL")); weekly != nil {
 		go weekly(ctx)
 	}
-	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: signIn, stocks: market, trading: api,
-		discord: discordCommands(ctx, signIn, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
-	// Timeouts stop slow clients from holding connections. WriteTimeout covers the slowest answer,
-	// a first disclosure fetch; the live price stream sets its own deadline per event.
-	srv := &http.Server{
-		Handler:           s.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	listener, err := net.Listen("tcp", addr)
+	s := &server{webDir: envOr("STOCKS_WEB_DIR", defaultWebDir), auth: access, stocks: market, trading: api,
+		discord: discordCommands(ctx, access, api.Chat(tradingLink(os.Getenv("STOCKS_PUBLIC_URL"))))}
+
+	local, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	log.Printf("listening on %s", listener.Addr())
-	served := make(chan error, 1)
-	go func() { served <- srv.Serve(listener) }()
+	servers := []*http.Server{newHTTPServer(localHandler(s))}
+	listeners := []net.Listener{local}
+	log.Printf("listening on %s", local.Addr())
+	if socket != "" {
+		tailnet, err := listenSocket(socket)
+		if err != nil {
+			_ = local.Close()
+			return fmt.Errorf("STOCKS_TAILNET_SOCKET: %w", err)
+		}
+		servers = append(servers, newHTTPServer(s.routes()))
+		listeners = append(listeners, tailnet)
+		log.Print("listening on STOCKS_TAILNET_SOCKET for tailscale serve")
+	}
+	served := make(chan error, len(servers))
+	for i, srv := range servers {
+		go func() { served <- srv.Serve(listeners[i]) }()
+	}
 
 	select {
 	case err := <-served:
+		for _, srv := range servers {
+			_ = srv.Close()
+		}
 		return err
 	case <-ctx.Done():
 	}
 	// Open price streams never finish on their own; close them after a short wait.
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		log.Printf("shutdown: %v", err)
+	var errs []error
+	for _, srv := range servers {
+		if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("shutdown: %v", err)
+		}
+		errs = append(errs, srv.Close())
 	}
-	return srv.Close()
+	return errors.Join(errs...)
+}
+
+// newHTTPServer serves h. Timeouts stop slow clients from holding connections. WriteTimeout covers
+// the slowest answer, a first disclosure fetch; the live price stream sets its own deadline per event.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
+// listenSocket listens on the Unix socket at path, the address tailscale serve proxies to, replacing
+// the socket a previous run left there. The socket is the owner's alone (0600) and its directory is
+// meant to be too (docs/container-cutover.md): only this account and root, which runs tailscaled, can
+// connect, so a request on it comes from tailscale serve and its Tailscale-User-Login is tailscale's.
+func listenSocket(path string) (net.Listener, error) {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode().Type() != os.ModeSocket {
+			return nil, errors.New("the path exists and is not a socket")
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = l.Close()
+		return nil, err
+	}
+	return l, nil
 }

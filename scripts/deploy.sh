@@ -91,7 +91,7 @@ fi
 echo "--- build $rev"
 g npm --prefix web run build
 g env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$stage/$binary.new" ./cmd/server
-for marker in "api/dev/login" "STOCKS_DEMO" "demo@example.com"; do
+for marker in "DEV BUILD" "STOCKS_DEMO" "demo@example.com"; do
 	if grep -a -q "$marker" "$stage/$binary.new"; then
 		echo "the binary contains dev-only code ($marker); build without -tags dev" >&2
 		exit 1
