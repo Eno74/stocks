@@ -10,7 +10,7 @@ import (
 	"stocks/internal/shared"
 )
 
-// The pool the auto-trading rule picks the judgment sleeve's candidates from each week (docs/trading.md
+// The pool the auto-trading rule picks the stocks sleeve's candidates from each week (docs/trading.md
 // 9 '종목 자동 선정'): the collected stocks, their recent bars with volumes, and their composite grades.
 
 // poolGradeTTL is how long a computation of the pool's grades serves: the grades change after each

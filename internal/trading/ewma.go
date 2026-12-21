@@ -151,7 +151,7 @@ const defaultABMinDays = 126
 // (on, 1 or true; empty or off: no), and trial is cfg with book B's own settings. Its sleeves read
 // STOCKS_TRADING_B_SLEEVES and each kind's STOCKS_TRADING_B_* twin (bookBEnv), so an unset twin keeps
 // book A's value; its adjuster is the EWMA cut unless STOCKS_TRADING_B_ADJUST is off. watch are the
-// judgment sleeve's default candidates. Problems are named by variable only; a value of
+// stocks sleeve's default candidates. Problems are named by variable only; a value of
 // STOCKS_TRADING_BOOK_B that does not read keeps book B off.
 func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems []string) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("STOCKS_TRADING_BOOK_B"))) {
@@ -165,7 +165,7 @@ func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems [
 	trial.Alerts, trial.Adjuster = nil, nil
 	trial.Sleeves, problems = sleevesFrom(bookBEnv("STOCKS_TRADING_SLEEVES"), watch, bookBEnv)
 	if n := KeepCandidates(trial.Sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
-		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
+		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the stocks sleeve: they are left out", n))
 	}
 	PricePools(trial.Sleeves, poolCapital(cfg.Caps))
 	outside := 0

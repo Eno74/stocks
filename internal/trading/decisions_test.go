@@ -412,7 +412,7 @@ func TestStrategyFromRecord(t *testing.T) {
 		{ID: "momentum", Weight: 0.1, Strategy: DualMomentum{Candidates: []string{"A", "C"}, Cash: "B", Months: 12, Top: 1,
 			Credit: CreditRule{Cut: 0.5, Level: 5, Rise: 1}}},
 		{ID: "drift", Weight: 0.1, PositionWeight: 0.2, Strategy: EarningsDrift{Candidates: []string{"Z"}, Hold: 20, Entry: 2}},
-		{ID: "judgment", Weight: 0.1, Strategy: Judgment{Candidates: []string{"A"}, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}},
+		{ID: "stocks", Weight: 0.1, Strategy: Stocks{Candidates: []string{"A"}, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}},
 		{ID: "idle", Weight: 0},
 	}}
 	data, err := json.Marshal(DecisionConfigOf(cfg, PaperDefaults))

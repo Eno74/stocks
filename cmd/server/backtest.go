@@ -44,7 +44,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	f.SetOutput(out)
 	path := f.String("db", envOr("STOCKS_DB", store.DefaultPath), "database file to read, opened read-only")
 	ledgerPath := f.String("out", "", "new database file for the run's ledger; it must not exist")
-	strategy := f.String("strategy", "all", "all (the configured sleeve mix), dca, cash, momentum, drift or judgment")
+	strategy := f.String("strategy", "all", "all (the configured sleeve mix), dca, cash, momentum, drift or stocks")
 	from := f.String("from", "", "first Seoul date, YYYY-MM-DD")
 	to := f.String("to", time.Now().In(shared.Seoul).Format(shared.DateLayout), "last Seoul date, YYYY-MM-DD")
 	capital := f.Float64("capital", trading.PaperDefaults[trading.LimitCapitalKRW], "trading capital in won")
@@ -103,7 +103,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	}
 	trading.PricePools(sleeves, *capital)
 	var pool []string
-	if _, ok := trading.PoolJudgment(sleeves); ok {
+	if _, ok := trading.PoolStocks(sleeves); ok {
 		pool = market.Pool(watch)
 	}
 	cfg := trading.BacktestConfig{Sleeves: sleeves, Capital: *capital, From: *from, To: *to, USDKRW: *usdkrw,
@@ -143,7 +143,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	}
 	// A watchlist stock listed after the run, or never collected, is no candidate of it.
 	if n := trading.KeepCandidates(sleeves, func(s string) bool { return len(data.Prices[s].Bars) > 0 }); n > 0 {
-		fmt.Fprintf(out, "warning: %d candidates of the judgment sleeve have no stored daily bars up to %s and are left out\n", n, *to)
+		fmt.Fprintf(out, "warning: %d candidates of the stocks sleeve have no stored daily bars up to %s and are left out\n", n, *to)
 	}
 
 	run := func(path string, cfg trading.BacktestConfig) (trading.BacktestResult, error) {
@@ -196,21 +196,21 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		printAdjusted(out, adjustedPath, res, *adjusted)
 	}
 	if len(judged) > 0 {
-		fmt.Fprintln(out, "\njudgment: ranked by the price-only grade (momentum as of each day, among today's grade universe), not by "+
+		fmt.Fprintln(out, "\nstocks: ranked by the price-only grade (momentum as of each day, among today's grade universe), not by "+
 			"the stored composite grade; its candidates are today's watchlist (survivorship bias); only filings dated before a day "+
 			"veto on it, and no announced earnings date")
 	}
 	if len(pool) > 0 {
-		fmt.Fprintln(out, "\njudgment pool: the rule picks each week from today's watchlist and grade universe (survivorship bias), by "+
+		fmt.Fprintln(out, "\nstocks pool: the rule picks each week from today's watchlist and grade universe (survivorship bias), by "+
 			"the price-only grade; a stock without stored filings counts as a company that filed nothing adverse")
 	}
 	return nil
 }
 
 // backtestData reads what a backtest of symbols replays up to the Seoul date to from market's store;
-// for judged, the judgment sleeve's candidates, also the grades made from the stored candles alone
+// for judged, the stocks sleeve's candidates, also the grades made from the stored candles alone
 // (the stored grades are not what was stored on a past day) and the notices of the stored filings. A
-// rule-picked judgment sleeve's pool adds its stocks' bars, grades and notices; a pool stock without
+// rule-picked stocks sleeve's pool adds its stocks' bars, grades and notices; a pool stock without
 // stored filings is taken for a company whose filings reach back to its first bar and hold nothing
 // adverse (stored filings cover the watchlist's and the recent picks' only).
 func backtestData(ctx context.Context, market *stocks.Server, symbols, judged, pool []string, to string) (trading.BacktestData, error) {
@@ -409,7 +409,7 @@ func printStrategyBacktest(out io.Writer, strategy, ledgerPath string, cfg tradi
 		sort.Slice(counts, func(i, j int) bool {
 			return counts[i].weeks > counts[j].weeks || counts[i].weeks == counts[j].weeks && counts[i].symbol < counts[j].symbol
 		})
-		fmt.Fprintf(out, "judgment pool: %d weekly picks, %.1f stocks a week, %d stocks picked at least once:", u.Weeks, u.MeanPicks,
+		fmt.Fprintf(out, "stocks pool: %d weekly picks, %.1f stocks a week, %d stocks picked at least once:", u.Weeks, u.MeanPicks,
 			len(counts))
 		for _, c := range counts {
 			fmt.Fprintf(out, " %s(%d)", c.symbol, c.weeks)

@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, Fragment, useEffect, useId, useState } from 'react';
 import { ServerError } from '../lib/api.ts';
 import { formatFixed, formatKrw, formatLargeAmount, formatSigned, MISSING } from '../lib/format.ts';
 import type { TradingUniverse, TradingUniverseWeek } from '../lib/model.ts';
@@ -19,7 +19,7 @@ function weekState(week: TradingUniverseWeek): string {
 }
 
 /**
- * The judgment sleeve's candidates the rule picks each week (docs/trading.md 9 '종목 자동 선정'): the
+ * The stocks sleeve's candidates the rule picks each week (docs/trading.md 9 '종목 자동 선정'): the
  * newest week's ranking with the reviewer's verdicts, and the owner's overrides, which the engine
  * follows within ten minutes without a restart. An override needs a reason; every change is audited.
  */
@@ -30,6 +30,14 @@ export function UniverseCard() {
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // The candidates whose review reason is unfolded under their row.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const reasonId = useId();
+  const fold = (sym: string) => setUnfolded((now) => {
+    const next = new Set(now);
+    if (!next.delete(sym)) next.add(sym);
+    return next;
+  });
   useEffect(() => {
     let current = true;
     getTradingUniverse().then(
@@ -65,13 +73,13 @@ export function UniverseCard() {
 
   if (read.kind !== 'ready' || read.universe === null) {
     return (
-      <Card title="종합 판단 종목">
+      <Card title="종목 판단 후보">
         {read.kind === 'loading' ? (
           <CardState kind="loading">종목 선정을 읽는 중입니다…</CardState>
         ) : read.kind === 'error' ? (
           <CardState kind="error">{read.message}</CardState>
         ) : (
-          <CardState kind="empty">이 서버에는 규칙으로 후보를 고르는 종합 판단 묶음이 없습니다.</CardState>
+          <CardState kind="empty">이 서버에는 규칙으로 후보를 고르는 종목 판단 묶음이 없습니다.</CardState>
         )}
       </Card>
     );
@@ -83,7 +91,7 @@ export function UniverseCard() {
     `등급 ${formatSigned(u.minGrade, 0)} 이상`, `악재 공시 ${u.vetoDays}일`, `상위 ${u.rule.size}개`,
     u.reviewer ? '평가자 있음' : '평가자 없음'].join(' · ');
   return (
-    <Card title="종합 판단 종목" meta={meta}>
+    <Card title="종목 판단 후보" meta={meta}>
       {week === null ? (
         <CardState kind="empty">아직 선정한 주가 없습니다. 거래일이 시작되면(서울 07:00) 그 주의 후보를 고릅니다.</CardState>
       ) : (
@@ -110,8 +118,11 @@ export function UniverseCard() {
                 {week.picks.map((p) => {
                   const review = week.reviews[p.symbol];
                   const override = overrides.get(p.symbol);
+                  const open = unfolded.has(p.symbol);
+                  const rowId = `${reasonId}-${p.symbol}`;
                   return (
-                    <tr key={p.symbol} className={p.picked ? 'is-picked' : undefined}>
+                    <Fragment key={p.symbol}>
+                    <tr className={p.picked ? 'is-picked' : undefined}>
                       <td>{p.rank}</td>
                       <th scope="row" className="is-left">
                         {symbolText(p.symbol, names)}
@@ -124,10 +135,23 @@ export function UniverseCard() {
                       <td className="is-left">{POOL_WHY_LABEL[p.why ?? '']}</td>
                       <td className="is-left">
                         {review === undefined ? (p.picked && u.reviewer ? '평가 없음' : '') : (
-                          <><strong>{review.verdict === 'hold' ? '보류' : '통과'}</strong> {review.reason}</>
+                          <>
+                            <strong>{review.verdict === 'hold' ? '보류' : '통과'}</strong>
+                            <button type="button" className="trading-reason-toggle" aria-expanded={open} aria-controls={rowId}
+                              aria-label={`${symbolText(p.symbol, names)} 평가 이유`}
+                              onClick={() => fold(p.symbol)}>
+                              <span aria-hidden="true">⌄</span>
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>
+                    {review !== undefined && (
+                      <tr id={rowId} className="trading-reason-row" hidden={!open}>
+                        <td colSpan={8} className="is-left trading-reason">{review.reason}</td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -166,7 +190,8 @@ export function UniverseCard() {
       </form>
       {failure !== null && <p className="trading-failure" role="alert">{failure}</p>}
       <p className="stocks-sub trading-foot">
-        매주 수집하는 종목(관심 종목과 등급 비교군) 중 조건을 채운 상위 종목이 후보가 되고, 종합 판단 묶음은 그 안에서 월말 등급으로 삽니다.
+        매주 수집하는 종목(관심 종목과 등급 비교군) 중 조건을 채운 상위 종목이 후보가 되고, 종목 판단 묶음은 그 안에서 월말 등급으로 삽니다.
+        평가의 ⌄를 누르면 그 줄 밑에 평가자의 이유가 펼쳐집니다.
         들고 있는 종목은 규칙에서 빠져도 후보로 남고, 직접 제외한 종목만 팝니다. 평가자의 보류는 그 주 후보에서 빼기만 하며, 직접 포함한 종목은
         보류돼도 남습니다. 덮어쓰기는 재시작 없이 10분 안에 엔진에 반영되고 변경 기록이 남습니다.
       </p>

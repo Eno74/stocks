@@ -45,7 +45,7 @@ type liveArmer func(tc *toss.Client) (func() (trading.Adapter, error), error)
 // references and KRX buy cautions come through the market-data capability of tc, the Toss client
 // stocks uses, so both share its one token; its strategies' daily closes, earnings, grades and filing
 // notices, and the newest stored daily bars it checks, come from market's store, and the KRX symbols'
-// designations from market's KIS quotations when it has KIS keys. The judgment sleeve's candidates are
+// designations from market's KIS quotations when it has KIS keys. The stocks sleeve's candidates are
 // the owner's watchlist as it is at the start. The symbols the configured sleeves read join market's
 // daily collections in every mode, so a backtest has their history (docs/trading.md 11), and the
 // filings a sleeve vetoes on are kept fresh; once an engine runs, so do the symbols its sleeves read
@@ -73,9 +73,9 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	var alerts *trading.Alerts
 	var selector *trading.Selector
 	judged := slices.ContainsFunc(append(slices.Clone(cfg.Sleeves), trial.Sleeves...),
-		func(s trading.Sleeve) bool { j, ok := s.Strategy.(trading.Judgment); return ok && j.Pool == nil })
+		func(s trading.Sleeve) bool { j, ok := s.Strategy.(trading.Stocks); return ok && j.Pool == nil })
 	if err != nil && judged {
-		// Without its candidates the judgment sleeve would sell what it holds.
+		// Without its candidates the stocks sleeve would sell what it holds.
 		log.Printf("read the owner's watchlist: %v: auto-trading is off", err)
 	} else {
 		var b *trading.Config
@@ -84,7 +84,7 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 		}
 		engine, alerts, selector = buildEngine(db, tc, market, publicURL, live, cfg, b, problems, hook)
 		if engine != nil {
-			// A rule-picked judgment sleeve's candidates change by the week: they join the collections
+			// A rule-picked stocks sleeve's candidates change by the week: they join the collections
 			// as they are picked.
 			market.CollectAlsoOf(engine.Symbols)
 		}
@@ -156,7 +156,7 @@ func tradingHistories(got map[string]stocks.PriceHistory) map[string]trading.Pri
 	return out
 }
 
-// poolGrades reads the grades of a rule-picked judgment sleeve: the owner's stored grades of the
+// poolGrades reads the grades of a rule-picked stocks sleeve: the owner's stored grades of the
 // watchlist's stocks, and the pool's composite grades (Server.PoolGrades) of the others.
 func poolGrades(market *stocks.Server) trading.GradesFunc {
 	stored, pool := tradingGrades(market.StoredGrades), tradingGrades(market.PoolGrades)
@@ -232,8 +232,8 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	if trial != nil && mode != trading.ModeLive {
 		trialSleeves = trial.Sleeves
 	}
-	if j, ok := trading.PoolJudgment(cfg.Sleeves, trialSleeves); ok {
-		// The judgment sleeve's candidates are the rule's weekly pick: the grades of stocks beyond the
+	if j, ok := trading.PoolStocks(cfg.Sleeves, trialSleeves); ok {
+		// The stocks sleeve's candidates are the rule's weekly pick: the grades of stocks beyond the
 		// watchlist are the pool's, and the filings of the picks are kept fresh for the entry veto.
 		cfg.Grades = poolGrades(market)
 		selector = trading.NewSelector(db, j, poolSource(market, tc), hook, cfg.Alerts)
@@ -277,7 +277,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 			len(trial.Sleeves))
 	}
 	if selector != nil {
-		log.Print("the judgment sleeve's candidates are the rule's weekly pick from the collected stocks")
+		log.Print("the stocks sleeve's candidates are the rule's weekly pick from the collected stocks")
 	}
 	return engine, cfg.Alerts, selector
 }

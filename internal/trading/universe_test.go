@@ -166,7 +166,7 @@ func newSelectorRig(t *testing.T, review bool) *selectorRig {
 	if review {
 		h = &ReviewHook{URL: hook.URL, Key: key, Link: "https://stocks.example.ts.net"}
 	}
-	j := Judgment{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2, MinTurnover: 10e9, MaxPrice: 100_000, Review: true}}
+	j := Stocks{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2, MinTurnover: 10e9, MaxPrice: 100_000, Review: true}}
 	r.s = NewSelector(db, j, src, h, nil)
 	r.s.now = func() time.Time { return r.clock }
 	r.clock = at(t, shared.Seoul, "2026-12-21 07:01:00")
@@ -305,21 +305,21 @@ func TestSetOverride(t *testing.T) {
 	}
 }
 
-// The engine trades a rule-picked judgment sleeve's candidates without a restart: the pick and the
+// The engine trades a rule-picked stocks sleeve's candidates without a restart: the pick and the
 // overrides join the candidates and the symbols it may trade, a holding stays (and an excluded one may
 // be sold), and before the first read the sleeve has only its holdings.
 func TestEngineComposesThePick(t *testing.T) {
-	j := Judgment{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2, Review: true}}
-	r := newRig(t, Sleeve{ID: "judgment", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
+	j := Stocks{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2, Review: true}}
+	r := newRig(t, Sleeve{ID: "stocks", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
 	view := UniverseView{}
 	reads := 0
 	r.cfg.Pool = func(context.Context) (UniverseView, error) { reads++; return view, nil }
 	r.restart()
 	r.at("2026-12-21 10:00:00")
-	books := map[string]*positions{"judgment": newPositions()}
-	books["judgment"].lots["H000001"] = &lot{currency: "KRW", qty: 3, cost: 30_000, local: 30_000}
+	books := map[string]*positions{"stocks": newPositions()}
+	books["stocks"].lots["H000001"] = &lot{currency: "KRW", qty: 3, cost: 30_000, local: 30_000}
 	r.e.compose(context.Background(), r.clock, books)
-	if got := r.e.Sleeves()[0].Strategy.(Judgment).Candidates; !reflect.DeepEqual(got, []string{"H000001"}) || !r.e.cfg.Universe["H000001"] {
+	if got := r.e.Sleeves()[0].Strategy.(Stocks).Candidates; !reflect.DeepEqual(got, []string{"H000001"}) || !r.e.cfg.Universe["H000001"] {
 		t.Fatalf("before a pick: %v", got)
 	}
 	view = UniverseView{Week: "2026-12-21", Picks: []string{"P000001", "P000002"}, Holds: map[string]string{"P000002": "x"},
@@ -329,7 +329,7 @@ func TestEngineComposesThePick(t *testing.T) {
 		t.Fatalf("the view was read %d times within inputsEvery", reads)
 	}
 	r.e.compose(context.Background(), r.clock.Add(inputsEvery), books)
-	got := r.e.Sleeves()[0].Strategy.(Judgment).Candidates
+	got := r.e.Sleeves()[0].Strategy.(Stocks).Candidates
 	if !reflect.DeepEqual(got, []string{"I000001", "P000001"}) {
 		t.Fatalf("candidates = %v", got)
 	}

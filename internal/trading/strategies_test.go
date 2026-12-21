@@ -575,26 +575,26 @@ func TestEarningsDrift(t *testing.T) {
 	}
 }
 
-// withJudgment is the mix with the judgment sleeve, a tenth out of the cash sleeve's weight.
-const withJudgment = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,judgment:0.10"
+// withStocks is the default mix written out: the stocks sleeve takes a tenth out of the cash sleeve's weight.
+const withStocks = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,stocks:0.10"
 
 func clearSleeveEnv(t *testing.T) {
 	for _, v := range []string{"STOCKS_TRADING_SLEEVES", "STOCKS_TRADING_DCA_SYMBOL", "STOCKS_TRADING_DCA_DAY", "STOCKS_TRADING_DCA_MONTHS",
 		"STOCKS_TRADING_DCA_START", "STOCKS_TRADING_CASH_SYMBOL", "STOCKS_TRADING_MOMENTUM_SYMBOLS", "STOCKS_TRADING_MOMENTUM_TOP",
-		"STOCKS_TRADING_DRIFT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
-		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER",
+		"STOCKS_TRADING_DRIFT_SYMBOLS", "STOCKS_TRADING_STOCKS_SYMBOLS", "STOCKS_TRADING_STOCKS_MAX", "STOCKS_TRADING_STOCKS_MIN_GRADE",
+		"STOCKS_TRADING_STOCKS_VETO_DAYS", "STOCKS_TRADING_STOCKS_EARNINGS_BEFORE", "STOCKS_TRADING_STOCKS_EARNINGS_AFTER",
 		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE",
-		"STOCKS_TRADING_MOMENTUM_FILTER", "STOCKS_TRADING_MOMENTUM_MA_MONTHS", "STOCKS_TRADING_JUDGMENT_UNIVERSE_SIZE",
-		"STOCKS_TRADING_JUDGMENT_MIN_TURNOVER", "STOCKS_TRADING_JUDGMENT_REVIEW"} {
+		"STOCKS_TRADING_MOMENTUM_FILTER", "STOCKS_TRADING_MOMENTUM_MA_MONTHS", "STOCKS_TRADING_STOCKS_UNIVERSE_SIZE",
+		"STOCKS_TRADING_STOCKS_MIN_TURNOVER", "STOCKS_TRADING_STOCKS_REVIEW"} {
 		t.Setenv(v, "")
 	}
-	// The judgment sleeve on the watchlist's candidates, which these tests check; the rule's picks have
+	// The stocks sleeve on the watchlist's candidates, which these tests check; the rule's picks have
 	// tests of their own (universe_test.go).
-	t.Setenv("STOCKS_TRADING_JUDGMENT_UNIVERSE", "watchlist")
+	t.Setenv("STOCKS_TRADING_STOCKS_UNIVERSE", "watchlist")
 }
 
 // The sleeve mix defaults to the owner's choice and its variables change it; what does not read runs
-// no sleeve or leaves a kind out. The judgment sleeve's candidates are the watchlist unless named.
+// no sleeve or leaves a kind out. The stocks sleeve's candidates are the watchlist unless named.
 func TestSleevesFromEnv(t *testing.T) {
 	watch := []string{"A000009", "XXXX"}
 	type sleeve struct {
@@ -612,21 +612,21 @@ func TestSleevesFromEnv(t *testing.T) {
 	}{
 		{name: "defaults", want: []sleeve{
 			{"dca", 0.55, 1, false, []string{"360750"}},
+			{"cash", 0.15, 1, true, []string{"153130"}},
+			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
+			{"drift", 0.05, 0.2, false, []string{}},
+			{"stocks", 0.10, 0.25, false, []string{"A000009", "XXXX"}},
+		}},
+		{name: "without the stocks sleeve", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"}, want: []sleeve{
+			{"dca", 0.55, 1, false, []string{"360750"}},
 			{"cash", 0.25, 1, true, []string{"153130"}},
 			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
 			{"drift", 0.05, 0.2, false, []string{}},
 		}},
-		{name: "with the judgment sleeve", env: map[string]string{"STOCKS_TRADING_SLEEVES": withJudgment}, want: []sleeve{
-			{"dca", 0.55, 1, false, []string{"360750"}},
-			{"cash", 0.15, 1, true, []string{"153130"}},
-			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
-			{"drift", 0.05, 0.2, false, []string{}},
-			{"judgment", 0.10, 0.25, false, []string{"A000009", "XXXX"}},
-		}},
-		{name: "named judgment candidates", env: map[string]string{"STOCKS_TRADING_SLEEVES": "judgment:0.2:0.5",
-			"STOCKS_TRADING_JUDGMENT_SYMBOLS": "A000001,ZZZZ"}, want: []sleeve{{"judgment", 0.2, 0.5, false, []string{"A000001", "ZZZZ"}}}},
-		{name: "a bad judgment rule leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5,judgment:0.2",
-			"STOCKS_TRADING_JUDGMENT_MAX": "0"}, want: []sleeve{{"cash", 0.5, 1, true, []string{"153130"}}}, problems: 1},
+		{name: "named stocks candidates", env: map[string]string{"STOCKS_TRADING_SLEEVES": "stocks:0.2:0.5",
+			"STOCKS_TRADING_STOCKS_SYMBOLS": "A000001,ZZZZ"}, want: []sleeve{{"stocks", 0.2, 0.5, false, []string{"A000001", "ZZZZ"}}}},
+		{name: "a bad stocks rule leaves the kind out", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5,stocks:0.2",
+			"STOCKS_TRADING_STOCKS_MAX": "0"}, want: []sleeve{{"cash", 0.5, 1, true, []string{"153130"}}}, problems: 1},
 		{name: "changed", env: map[string]string{"STOCKS_TRADING_SLEEVES": "cash:0.5, dca:0.3:0.8 drift:0.2",
 			"STOCKS_TRADING_DCA_SYMBOL": "A000001", "STOCKS_TRADING_CASH_SYMBOL": "C000001", "STOCKS_TRADING_DRIFT_SYMBOLS": "ZZZZ YYYY",
 			"STOCKS_TRADING_DCA_START": "2027-03"},
@@ -671,14 +671,14 @@ func TestSleevesFromEnv(t *testing.T) {
 		}
 	}
 	clearSleeveEnv(t)
-	t.Setenv("STOCKS_TRADING_SLEEVES", withJudgment)
+	t.Setenv("STOCKS_TRADING_SLEEVES", withStocks)
 	t.Setenv("STOCKS_TRADING_DCA_START", "2027-03")
 	t.Setenv("STOCKS_TRADING_DCA_DAY", "15")
-	t.Setenv("STOCKS_TRADING_JUDGMENT_MAX", "4")
-	t.Setenv("STOCKS_TRADING_JUDGMENT_MIN_GRADE", "2")
-	t.Setenv("STOCKS_TRADING_JUDGMENT_VETO_DAYS", "60")
-	t.Setenv("STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "5")
-	t.Setenv("STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER", "1")
+	t.Setenv("STOCKS_TRADING_STOCKS_MAX", "4")
+	t.Setenv("STOCKS_TRADING_STOCKS_MIN_GRADE", "2")
+	t.Setenv("STOCKS_TRADING_STOCKS_VETO_DAYS", "60")
+	t.Setenv("STOCKS_TRADING_STOCKS_EARNINGS_BEFORE", "5")
+	t.Setenv("STOCKS_TRADING_STOCKS_EARNINGS_AFTER", "1")
 	got, _ := sleevesFromEnv(watch)
 	if a := got[0].Strategy.(Accumulate); a.Day != 15 || a.Months != 12 || !a.Start.Equal(seoul(t, "2027-03-01 00:00:00")) {
 		t.Fatalf("dca = %+v", a)
@@ -686,16 +686,16 @@ func TestSleevesFromEnv(t *testing.T) {
 	if m := got[2].Strategy.(DualMomentum); m.Top != 1 || m.Credit != (CreditRule{Cut: 0, Level: 5, Rise: 1}) {
 		t.Fatalf("momentum = %+v", m)
 	}
-	want := Judgment{Candidates: watch, Max: 4, MinGrade: 2, VetoDays: 60, Before: 5, After: 1}
-	if j := got[4].Strategy.(Judgment); !reflect.DeepEqual(j, want) {
-		t.Fatalf("judgment = %+v", j)
+	want := Stocks{Candidates: watch, Max: 4, MinGrade: 2, VetoDays: 60, Before: 5, After: 1}
+	if j := got[4].Strategy.(Stocks); !reflect.DeepEqual(j, want) {
+		t.Fatalf("stocks = %+v", j)
 	}
 	clearSleeveEnv(t)
-	t.Setenv("STOCKS_TRADING_SLEEVES", withJudgment)
+	t.Setenv("STOCKS_TRADING_SLEEVES", withStocks)
 	got, _ = sleevesFromEnv(watch)
-	want = Judgment{Candidates: watch, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
-	if j := got[4].Strategy.(Judgment); !reflect.DeepEqual(j, want) {
-		t.Fatalf("the default judgment = %+v", j)
+	want = Stocks{Candidates: watch, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
+	if j := got[4].Strategy.(Stocks); !reflect.DeepEqual(j, want) {
+		t.Fatalf("the default stocks = %+v", j)
 	}
 	if got := FilingSymbols(got); !reflect.DeepEqual(got, watch) {
 		t.Fatalf("filing symbols = %v", got)

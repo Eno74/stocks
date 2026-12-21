@@ -61,7 +61,7 @@ func TestDemoTrading(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 4 || len(st.Sleeves[0].Holdings) != 1 ||
+	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 5 || len(st.Sleeves[0].Holdings) != 1 ||
 		st.Account.Value == nil || len(st.RecentIntents) != 10 || st.RecentIntents[0].State != "accepted" {
 		t.Fatalf("demo status = %s", rec.Body.String())
 	}
@@ -80,7 +80,7 @@ func TestDemoTrading(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &perf); err != nil {
 		t.Fatal(err)
 	}
-	if perf.Account == nil || len(perf.Account.Points) != 4 || perf.Account.Points[3].Kind != "now" || len(perf.Sleeves) != 4 ||
+	if perf.Account == nil || len(perf.Account.Points) != 4 || perf.Account.Points[3].Kind != "now" || len(perf.Sleeves) != 5 ||
 		perf.Benchmark == nil || perf.Benchmark.Symbol != "0DTF01" {
 		t.Fatalf("demo performance = %s", rec.Body.String())
 	}

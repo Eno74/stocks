@@ -69,7 +69,7 @@ func dartImportant(ty, name string) bool {
 }
 
 // dartAdverse is the adverse kind (NoticeOffering, NoticeAudit, NoticeHalt, NoticeDesignation) a
-// report's name stands for, "" for none: what the auto-trading judgment sleeve vetoes entries on
+// report's name stands for, "" for none: what the auto-trading stocks sleeve vetoes entries on
 // (docs/trading.md 9). An audit or review opinion that is not clean or its inquiry, an administrative
 // issue, an investment warning or risk designation, a delisting cause or an unfaithful-disclosure
 // designation (not their release, waiver or exclusion), a trading halt (not its release alone, and not

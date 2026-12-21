@@ -52,7 +52,7 @@ type Dividend struct {
 // BacktestData is what a backtest replays: the bars of every symbol it reads (fills and valuations),
 // their total-return closes (the strategies' Daily), distributions and earnings reports, the daily
 // bars of the market references of the circuit breaker checks by name (backtestReferences), oldest
-// first, and for the judgment sleeve each candidate's grades by trading day (oldest first), the notices
+// first, and for the stocks sleeve each candidate's grades by trading day (oldest first), the notices
 // of its filings and how far those filings reach (ReadAt is not used: a run takes them as read at every
 // tick from From on), and the high-yield spread the dual momentum's credit rule reads by US date,
 // oldest first (each reading shown from when the server would have stored it, storedFrom).
@@ -66,7 +66,7 @@ type BacktestData struct {
 	Notices   []Notice
 	Filings   map[string]FilingCover
 	HighYield []Observation
-	// Pool are the stocks a judgment sleeve whose candidates a rule picks picks from each week (their
+	// Pool are the stocks a stocks sleeve whose candidates a rule picks picks from each week (their
 	// bars, grades, notices and filings in the fields above).
 	Pool []string
 }
@@ -132,7 +132,7 @@ type BacktestResult struct {
 	Universe      *UniverseResult    `json:"universe,omitempty"`
 }
 
-// UniverseResult is what a rule picked for a judgment sleeve over a backtest: how many weeks it picked
+// UniverseResult is what a rule picked for a stocks sleeve over a backtest: how many weeks it picked
 // on, the picks a week on average, and how many weeks each stock was picked.
 type UniverseResult struct {
 	Weeks     int            `json:"weeks"`
@@ -251,7 +251,7 @@ type backtest struct {
 	actions  []MarketAction
 	pins     map[sleeveSymbol]adjustPin
 	adjusted *AdjustResult
-	week     string              // the week of the latest pick of the rule-picked judgment sleeves
+	week     string              // the week of the latest pick of the rule-picked stocks sleeves
 	picks    map[string][]string // that pick, by sleeve
 	universe *UniverseResult
 }
@@ -280,7 +280,7 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	if err := checkSleeves(cfg.Sleeves); err != nil {
 		return BacktestResult{}, fmt.Errorf("%w: %v", ErrBacktest, err)
 	}
-	// A rule-picked judgment sleeve's candidates change each week (repick): the caller's sleeves stay.
+	// A rule-picked stocks sleeve's candidates change each week (repick): the caller's sleeves stay.
 	cfg.Sleeves = slices.Clone(cfg.Sleeves)
 	symbols := SleeveSymbols(cfg.Sleeves)
 	if cfg.Benchmark != "" && !containsString(symbols, cfg.Benchmark) {
@@ -314,7 +314,7 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	if cfg.Adjuster != nil {
 		b.adjusted = &AdjustResult{Signals: []AdjustSign{}}
 	}
-	if _, ok := PoolJudgment(cfg.Sleeves); ok {
+	if _, ok := PoolStocks(cfg.Sleeves); ok {
 		b.universe = &UniverseResult{Picked: map[string]int{}}
 	}
 	b.account[LimitCapitalKRW] = cfg.Capital
@@ -711,7 +711,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	return nil
 }
 
-// repick sets the candidates of each judgment sleeve whose candidates a rule picks: at the first tick
+// repick sets the candidates of each stocks sleeve whose candidates a rule picks: at the first tick
 // of a week (the engine's selector picks once the week's first trading day starts) the rule picks from
 // the pool on what was known at t, and every tick the sleeve's candidates are that pick with the stocks
 // it holds (UniverseView.candidates; no overrides or reviews in a backtest).
@@ -728,7 +728,7 @@ func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Noti
 			}
 		}
 		for _, s := range b.cfg.Sleeves {
-			j, ok := s.Strategy.(Judgment)
+			j, ok := s.Strategy.(Stocks)
 			if !ok || j.Pool == nil {
 				continue
 			}
@@ -744,7 +744,7 @@ func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Noti
 		}
 	}
 	for i, s := range b.cfg.Sleeves {
-		j, ok := s.Strategy.(Judgment)
+		j, ok := s.Strategy.(Stocks)
 		if !ok || j.Pool == nil {
 			continue
 		}

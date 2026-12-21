@@ -26,7 +26,7 @@ func (s *Server) CollectAlso(symbols []string) {
 }
 
 // CollectAlsoOf adds to the daily collections, beside CollectAlso's, the symbols more names at each
-// run: the trading engine's sleeve symbols as they are now, which a rule-picked judgment sleeve changes
+// run: the trading engine's sleeve symbols as they are now, which a rule-picked stocks sleeve changes
 // by the week. more must be safe to call from any goroutine. Call it before Start.
 func (s *Server) CollectAlsoOf(more func() []string) { s.moreTrading = more }
 
@@ -61,7 +61,7 @@ type backfills struct {
 
 // Backfill fetches, soon and in the background, the Toss daily candles and the Yahoo history of
 // symbols: the trading engine asks for the sleeve symbols that have no stored bars yet, such as a new
-// pick of the judgment sleeve, so their buys need not wait for the next market's collection. It does
+// pick of the stocks sleeve, so their buys need not wait for the next market's collection. It does
 // not block; the run skips a symbol it took within backfillRetry. The symbols must also be ones the daily
 // collections fetch (CollectAlso, CollectAlsoOf), or the next Yahoo collection prunes their history.
 func (s *Server) Backfill(symbols []string) {
@@ -149,7 +149,7 @@ func (s *Server) backfill(ctx context.Context, now time.Time) {
 	log.Printf("backfill: %d symbols, %d candle rows written, %d failed, %d yahoo rows written", len(symbols), rows, failed, yrows)
 }
 
-// OwnerWatchlist is the owner's watchlist in its order, the candidates of the judgment sleeve; none
+// OwnerWatchlist is the owner's watchlist in its order, the candidates of the stocks sleeve; none
 // without an owner or before the owner first signed in.
 func (s *Server) OwnerWatchlist(ctx context.Context) ([]string, error) {
 	if s.stocks == nil {

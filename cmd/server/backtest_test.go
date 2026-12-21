@@ -70,7 +70,7 @@ func TestRunStrategyBacktest(t *testing.T) {
 
 	for name, value := range map[string]string{"STOCKS_TRADING_SLEEVES": "", "STOCKS_TRADING_DCA_SYMBOL": "9D0001",
 		"STOCKS_TRADING_CASH_SYMBOL": "9D0002", "STOCKS_TRADING_MOMENTUM_SYMBOLS": "9D0003,9D0004", "STOCKS_TRADING_DRIFT_SYMBOLS": "",
-		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": "", "STOCKS_TRADING_JUDGMENT_SYMBOLS": "",
+		"STOCKS_TRADING_DCA_DAY": "", "STOCKS_TRADING_DCA_MONTHS": "", "STOCKS_TRADING_DCA_START": "", "STOCKS_TRADING_STOCKS_SYMBOLS": "",
 		"STOCKS_TRADING_MOMENTUM_CREDIT_CUT": "", "STOCKS_TRADING_MOMENTUM_CREDIT_LEVEL": "", "STOCKS_TRADING_MOMENTUM_CREDIT_RISE": "",
 		"STOCKS_TRADING_MOMENTUM_FILTER": "", "STOCKS_TRADING_MOMENTUM_MA_MONTHS": ""} {
 		t.Setenv(name, value)
@@ -83,14 +83,14 @@ func TestRunStrategyBacktest(t *testing.T) {
 	}
 	text := out.String()
 	for _, want := range []string{"strategy backtest: all, 2024-12-23..2025-12-19", "benchmark: 9D0001", "\ndca ", "\ncash ",
-		"\nmomentum ", "\ndrift ", "none on 9D0001,9D0002,9D0003,9D0004"} {
+		"\nmomentum ", "\ndrift ", "\nstocks ", "stocks pool: ", "none on 9D0001,9D0002,9D0003,9D0004"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}
 	}
-	// The default mix has no judgment sleeve, and the credit rule is off.
-	if strings.Contains(text, "judgment") || strings.Contains(text, "credit rule") {
-		t.Errorf("a run of the default mix names the judgment sleeve or the credit rule:\n%s", text)
+	// The default mix has the stocks sleeve, and the credit rule is off.
+	if strings.Contains(text, "credit rule") {
+		t.Errorf("a run of the default mix names the credit rule:\n%s", text)
 	}
 
 	// With the credit rule on, a FRED download adds the readings older than the stored ones (a stored
@@ -202,13 +202,13 @@ func TestStrategyBacktestCountsADistributionOnce(t *testing.T) {
 	}
 }
 
-// The judgment sleeve's backtest takes the stored watchlist for its candidates, grades them from the
+// The stocks sleeve's backtest takes the stored watchlist for its candidates, grades them from the
 // stored candles alone among the grade universe and reads their stored filings: the stock whose
 // momentum is ahead of the universe is bought, the one behind it and the one without a company's
 // filings are not, and a watchlist stock without stored bars is left out. Every price and filing is
 // made up, also those under the universe's codes.
-func TestRunJudgmentBacktest(t *testing.T) {
-	t.Setenv("STOCKS_TRADING_JUDGMENT_UNIVERSE", "watchlist")
+func TestRunStocksBacktest(t *testing.T) {
+	t.Setenv("STOCKS_TRADING_STOCKS_UNIVERSE", "watchlist")
 	dir := t.TempDir()
 	src := filepath.Join(dir, "stocks.db")
 	db, err := store.Open(src)
@@ -267,19 +267,19 @@ func TestRunJudgmentBacktest(t *testing.T) {
 	}
 	db.Close()
 
-	for _, name := range []string{"STOCKS_TRADING_JUDGMENT_SYMBOLS", "STOCKS_TRADING_JUDGMENT_MAX", "STOCKS_TRADING_JUDGMENT_MIN_GRADE",
-		"STOCKS_TRADING_JUDGMENT_VETO_DAYS", "STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", "STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER"} {
+	for _, name := range []string{"STOCKS_TRADING_STOCKS_SYMBOLS", "STOCKS_TRADING_STOCKS_MAX", "STOCKS_TRADING_STOCKS_MIN_GRADE",
+		"STOCKS_TRADING_STOCKS_VETO_DAYS", "STOCKS_TRADING_STOCKS_EARNINGS_BEFORE", "STOCKS_TRADING_STOCKS_EARNINGS_AFTER"} {
 		t.Setenv(name, "")
 	}
 	ledger := filepath.Join(dir, "backtest.db")
 	var out bytes.Buffer
-	args := []string{"-db", src, "-out", ledger, "-strategy", "judgment", "-from", "2024-12-21", "-to", "2025-12-19", "-benchmark", "-"}
+	args := []string{"-db", src, "-out", ledger, "-strategy", "stocks", "-from", "2024-12-21", "-to", "2025-12-19", "-benchmark", "-"}
 	if err := runStrategyBacktest(args, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"warning: 1 candidates of the judgment sleeve have no stored daily bars up to 2025-12-19 and are left out",
-		"strategy backtest: judgment, 2024-12-23..2025-12-19", "\njudgment ", "judgment: ranked by the price-only grade", "survivorship bias"} {
+	for _, want := range []string{"warning: 1 candidates of the stocks sleeve have no stored daily bars up to 2025-12-19 and are left out",
+		"strategy backtest: stocks, 2024-12-23..2025-12-19", "\nstocks ", "stocks: ranked by the price-only grade", "survivorship bias"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}

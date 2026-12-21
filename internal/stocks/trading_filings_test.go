@@ -232,7 +232,7 @@ func TestKeepFilings(t *testing.T) {
 	}
 }
 
-// The judgment sleeve's candidates are the owner's watchlist, its grades the owner's stored ones.
+// The stocks sleeve's candidates are the owner's watchlist, its grades the owner's stored ones.
 func TestWatchlistAndStoredGrades(t *testing.T) {
 	ctx := context.Background()
 	s, _ := thesesTestServer(t)

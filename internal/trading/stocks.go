@@ -28,7 +28,7 @@ const (
 	releaseGap   = 30
 )
 
-// Judgment holds the best-graded stocks of Candidates (종합 판단): once a month it ranks them by the
+// Stocks holds the best-graded stocks of Candidates (종목 판단): once a month it ranks them by the
 // composite grade stored before the latest month end (KRX's last session of the month before now;
 // each candidate's newest grade dated before that day, at most gradeSlack days earlier, so both
 // markets' grades of the signal are stored before the month starts and no later grade moves it) and
@@ -50,7 +50,7 @@ const (
 // With a Pool rule, Candidates are not configured: each week the rule picks them from the collected
 // stocks (universe.go) and the engine (or a backtest) sets them before each decision, with the stocks
 // the sleeve holds.
-type Judgment struct {
+type Stocks struct {
 	Candidates []string
 	Max        int
 	MinGrade   int
@@ -60,18 +60,18 @@ type Judgment struct {
 	Pool       *UniverseRule `json:"pool,omitempty"`
 }
 
-func (j Judgment) Name() string { return "judgment" }
+func (j Stocks) Name() string { return "stocks" }
 
 // Version is 2 for a sleeve whose candidates a rule picks, so its signals stay apart from those of the
 // watchlist's candidates.
-func (j Judgment) Version() int {
+func (j Stocks) Version() int {
 	if j.Pool != nil {
 		return 2
 	}
 	return 1
 }
 
-func (j Judgment) Symbols() []string { return append([]string{}, j.Candidates...) }
+func (j Stocks) Symbols() []string { return append([]string{}, j.Candidates...) }
 
 // dayOf is the day number of a 'YYYY-MM-DD' date.
 func dayOf(date string) (int, bool) {
@@ -90,7 +90,7 @@ func gradeBefore(grades []Grade, oldest, end string) (Grade, bool) {
 }
 
 // veto is why symbol, quoted q, may not be entered at s.Now ("" when it may).
-func (j Judgment) veto(s Snapshot, symbol string, q Quote) string {
+func (j Stocks) veto(s Snapshot, symbol string, q Quote) string {
 	if q.Suspended || q.BuyWarning {
 		return "halted"
 	}
@@ -147,7 +147,7 @@ func (j Judgment) veto(s Snapshot, symbol string, q Quote) string {
 	return ""
 }
 
-func (j Judgment) Decide(s Snapshot) Decision {
+func (j Stocks) Decide(s Snapshot) Decision {
 	candidate := map[string]bool{}
 	for _, c := range j.Candidates {
 		candidate[c] = true

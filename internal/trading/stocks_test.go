@@ -13,7 +13,7 @@ import (
 // judgedCandidates are the candidates of judgedSnapshot, best grade first.
 var judgedCandidates = []string{"A000001", "ZZZZ", "A000002", "A000003", "A000004", "YYYY"}
 
-// judgedSnapshot is the judgment sleeve's view on Monday 2027-02-01, the first session after the month
+// judgedSnapshot is the stocks sleeve's view on Monday 2027-02-01, the first session after the month
 // end of Friday 2027-01-29: 1,000,000 won, at most a quarter of it in one stock, and six candidates
 // graded +2, +2, +1, +1, 0 and -1 on the Thursday before, each with filings read an hour ago.
 func judgedSnapshot(t *testing.T) Snapshot {
@@ -34,17 +34,17 @@ func judgedSnapshot(t *testing.T) Snapshot {
 
 // top3 picks three stocks, a quarter of the sleeve each: 5 of A000001, 1 of ZZZZ (140,000 won a share,
 // 110,000 left over) and 8 of A000002 (10,000 left over).
-var top3 = Judgment{Candidates: judgedCandidates, Max: 3, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
+var top3 = Stocks{Candidates: judgedCandidates, Max: 3, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
 
 // The sleeve ranks its candidates by the grade stored before the month end and buys the best ones in
 // equal shares; a later grade, a grade too old, a fund and a missing grade change the ranking only as
 // the rule says.
-func TestJudgmentRanks(t *testing.T) {
+func TestStocksRanks(t *testing.T) {
 	top := map[string]float64{"A000001": 5, "ZZZZ": 1, "A000002": 8}
 	next := map[string]float64{"ZZZZ": 1, "A000002": 8, "A000003": 12}
 	for _, tc := range []struct {
 		name     string
-		j        Judgment
+		j        Stocks
 		change   func(s *Snapshot)
 		targets  map[string]float64
 		leftover float64
@@ -52,9 +52,9 @@ func TestJudgmentRanks(t *testing.T) {
 		partial  bool
 	}{
 		{name: "the three best", j: top3, targets: top, leftover: 120_000},
-		{name: "five of at most a quarter each", j: Judgment{Candidates: judgedCandidates, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3},
+		{name: "five of at most a quarter each", j: Stocks{Candidates: judgedCandidates, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3},
 			targets: map[string]float64{"A000001": 4, "ZZZZ": 1, "A000002": 6, "A000003": 10}, leftover: 80_000},
-		{name: "a higher floor", j: Judgment{Candidates: judgedCandidates, Max: 3, MinGrade: 2, VetoDays: 30, Before: 7, After: 3},
+		{name: "a higher floor", j: Stocks{Candidates: judgedCandidates, Max: 3, MinGrade: 2, VetoDays: 30, Before: 7, After: 3},
 			targets: map[string]float64{"A000001": 5, "ZZZZ": 1}, leftover: 110_000},
 		{name: "grades of the month end and later are not read", j: top3, change: func(s *Snapshot) {
 			s.Grades["A000004"] = append(s.Grades["A000004"], Grade{"2027-01-29", 2, 0.99}, Grade{"2027-02-01", 2, 0.99})
@@ -80,7 +80,7 @@ func TestJudgmentRanks(t *testing.T) {
 		}, targets: map[string]float64{}, rest: "no candidate has a grade stored before the month end and filings of a company"},
 		{name: "no quote of a pick", j: top3, change: func(s *Snapshot) { delete(s.Quotes, "ZZZZ") },
 			targets: map[string]float64{}, rest: "no quote", partial: true},
-		{name: "no candidates", j: Judgment{Max: 3}, change: func(s *Snapshot) { s.Holdings["A000003"], s.Cost["A000003"] = 5, 100_000 },
+		{name: "no candidates", j: Stocks{Max: 3}, change: func(s *Snapshot) { s.Holdings["A000003"], s.Cost["A000003"] = 5, 100_000 },
 			targets: map[string]float64{"A000003": 0}, rest: "no candidates"},
 	} {
 		s := judgedSnapshot(t)
@@ -93,7 +93,7 @@ func TestJudgmentRanks(t *testing.T) {
 
 // A ranked holding that is no pick is sold and so is one the candidates no longer name; a holding that
 // cannot be ranked is held; the buys wait for the room the holdings leave, and a pick is never trimmed.
-func TestJudgmentSellsAndHolds(t *testing.T) {
+func TestStocksSellsAndHolds(t *testing.T) {
 	s := judgedSnapshot(t)
 	s.Holdings = map[string]float64{"A000003": 5, "A000004": 10, "OLD1": 3}
 	s.Cost = map[string]float64{"A000003": 100_000, "A000004": 100_000, "OLD1": 60_000}
@@ -124,7 +124,7 @@ func TestJudgmentSellsAndHolds(t *testing.T) {
 
 // A veto keeps a pick from being entered, and nothing else: its place in the ranking stays, the next
 // candidate does not take it, and a holding under a veto is not sold.
-func TestJudgmentVetoes(t *testing.T) {
+func TestStocksVetoes(t *testing.T) {
 	rest := map[string]float64{"ZZZZ": 1, "A000002": 8}
 	all := map[string]float64{"A000001": 5, "ZZZZ": 1, "A000002": 8}
 	notice := func(symbol string, kind NoticeKind, dates ...string) func(*Snapshot) {
@@ -207,9 +207,9 @@ func TestJudgmentVetoes(t *testing.T) {
 
 // The engine reads the sleeve's grades and notices and orders its picks behind the halt state, the
 // market measures and the risk check like any other sleeve's.
-func TestEngineJudgmentSleeve(t *testing.T) {
-	j := Judgment{Candidates: []string{"A000001", "A000002"}, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
-	r, _, warnings, _ := guardRig(t, Sleeve{ID: "judgment", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
+func TestEngineStocksSleeve(t *testing.T) {
+	j := Stocks{Candidates: []string{"A000001", "A000002"}, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
+	r, _, warnings, _ := guardRig(t, Sleeve{ID: "stocks", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
 	var gradesFrom, noticesFrom string
 	r.cfg.Grades = func(_ context.Context, _ []string, from string) (map[string][]Grade, error) {
 		gradesFrom = from
@@ -245,7 +245,7 @@ func TestEngineJudgmentSleeve(t *testing.T) {
 	step("2027-02-01 10:02:00")
 	got := r.intents()
 	// A fifth of the sleeve's 500,000 won: ten shares.
-	if len(got) != 1 || got[0].Sleeve != "judgment" || got[0].Symbol != "A000001" || got[0].Side != SideBuy || got[0].Quantity != 10 {
+	if len(got) != 1 || got[0].Sleeve != "stocks" || got[0].Symbol != "A000001" || got[0].Side != SideBuy || got[0].Quantity != 10 {
 		t.Fatalf("intents = %+v", got)
 	}
 	var v RiskVerdict
@@ -253,7 +253,7 @@ func TestEngineJudgmentSleeve(t *testing.T) {
 		t.Fatalf("risk = %s, %v", got[0].Risk, err)
 	}
 	signals, err := r.ledger.Signals(context.Background(), r.clock, r.clock.Add(time.Second))
-	if err != nil || len(signals) != 1 || signals[0].Strategy != "judgment" {
+	if err != nil || len(signals) != 1 || signals[0].Strategy != "stocks" {
 		t.Fatalf("signals = %+v, %v", signals, err)
 	}
 	var evidence map[string]float64

@@ -8,7 +8,7 @@ import (
 
 const (
 	// ReviewPath is where the outside reviewer posts its verdicts on a week's candidates of the
-	// auto-trading judgment sleeve, AnswerPath its answers to the owner's Discord questions
+	// auto-trading stocks sleeve, AnswerPath its answers to the owner's Discord questions
 	// (docs/trading.md 9 '평가 거부권').
 	ReviewPath = "/api/trading/universe/reviews"
 	AnswerPath = "/api/trading/answers"

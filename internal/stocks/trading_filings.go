@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The filings side of the auto-trading inputs (docs/trading.md 9): the judgment sleeve vetoes entries on
+// The filings side of the auto-trading inputs (docs/trading.md 9): the stocks sleeve vetoes entries on
 // the adverse filings and the earnings releases of its candidates. Both are read out of the stored
 // disclosure copies (stock_disclosure_fetches), which KeepFilings keeps fresh for those symbols; the
 // reader itself calls no upstream.

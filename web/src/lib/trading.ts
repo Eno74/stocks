@@ -99,8 +99,8 @@ export function isTradingUniverse(v: unknown): v is TradingUniverse {
 }
 
 /**
- * GET /api/trading/universe: the rule's weekly pick of the judgment sleeve's candidates; null when no
- * judgment sleeve picks by rule on this server (503).
+ * GET /api/trading/universe: the rule's weekly pick of the stocks sleeve's candidates; null when no
+ * stocks sleeve picks by rule on this server (503).
  */
 export async function getTradingUniverse(): Promise<TradingUniverse | null> {
   let response: Response;

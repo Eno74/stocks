@@ -230,3 +230,79 @@ func TestOpenGivesTheLedgerBooks(t *testing.T) {
 		}
 	}
 }
+
+// The judgment sleeve's ledger rows go on as the stocks sleeve's: its sleeve and strategy columns and
+// the id quoted in the JSON columns, filled and append-only rows included. A later start changes
+// nothing, and the append-only rules hold again.
+func TestOpenRenamesTheJudgmentSleeve(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO trading_limits VALUES ('B', 'judgment', 'daily_loss', 0.01, 5)`,
+		`INSERT INTO trade_signals (sleeve, strategy, version, mode, as_of, symbol, target_kind, target, evidence, created_at)
+			VALUES ('judgment', 'judgment', 2, 'paper', 1, 'A000001', 'quantity', 3, '{"rank":1}', 1)`,
+		`INSERT INTO trade_intents (client_order_id, sleeve, signal_id, broker, mode, symbol, market, currency, side, order_type,
+				quantity, expected_amount, risk_passed, risk, state, created_at, updated_at)
+			VALUES ('c-1', 'judgment', 1, 'paper', 'paper', 'A000001', 'KR', 'KRW', 'buy', 'market', 3, 300, 1,
+				'{"sleeve":"judgment"}', 'submitting', 2, 2)`,
+		`INSERT INTO trade_order_events (intent_id, sleeve, at, kind, filled_quantity, avg_price, fx) VALUES (1, 'judgment', 3, 'filled', 3, 100, 1)`,
+		`UPDATE trade_intents SET state = 'filled' WHERE id = 1`,
+		`INSERT INTO trade_positions_daily VALUES ('2026-12-18', 'A', 'paper', 'judgment', 'A000001', 'KRW', 3, 100, 300, 101, 1)`,
+		`INSERT INTO trade_pnl_daily VALUES ('2026-12-18', 'A', 'paper', 'judgment', 0, 3, 0, 0, 1000)`,
+		`INSERT INTO trading_audit (at, actor, action, detail) VALUES (5, 'auto', 'limit', '{"sleeve":"judgment"}')`,
+		`INSERT INTO trade_dividends (book, broker, sleeve, symbol, market, currency, ex_date, pay_date, shares, amount, rate, fx, net, at)
+			VALUES ('A', 'paper', 'judgment', 'A000001', 'KR', 'KRW', '2026-12-01', '2026-12-05', 3, 100, 0.154, 1, 253.8, 4)`,
+		`INSERT INTO trade_decision_configs VALUES ('h', '{"sleeves":[{"id":"judgment","strategy":"judgment"},{"id":"dca"}]}', 'e', 1, 1)`,
+		`INSERT INTO trade_decision_inputs VALUES ('i', '{}', 2, 1)`,
+		`INSERT INTO trade_decisions (at, now, broker, mode, sleeve, strategy, version, config, inputs, multiplier, adjust_source,
+				intents, snapshot, output, bytes) VALUES (2, 1, 'paper', 'paper', 'judgment', 'judgment', 2, 'h', 'i', 1, '', 1,
+				'{"leftovers":{"judgment":5}}', '{"note":"judgment of the month"}', 10)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+
+	for start := range 2 {
+		db, err = Open(path)
+		if err != nil {
+			t.Fatalf("start %d: %v", start, err)
+		}
+		for _, c := range judgmentColumns {
+			var stocks, judgment int
+			if err := db.QueryRow(`SELECT count(*) FILTER (WHERE `+c.column+` = 'stocks'), count(*) FILTER (WHERE `+
+				c.column+` = 'judgment') FROM `+c.table).Scan(&stocks, &judgment); err != nil {
+				t.Fatalf("start %d: %s.%s: %v", start, c.table, c.column, err)
+			}
+			if stocks != 1 || judgment != 0 {
+				t.Errorf("start %d: %s.%s has %d stocks and %d judgment rows", start, c.table, c.column, stocks, judgment)
+			}
+		}
+		for q, want := range map[string]string{
+			`SELECT risk FROM trade_intents`:                 `{"sleeve":"stocks"}`,
+			`SELECT detail FROM trading_audit`:               `{"sleeve":"stocks"}`,
+			`SELECT config FROM trade_decision_configs`:      `{"sleeves":[{"id":"stocks","strategy":"stocks"},{"id":"dca"}]}`,
+			`SELECT snapshot || output FROM trade_decisions`: `{"leftovers":{"stocks":5}}{"note":"judgment of the month"}`,
+			`SELECT state FROM trade_intents`:                `filled`,
+		} {
+			var got string
+			if err := db.QueryRow(q).Scan(&got); err != nil || got != want {
+				t.Errorf("start %d: %s = %s, %v; want %s", start, q, got, err, want)
+			}
+		}
+		for _, q := range []string{
+			`UPDATE trade_signals SET sleeve = 'dca'`, `UPDATE trade_intents SET sleeve = 'dca'`,
+			`UPDATE trade_order_events SET sleeve = 'dca'`, `UPDATE trade_decisions SET sleeve = 'dca'`,
+			`UPDATE trading_audit SET detail = '{}'`, `UPDATE trade_dividends SET sleeve = 'dca'`,
+		} {
+			if _, err := db.Exec(q); err == nil {
+				t.Errorf("start %d: %s: no error", start, q)
+			}
+		}
+		db.Close()
+	}
+}
