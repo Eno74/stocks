@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS stock_event_fetches (
 -- symbols, EDGAR for US ones, asked by any session that opens the symbol and by the filing alerts for the
 -- watchlist. items: JSON StockDisclosure[] (filings of the last three years and projected releases).
 -- filer: 0 when the source lists no company under the symbol. fetched_at: Unix seconds; rows not fetched
--- for 60 days are pruned. The copies of the auto-trading judgment sleeve's candidates are fetched again
+-- for 60 days are pruned. The copies of the auto-trading stocks sleeve's candidates are fetched again
 -- every three hours (trading_filings.go): its entry vetoes read them.
 CREATE TABLE IF NOT EXISTS stock_disclosure_fetches (
   symbol     TEXT    NOT NULL PRIMARY KEY,
@@ -1120,7 +1120,7 @@ CREATE TABLE IF NOT EXISTS market_events (
   PRIMARY KEY (kind, market, date, symbol)
 ) STRICT;
 
--- The auto-trading judgment sleeve's candidates picked by a rule each week (internal/trading/universe.go,
+-- The auto-trading stocks sleeve's candidates picked by a rule each week (internal/trading/universe.go,
 -- docs/trading.md 9 '종목 자동 선정'). week: the Monday (Seoul, YYYY-MM-DD) of the trading day the pick was
 -- made on; created_at Unix ms; rule the JSON of the rule's values (size, minTurnover, maxPrice, review,
 -- minGrade, vetoDays, the USD/KRW it priced dollar stocks at). review_due: Unix ms until which the outside

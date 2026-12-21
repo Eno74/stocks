@@ -36,7 +36,7 @@ func newReviewServer(t *testing.T, key string) *server {
 		VALUES (?, 'A000001', 'KR', 1, 2, 0.9, 50000, 5e10, 1, '')`, week); err != nil {
 		t.Fatal(err)
 	}
-	j := trading.Judgment{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &trading.UniverseRule{Size: 1}}
+	j := trading.Stocks{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &trading.UniverseRule{Size: 1}}
 	s.trading.Universe = trading.NewSelector(db, j, trading.PoolSource{}, nil, nil)
 	s.trading.Questions = trading.NewQuestions(db, nil, nil)
 	return s

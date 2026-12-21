@@ -101,7 +101,7 @@ const edgarRecentFilings = 1000
 
 // edgarAdverse is the adverse kind (NoticeOffering, NoticeAudit, NoticeDesignation) of a stored
 // filing by its form and its title, which names the 8-K items (edgarDisclosureTitle), "" for none:
-// what the auto-trading judgment sleeve vetoes entries on (docs/trading.md 9). A late annual or
+// what the auto-trading stocks sleeve vetoes entries on (docs/trading.md 9). A late annual or
 // quarterly report (NT 10-K, NT 10-Q) and Item 4.02 (earlier statements not to be relied on) are the
 // audit kind, Item 1.03 (bankruptcy) and Item 3.01 (failing a listing rule, delisting) the listing
 // kind, Item 3.02 (an unregistered sale of shares) the offering kind. A registered offering (424B,

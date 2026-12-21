@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Grid } from '../layout/Grid.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import {
@@ -46,6 +46,7 @@ import { UniverseCard } from './UniverseCard.tsx';
 import {
   accountEquity,
   auditText,
+  COMMON_GUARDS,
   comparisonVerdict,
   curveStats,
   filterIntents,
@@ -59,6 +60,7 @@ import {
   priceText,
   seoulTime,
   sleeveWeights,
+  STRATEGY_HELP,
   strategyLabel,
   timeline,
   yardstick,
@@ -695,7 +697,7 @@ function WeightsCard({ status, perf }: { status: TradingStatus; perf: TradingPer
                 return (
                   <tr key={w.id}>
                     <th scope="row">{w.id}</th>
-                    <td className="is-left">{strategyLabel(w.strategy)}</td>
+                    <td className="is-left">{strategyLabel(w.strategy)}<StrategyHelpButton strategy={w.strategy} /></td>
                     <td>{w.target === null ? MISSING : percentText(w.target)}</td>
                     <td>{w.actual === null ? MISSING : percentText(w.actual)}</td>
                     <td className="trading-bar-cell">
@@ -718,6 +720,75 @@ function WeightsCard({ status, perf }: { status: TradingStatus; perf: TradingPer
         있습니다. 묶음의 누적 수익은 묶음 자금 대비입니다.
       </p>
     </Card>
+  );
+}
+
+/**
+ * The ? beside a strategy's name: hovering it with a mouse shows what the strategy does (STRATEGY_HELP),
+ * a press (a tap, Enter or Space) pins it until pressed again, a press outside, Escape or a scroll. The
+ * panel is a popover in the top layer, so the scrolling table does not clip it.
+ */
+function StrategyHelpButton({ strategy }: { strategy: string }) {
+  const [shown, setShown] = useState<'closed' | 'hover' | 'pinned'>('closed');
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const open = shown !== 'closed';
+  useEffect(() => {
+    const b = button.current;
+    const p = panel.current;
+    if (!open || b === null || p === null) return;
+    p.showPopover();
+    const r = b.getBoundingClientRect();
+    const gap = 6;
+    p.style.left = `${Math.max(gap, Math.min(r.left, window.innerWidth - p.offsetWidth - gap))}px`;
+    p.style.top = r.bottom + gap + p.offsetHeight <= window.innerHeight
+      ? `${r.bottom + gap}px` : `${Math.max(gap, r.top - gap - p.offsetHeight)}px`;
+    const close = () => setShown('closed');
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    const onPress = (event: PointerEvent) => {
+      if (event.target instanceof Node && !b.contains(event.target) && !p.contains(event.target)) close();
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPress);
+    return () => {
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPress);
+      p.hidePopover();
+    };
+  }, [open]);
+  const help = STRATEGY_HELP[strategy];
+  if (help === undefined) return null;
+  const label = strategyLabel(strategy);
+  return (
+    <>
+      <button ref={button} type="button" className="strategy-help-button" aria-expanded={open} aria-controls={id}
+        aria-label={`${label} 설명`}
+        onPointerEnter={(event) => { if (event.pointerType === 'mouse') setShown((now) => (now === 'closed' ? 'hover' : now)); }}
+        onPointerLeave={(event) => { if (event.pointerType === 'mouse') setShown((now) => (now === 'hover' ? 'closed' : now)); }}
+        onClick={() => setShown((now) => (now === 'pinned' ? 'closed' : 'pinned'))}>
+        ?
+      </button>
+      <div ref={panel} id={id} popover="manual" className="strategy-help">
+        <strong>{label}</strong>
+        <dl>
+          <dt>사는 것</dt>
+          <dd>{help.buys}</dd>
+          <dt>판단 기준</dt>
+          <dd>{help.basis}</dd>
+          <dt>사고팔 때</dt>
+          <dd>{help.timing}</dd>
+          <dt>막는 장치</dt>
+          <dd>{help.guards} {COMMON_GUARDS}</dd>
+          <dt>비중</dt>
+          <dd>{help.weight}</dd>
+        </dl>
+      </div>
+    </>
   );
 }
 

@@ -7,7 +7,7 @@ import (
 	"stocks/internal/shared"
 )
 
-// The routes of the judgment sleeve's rule-picked candidates (universe.go): the owner's view and
+// The routes of the stocks sleeve's rule-picked candidates (universe.go): the owner's view and
 // overrides behind the tailnet login (Register), and the outside reviewer's verdicts and answers behind
 // the review key (internal/auth; ReviewRoute, AnswerRoute), which cmd/server routes to PostReviews and
 // PostAnswer.
@@ -16,11 +16,11 @@ import (
 const maxReviewBody = 64 << 10
 
 // getUniverse answers the rule selection: the newest week's pick and the one in effect with the
-// reviewer's verdicts, the owner's overrides and their recent changes; 503 when no judgment sleeve's
+// reviewer's verdicts, the owner's overrides and their recent changes; 503 when no stocks sleeve's
 // candidates are picked by a rule.
 func (a *API) getUniverse(w http.ResponseWriter, r *http.Request, _ int64) {
 	if a.Universe == nil {
-		http.Error(w, "no judgment sleeve picks its candidates by rule", http.StatusServiceUnavailable)
+		http.Error(w, "no stocks sleeve picks its candidates by rule", http.StatusServiceUnavailable)
 		return
 	}
 	st, err := a.Universe.Status(r.Context())
@@ -47,7 +47,7 @@ func (a *API) putOverride(w http.ResponseWriter, r *http.Request, uid int64) {
 		return
 	}
 	if a.Universe == nil {
-		http.Error(w, "no judgment sleeve picks its candidates by rule", http.StatusServiceUnavailable)
+		http.Error(w, "no stocks sleeve picks its candidates by rule", http.StatusServiceUnavailable)
 		return
 	}
 	switch err := a.Universe.SetOverride(r.Context(), in.Symbol, in.Action, in.Reason, a.actor(r, uid), a.now()); {
@@ -82,7 +82,7 @@ func (a *API) PostReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Universe == nil {
-		http.Error(w, "no judgment sleeve picks its candidates by rule", http.StatusServiceUnavailable)
+		http.Error(w, "no stocks sleeve picks its candidates by rule", http.StatusServiceUnavailable)
 		return
 	}
 	n, closed, err := a.Universe.Review(r.Context(), in.Week, in.Reviews, a.now())

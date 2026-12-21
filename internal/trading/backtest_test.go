@@ -56,7 +56,7 @@ func madeUpData(t *testing.T, first, last string, symbols ...madeUpSymbol) Backt
 	return data
 }
 
-// judged are the judgment sleeve's candidates of mixData.
+// judged are the stocks sleeve's candidates of mixData.
 var judged = []string{"9B0005", "9B0006", "BJUS"}
 
 // mixData is a made-up history for the five kinds of sleeves: an accumulated ETF, a cash ETF, two
@@ -119,8 +119,8 @@ func mixSleeves(wrap func(Strategy) Strategy) []Sleeve {
 			Strategy: wrap(DualMomentum{Candidates: []string{"9B0003", "9B0004"}, Cash: "9B0002", Months: 12, Top: 1,
 				Credit: CreditRule{Cut: 0.5, Level: 5, Rise: 1}})},
 		{ID: "drift", Weight: 0.05, PositionWeight: 0.2, Strategy: wrap(EarningsDrift{Candidates: []string{"BTUS"}, Hold: 20, Entry: 2})},
-		{ID: "judgment", Weight: 0.10, PositionWeight: 0.25,
-			Strategy: wrap(Judgment{Candidates: judged, Max: 2, MinGrade: 1, VetoDays: 30, Before: 7, After: 3})},
+		{ID: "stocks", Weight: 0.10, PositionWeight: 0.25,
+			Strategy: wrap(Stocks{Candidates: judged, Max: 2, MinGrade: 1, VetoDays: 30, Before: 7, After: 3})},
 	}
 }
 
@@ -498,11 +498,11 @@ func TestBacktestRefuses(t *testing.T) {
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].ID != "momentum" {
 		t.Fatalf("momentum alone: %+v (%v)", sleeves, err)
 	}
-	t.Setenv("STOCKS_TRADING_JUDGMENT_UNIVERSE", "watchlist")
-	sleeves, _, err = BacktestSleeves("judgment", []string{"9C0001", "CUS"})
+	t.Setenv("STOCKS_TRADING_STOCKS_UNIVERSE", "watchlist")
+	sleeves, _, err = BacktestSleeves("stocks", []string{"9C0001", "CUS"})
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 0.25 ||
 		!reflect.DeepEqual(sleeves[0].Strategy.Symbols(), []string{"9C0001", "CUS"}) {
-		t.Fatalf("judgment alone: %+v (%v)", sleeves, err)
+		t.Fatalf("stocks alone: %+v (%v)", sleeves, err)
 	}
 	if _, _, err := BacktestSleeves("grades", nil); err == nil || !strings.Contains(err.Error(), "grades") {
 		t.Fatalf("unknown kind: %v", err)

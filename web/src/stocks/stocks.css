@@ -1738,6 +1738,44 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-bar-target { border: 1px solid var(--ink3); background: transparent; box-sizing: border-box; }
 .trading-bar-actual { inset-block: 2px; background: var(--ink2); }
 
+/* The ? beside a strategy's name (TradingScreen.tsx StrategyHelpButton): its panel is a popover placed
+   under the button from script, wrapping its text unlike the table's cells. */
+.strategy-help-button {
+  width: 18px;
+  height: 18px;
+  margin-inline-start: var(--space-6);
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink2);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: help;
+}
+.strategy-help-button[aria-expanded="true"] { border-color: var(--ink2); color: var(--ink); }
+.strategy-help {
+  position: fixed;
+  inset: auto;
+  width: min(24rem, calc(100vw - 12px));
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--size-table);
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+}
+.strategy-help dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-4) var(--space-10); margin: var(--space-6) 0 0; }
+.strategy-help dt { color: var(--ink2); }
+.strategy-help dd { margin: 0; }
+
 .trading-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .trading-filters select { min-height: 30px; font-size: var(--size-table); }
 

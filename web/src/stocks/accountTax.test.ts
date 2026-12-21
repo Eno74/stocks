@@ -175,7 +175,7 @@ it('sorts the paper holdings into classes by their fund type', () => {
       { id: 'dca', holdings: [holding('360750', 'foreign_equity', 500)] },
       { id: 'cash', holdings: [holding('153130', 'bond', 250)] },
       { id: 'momentum', holdings: [holding('069500', 'domestic_equity', null, 150), holding('360750', 'foreign_equity', 50)] },
-      { id: 'judgment', holdings: [holding('0STOCK', '', 50), holding('ACM1', '', 999, 0, 'USD')] },
+      { id: 'stocks', holdings: [holding('0STOCK', '', 50), holding('ACM1', '', 999, 0, 'USD')] },
     ],
   } as unknown as TradingStatus;
   const mix = paperMix(status);

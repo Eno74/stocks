@@ -635,7 +635,7 @@ html:has(.drawer[open]) { overflow: hidden; }
   font-size: var(--size-table);
 }
 .trading-failure p { margin: 0 0 var(--space-6); }
-/* The judgment sleeve's rule-picked candidates (stocks/UniverseCard.tsx). */
+/* The stocks sleeve's rule-picked candidates (stocks/UniverseCard.tsx). */
 .trading-table tr.is-picked th { font-weight: var(--weight-medium); }
 .trading-tag { color: var(--ink2); font-size: var(--size-aux); font-weight: normal; }
 .trading-overrides { margin: var(--space-8) 0; padding-left: var(--space-16); font-size: var(--size-table); }
@@ -653,6 +653,23 @@ html:has(.drawer[open]) { overflow: hidden; }
   font-size: var(--size-table);
 }
 .trading-reason { color: var(--ink2); font-size: var(--size-aux); }
+/* A candidate's review reason folds under its row; the ⌄ turns over while it is open. */
+.trading-reason-toggle {
+  margin-inline-start: var(--space-4);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--ink2);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.trading-reason-toggle:hover { background: var(--well); color: var(--ink); }
+.trading-reason-toggle span { display: inline-block; transition: transform 0.15s; }
+.trading-reason-toggle[aria-expanded="true"] span { transform: rotate(180deg); }
+.stocks-table td.trading-reason { white-space: normal; }
+.stocks-table tr.trading-reason-row td { padding-top: 0; }
 .trading-reason code { overflow-wrap: anywhere; }
 
 /* ---- Access card (ui/AccessPanel.tsx) ---- */

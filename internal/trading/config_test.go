@@ -72,7 +72,7 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("STOCKS_TRADING_MAX_COOLDOWN_MIN", "45")
 	t.Setenv("STOCKS_TRADING_SYMBOLS", "A000001, ZZZZ,,bad!symbol BRK.B")
 	clearSleeveEnv(t)
-	t.Setenv("STOCKS_TRADING_SLEEVES", withJudgment)
+	t.Setenv("STOCKS_TRADING_SLEEVES", withStocks)
 	cfg, problems := ConfigFromEnv([]string{"ZZZZ", "A000009", "BRK.B", "XXXX"})
 	if want := map[string]float64{LimitCapitalKRW: 3_000_000, LimitCooldownMin: 45}; !reflect.DeepEqual(cfg.Caps, want) {
 		t.Fatalf("caps = %v, want %v", cfg.Caps, want)
@@ -84,15 +84,15 @@ func TestConfigFromEnv(t *testing.T) {
 		"STOCKS_TRADING_MAX_DAILY_LOSS is not a non-negative number: that limit is unset",
 		"STOCKS_TRADING_MAX_ORDER_AMOUNT_KRW is not a non-negative number: that limit is unset",
 		"STOCKS_TRADING_SYMBOLS: 1 entries are not symbols and are skipped",
-		"STOCKS_TRADING_SYMBOLS lacks 2 candidates of the judgment sleeve: they are left out",
+		"STOCKS_TRADING_SYMBOLS lacks 2 candidates of the stocks sleeve: they are left out",
 		"STOCKS_TRADING_SYMBOLS lacks 4 symbols the sleeves read: their orders are refused",
 	}
 	if !reflect.DeepEqual(problems, want) {
 		t.Fatalf("problems = %q", problems)
 	}
-	// The judgment sleeve decides only on the watchlist symbols the bot may trade.
-	if j := cfg.Sleeves[4].Strategy.(Judgment); !reflect.DeepEqual(j.Candidates, []string{"ZZZZ", "BRK.B"}) {
-		t.Fatalf("judgment candidates = %v", j.Candidates)
+	// The stocks sleeve decides only on the watchlist symbols the bot may trade.
+	if j := cfg.Sleeves[4].Strategy.(Stocks); !reflect.DeepEqual(j.Candidates, []string{"ZZZZ", "BRK.B"}) {
+		t.Fatalf("stocks candidates = %v", j.Candidates)
 	}
 }
 

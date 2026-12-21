@@ -464,15 +464,15 @@ func TestNewSleeveSymbolWaitsForItsBars(t *testing.T) {
 		}
 	})
 	t.Run("a new pick waits for the next check", func(t *testing.T) {
-		j := Judgment{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2}}
-		r := newRig(t, Sleeve{ID: "judgment", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
+		j := Stocks{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &UniverseRule{Size: 2}}
+		r := newRig(t, Sleeve{ID: "stocks", Weight: 0.1, PositionWeight: 0.25, Strategy: j})
 		r.cfg.Pool = func(context.Context) (UniverseView, error) {
 			return UniverseView{Week: "2026-12-21", Picks: []string{"H000001", "P000001"}}, nil
 		}
 		r.cfg.Collected = (&storedBars{}).read
 		r.restart()
-		books := map[string]*positions{"judgment": newPositions()}
-		books["judgment"].lots["H000001"] = &lot{currency: "KRW", qty: 3, cost: 30_000, local: 30_000}
+		books := map[string]*positions{"stocks": newPositions()}
+		books["stocks"].lots["H000001"] = &lot{currency: "KRW", qty: 3, cost: 30_000, local: 30_000}
 		r.e.compose(context.Background(), at(t, shared.Seoul, "2026-12-21 10:00:00"), books)
 		if !r.e.stops("P000001", "KR", SideBuy) || r.e.stops("P000001", "KR", SideSell) || r.e.stops("H000001", "KR", SideBuy) {
 			t.Fatalf("awaiting = %v", r.e.awaiting)

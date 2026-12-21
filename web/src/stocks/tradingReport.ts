@@ -14,7 +14,61 @@ import type {
 
 export const STRATEGY_LABEL: Record<string, string> = {
   accumulate: '정기 적립', park: '현금·초단기채', dual_momentum: '듀얼 모멘텀', earnings_drift: '실적 드리프트',
-  judgment: '종합 판단', '': '현금 보관',
+  stocks: '종목 판단', '': '현금 보관',
+};
+
+/**
+ * What each strategy does, by strategy name, for the owner's quick look (the strategy tab's ? button):
+ * what it buys, what it judges by, when it buys and sells, what stops it and its weight in the default
+ * mix. The one place these words live; they follow docs/trading.md 9, which is the reference.
+ */
+export interface StrategyHelp {
+  buys: string;
+  basis: string;
+  timing: string;
+  guards: string;
+  weight: string;
+}
+
+/** The checks every sleeve's orders pass (docs/trading.md 5, 6), after each strategy's own. */
+export const COMMON_GUARDS = '모든 묶음 공통: 긴급 정지, 데이터 이상·시장 조치의 매수 보류, 묶음·계좌 위험 한도 검사를 통과해야 주문한다.';
+
+export const STRATEGY_HELP: Record<string, StrategyHelp> = {
+  accumulate: {
+    buys: '360750 TIGER 미국S&P500(기본) 한 종목.',
+    basis: '시세를 보지 않고 날짜만 본다.',
+    timing: '묶음 자금을 12번에 나눠 매달 1일(서울)에 한 번분까지 원가로 산다. 놓친 회차는 다음 기회에 함께 사고, 팔지 않는다.',
+    guards: '정해진 회차보다 더 사지 않는다.',
+    weight: '기본 조합 55%(5,000,000원 중 2,750,000원), 묶음 안 종목 비중 상한 1.',
+  },
+  park: {
+    buys: '153130 KODEX 단기채권(원화 초단기채 ETF, 기본).',
+    basis: '묶음 자금(비중 몫 + 다른 묶음이 정수 주로 사지 못한 잔액).',
+    timing: '자금까지 원가로 사고, 원가가 자금보다 평균 원가로 한 주 이상 많아지면 그만큼 판다.',
+    guards: '한 주 미만의 차이로는 사고팔지 않는다.',
+    weight: '기본 조합 15%(750,000원) + 잔액, 묶음 안 종목 비중 상한 1.',
+  },
+  dual_momentum: {
+    buys: '069500 KODEX 200, 379800 KODEX 미국S&P500 중 1개, 아니면 현금 ETF 153130.',
+    basis: '월말(지난달 KRX 마지막 거래일) 수정 종가의 12개월 총수익. 가장 높은 후보가 현금 ETF보다 높아야 그 후보를 든다.',
+    timing: '달마다 한 번 신호가 바뀐다. 고르지 않은 후보는 팔고 고른 것을 칸 금액까지 산다.',
+    guards: '12개월 이력이 없는 후보는 순위에서 빠지고, 종가가 없으면 쉰다. 신용 스프레드 축소·이동평균 전환은 옵션(기본 꺼짐).',
+    weight: '기본 조합 15%(750,000원), 묶음 안 종목 비중 상한 1.',
+  },
+  earnings_drift: {
+    buys: '소유자가 정한 미국 개별 종목 후보(STOCKS_TRADING_DRIFT_SYMBOLS). 기본은 후보가 없어 쉰다.',
+    basis: '발표 EPS가 발표 전에 저장해 둔 평균 추정치를 웃돌았는지.',
+    timing: '발표 뒤 첫 두 거래일 안에 사서 NYSE 20거래일 들고 판다. 다음 분기가 추정치를 밑돌거나 후보에서 빠져도 판다.',
+    guards: '발표 뒤에 기록된 추정치는 쓰지 않는다. 늦게 본 신호는 쫓아 사지 않는다.',
+    weight: '기본 조합 5%(250,000원), 종목 하나에 묶음 자금의 20%까지.',
+  },
+  stocks: {
+    buys: '매주 규칙이 수집 종목에서 고른 개별 주식(1주 가격이 종목 몫 이하, 20일 평균 거래대금 100억 원 이상, 등급 +1 이상, 상위 10개)과 소유자가 직접 포함한 종목.',
+    basis: '월말 전에 저장된 종합 등급, 같으면 점수가 높은 순으로 위 5개.',
+    timing: '달마다 순위를 다시 매긴다. 고른 종목은 종목 몫까지 사고, 순위에서 밀리거나 후보에서 빠진 보유는 판다. 가격이 올라도 줄여 팔지 않는다.',
+    guards: '악재 공시 뒤 30일, 실적 발표 전 7일·뒤 3일, 공시를 읽지 못할 때, 거래 정지·매수 유의면 새로 사지 않는다. 외부 평가자의 보류는 그 주 후보에서 빼기만 한다.',
+    weight: '기본 조합 10%(500,000원), 종목 하나에 묶음 자금의 1/5(종목 비중 상한 0.25).',
+  },
 };
 
 /** The strategy of a sleeve in words; an unknown name as written. */

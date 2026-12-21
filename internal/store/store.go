@@ -36,6 +36,10 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := renameJudgmentSleeve(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -75,6 +79,89 @@ func addColumns(db *sql.DB) error {
 		}
 		if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.kind); err != nil {
 			return fmt.Errorf("%s: add the %s column: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// The stocks sleeve (종목 판단, docs/trading.md 9) was the judgment sleeve until 2026-12-21: its sleeve id
+// and strategy name were "judgment". Open renames them in the ledger so its record goes on under the
+// new name: the sleeve and strategy columns, and the quoted id in the JSON columns (decision
+// configurations, snapshots and outputs, signal evidence, risk checks, audit details).
+
+// judgmentColumns are the ledger columns that name a sleeve or a strategy, and judgmentJSON the JSON
+// columns that may quote one.
+var (
+	judgmentColumns = []struct{ table, column string }{
+		{"trading_limits", "sleeve"}, {"trade_signals", "sleeve"}, {"trade_signals", "strategy"},
+		{"trade_intents", "sleeve"}, {"trade_order_events", "sleeve"}, {"trade_positions_daily", "sleeve"},
+		{"trade_pnl_daily", "sleeve"}, {"trade_dividends", "sleeve"}, {"trade_decisions", "sleeve"},
+		{"trade_decisions", "strategy"},
+	}
+	judgmentJSON = []struct{ table, column string }{
+		{"trade_signals", "evidence"}, {"trade_intents", "risk"}, {"trading_audit", "detail"},
+		{"trade_decision_configs", "config"}, {"trade_decisions", "snapshot"}, {"trade_decisions", "output"},
+	}
+	// judgmentTriggers are the append-only and fixed-terms triggers that refuse the rename: dropped
+	// with it, the schema creates them anew.
+	judgmentTriggers = []string{"trade_signals_no_update", "trade_intents_terms_fixed", "trade_intents_final",
+		"trade_order_events_no_update", "trade_dividends_no_update", "trade_decisions_no_update", "trading_audit_no_update"}
+)
+
+// renameJudgmentSleeve renames the judgment sleeve's rows to the stocks sleeve's. A database without
+// the tables, or with no such row left, is left as it is, so this runs on every start.
+func renameJudgmentSleeve(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var changes []string
+	for _, c := range judgmentColumns {
+		exists, has, err := hasColumn(tx, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if !exists || !has {
+			continue
+		}
+		var found bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM ` + c.table + ` WHERE ` + c.column + ` = 'judgment')`).Scan(&found); err != nil {
+			return err
+		}
+		if found {
+			changes = append(changes, `UPDATE `+c.table+` SET `+c.column+` = 'stocks' WHERE `+c.column+` = 'judgment'`)
+		}
+	}
+	for _, c := range judgmentJSON {
+		exists, has, err := hasColumn(tx, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if !exists || !has {
+			continue
+		}
+		var found bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM ` + c.table + ` WHERE instr(` + c.column + `, '"judgment"') > 0)`).
+			Scan(&found); err != nil {
+			return err
+		}
+		if found {
+			changes = append(changes, `UPDATE `+c.table+` SET `+c.column+` = replace(`+c.column+`, '"judgment"', '"stocks"') WHERE instr(`+
+				c.column+`, '"judgment"') > 0`)
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	for _, name := range judgmentTriggers {
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS ` + name); err != nil {
+			return err
+		}
+	}
+	for _, q := range changes {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("rename the judgment sleeve: %w", err)
 		}
 	}
 	return tx.Commit()

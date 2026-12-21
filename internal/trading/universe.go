@@ -23,12 +23,12 @@ import (
 	"stocks/internal/shared"
 )
 
-// The judgment sleeve's candidates picked by a rule each week (종목 자동 선정, docs/trading.md 9):
+// The stocks sleeve's candidates picked by a rule each week (종목 자동 선정, docs/trading.md 9):
 // SelectUniverse ranks the collected stocks, a Selector stores each week's pick, asks the outside
 // reviewer about it and keeps the owner's overrides, and the engine reads the effective candidates of
 // each book from its view.
 
-// UniverseRule is how a judgment sleeve picks its candidates each week from the collected stocks: the
+// UniverseRule is how a stocks sleeve picks its candidates each week from the collected stocks: the
 // first Size by grade (then score) among those whose share costs at most MaxPrice won, whose traded
 // value averaged at least MinTurnover won a session over the latest turnoverSessions, whose grade is the
 // sleeve's floor or better and that filed nothing adverse within its veto days. Review applies the
@@ -211,7 +211,7 @@ func weekOf(t time.Time) string {
 	return day.AddDate(0, 0, -back).Format(shared.DateLayout)
 }
 
-// UniverseView is what the engine composes a judgment sleeve's candidates from: the week of the pick
+// UniverseView is what the engine composes a stocks sleeve's candidates from: the week of the pick
 // in effect, the symbols it picked, the reviewer's holds of that week with their reasons, and the
 // owner's overrides.
 type UniverseView struct {
@@ -222,7 +222,7 @@ type UniverseView struct {
 	Exclude map[string]bool
 }
 
-// candidates are the candidates of a judgment sleeve of rule that holds held: the week's picks without
+// candidates are the candidates of a stocks sleeve of rule that holds held: the week's picks without
 // the reviewer's holds (when rule.Review) and the owner's exclusions, with the owner's inclusions and
 // every holding that is not excluded (a stock the rule no longer picks is not sold for that alone; the
 // sleeve's own ranking decides), sorted. The owner's overrides come before the rule and the review.
@@ -294,7 +294,7 @@ func (h *ReviewHook) post(ctx context.Context, body []byte) error {
 	return nil
 }
 
-// Selector picks the judgment sleeve's candidates each week by rule (a judgment sleeve's MinGrade and
+// Selector picks the stocks sleeve's candidates each week by rule (a stocks sleeve's MinGrade and
 // VetoDays are minGrade and vetoDays), stores the pick, asks the outside reviewer to judge it within
 // reviewWindow, and keeps the owner's overrides. Every book reads the same view; each composes its own
 // candidates from it (UniverseView.candidates).
@@ -310,23 +310,23 @@ type Selector struct {
 	mu       sync.Mutex // one pick, close or review at a time
 }
 
-// NewSelector picks by the rule of the judgment sleeve j (whose Pool is set) from src's pool, asking
+// NewSelector picks by the rule of the stocks sleeve j (whose Pool is set) from src's pool, asking
 // hook (nil or off: no review) and alerting through alerts (nil: none).
-func NewSelector(db *sql.DB, j Judgment, src PoolSource, hook *ReviewHook, alerts *Alerts) *Selector {
+func NewSelector(db *sql.DB, j Stocks, src PoolSource, hook *ReviewHook, alerts *Alerts) *Selector {
 	return &Selector{db: db, rule: *j.Pool, minGrade: j.MinGrade, vetoDays: j.VetoDays, src: src, hook: hook, alerts: alerts,
 		now: time.Now}
 }
 
-// PoolJudgment is the first judgment sleeve among sleeves whose candidates a rule picks.
-func PoolJudgment(sleeves ...[]Sleeve) (Judgment, bool) {
+// PoolStocks is the first stocks sleeve among sleeves whose candidates a rule picks.
+func PoolStocks(sleeves ...[]Sleeve) (Stocks, bool) {
 	for _, list := range sleeves {
 		for _, s := range list {
-			if j, ok := s.Strategy.(Judgment); ok && j.Pool != nil {
+			if j, ok := s.Strategy.(Stocks); ok && j.Pool != nil {
 				return j, true
 			}
 		}
 	}
-	return Judgment{}, false
+	return Stocks{}, false
 }
 
 // Run picks each week and closes each review that is due, until ctx ends.
@@ -658,7 +658,7 @@ func (s *Selector) View(ctx context.Context) (UniverseView, error) {
 	return v, nil
 }
 
-// Watched are the symbols whose stored filings the next picks and the judgment's entry veto read: this
+// Watched are the symbols whose stored filings the next picks and the stocks's entry veto read: this
 // week's and the effective week's picks and near misses (ranked within twice the size among the
 // eligible), and the owner's inclusions.
 func (s *Selector) Watched(ctx context.Context) ([]string, error) {
@@ -1024,5 +1024,5 @@ func (a *Alerts) universeChosen(week string, cands []reviewCandidate, reviews ma
 	} else {
 		b.WriteString("평가자 없음: 규칙의 선정 그대로")
 	}
-	a.send("종합 판단 후보 ("+week+" 주)", b.String(), colorResume, now, false)
+	a.send("종목 판단 후보 ("+week+" 주)", b.String(), colorResume, now, false)
 }

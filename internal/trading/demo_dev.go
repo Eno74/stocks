@@ -46,8 +46,8 @@ type demoOrder struct {
 var demoOrders = []demoOrder{
 	{ago: 72 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled,
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 0, "price_krw": 21_100}},
-	{ago: 72*time.Hour - 2*time.Minute, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 11, price: 104_900, end: EventFilled,
-		evidence: map[string]float64{"capital_krw": 1_250_000, "cost_krw": 0, "price_krw": 104_900}},
+	{ago: 72*time.Hour - 2*time.Minute, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 7, price: 104_900, end: EventFilled,
+		evidence: map[string]float64{"capital_krw": 750_000, "cost_krw": 0, "price_krw": 104_900}},
 	{ago: 49 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 4, price: 21_300, end: EventFilled, book: "held",
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 253_200, "price_krw": 21_300}},
 	{ago: 48 * time.Hour, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 25, price: 18_400, end: EventFilled,
@@ -125,11 +125,13 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	cfg := Config{
 		Sleeves: []Sleeve{
 			{ID: "dca", Weight: 0.55, PositionWeight: 1, Strategy: Accumulate{Symbol: "0DTF01", Day: 1, Months: defaultDCAMonths}},
-			{ID: "cash", Weight: 0.25, PositionWeight: 1, Strategy: Park{Symbol: "0DTF02"}, Sweep: true},
+			{ID: "cash", Weight: 0.15, PositionWeight: 1, Strategy: Park{Symbol: "0DTF02"}, Sweep: true},
 			{ID: "momentum", Weight: 0.15, PositionWeight: 1,
 				Strategy: DualMomentum{Candidates: []string{"0DTF03", "0DTF04"}, Cash: "0DTF02", Months: momentumMonths, Top: momentumTop}},
 			{ID: "drift", Weight: 0.05, PositionWeight: 0.2,
 				Strategy: EarningsDrift{Candidates: []string{"ACM1"}, Hold: driftHold, Entry: driftEntry}},
+			{ID: "stocks", Weight: 0.10, PositionWeight: 0.25, Strategy: Stocks{Candidates: []string{"0DST02"}, Max: defaultStocksMax,
+				MinGrade: defaultStocksMinGrade, VetoDays: defaultStocksVetoDays, Before: defaultStocksBefore, After: defaultStocksAfter}},
 		},
 		Universe: map[string]bool{},
 		// The made-up accumulated ETF and momentum candidate stand for the S&P 500 listings.
@@ -173,7 +175,7 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 // demoSelector is a rule selection of made-up stocks for the page: this week's pick, reviewed, and two
 // overrides of the owner. It is never run, so it picks and asks nothing.
 func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, error) {
-	j := Judgment{Max: defaultJudgmentMax, MinGrade: defaultJudgmentMinGrade, VetoDays: defaultJudgmentVetoDays,
+	j := Stocks{Max: defaultStocksMax, MinGrade: defaultStocksMinGrade, VetoDays: defaultStocksVetoDays,
 		Pool: &UniverseRule{Size: 4, MinTurnover: defaultUniverseTurnover, MaxPrice: 100_000, Review: true}}
 	s := NewSelector(db, j, PoolSource{}, &ReviewHook{URL: "http://127.0.0.1:9/review", Key: "made-up review key"}, nil)
 	week, created := weekOf(now), now.Add(-3*time.Hour)
@@ -228,7 +230,7 @@ func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Ti
 		AuditMode, now.Add(-74*time.Hour)); err != nil {
 		return err
 	}
-	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {1_400, 2_300}, "drift": {-900, 650}}
+	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {1_400, 2_300}, "drift": {-900, 650}, "stocks": {300, -200}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
 		for _, s := range sleeves {
 			p := DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Unrealized: unrealized[s.ID][i],
@@ -273,7 +275,7 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 			return err
 		}
 	}
-	// A made-up distribution of the cash sleeve's ETF on 11 shares, of the latest KRX ex-date whose
+	// A made-up distribution of the cash sleeve's ETF on 7 shares, of the latest KRX ex-date whose
 	// estimated pay date has come, booked at the start of that day.
 	today := tradingDay(now)
 	ex := now.In(shared.Seoul)
@@ -286,7 +288,7 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 	pay := payDate("KR", ex.Format(shared.DateLayout))
 	booked, _ := exCutoff(pay)
 	d := BookedDividend{Broker: BrokerPaper, Sleeve: "cash", Symbol: "0DTF02", Market: "KR", Currency: "KRW",
-		ExDate: ex.Format(shared.DateLayout), PayDate: pay, Shares: 11, Amount: 35, Rate: DividendTaxKR, FX: 1,
+		ExDate: ex.Format(shared.DateLayout), PayDate: pay, Shares: 7, Amount: 35, Rate: DividendTaxKR, FX: 1,
 		At: booked.Add(time.Minute)}
 	if d.At.After(now) {
 		d.At = now
@@ -296,7 +298,7 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 		return err
 	}
 	// The two trading days before today, at made-up closes.
-	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {2_500, 4_100}, "drift": {-900, 650}}
+	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {2_500, 4_100}, "drift": {-900, 650}, "stocks": {300, -200}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
 		for _, s := range sleeves {
 			p := DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Unrealized: unrealized[s.ID][i],

@@ -57,13 +57,12 @@ func capEnv(key string) string { return "STOCKS_TRADING_MAX_" + strings.ToUpper(
 var symbolRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.\-]{0,11}$`)
 
 // The first sleeve mix (docs/trading.md 9), the owner's choice of 2026-12-20, and its defaults: each
-// sleeve kind's symbols, the accumulation's day and installments, the judgment sleeve's rules, and each
+// sleeve kind's symbols, the accumulation's day and installments, the stocks sleeve's rules, and each
 // kind's position weight within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the
-// drift sleeve and 0.25 of the judgment sleeve). The judgment sleeve is no part of the default mix:
-// STOCKS_TRADING_SLEEVES names it (0.10 out of the cash sleeve's weight is the owner's choice of
-// 2026-12-21).
+// drift sleeve and 0.25 of the stocks sleeve). The stocks sleeve joined the default mix with 0.10 out
+// of the cash sleeve's weight (the owner's choice of 2026-12-21, after its backtest met the owner's bar).
 const (
-	defaultSleeves         = "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"
+	defaultSleeves         = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,stocks:0.10"
 	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
 	defaultCashSymbol      = "153130"        // KODEX 단기채권
 	defaultMomentumSymbols = "069500,379800" // KODEX 200, KODEX 미국S&P500 (the wider list is an option, docs/trading.md 9)
@@ -73,13 +72,13 @@ const (
 	momentumTop            = 1
 	driftHold              = 20
 	driftEntry             = 2
-	// The judgment sleeve: at most five stocks graded +1 or better, no entry for 30 days after an
+	// The stocks sleeve: at most five stocks graded +1 or better, no entry for 30 days after an
 	// adverse filing, from 7 days before a results release to 3 days after it.
-	defaultJudgmentMax      = 5
-	defaultJudgmentMinGrade = 1
-	defaultJudgmentVetoDays = 30
-	defaultJudgmentBefore   = 7
-	defaultJudgmentAfter    = 3
+	defaultStocksMax      = 5
+	defaultStocksMinGrade = 1
+	defaultStocksVetoDays = 30
+	defaultStocksBefore   = 7
+	defaultStocksAfter    = 3
 	// The dual momentum's credit rule (docs/trading.md 9), off unless the owner sets the cut (0.5 stops
 	// a pick's new buying at half its slot): its backtest did not meet the owner's bar. Stress is the
 	// market weather's line (a high-yield spread above 5%) or a rise of a percentage point within a month.
@@ -135,7 +134,7 @@ var overseasListings = map[string]bool{
 	"453850": true, // ACE 미국30년국채액티브(H)
 }
 
-var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "judgment": 0.25}
+var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "stocks": 0.25}
 
 // etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no
 // transaction tax.
@@ -204,9 +203,9 @@ func envInt(name string, fallback, lo, hi int) (int, bool) {
 }
 
 // sleevesFromEnv reads the sleeve mix: STOCKS_TRADING_SLEEVES lists kind:weight[:position_weight]
-// (kinds dca, cash, momentum, drift, judgment; default defaultSleeves), and each kind's own variables.
-// watch are the owner's watchlist symbols, the judgment sleeve's candidates unless
-// STOCKS_TRADING_JUDGMENT_SYMBOLS names them. A list that does not read runs no sleeve; a kind whose
+// (kinds dca, cash, momentum, drift, stocks; default defaultSleeves), and each kind's own variables.
+// watch are the owner's watchlist symbols, the stocks sleeve's candidates unless
+// STOCKS_TRADING_STOCKS_SYMBOLS names them. A list that does not read runs no sleeve; a kind whose
 // variables do not read is left out. Either is a problem named by variable.
 func sleevesFromEnv(watch []string) ([]Sleeve, []string) {
 	return sleevesFrom(os.Getenv("STOCKS_TRADING_SLEEVES"), watch, os.Getenv)
@@ -323,13 +322,13 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				continue
 			}
 			s.Strategy = EarningsDrift{Candidates: symbols, Hold: driftHold, Entry: driftEntry}
-		case "judgment":
-			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_JUDGMENT_SYMBOLS", ""); !ok {
-				problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not a symbol list: the judgment sleeve is left out")
+		case "stocks":
+			if symbols, ok = symbolsOf(get, "STOCKS_TRADING_STOCKS_SYMBOLS", ""); !ok {
+				problems = append(problems, "STOCKS_TRADING_STOCKS_SYMBOLS is not a symbol list: the stocks sleeve is left out")
 				continue
 			}
-			j := Judgment{}
-			switch source := strings.TrimSpace(get("STOCKS_TRADING_JUDGMENT_UNIVERSE")); source {
+			j := Stocks{}
+			switch source := strings.TrimSpace(get("STOCKS_TRADING_STOCKS_UNIVERSE")); source {
 			case "watchlist":
 				if len(symbols) == 0 {
 					symbols = watch
@@ -337,28 +336,28 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				j.Candidates = symbols
 			case "", "rule":
 				rule := &UniverseRule{}
-				if rule.Size, ok = intOf(get, "STOCKS_TRADING_JUDGMENT_UNIVERSE_SIZE", defaultUniverseSize, 1, 50); !ok {
-					problems = append(problems, "STOCKS_TRADING_JUDGMENT_UNIVERSE_SIZE is not 1 to 50: the judgment sleeve is left out")
+				if rule.Size, ok = intOf(get, "STOCKS_TRADING_STOCKS_UNIVERSE_SIZE", defaultUniverseSize, 1, 50); !ok {
+					problems = append(problems, "STOCKS_TRADING_STOCKS_UNIVERSE_SIZE is not 1 to 50: the stocks sleeve is left out")
 					continue
 				}
-				if rule.MinTurnover, ok = floatOf(get, "STOCKS_TRADING_JUDGMENT_MIN_TURNOVER", defaultUniverseTurnover, 0, 1e15); !ok {
-					problems = append(problems, "STOCKS_TRADING_JUDGMENT_MIN_TURNOVER is not a won amount: the judgment sleeve is left out")
+				if rule.MinTurnover, ok = floatOf(get, "STOCKS_TRADING_STOCKS_MIN_TURNOVER", defaultUniverseTurnover, 0, 1e15); !ok {
+					problems = append(problems, "STOCKS_TRADING_STOCKS_MIN_TURNOVER is not a won amount: the stocks sleeve is left out")
 					continue
 				}
-				switch review := strings.TrimSpace(get("STOCKS_TRADING_JUDGMENT_REVIEW")); review {
+				switch review := strings.TrimSpace(get("STOCKS_TRADING_STOCKS_REVIEW")); review {
 				case "", "on":
 					rule.Review = true
 				case "off":
 				default:
-					problems = append(problems, "STOCKS_TRADING_JUDGMENT_REVIEW is not on or off: the judgment sleeve is left out")
+					problems = append(problems, "STOCKS_TRADING_STOCKS_REVIEW is not on or off: the stocks sleeve is left out")
 					continue
 				}
 				if len(symbols) > 0 {
-					problems = append(problems, "STOCKS_TRADING_JUDGMENT_SYMBOLS is not read while STOCKS_TRADING_JUDGMENT_UNIVERSE is rule")
+					problems = append(problems, "STOCKS_TRADING_STOCKS_SYMBOLS is not read while STOCKS_TRADING_STOCKS_UNIVERSE is rule")
 				}
 				j.Pool = rule
 			default:
-				problems = append(problems, "STOCKS_TRADING_JUDGMENT_UNIVERSE is not watchlist or rule: the judgment sleeve is left out")
+				problems = append(problems, "STOCKS_TRADING_STOCKS_UNIVERSE is not watchlist or rule: the stocks sleeve is left out")
 				continue
 			}
 			for _, v := range []struct {
@@ -366,14 +365,14 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 				to               *int
 				fallback, lo, hi int
 			}{
-				{"STOCKS_TRADING_JUDGMENT_MAX", &j.Max, defaultJudgmentMax, 1, 20},
-				{"STOCKS_TRADING_JUDGMENT_MIN_GRADE", &j.MinGrade, defaultJudgmentMinGrade, -2, 2},
-				{"STOCKS_TRADING_JUDGMENT_VETO_DAYS", &j.VetoDays, defaultJudgmentVetoDays, 0, 365},
-				{"STOCKS_TRADING_JUDGMENT_EARNINGS_BEFORE", &j.Before, defaultJudgmentBefore, 0, 30},
-				{"STOCKS_TRADING_JUDGMENT_EARNINGS_AFTER", &j.After, defaultJudgmentAfter, 0, 30},
+				{"STOCKS_TRADING_STOCKS_MAX", &j.Max, defaultStocksMax, 1, 20},
+				{"STOCKS_TRADING_STOCKS_MIN_GRADE", &j.MinGrade, defaultStocksMinGrade, -2, 2},
+				{"STOCKS_TRADING_STOCKS_VETO_DAYS", &j.VetoDays, defaultStocksVetoDays, 0, 365},
+				{"STOCKS_TRADING_STOCKS_EARNINGS_BEFORE", &j.Before, defaultStocksBefore, 0, 30},
+				{"STOCKS_TRADING_STOCKS_EARNINGS_AFTER", &j.After, defaultStocksAfter, 0, 30},
 			} {
 				if *v.to, ok = intOf(get, v.name, v.fallback, v.lo, v.hi); !ok {
-					problems = append(problems, fmt.Sprintf("%s is not %d to %d: the judgment sleeve is left out", v.name, v.lo, v.hi))
+					problems = append(problems, fmt.Sprintf("%s is not %d to %d: the stocks sleeve is left out", v.name, v.lo, v.hi))
 					break
 				}
 			}
@@ -392,9 +391,9 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 }
 
 // BacktestSleeves are the sleeves a backtest of strategy runs (docs/trading.md 11): "all" is the mix
-// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift, judgment)
+// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift, stocks)
 // that sleeve alone with the whole capital. Each kind reads its own variables as the server does, watch
-// being the watchlist the judgment sleeve's candidates default to; problems are named by variable.
+// being the watchlist the stocks sleeve's candidates default to; problems are named by variable.
 func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error) {
 	var sleeves []Sleeve
 	var problems []string
@@ -404,7 +403,7 @@ func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error
 	case kind:
 		sleeves, problems = sleevesFrom(strategy+":1", watch, os.Getenv)
 	default:
-		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum, drift or judgment", ErrBacktest, strategy)
+		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum, drift or stocks", ErrBacktest, strategy)
 	}
 	if len(sleeves) == 0 {
 		return nil, problems, fmt.Errorf("%w: no sleeve runs", ErrBacktest)
@@ -412,12 +411,12 @@ func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error
 	return sleeves, problems, nil
 }
 
-// PricePools sets the share price limit of each judgment sleeve whose candidates a rule picks: its
+// PricePools sets the share price limit of each stocks sleeve whose candidates a rule picks: its
 // share of a stock at capital won of trading capital (the sleeve's weight of it, times the smaller of
 // its position weight and 1/Max), so a picked stock is one it can buy a share of.
 func PricePools(sleeves []Sleeve, capital float64) {
 	for i, s := range sleeves {
-		j, ok := s.Strategy.(Judgment)
+		j, ok := s.Strategy.(Stocks)
 		if !ok || j.Pool == nil {
 			continue
 		}
@@ -449,12 +448,12 @@ func ETFSymbols(sleeves []Sleeve) []string {
 	return out
 }
 
-// KeepCandidates leaves the judgment sleeve of sleeves only the candidates keep accepts, and reports
+// KeepCandidates leaves the stocks sleeve of sleeves only the candidates keep accepts, and reports
 // how many it left out.
 func KeepCandidates(sleeves []Sleeve, keep func(symbol string) bool) int {
 	left := 0
 	for i, s := range sleeves {
-		j, ok := s.Strategy.(Judgment)
+		j, ok := s.Strategy.(Stocks)
 		if !ok {
 			continue
 		}
@@ -472,11 +471,11 @@ func KeepCandidates(sleeves []Sleeve, keep func(symbol string) bool) int {
 }
 
 // FilingSymbols are the symbols whose stored filings the strategies of sleeves veto entries on (the
-// judgment sleeve's candidates), sorted: what the filings collection must keep fresh for them.
+// stocks sleeve's candidates), sorted: what the filings collection must keep fresh for them.
 func FilingSymbols(sleeves []Sleeve) []string {
 	var out []string
 	for _, s := range sleeves {
-		if j, ok := s.Strategy.(Judgment); ok {
+		if j, ok := s.Strategy.(Stocks); ok {
 			out = append(out, j.Candidates...)
 		}
 	}
@@ -532,7 +531,7 @@ func SleeveSymbols(sleeves []Sleeve) []string {
 // the bot may trade (STOCKS_TRADING_SYMBOLS, split by commas or spaces) and the sleeve mix
 // (sleevesFromEnv, with the owner's watchlist watch). An empty cap is unset; one that is not a
 // non-negative number stays unset too, and an entry that is not a symbol is skipped. Each is a problem,
-// named by variable only, as is a symbol the sleeves read that the bot may not trade; the judgment
+// named by variable only, as is a symbol the sleeves read that the bot may not trade; the stocks
 // sleeve leaves such candidates out instead of deciding on them. The thresholds of the data and market
 // checks are GuardFromEnv's, the retention of the decision ledger DecisionRetentionFromEnv's, and
 // EnvHash the hash of the STOCKS_TRADING_* environment its records name. Quotes, the USD/KRW rate, the
@@ -577,7 +576,7 @@ func ConfigFromEnv(watch []string) (Config, []string) {
 	retention, more := DecisionRetentionFromEnv()
 	cfg.Decisions, problems = retention, append(problems, more...)
 	if n := KeepCandidates(sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
-		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the judgment sleeve: they are left out", n))
+		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the stocks sleeve: they are left out", n))
 	}
 	PricePools(sleeves, poolCapital(cfg.Caps))
 	outside := 0

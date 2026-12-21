@@ -201,7 +201,7 @@ var strategyKinds = map[string]func([]byte) (Strategy, error){
 	Park{}.Name():          decodeStrategy[Park],
 	DualMomentum{}.Name():  decodeStrategy[DualMomentum],
 	EarningsDrift{}.Name(): decodeStrategy[EarningsDrift],
-	Judgment{}.Name():      decodeStrategy[Judgment],
+	Stocks{}.Name():        decodeStrategy[Stocks],
 }
 
 func decodeStrategy[S Strategy](params []byte) (Strategy, error) {
