@@ -51,6 +51,8 @@ type API struct {
 	// Questions the owner's Discord questions to the outside reviewer (nil: none).
 	Universe  *Selector
 	Questions *Questions
+	// Names labels the stocks of the Discord replies (Chat; nil: symbols alone).
+	Names NameFunc
 }
 
 // NewAPI serves the ledger of db and engine (nil when trading is off). ref reads the audit reference

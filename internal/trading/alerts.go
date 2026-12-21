@@ -25,12 +25,15 @@ type Alerts struct {
 	post  func(context.Context, []byte) error
 	link  string
 	queue chan alert
+	// Names labels the stocks of the messages (nil: symbols alone); set before Run.
+	Names NameFunc
 	// haltFailures counts the halt state alerts that failed in a row; the status shows it.
 	haltFailures atomic.Int64
 }
 
+// alert is a queued message; its stocks are named when it is sent (labelStocks).
 type alert struct {
-	body []byte
+	msg  alertMessage
 	halt bool
 }
 
@@ -47,7 +50,7 @@ func (a *Alerts) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case m := <-a.queue:
-			err := a.post(ctx, m.body)
+			err := a.post(ctx, a.body(ctx, m.msg))
 			if m.halt {
 				if err != nil {
 					a.haltFailures.Add(1)
@@ -60,6 +63,20 @@ func (a *Alerts) Run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// body is msg with its stocks named, as Discord's request body; a message that cannot be encoded
+// (none can) goes empty and fails at Discord.
+func (a *Alerts) body(ctx context.Context, msg alertMessage) []byte {
+	for i := range msg.Embeds {
+		msg.Embeds[i].Title = labelStocks(ctx, a.Names, msg.Embeds[i].Title)
+		msg.Embeds[i].Description = labelStocks(ctx, a.Names, msg.Embeds[i].Description)
+	}
+	body, err := json.Marshal(msg)
+	if err != nil {
+		log.Printf("trading: alert: %v", err)
+	}
+	return body
 }
 
 // HaltFailures is how many halt state alerts in a row failed to send; 0 without alerts.
@@ -101,13 +118,8 @@ func (a *Alerts) send(title, description string, color int, now time.Time, halt 
 	m := alertMessage{Embeds: []alertEmbed{{Title: title, URL: a.link, Description: description, Color: color,
 		Timestamp: now.UTC().Format(time.RFC3339)}}}
 	m.AllowedMentions.Parse = []string{}
-	body, err := json.Marshal(m)
-	if err != nil {
-		log.Printf("trading: alert: %v", err)
-		return
-	}
 	select {
-	case a.queue <- alert{body: body, halt: halt}:
+	case a.queue <- alert{msg: m, halt: halt}:
 	default:
 		log.Print("trading: alert dropped: the queue is full")
 		if halt {
@@ -150,9 +162,9 @@ func priceText(v float64, currency string) string {
 	return s + "원"
 }
 
-// orderLine is "**symbol** buy 3주 · 묶음 dca".
+// orderLine is "**name(symbol)** 매수 3주 · 묶음 dca", the stock marked for labelStocks.
 func orderLine(in Intent, shares float64) string {
-	return fmt.Sprintf("**%s** %s %s주 · 묶음 %s", in.Symbol, sideText[in.Side], strconv.FormatFloat(shares, 'f', -1, 64), in.Sleeve)
+	return fmt.Sprintf("**%s** %s %s주 · 묶음 %s", stockMark(in.Symbol), sideText[in.Side], strconv.FormatFloat(shares, 'f', -1, 64), in.Sleeve)
 }
 
 // fill alerts a fill of in: ev holds its cumulative fills.
@@ -263,7 +275,7 @@ func (a *Alerts) calendarDisagrees(lines []string, now time.Time) {
 // say), or no longer blocked (no flags).
 func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
 	if len(flags) == 0 {
-		a.send("종목 주문 금지 해제", "**"+symbol+"**: 조건이 풀려 다시 주문할 수 있습니다.", colorResume, now, false)
+		a.send("종목 주문 금지 해제", "**"+stockMark(symbol)+"**: 조건이 풀려 다시 주문할 수 있습니다.", colorResume, now, false)
 		return
 	}
 	title := "종목 매수 금지"
@@ -272,7 +284,7 @@ func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
 			title = "종목 주문 금지"
 		}
 	}
-	a.send(title, "**"+symbol+"**: "+flagsText(flags)+". 풀리면 저절로 다시 주문합니다.", colorReject, now, false)
+	a.send(title, "**"+stockMark(symbol)+"**: "+flagsText(flags)+". 풀리면 저절로 다시 주문합니다.", colorReject, now, false)
 }
 
 // buysHeld alerts that market's buys are held for reason ("sidecar", "unknown"), or no longer ("").

@@ -87,6 +87,15 @@ export function formatLargeAmount(value: number, currency: Currency, signed = fa
   return signed ? `+${text}` : text;
 }
 
+/**
+ * How every screen names a stock: "삼성전자(005930)", "애플(AAPL)", or the symbol alone while its name is
+ * unknown. The server's alerts write the same (internal/shared StockLabel).
+ */
+export function stockLabel(symbol: string, name?: string | null): string {
+  const n = name?.trim();
+  return n === undefined || n === '' || n === symbol ? symbol : `${n}(${symbol})`;
+}
+
 /** A won price without decimals: 94,100원; `unit: false` drops 원 inside tables whose header names it. */
 export function formatKrw(value: number, unit = true): string {
   const text = WHOLE.format(Math.abs(value));

@@ -244,6 +244,6 @@ func (a *Alerts) premiumOver(symbol string, r PremiumRecord, now time.Time) {
 		word = "할인"
 	}
 	a.send("ETF 괴리율 경고", fmt.Sprintf("**%s** 괴리율 %s (%s, 기준 ±%s%% %s)\n시장가 %s · iNAV %s\n기록만 합니다: 주문은 막지 않습니다.",
-		symbol, percentText(*r.Premium), word, strconv.FormatFloat(r.Limit, 'f', -1, 64), kind,
+		stockMark(symbol), percentText(*r.Premium), word, strconv.FormatFloat(r.Limit, 'f', -1, 64), kind,
 		priceText(r.Price, "KRW"), priceText(r.NAV, "KRW")), colorReject, now, false)
 }

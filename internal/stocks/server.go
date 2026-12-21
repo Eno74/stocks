@@ -129,6 +129,16 @@ func New(db *sql.DB, brokers Brokers) *Server {
 // Enabled reports whether an owner is configured; without one every route answers 403.
 func (s *Server) Enabled() bool { return s.stocks != nil }
 
+// StockNames returns the Toss names of symbols (cached for the server's life, Toss asked once for the
+// unknown ones); a symbol without one is absent. The trading alerts and Discord replies label stocks
+// with it.
+func (s *Server) StockNames(ctx context.Context, symbols []string) map[string]string {
+	if s.stocks == nil {
+		return map[string]string{}
+	}
+	return s.stocks.stockNames(ctx, symbols)
+}
+
 // Allowed reports whether the account with email may sign in and use /api/stocks: the owner
 // (STOCKS_OWNER_EMAIL) and nobody else.
 func (s *Server) Allowed(email string) bool { return s.stocks != nil && s.stocks.allowed(email) }

@@ -1,6 +1,7 @@
 // The names of the symbols an order list shows (the auto-trading screens and the home's 자동매매 현황),
 // read from GET /api/stocks/names once per symbol and page load and kept in memory only.
 import { useEffect, useSyncExternalStore } from 'react';
+import { stockLabel } from '../lib/format.ts';
 import { getStockNames } from './api.ts';
 
 /** The most symbols one request asks for (the server's limit). */
@@ -41,8 +42,7 @@ export function useStockNames(symbols: readonly string[]): ReadonlyMap<string, s
   return useSyncExternalStore(subscribe, () => names);
 }
 
-/** "0DTF01 가람 미국대형주", or the symbol alone while its name is unknown. */
+/** "가람 미국대형주(0DTF01)" (stockLabel), or the symbol alone while its name is unknown. */
 export function symbolText(symbol: string, known: ReadonlyMap<string, string>): string {
-  const name = known.get(symbol);
-  return name === undefined ? symbol : `${symbol} ${name}`;
+  return stockLabel(symbol, known.get(symbol));
 }

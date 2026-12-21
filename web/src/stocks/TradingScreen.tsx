@@ -70,12 +70,6 @@ export function Rate({ value }: { value: number | null }) {
 
 const won = (value: number | null) => (value === null ? MISSING : formatKrw(value));
 
-/** A symbol of an order or a holding with its name beside it once known. */
-export function SymbolName({ symbol, names }: { symbol: string; names: ReadonlyMap<string, string> }) {
-  const name = names.get(symbol);
-  return <>{symbol}{name !== undefined && <span className="trading-name"> {name}</span>}</>;
-}
-
 /**
  * The screens of the auto-trading record (docs/trading.md 8 '화면 API'), each its own hash that the
  * market strip links: the account and each sleeve's holdings, the strategies against holding the S&P 500
@@ -129,7 +123,8 @@ function AccountView({ status }: { status: TradingStatus }) {
   const a = status.account;
   const equity = accountEquity(status);
   const empty = status.sleeves.length === 0;
-  const names = useStockNames(status.sleeves.flatMap((s) => s.holdings.map((h) => h.symbol)));
+  const names = useStockNames([...status.sleeves.flatMap((s) => s.holdings.map((h) => h.symbol)),
+    ...status.sp500.parts.map((p) => p.symbol)]);
   return (
     <Grid rows={[
       [{ size: 'F', cards: {
@@ -155,7 +150,7 @@ function AccountView({ status }: { status: TradingStatus }) {
                       <span className="stocks-stat-why">
                         {status.sp500.parts.length === 0
                           ? '든 종목 없음'
-                          : status.sp500.parts.map((p) => `${p.symbol}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${
+                          : status.sp500.parts.map((p) => `${symbolText(p.symbol, names)}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${
                             p.weight === null ? MISSING : percentText(p.weight)}`).join(' · ')}
                       </span>
                     </dd>
@@ -224,7 +219,7 @@ function SleeveHoldings({ sleeve: s, names }: { sleeve: TradingSleeve; names: Re
             <tbody>
               {s.holdings.map((h) => (
                 <tr key={h.symbol}>
-                  <th scope="row"><SymbolName symbol={h.symbol} names={names} /></th>
+                  <th scope="row">{symbolText(h.symbol, names)}</th>
                   <td>{formatFixed(h.quantity, 0)}주</td>
                   <td>{priceText(h.avgPrice, h.currency)}</td>
                   <td>{h.price === null ? MISSING : priceText(h.price, h.currency)}</td>
@@ -277,6 +272,8 @@ function StrategyView({ status }: { status: TradingStatus }) {
   // The latest quotes move the curves' last point: read again with each status.
   const loaded = useRead(status.quotesAt ?? status.tradingDay, getTradingPerformance, '성과를 읽지 못했습니다.');
   const perf = loaded !== null && 'value' in loaded ? loaded.value : null;
+  const names = useStockNames(perf?.benchmark ? [perf.benchmark.symbol] : []);
+  const held = perf?.benchmark ? `${symbolText(perf.benchmark.symbol, names)} 보유` : 'S&P 500 ETF 보유';
   return (
     <Grid rows={[
       [{ size: 'F', cards: {
@@ -291,7 +288,7 @@ function StrategyView({ status }: { status: TradingStatus }) {
                 페이퍼 엔진이 아직 시작하지 않았습니다. 처음 돈 거래일부터 계좌와 S&amp;P 500 ETF 보유의 곡선을 그립니다.
               </CardState>
             ) : (
-              <Performance account={perf.account} benchmark={perf.benchmark} />
+              <Performance account={perf.account} benchmark={perf.benchmark} held={held} />
             )}
           </Card>
         ),
@@ -358,7 +355,8 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
   );
 }
 
-function Performance({ account, benchmark }: { account: TradingCurve; benchmark: TradingBenchmark | null }) {
+/** `held` names the benchmark's line: "가람 미국대형주(0DTF01) 보유". */
+function Performance({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
   const acc = curveStats(account.points, account.capital);
   const bench = benchmark === null ? null : curveStats(benchmark.points, account.capital);
   const days = account.points.filter((p) => p.kind === 'close').length;
@@ -368,7 +366,7 @@ function Performance({ account, benchmark }: { account: TradingCurve; benchmark:
       {account.points.length < 2 ? (
         <CardState kind="empty">첫 거래일의 기록을 기다리는 중입니다. 장이 끝난 뒤 첫 확인이 그날을 적으면 곡선이 이어집니다.</CardState>
       ) : (
-        <EquityChart account={account} benchmark={benchmark} />
+        <EquityChart account={account} benchmark={benchmark} held={held} />
       )}
       <div className="stocks-table-wrap">
         <table className="stocks-table trading-table">
@@ -391,7 +389,7 @@ function Performance({ account, benchmark }: { account: TradingCurve; benchmark:
             </tr>
             <tr>
               <th scope="row"><span className="trading-key is-benchmark" aria-hidden="true" />
-                {benchmark === null ? 'S&P 500 ETF 보유' : `${benchmark.symbol} 보유`}</th>
+                {held}</th>
               {benchmark === null || bench === null ? (
                 <td colSpan={4} className="is-left">비교할 종가가 없습니다(시작 전 종가, 정기 적립 묶음의 종목).</td>
               ) : (
@@ -434,7 +432,7 @@ const CHART = { height: 200, top: 12, bottom: 24, left: 8, right: 52 } as const;
  * The account's and the benchmark's return since the start, one point per curve point (not to time
  * scale). The drawing is as wide as its box, so its type keeps the page's size.
  */
-function EquityChart({ account, benchmark }: { account: TradingCurve; benchmark: TradingBenchmark | null }) {
+function EquityChart({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
   const box = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(640);
   useEffect(() => {
@@ -468,7 +466,7 @@ function EquityChart({ account, benchmark }: { account: TradingCurve; benchmark:
       <figcaption className="trading-legend">
         <span className="trading-legend-item"><span className="trading-key is-account" aria-hidden="true" />계좌</span>
         {benchmark !== null && (
-          <span className="trading-legend-item"><span className="trading-key is-benchmark" aria-hidden="true" />{benchmark.symbol} 보유</span>
+          <span className="trading-legend-item"><span className="trading-key is-benchmark" aria-hidden="true" />{held}</span>
         )}
         <span className="stocks-sub">시작 대비 수익률, 거래일 끝과 지금</span>
       </figcaption>
@@ -654,7 +652,7 @@ function IntentItem({ intent, names, open }: { intent: TradingIntent; names: Rea
         <summary className="trading-intent-head">
           <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time>
           <span className="trading-intent-what">
-            <strong><SymbolName symbol={intent.symbol} names={names} /></strong> {side} {formatFixed(intent.quantity, 0)}주
+            <strong>{symbolText(intent.symbol, names)}</strong> {side} {formatFixed(intent.quantity, 0)}주
             {intent.limitPrice !== null && ` · 지정가 ${priceText(intent.limitPrice, intent.currency)}`}
           </span>
           <span className="stocks-sub">{intent.sleeve}</span>
@@ -681,7 +679,7 @@ function DividendItem({ dividend: d, names }: { dividend: TradingDividend; names
   return (
     <li className="trading-audit-item">
       <div className="trading-step-head">
-        <strong><SymbolName symbol={d.symbol} names={names} /> 분배금 {formatKrw(d.net)}</strong>
+        <strong>{symbolText(d.symbol, names)} 분배금 {formatKrw(d.net)}</strong>
         <time className="stocks-sub" dateTime={d.at}>{seoulTime(d.at)}</time>
       </div>
       <p>

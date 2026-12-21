@@ -4,6 +4,7 @@ import { formatFixed, formatKrw, formatLargeAmount, formatSigned, MISSING } from
 import type { TradingUniverse, TradingUniverseWeek } from '../lib/model.ts';
 import { getTradingUniverse, POOL_WHY_LABEL, setUniverseOverride } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { symbolText, useStockNames } from './stockNames.ts';
 import { seoulTime } from './tradingReport.ts';
 
 type Read = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; universe: TradingUniverse | null };
@@ -39,6 +40,8 @@ export function UniverseCard() {
     );
     return () => { current = false; };
   }, []);
+  const shown = read.kind === 'ready' && read.universe !== null ? read.universe : null;
+  const names = useStockNames([...(shown?.latest?.picks ?? []).map((p) => p.symbol), ...(shown?.overrides ?? []).map((o) => o.symbol)]);
 
   const send = async (sym: string, act: keyof typeof ACTION_LABEL) => {
     setSending(true);
@@ -111,7 +114,7 @@ export function UniverseCard() {
                     <tr key={p.symbol} className={p.picked ? 'is-picked' : undefined}>
                       <td>{p.rank}</td>
                       <th scope="row" className="is-left">
-                        {p.symbol}
+                        {symbolText(p.symbol, names)}
                         {override !== undefined && <small className="trading-tag"> 직접 {ACTION_LABEL[override.action]}</small>}
                       </th>
                       <td>{formatSigned(p.grade, 0)}</td>
@@ -136,7 +139,7 @@ export function UniverseCard() {
         <ul className="trading-overrides">
           {u.overrides.map((o) => (
             <li key={o.symbol}>
-              <strong>{o.symbol}</strong> 직접 {ACTION_LABEL[o.action]} · {o.reason} · {seoulTime(o.changedAt)}
+              <strong>{symbolText(o.symbol, names)}</strong> 직접 {ACTION_LABEL[o.action]} · {o.reason} · {seoulTime(o.changedAt)}
               {week?.reviews[o.symbol] !== undefined && ` · 평가 ${week.reviews[o.symbol]?.verdict === 'hold' ? '보류' : '통과'}`}
             </li>
           ))}

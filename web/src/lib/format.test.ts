@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { formatChangeRate, formatKrw, formatLargeAmount, formatMultiple, formatPointChange, formatSigned, formatUsd, toneAt } from './format.ts';
+import {
+  formatChangeRate,
+  formatKrw,
+  formatLargeAmount,
+  formatMultiple,
+  formatPointChange,
+  formatSigned,
+  formatUsd,
+  stockLabel,
+  toneAt,
+} from './format.ts';
+
+describe('stockLabel', () => {
+  it('names a stock as 이름(코드), the code alone without a name', () => {
+    expect(stockLabel('0DEMO1', '가람전자')).toBe('가람전자(0DEMO1)');
+    expect(stockLabel('ACM1', ' Acme Robotics ')).toBe('Acme Robotics(ACM1)');
+    expect(stockLabel('ACM1', undefined)).toBe('ACM1');
+    expect(stockLabel('ACM1', '')).toBe('ACM1');
+    expect(stockLabel('ACM1', 'ACM1')).toBe('ACM1');
+  });
+});
 
 describe('number format rules', () => {
   it('signs changes with + and the true minus, and leaves zero unsigned', () => {

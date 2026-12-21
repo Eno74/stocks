@@ -3,6 +3,7 @@
 // 긴급 정지 button, the market strip and the panel share. The status is not stored in the browser.
 import { useEffect, useSyncExternalStore } from 'react';
 import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from './api.ts';
+import { stockLabel } from './format.ts';
 import { isNum, isRecord, isStrOrNull } from './guards.ts';
 import type {
   TradingActor,
@@ -196,11 +197,12 @@ function percent(v: number | null): string {
 /**
  * The account's S&P 500 exposure in words, each listing's part after it (its index named when it is
  * not the S&P 500 itself); null while the account holds none and has no capital. The chat's line
- * (internal/trading/chat.go sp500Line) says the same.
+ * (internal/trading/chat.go sp500Line) says the same. Each listing is named by names when known.
  */
-export function sp500Label(e: TradingExposure): string | null {
+export function sp500Label(e: TradingExposure, names: ReadonlyMap<string, string>): string | null {
   if (e.weight === null && e.parts.length === 0) return null;
-  const parts = e.parts.map((p) => `${p.symbol}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${percent(p.weight)}`);
+  const parts = e.parts.map((p) =>
+    `${stockLabel(p.symbol, names.get(p.symbol))}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${percent(p.weight)}`);
   const total = e.weight === null ? percent(null) : `계좌의 ${percent(e.weight)}`;
   return parts.length === 0 ? total : `${total} (${parts.join(' · ')})`;
 }

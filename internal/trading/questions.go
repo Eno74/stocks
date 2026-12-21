@@ -123,6 +123,6 @@ func (q *Questions) Answer(ctx context.Context, id int64, answer string, at time
 	} else if n == 0 || answered.Valid {
 		return ErrAnswered
 	}
-	q.alerts.send(fmt.Sprintf("질문 #%d %s", id, symbol), "**질문** "+question+"\n**답** "+answer, colorResume, at, false)
+	q.alerts.send(fmt.Sprintf("질문 #%d %s", id, stockMark(symbol)), "**질문** "+question+"\n**답** "+answer, colorResume, at, false)
 	return nil
 }
