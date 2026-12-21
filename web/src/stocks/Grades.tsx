@@ -8,6 +8,8 @@ import {
   factorSummary,
   GRADE_NAMES,
   gradeClass,
+  gradeMakeup,
+  gradeTitle,
   gradeText,
   hysteresisText,
   monthTicks,
@@ -114,7 +116,7 @@ export function useSymbolGrade(symbol: string | null): SymbolGrade {
   return state?.symbol === symbol ? state.result : { kind: 'loading', asked: true };
 }
 
-/** 종합 등급 card of the stock tab: grade, standing, change, each factor's result and the history. */
+/** Grade card of the stock tab, titled by what made the grade: standing, change, each factor's result and the history. */
 export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrade }) {
   const cached = useCached(caches.stocksGrades);
   const grade = state.kind === 'done' ? state.grade : null;
@@ -122,7 +124,7 @@ export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrad
 
   return (
     <Card
-      title="종합 등급"
+      title={gradeTitle(grade)}
       meta={grade === null ? undefined : <span className="stocks-sub">{shortDate(grade.date)} 종가 기준</span>}
       summary={grade === null ? undefined : GRADE_NAMES[grade.grade]}
     >
@@ -184,6 +186,7 @@ function GradeBody({ grade, history }: { grade: StockGrade; history: HistoryStat
           <span>{basisText(grade)} · 점수 {grade.score.toFixed(2)} · 요인 {factors.total}개 중 {factors.used}개 사용</span>
           {grade.preview ? <span className="stocks-sub">관심 종목이 아니라 지난달 기록 없음</span> : <GradeDirection grade={grade} />}
           <span className="stocks-sub">{hysteresisText(grade)}</span>
+          <span className="stocks-sub">{gradeMakeup(grade)}</span>
         </div>
       </div>
       <ul className="stocks-grade-factors" aria-label="등급에 쓰는 요인">

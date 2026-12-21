@@ -255,6 +255,32 @@ export function factorSummary(grade: StockGrade): FactorSummary {
   return { rows, used: graded.filter((r) => r.tone !== 'missing').length, total: graded.length };
 }
 
+/** The names of the factors a grade averaged: its graded factors that had a value that day. */
+function usedFactorNames(grade: StockGrade): string[] {
+  return factorSummary(grade).rows.filter((r) => r.graded && r.tone !== 'missing').map((r) => r.name);
+}
+
+/**
+ * What a grade is called, by what it was made of: "모멘텀 등급" when one factor made it (every US
+ * stock; a domestic one without fundamentals), "종합 등급" only when it averaged several, and "등급"
+ * without a grade.
+ */
+export function gradeTitle(grade: StockGrade | null | undefined): string {
+  if (grade === null || grade === undefined) return '등급';
+  const used = usedFactorNames(grade);
+  return used.length === 1 ? `${used[0]} 등급` : '종합 등급';
+}
+
+/** One line on what the grade was made of, and why a US grade is momentum alone. */
+export function gradeMakeup(grade: StockGrade): string {
+  const used = usedFactorNames(grade);
+  if (used.length > 1) return `${used.join('·')} ${used.length}개 요인의 순위를 같은 비중으로 평균한 등급입니다.`;
+  const only = `${used[0] ?? '모멘텀'} 한 요인의 순위만으로 매긴 등급입니다.`;
+  return marketOf(grade.symbol) === 'US'
+    ? `${only} 미국 종목은 검증에서 다른 요인이 수익률을 가르지 못해 넣지 않습니다.`
+    : `${only} 다른 요인은 이 종목의 자료가 없어 빠졌습니다.`;
+}
+
 /**
  * "관심 종목 12개 중 3위", "관심 종목 12개와 견줘 13개 중 3위" (a preview, counted with them), "국내 대형주·관심
  * 종목 125개 중 3위" or "자기 지난 1년(240일) 대비".

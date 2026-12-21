@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  basisText, correlationText, directionText, factorDetail, factorSummary, gradeText, hysteresisText, standingText, tText,
+  basisText, correlationText, directionText, factorDetail, factorSummary, gradeMakeup, gradeText, gradeTitle, hysteresisText,
+  standingText, tText,
 } from './grades.ts';
 import type { GradeFactor, StockGrade } from './model.ts';
 
@@ -106,6 +107,20 @@ describe('grade factors', () => {
       ['비교 기록 없음', 'ROE +10.0%',
         'ROE +10.0% · 이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
     ]);
+  });
+
+  it('calls a grade composite only when it averaged several factors', () => {
+    expect(gradeTitle(grade)).toBe('종합 등급');
+    expect(gradeMakeup(grade)).toBe('모멘텀·밸류·퀄리티 3개 요인의 순위를 같은 비중으로 평균한 등급입니다.');
+    // A US grade is momentum alone, whatever reference factors have values.
+    const us = { ...grade, symbol: 'AAPL', factors: grade.factors.map((f) => ({ ...f, graded: f.id === 'momentum' })) };
+    expect(gradeTitle(us)).toBe('모멘텀 등급');
+    expect(gradeMakeup(us)).toBe('모멘텀 한 요인의 순위만으로 매긴 등급입니다. 미국 종목은 검증에서 다른 요인이 수익률을 가르지 못해 넣지 않습니다.');
+    // A domestic stock without fundamentals (an ETF) is graded on momentum alone too.
+    const etf = { ...grade, factors: grade.factors.map((f) => (f.id === 'value' || f.id === 'quality' ? factor(f.id, null) : f)) };
+    expect(gradeTitle(etf)).toBe('모멘텀 등급');
+    expect(gradeMakeup(etf)).toBe('모멘텀 한 요인의 순위만으로 매긴 등급입니다. 다른 요인은 이 종목의 자료가 없어 빠졌습니다.');
+    expect(gradeTitle(undefined)).toBe('등급');
   });
 
   it('names the US stand-ins and marks every US factor but momentum as reference', () => {

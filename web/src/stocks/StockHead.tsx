@@ -7,6 +7,7 @@ import { CardState } from '../ui/Card.tsx';
 import { Num } from '../ui/Figure.tsx';
 import type { FundamentalCell } from './fundamentals.ts';
 import { GradeChip } from './Grades.tsx';
+import { gradeTitle } from './grades.ts';
 import type { StockCandle, StockCurrency, StockEvent, StockGrade, StockQuote } from './model.ts';
 import { DayQuoteStrip } from './StockAside.tsx';
 import { FlashPrice, LiveLabel } from './StockChange.tsx';
@@ -130,7 +131,7 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
         </Fact>
         <Fact name="PER" note={fields.per.reason}><FigureValue cell={fields.per} /></Fact>
         <Fact name="PBR" note={fields.pbr.reason}><FigureValue cell={fields.pbr} /></Fact>
-        <Fact name="종합 등급">
+        <Fact name={gradeTitle(grade)}>
           {grade === undefined ? <span className="stocks-head-none">등급 없음</span> : <GradeChip grade={grade.grade} strong={grade.strong} />}
         </Fact>
         <Fact
