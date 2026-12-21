@@ -48,6 +48,7 @@ import {
   accountEquity,
   auditText,
   barText,
+  booksLines,
   COMMON_GUARDS,
   comparisonVerdict,
   curveStats,
@@ -489,6 +490,11 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
   return (
     <Card title="장부 A·B 비교" meta={`${comparison.from} ~ ${comparison.to} · 거래일 ${comparison.days}일 · 같은 시세·같은 확인 주기`}>
       <div className="trading-performance">
+        {comparison.curve.length === 0 ? (
+          <CardState kind="empty">두 장부가 함께 끝낸 거래일이 아직 없습니다. 첫 거래일이 끝나면 곡선을 그립니다.</CardState>
+        ) : (
+          <BooksChart curve={comparison.curve} />
+        )}
         <div className="stocks-table-wrap">
           <table className="stocks-table trading-table">
             <thead>
@@ -509,7 +515,7 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
             <tbody>
               {[comparison.a, comparison.b].map((r) => (
                 <tr key={r.book}>
-                  <th scope="row">{BOOK_LABEL[r.book]}</th>
+                  <th scope="row"><span className={`trading-key is-book-${r.book.toLowerCase()}`} aria-hidden="true" />{BOOK_LABEL[r.book]}</th>
                   <td><Rate value={r.return} /></td>
                   <td><Rate value={r.cagr} /></td>
                   <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
@@ -628,10 +634,23 @@ function Performance({ account, benchmark, held, bar }: {
 const CHART = { height: 200, top: 12, bottom: 24, left: 8, right: 52 } as const;
 
 /**
- * The account's and the benchmark's return since the start, one point per curve point (not to time
- * scale). The drawing is as wide as its box, so its type keeps the page's size.
+ * The scales of a chart of returns (fractions) at n points spaced evenly (not to time scale) in a box
+ * `width` wide: x of a point, y of a return, a line's path, and the axis's ticks (the highest, 0, the lowest).
  */
-function EquityChart({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
+function chartScale(width: number, n: number, all: readonly number[]) {
+  const lo = Math.min(0, ...all);
+  const hi = Math.max(0, ...all);
+  const pad = (hi - lo) * 0.1 || 0.005;
+  const [min, max] = [lo - pad, hi + pad];
+  const x = (i: number) => CHART.left + (width - CHART.left - CHART.right) * (n === 1 ? 0.5 : i / (n - 1));
+  const y = (v: number) => CHART.top + (CHART.height - CHART.top - CHART.bottom) * (max - v) / (max - min);
+  const path = (values: readonly number[]) => values.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const ticks = [max - pad, 0, min + pad].filter((v, i, list) => list.indexOf(v) === i);
+  return { x, y, path, ticks };
+}
+
+/** A chart's figure and its width: the drawing is as wide as its box, so its type keeps the page's size. */
+function useChartWidth() {
   const box = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(640);
   useEffect(() => {
@@ -641,17 +660,65 @@ function EquityChart({ account, benchmark, held }: { account: TradingCurve; benc
     watch.observe(figure);
     return () => watch.disconnect();
   }, []);
+  return { box, width };
+}
+
+/** The axis's return ticks of a chart. */
+function ChartTicks({ ticks, width, y }: { ticks: readonly number[]; width: number; y: (v: number) => number }) {
+  return ticks.map((v) => (
+    <g key={v}>
+      <line className={v === 0 ? 'trading-zero' : 'trading-grid'} x1={CHART.left} x2={width - CHART.right} y1={y(v)} y2={y(v)} />
+      <text className="trading-axis" x={width - CHART.right + 6} y={y(v) + 4}>{formatSigned(v * 100, 1)}%</text>
+    </g>
+  ));
+}
+
+/**
+ * Both paper books' returns over the compared days on one chart, each from its own equity just before
+ * the first, and each book's fall from its running high shaded faintly in its colour.
+ */
+function BooksChart({ curve }: { curve: TradingComparison['curve'] }) {
+  const { box, width } = useChartWidth();
+  const { labels, a, b } = booksLines(curve);
+  const n = labels.length;
+  const { x, y, path, ticks } = chartScale(width, n, [...a.values, ...b.values]);
+  const every = Math.max(1, Math.ceil(n / 6));
+  const books = [{ id: 'b', line: b }, { id: 'a', line: a }] as const;
+  return (
+    <figure className="trading-chart" ref={box}>
+      <figcaption className="trading-legend">
+        <span className="trading-legend-item"><span className="trading-key is-book-a" aria-hidden="true" />{BOOK_LABEL.A}</span>
+        <span className="trading-legend-item"><span className="trading-key is-book-b" aria-hidden="true" />{BOOK_LABEL.B}</span>
+        <span className="stocks-sub">비교 시작 직전 대비 수익률, 거래일 끝 · 옅은 면은 고점 대비 하락 구간</span>
+      </figcaption>
+      <svg viewBox={`0 0 ${width} ${CHART.height}`} width={width} height={CHART.height} role="img"
+        aria-label={`장부 A ${formatSigned((a.values.at(-1) ?? 0) * 100, 2)}%, 장부 B ${formatSigned((b.values.at(-1) ?? 0) * 100, 2)}%`}>
+        <ChartTicks ticks={ticks} width={width} y={y} />
+        {/* The band between a book's high and its curve, drawn only where the book fell below its high. */}
+        {books.map(({ id, line }) => line.values.some((v, i) => v < (line.peaks[i] ?? v)) && (
+          <path key={`under-${id}`} className={`trading-under is-book-${id}`}
+            d={`${path(line.peaks)}${line.values.map((v, i) => `L${x(i).toFixed(1)},${y(v).toFixed(1)}`).reverse().join('')}Z`} />
+        ))}
+        {labels.map((label, i) => (i % every === 0 || i === n - 1) && (
+          <text key={label} className="trading-axis" x={x(i)} y={CHART.height - 6}
+            textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{label}</text>
+        ))}
+        {books.map(({ id, line }) => <path key={id} className={`trading-line is-book-${id}`} d={path(line.values)} />)}
+        {books.map(({ id, line }) => line.values.map((v, i) => (
+          <circle key={`${id}-${labels[i]}`} className={`trading-dot is-book-${id}`} cx={x(i)} cy={y(v)} r={2.5} />
+        )))}
+      </svg>
+    </figure>
+  );
+}
+
+/** The account's and the benchmark's return since the start, one point per curve point. */
+function EquityChart({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
+  const { box, width } = useChartWidth();
   const rate = (equity: number) => equity / account.capital - 1;
   const lines = [account.points.map((p) => rate(p.equity)), ...(benchmark === null ? [] : [benchmark.points.map((p) => rate(p.equity))])];
-  const all = lines.flat();
-  const lo = Math.min(0, ...all);
-  const hi = Math.max(0, ...all);
-  const pad = (hi - lo) * 0.1 || 0.005;
-  const [min, max] = [lo - pad, hi + pad];
   const n = account.points.length;
-  const x = (i: number) => CHART.left + (width - CHART.left - CHART.right) * (n === 1 ? 0.5 : i / (n - 1));
-  const yOf = (v: number) => CHART.top + (CHART.height - CHART.top - CHART.bottom) * (max - v) / (max - min);
-  const path = (values: number[]) => values.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${yOf(v).toFixed(1)}`).join('');
+  const { x, y: yOf, path, ticks } = chartScale(width, n, lines.flat());
   const label = (i: number) => {
     const p = account.points[i];
     if (p === undefined) return '';
@@ -659,7 +726,6 @@ function EquityChart({ account, benchmark, held }: { account: TradingCurve; benc
   };
   // About six date labels whatever the length.
   const every = Math.max(1, Math.ceil(n / 6));
-  const ticks = [max - pad, 0, min + pad].filter((v, i, list) => list.indexOf(v) === i);
   return (
     <figure className="trading-chart" ref={box}>
       <figcaption className="trading-legend">
@@ -671,12 +737,7 @@ function EquityChart({ account, benchmark, held }: { account: TradingCurve; benc
       </figcaption>
       <svg viewBox={`0 0 ${width} ${CHART.height}`} width={width} height={CHART.height} role="img"
         aria-label={`계좌 ${formatSigned((lines[0]?.at(-1) ?? 0) * 100, 2)}%${benchmark === null ? '' : `, 비교 ${formatSigned((lines[1]?.at(-1) ?? 0) * 100, 2)}%`}`}>
-        {ticks.map((v) => (
-          <g key={v}>
-            <line className={v === 0 ? 'trading-zero' : 'trading-grid'} x1={CHART.left} x2={width - CHART.right} y1={yOf(v)} y2={yOf(v)} />
-            <text className="trading-axis" x={width - CHART.right + 6} y={yOf(v) + 4}>{formatSigned(v * 100, 1)}%</text>
-          </g>
-        ))}
+        <ChartTicks ticks={ticks} width={width} y={yOf} />
         {account.points.map((p, i) => (i % every === 0 || i === n - 1) && (
           <text key={`${p.kind}-${p.date}`} className="trading-axis" x={x(i)} y={CHART.height - 6}
             textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{label(i)}</text>

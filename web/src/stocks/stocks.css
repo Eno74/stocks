@@ -1702,6 +1702,15 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-line.is-account { stroke: var(--ink); }
 .trading-line.is-benchmark { stroke: var(--ink3); stroke-dasharray: 5 4; }
 .trading-dot { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
+/* Paper books A and B: A in ink like the account, B in the teal of the chart tokens; each one's fall from its high a faint band. */
+.trading-key.is-book-a { border-top-color: var(--ink); }
+.trading-key.is-book-b { border-top-color: var(--ma60); }
+.trading-line.is-book-a { stroke: var(--ink); }
+.trading-line.is-book-b { stroke: var(--ma60); }
+.trading-dot.is-book-b { stroke: var(--ma60); }
+.trading-under { stroke: none; }
+.trading-under.is-book-a { fill: color-mix(in srgb, var(--ink) 10%, transparent); }
+.trading-under.is-book-b { fill: color-mix(in srgb, var(--ma60) 16%, transparent); }
 .trading-grid { stroke: var(--hair); }
 .trading-zero { stroke: var(--rule); stroke-dasharray: 2 3; }
 .trading-axis { fill: var(--ink3); font-size: 11px; font-variant-numeric: tabular-nums; }

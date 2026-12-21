@@ -224,13 +224,13 @@ func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, er
 }
 
 // seedDemoTrial writes book B's made-up record to l: started with book A, the same two trading days at
-// closes of its own.
+// closes of its own, the second below the first so the screen shows a fall from a high.
 func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Time) error {
 	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltActive, Reason: "STOCKS_TRADING_BOOK_B"}, Actor{Kind: ActorAuto},
 		AuditMode, now.Add(-74*time.Hour)); err != nil {
 		return err
 	}
-	unrealized := map[string][2]float64{"dca": {1_800, 2_900}, "cash": {600, 1_400}, "momentum": {1_400, 2_300}, "drift": {-900, 650}, "stocks": {300, -200}}
+	unrealized := map[string][2]float64{"dca": {1_800, 1_100}, "cash": {600, 900}, "momentum": {1_400, 600}, "drift": {-900, -1_400}, "stocks": {300, -500}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
 		for _, s := range sleeves {
 			p := DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Unrealized: unrealized[s.ID][i],

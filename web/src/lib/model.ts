@@ -469,6 +469,13 @@ export interface TradingBarVerdict {
   pass: boolean;
 }
 
+/** The two books' equity at the close of `date`, each over its own equity just before the comparison's first day. */
+export interface TradingBooksPoint {
+  date: string;
+  a: number;
+  b: number;
+}
+
 /** What the bar says of book B: adopt it (shown only), keep book A's rules, or too early before the minimum days. */
 export type TradingDecision = 'adopt' | 'keep' | 'early';
 
@@ -488,6 +495,8 @@ export interface TradingComparison {
   b: TradingBookRecord;
   verdict: TradingBarVerdict;
   decision: TradingDecision;
+  /** One point per compared day, oldest first. */
+  curve: TradingBooksPoint[];
 }
 
 /** GET /api/trading/performance */

@@ -220,6 +220,9 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 		c.A.Book != BookA || c.B.Book != BookB || c.Verdict.Pass {
 		t.Fatalf("comparison = %+v", c)
 	}
+	if len(c.Curve) != 1 || c.Curve[0].Date != "2026-12-21" || !near(c.Curve[0].A, 1+c.A.Return) || !near(c.Curve[0].B, 1+c.B.Return) {
+		t.Fatalf("comparison's curve = %+v", c.Curve)
+	}
 	api.Bar = OwnerBar{MinDays: 1, DrawdownRise: 0.05}
 	if c, err = api.Compare(ctx, "2026-12-21"); err != nil || c == nil || !c.Enough || c.Decision == DecideEarly {
 		t.Fatalf("comparison with a day as the minimum = %+v, %v", c, err)
