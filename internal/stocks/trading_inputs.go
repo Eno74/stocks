@@ -361,11 +361,13 @@ func (s *Server) EarningsReports(ctx context.Context, symbols []string) ([]Earni
 }
 
 // PriceBar is one stored daily bar of a symbol: its market-local date, the open and close adjusted for
-// splits only, and the shares traded.
+// splits only, and the shares traded. Low is the day's lowest trade on the same basis where the read
+// carries it (TradingPrices), else 0.
 type PriceBar struct {
 	Date        string
 	Open, Close float64
 	Volume      float64
+	Low         float64
 }
 
 // PriceHistory is a symbol's market ("KR" or "US"), currency and stored daily bars, oldest first.
@@ -401,10 +403,10 @@ func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string)
 		}
 		return st
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT 1, symbol, date, open, close, volume FROM stock_daily_candles
+	rows, err := s.db.QueryContext(ctx, `SELECT 1, symbol, date, open, close, volume, low FROM stock_daily_candles
 		WHERE kind = 'stock' AND symbol IN (SELECT value FROM json_each(?1))
 		UNION ALL
-		SELECT 0, symbol, date, open, close, volume FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1))
+		SELECT 0, symbol, date, open, close, volume, low FROM stock_yahoo_candles WHERE symbol IN (SELECT value FROM json_each(?1))
 		ORDER BY 2, 3`, string(list))
 	if err != nil {
 		return nil, err
@@ -414,7 +416,7 @@ func (s *Server) TradingPrices(ctx context.Context, symbols []string, to string)
 		var toss bool
 		var symbol string
 		var b PriceBar
-		if err := rows.Scan(&toss, &symbol, &b.Date, &b.Open, &b.Close, &b.Volume); err != nil {
+		if err := rows.Scan(&toss, &symbol, &b.Date, &b.Open, &b.Close, &b.Volume, &b.Low); err != nil {
 			return nil, err
 		}
 		if st := of(symbol); toss {
@@ -516,7 +518,7 @@ func splitAdjusted(toss, yahoo []PriceBar, dists []Distribution) []PriceBar {
 	}
 	out := make([]PriceBar, len(toss))
 	for i, b := range toss {
-		out[i] = PriceBar{Date: b.Date, Open: b.Open / factors[i], Close: b.Close / factors[i], Volume: b.Volume}
+		out[i] = PriceBar{Date: b.Date, Open: b.Open / factors[i], Close: b.Close / factors[i], Volume: b.Volume, Low: b.Low / factors[i]}
 	}
 	return out
 }

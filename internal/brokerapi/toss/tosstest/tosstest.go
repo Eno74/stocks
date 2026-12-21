@@ -1,7 +1,7 @@
 // Package tosstest is a made-up Toss Securities Open API for tests: the token endpoint, the order, order
-// history and asset endpoints of one account and its personal:order stream, kept in memory. It answers
-// as the public documentation (openapi.json 1.2.32, asyncapi.json) describes them; nothing in it
-// reaches Toss, and every account, order and amount in it is made up.
+// history, conditional order and asset endpoints of one account and its personal:order stream, kept in
+// memory. It answers as the public documentation (openapi.json 1.2.32, asyncapi.json) describes them;
+// nothing in it reaches Toss, and every account, order and amount in it is made up.
 package tosstest
 
 import (
@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -33,32 +34,43 @@ type Request struct {
 }
 
 // order is one order of the account: key and body are the clientOrderId and request it was placed
-// with, filled and amount its cumulative fills, open whether the open list has it.
+// with, filled and amount its cumulative fills, open whether the open list has it, at when it was
+// ordered (the server's clock then).
 type order struct {
 	id, key, body             string
 	symbol, side, typ, status string
 	quantity, price           string
 	filled, amount            float64
 	open                      bool
+	at                        string
 }
+
+// orderedAt is when an order was ordered unless a test set the clock (At).
+const orderedAt = "2026-12-21T10:00:00+09:00"
 
 // Server is the made-up API. Its methods are safe to call while a client talks to it.
 type Server struct {
 	URL string // the REST base URL
 	WS  string // the stream URL
 
-	t       testing.TB
-	mu      sync.Mutex
-	seq     int
-	tokens  int
-	orders  []*order
-	reqs    []Request
-	held    map[string]float64
-	answer  func(Request) (int, string)
-	lose    int // order placements still to answer with a 500 after placing the order
-	streams map[*websocket.Conn]bool
-	dials   int
-	frames  []string // text frames the clients sent, declarations and pings
+	t      testing.TB
+	mu     sync.Mutex
+	seq    int
+	tokens int
+	orders []*order
+	reqs   []Request
+	held   map[string]float64
+	answer func(Request) (int, string)
+	lose   int // order placements still to answer with a 500 after placing the order
+	clock  string
+	// The conditional orders (conditional.go): loseStops placements still to answer with a 500 after
+	// placing, last the latest trade of a symbol when a test set one.
+	stops     []*stop
+	loseStops int
+	last      map[string]float64
+	streams   map[*websocket.Conn]bool
+	dials     int
+	frames    []string // text frames the clients sent, declarations and pings
 }
 
 // New starts the server; it stops with the test.
@@ -158,6 +170,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "account-not-found", requestID)
 		return
 	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/conditional-orders"); ok && (rest == "" || rest[0] == '/') {
+		s.conditional(w, r, req, strings.TrimPrefix(rest, "/"), requestID)
+		return
+	}
 	id, action := "", ""
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/orders/"); ok {
 		id, action, _ = strings.Cut(rest, "/")
@@ -240,6 +256,21 @@ func (s *Server) nextID(kind string) string {
 	return fmt.Sprintf("%s_%d-made-up", kind, s.seq)
 }
 
+// At sets the server's clock: the orders placed from now on are ordered at t.
+func (s *Server) At(t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clock = t.Format(time.RFC3339)
+}
+
+// now is the server's clock; the caller holds the lock.
+func (s *Server) now() string {
+	if s.clock == "" {
+		return orderedAt
+	}
+	return s.clock
+}
+
 // place answers POST /api/v1/orders with Toss's idempotency: the same clientOrderId with the same body
 // is the first order again, with another body a conflict.
 func (s *Server) place(w http.ResponseWriter, req Request, requestID string) {
@@ -268,7 +299,7 @@ func (s *Server) place(w http.ResponseWriter, req Request, requestID string) {
 		}
 	}
 	o := &order{id: s.nextID("ord"), key: in.ClientOrderID, body: req.Body, symbol: in.Symbol, side: in.Side, typ: in.OrderType,
-		status: "PENDING", quantity: in.Quantity, open: true}
+		status: "PENDING", quantity: in.Quantity, open: true, at: s.now()}
 	if in.Price != nil {
 		o.price = *in.Price
 	}
@@ -313,7 +344,8 @@ func (s *Server) operate(w http.ResponseWriter, id, action string, req Request, 
 	}
 	_ = json.Unmarshal([]byte(req.Body), &in)
 	o.status = "REPLACED"
-	next := &order{id: operation, symbol: o.symbol, side: o.side, typ: o.typ, status: "PENDING", quantity: o.quantity, price: o.price, open: true}
+	next := &order{id: operation, symbol: o.symbol, side: o.side, typ: o.typ, status: "PENDING", quantity: o.quantity, price: o.price,
+		open: true, at: s.now()}
 	if in.Quantity != "" {
 		next.quantity = in.Quantity
 	}
@@ -335,7 +367,7 @@ func (o *order) json() map[string]any {
 	}
 	return map[string]any{"orderId": o.id, "symbol": o.symbol, "side": o.side, "orderType": o.typ, "timeInForce": "DAY",
 		"status": o.status, "price": price, "quantity": o.quantity, "orderAmount": nil, "currency": currency(o.symbol),
-		"orderedAt": "2026-12-21T10:00:00+09:00", "canceledAt": nil,
+		"orderedAt": o.at, "canceledAt": nil,
 		"execution": map[string]any{"filledQuantity": num(o.filled), "averageFilledPrice": avg, "filledAmount": num(o.amount),
 			"commission": "0", "tax": "0", "filledAt": nil, "settlementDate": nil}}
 }
@@ -366,6 +398,7 @@ func (s *Server) Fill(id string, quantity, price float64) {
 	total, _ := strconv.ParseFloat(o.quantity, 64)
 	if o.filled >= total {
 		o.status, o.open = "FILLED", false
+		s.completeStop(o.id)
 		s.emit("FILL", o)
 		return
 	}
@@ -386,6 +419,7 @@ func (s *Server) Expire(id string) {
 	if o.filled == 0 {
 		o.status = "CANCELED"
 	}
+	s.completeStop(o.id)
 	s.emit("CANCELED", o)
 }
 
@@ -404,7 +438,8 @@ func (s *Server) SetStatus(id, status string, open bool) {
 func (s *Server) PlaceInTheApp(symbol, side, quantity, price string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	o := &order{id: s.nextID("app"), symbol: symbol, side: side, typ: "LIMIT", status: "PENDING", quantity: quantity, price: price, open: true}
+	o := &order{id: s.nextID("app"), symbol: symbol, side: side, typ: "LIMIT", status: "PENDING", quantity: quantity, price: price,
+		open: true, at: s.now()}
 	s.orders = append(s.orders, o)
 	return o.id
 }

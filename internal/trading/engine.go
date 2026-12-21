@@ -133,6 +133,9 @@ type Config struct {
 	// sleeve whose candidates a rule picks composes its candidates from (nil: such a sleeve's
 	// candidates are what it holds).
 	Pool func(ctx context.Context) (UniverseView, error)
+	// Stop is the stop loss kept at the broker for each holding (stops.go). Only an engine whose
+	// broker keeps stops has any: the live one. Off by default.
+	Stop BrokerStop
 }
 
 // Engine is the auto-trading loop of one process (docs/trading.md 2, 7): it reads quotes, settles the
@@ -230,6 +233,11 @@ type Engine struct {
 	pins           map[sleeveSymbol]adjustPin // the base holdings of the adjustments' keys
 	pinned         map[string]bool            // sleeves whose pins were read from the ledger since the start
 	fallbacks      map[string]string          // each sleeve's latest logged fallback of its adjustment
+
+	// The broker stops (stops.go).
+	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
+	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
+	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
 }
 
 // sleeveInputs are one sleeve's part of the inputs the engine read (inputsFor) and, once a record
@@ -268,7 +276,7 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
-		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe}
+		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{}}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -624,6 +632,10 @@ func (e *Engine) tick(ctx context.Context) error {
 		if err := e.cancelOpen(ctx, open); err != nil {
 			return err
 		}
+		// A halt leaves the stops standing at the broker: only one that guards nothing is taken down.
+		if err := e.keepStops(ctx, now, books, mkt, account); err != nil {
+			return e.stopsDisagree(ctx, now, err)
+		}
 		return e.liftDaily(ctx, now, st, mkt, books)
 	}
 	halted, err := e.watchMarket(ctx, now, mkt, stalled)
@@ -639,7 +651,13 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err := e.inputs(ctx, now); err != nil {
 		return err
 	}
-	return e.decide(ctx, now, st.Halt, open, books, mkt, account, saved)
+	if err := e.holdReentries(ctx, now); err != nil {
+		return err
+	}
+	if err := e.decide(ctx, now, st.Halt, open, books, mkt, account, saved); err != nil {
+		return e.stopsDisagree(ctx, now, err)
+	}
+	return e.stopsDisagree(ctx, now, e.keepStops(ctx, now, books, mkt, account))
 }
 
 // inputs reads, at most every inputsEvery, the daily closes, earnings, stored grades and notices of the
@@ -721,6 +739,9 @@ func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 // is a mismatch: the engine halts and reconciles again. It reports whether they agree.
 func (e *Engine) track(ctx context.Context, now time.Time, open []Intent, usdkrw float64) (bool, error) {
 	agree, err := e.follow(ctx, now, open, usdkrw, false)
+	if err == nil && agree {
+		agree, err = e.stopsAgree(ctx, now, usdkrw)
+	}
 	if err != nil || agree {
 		return agree, err
 	}
@@ -928,6 +949,13 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 	if err != nil {
 		return false, err
 	}
+	// The stops come before the holdings: one that triggered while the server was down sold shares the
+	// ledger still counts until its order is booked.
+	if agree {
+		if agree, err = e.stopsAgree(ctx, now, usdkrw); err != nil {
+			return false, err
+		}
+	}
 	if agree {
 		if agree, err = e.compare(ctx, now); err != nil {
 			return false, err
@@ -941,6 +969,16 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 	e.reconciled.Store(true)
 	log.Printf("trading: reconciled with the %s broker", e.name)
 	return true, nil
+}
+
+// stopsAgree settles the stops with the broker (followStops) and reports whether the broker's agree
+// with the ledger's.
+func (e *Engine) stopsAgree(ctx context.Context, now time.Time, usdkrw float64) (bool, error) {
+	err := e.followStops(ctx, now, usdkrw)
+	if errors.Is(err, errStopMismatch) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // compare reports whether the broker holds at least the shares the ledger's fills give all sleeves
@@ -1129,10 +1167,18 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 }
 
 // cancelOpen asks the broker to cancel every accepted order in flight: a halt stops all orders
-// (docs/trading.md 6). The next tick records what the broker did.
+// (docs/trading.md 6). The next tick records what the broker did. The order a broker stop placed is
+// left alone: it is the sale the stop stands for, whatever the halt state (docs/trading.md 15).
 func (e *Engine) cancelOpen(ctx context.Context, open []Intent) error {
+	var born map[int64]bool
+	if e.stopper() != nil {
+		var err error
+		if born, err = e.ledger.stopIntents(ctx, e.name); err != nil {
+			return err
+		}
+	}
 	for _, in := range open {
-		if in.State != StateAccepted && in.State != StatePartiallyFilled {
+		if in.State != StateAccepted && in.State != StatePartiallyFilled || born[in.ID] {
 			continue
 		}
 		var rejection *Rejection
@@ -1571,6 +1617,10 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 	for _, in := range open {
 		busy[in.Symbol] = true
 	}
+	// A symbol whose stop triggered takes no order before the stop's own order is booked.
+	for symbol := range e.firing {
+		busy[symbol] = true
+	}
 	rows, err := e.ledger.PnL(ctx, broker, "", tradingDay(now))
 	if err != nil {
 		return err
@@ -1601,6 +1651,18 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		if v.Outcome == RiskPass && e.cfg.Orderbook != nil {
 			v = e.book(ctx, now, c, v, tr.Check)
+		}
+		if v.Outcome == RiskPass && c.order.Side == SideSell {
+			// The sleeve's stop of the symbol comes down before its own sale goes out: the two together
+			// could sell more than the sleeve holds. While it does not, the symbol is busy.
+			clear, err := e.clearStop(ctx, now, c.sleeve.ID, c.target.Symbol, mkt.usdkrw)
+			if err != nil {
+				return err
+			}
+			if !clear {
+				tr.Skip, tr.Check = skipBusy, nil
+				continue
+			}
 		}
 		if v.Outcome == RiskPass && c.quote.ETF && c.order.Market == "KR" {
 			v.Premium = e.cfg.Premiums.Read(ctx, c.target.Symbol)

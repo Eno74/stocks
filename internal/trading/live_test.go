@@ -27,8 +27,11 @@ type liveRig struct {
 	asked  atomic.Int64 // reads of the market hours
 }
 
-// quiet is an adapter without its order stream.
-type quiet struct{ Adapter }
+// quiet is an adapter without its order stream: its orders and its stops.
+type quiet struct {
+	Adapter
+	Stopper
+}
 
 func newLiveRig(t *testing.T, sleeves ...Sleeve) *liveRig {
 	t.Helper()
@@ -60,10 +63,11 @@ func (l *liveRig) restart() {
 		if err != nil {
 			return nil, err
 		}
+		b := NewTossBroker(tr, l.fake.WS)
 		if l.stream {
-			return NewTossBroker(tr, l.fake.WS), nil
+			return b, nil
 		}
-		return quiet{NewTossBroker(tr, l.fake.WS)}, nil
+		return quiet{b, b}, nil
 	})
 	if err != nil {
 		l.t.Fatal(err)

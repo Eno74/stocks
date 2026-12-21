@@ -157,7 +157,11 @@ func TestTossBrokerReadsOrderStates(t *testing.T) {
 			t.Fatalf("%s: order = %+v, %v, want %+v", what, got, err, want)
 		}
 	}
-	base := OrderStatus{ID: id, Symbol: "A000001", Side: SideBuy, Quantity: 20, State: OrderOpen}
+	ordered, err := b.Order(ctx, id)
+	if err != nil || !ordered.OrderedAt.Equal(time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)) {
+		t.Fatalf("ordered at %v, %v", ordered.OrderedAt, err)
+	}
+	base := OrderStatus{ID: id, Symbol: "A000001", Side: SideBuy, Quantity: 20, State: OrderOpen, OrderedAt: ordered.OrderedAt}
 	expect("placed", base)
 	fake.SetStatus(id, toss.StatusPendingCancel, true)
 	expect("being canceled", base)

@@ -578,6 +578,8 @@ func ConfigFromEnv(watch []string) (Config, []string) {
 	cfg.Guard, problems = guard, append(problems, more...)
 	retention, more := DecisionRetentionFromEnv()
 	cfg.Decisions, problems = retention, append(problems, more...)
+	stop, more := BrokerStopFromEnv()
+	cfg.Stop, problems = stop, append(problems, more...)
 	if n := KeepCandidates(sleeves, func(c string) bool { return cfg.Universe[c] }); n > 0 {
 		problems = append(problems, fmt.Sprintf("STOCKS_TRADING_SYMBOLS lacks %d candidates of the stocks sleeve: they are left out", n))
 	}

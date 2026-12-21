@@ -133,6 +133,9 @@ const (
 	// FlagNoDaily is no market flag: the status names with it a sleeve symbol whose buys wait for its
 	// first stored daily bars (Engine.await).
 	FlagNoDaily = "no_daily"
+	// FlagStopLoss is no market flag either: the status names with it a symbol a broker stop sold,
+	// whose buys wait for the re-entry time to pass (Engine.holdReentries).
+	FlagStopLoss = "stop_loss"
 )
 
 var flagStopsAll = map[string]bool{FlagVI: true, FlagInvestmentWarning: true, FlagInvestmentRisk: true, FlagManaged: true,
@@ -677,10 +680,11 @@ func (e *Engine) flag(market string, flags map[string][]string, now time.Time) {
 }
 
 // stops reports whether the market checks block an order of symbol in market on side: a buy of a
-// market whose buys are held, of a symbol with any flag or of one waiting for its first stored daily
-// bars; a sell of a symbol with a flag of flagStopsAll.
+// market whose buys are held, of a symbol with any flag, of one waiting for its first stored daily
+// bars or of one a broker stop sold within the re-entry time; a sell of a symbol with a flag of
+// flagStopsAll.
 func (e *Engine) stops(symbol, market, side string) bool {
-	if side == SideBuy && (e.held[market] != "" || e.awaiting[symbol]) {
+	if side == SideBuy && (e.held[market] != "" || e.awaiting[symbol] || e.cooling[symbol]) {
 		return true
 	}
 	for _, f := range e.flagged[symbol].flags {
@@ -708,6 +712,7 @@ var flagText = map[string]string{
 	FlagVI: "VI 발동", FlagInvestmentWarning: "투자경고", FlagInvestmentRisk: "투자위험", FlagManaged: "관리종목",
 	FlagTradingHalt: "임시 정지", FlagStall: "체결 멈춤(정지 추정)", FlagLiquidation: "정리매매", FlagOverheated: "단기과열",
 	FlagWarrants: "신주인수권", FlagUnknown: "상태를 읽지 못함", FlagNoDaily: "일봉 수집 전",
+	FlagStopLoss: "증권사 손절 뒤 재진입 대기",
 }
 
 // watchState is what the data and market checks hold after a tick: since when each input behind a
@@ -728,6 +733,9 @@ func (e *Engine) publishWatch() {
 	}
 	for s := range e.awaiting {
 		w.flagged[s] = append(w.flagged[s], FlagNoDaily)
+	}
+	for s := range e.cooling {
+		w.flagged[s] = append(w.flagged[s], FlagStopLoss)
 	}
 	e.watch.Store(w)
 }

@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"stocks/internal/brokerapi/toss"
+	"stocks/internal/shared"
 )
 
 // TossBroker is the adapter of the live mode (docs/trading.md 4): one account at Toss Securities
@@ -107,7 +109,8 @@ func (b *TossBroker) Cancel(ctx context.Context, id string) error {
 // modify in the app, or one this build does not know) is passed on in lower case: the engine cannot
 // follow such an order and halts.
 func tossStatus(o toss.Order) OrderStatus {
-	st := OrderStatus{ID: o.ID, Symbol: o.Symbol, Quantity: o.Quantity, FilledQuantity: o.Filled, AvgPrice: o.AvgPrice}
+	st := OrderStatus{ID: o.ID, Symbol: o.Symbol, Quantity: o.Quantity, FilledQuantity: o.Filled, AvgPrice: o.AvgPrice,
+		OrderedAt: o.OrderedAt}
 	switch o.Side {
 	case "BUY":
 		st.Side = SideBuy
@@ -191,6 +194,157 @@ func (b *TossBroker) Holdings(ctx context.Context) ([]Holding, error) {
 	out := make([]Holding, len(held))
 	for i, h := range held {
 		out[i] = Holding{Symbol: h.Symbol, Currency: h.Currency, Quantity: h.Quantity, AvgPrice: h.AvgPrice}
+	}
+	return out, nil
+}
+
+// refusal is err as the engine reads a call that changes something at Toss: a *Rejection for a client
+// error Toss answers with an error code, the two that leave an idempotent request's outcome open aside
+// (request-in-progress, idempotency-key-conflict); any other error as it is, the outcome unknown.
+func refusal(err error) error {
+	var refused *toss.APIError
+	if errors.As(err, &refused) && refused.Code != "" && definite(refused.Status) &&
+		refused.Code != "request-in-progress" && refused.Code != "idempotency-key-conflict" {
+		return &Rejection{Code: refused.Code, RequestID: refused.RequestID}
+	}
+	return err
+}
+
+// PlaceStop places s as a single conditional order that sells (docs/trading.md 15): whole shares, the
+// trigger and the limit price as Toss takes them (tossPrice), nothing rounded into shape. A *Rejection
+// is Toss's refusal by error code, or the adapter's own of a stop it does not support; every other
+// error leaves the outcome unknown, as an order's does.
+func (b *TossBroker) PlaceStop(ctx context.Context, s StopOrder, clientOrderID string) (string, error) {
+	n := toss.NewStop{ClientOrderID: clientOrderID, Symbol: s.Symbol, Quantity: strconv.FormatFloat(s.Quantity, 'f', 0, 64),
+		Expire: s.Expire}
+	ok := s.Quantity >= 1 && s.Quantity == math.Trunc(s.Quantity) && s.Quantity < 1e12 &&
+		(s.Market == "KR" && s.Currency == "KRW" || s.Market == "US" && s.Currency == "USD")
+	if ok {
+		n.Trigger, ok = tossPrice(s.Trigger, s.Currency)
+	}
+	if ok && s.LimitPrice != 0 {
+		n.Price, ok = tossPrice(s.LimitPrice, s.Currency)
+		ok = ok && s.LimitPrice <= s.Trigger
+	}
+	if !ok {
+		return "", &Rejection{Code: rejectUnsupported}
+	}
+	id, err := b.t.PlaceStop(ctx, n)
+	switch {
+	case err == nil:
+		return id, nil
+	case errors.Is(err, toss.ErrOrder):
+		return "", &Rejection{Code: rejectUnsupported}
+	}
+	return "", refusal(err)
+}
+
+// noStop reports whether err is Toss's answer that it shows no such conditional order.
+func noStop(err error) bool {
+	var refused *toss.APIError
+	return errors.As(err, &refused) && refused.Status == http.StatusNotFound && refused.Code == "conditional-order-not-found"
+}
+
+// CancelStop cancels a conditional order at Toss. Toss also cancels one whose order is placed, and that
+// order stays.
+func (b *TossBroker) CancelStop(ctx context.Context, id string) error {
+	err := b.t.CancelConditional(ctx, id)
+	if noStop(err) {
+		return ErrNoStop
+	}
+	return refusal(err)
+}
+
+// stopStatus is o as the engine reads a stop. A paused one still waits for its trigger; one Toss
+// completed is ordered when it names the order and ended when it names none. A status this build does
+// not know is passed on in lower case: the engine cannot follow such a stop and halts.
+func stopStatus(o toss.ConditionalOrder) StopStatus {
+	st := StopStatus{ID: o.ID, Symbol: o.Symbol, Quantity: o.Quantity, Trigger: o.First.Trigger, LimitPrice: o.First.Price,
+		OrderID: o.First.OrderID, Single: o.Type == "SINGLE" && o.Second == nil && o.First.Side == "SELL"}
+	switch o.Status {
+	case toss.ConditionWatching, toss.ConditionPaused:
+		st.State = StopWatching
+	case toss.ConditionOrdering:
+		st.State = StopOrdering
+	case toss.ConditionOrdered, toss.ConditionCompleted:
+		st.State = StopOrdered
+		if st.OrderID == "" {
+			st.State = StopOrdering
+			if o.Status == toss.ConditionCompleted {
+				st.State = StopEnded
+			}
+		}
+	case toss.ConditionExpired:
+		st.State = StopExpired
+	default:
+		st.State = StopState(strings.ToLower(o.Status))
+	}
+	return st
+}
+
+// Stop reads one conditional order; ErrNoStop when Toss shows none with this id.
+func (b *TossBroker) Stop(ctx context.Context, id string) (StopStatus, error) {
+	o, err := b.t.Conditional(ctx, id)
+	if noStop(err) {
+		return StopStatus{}, ErrNoStop
+	}
+	if err != nil {
+		return StopStatus{}, err
+	}
+	return stopStatus(o), nil
+}
+
+// stopPages bounds the pages of one list read: 100 a page.
+const stopPages = 20
+
+// OpenStops reads every open conditional order of the account, the owner's own among them.
+func (b *TossBroker) OpenStops(ctx context.Context) ([]StopStatus, error) {
+	var out []StopStatus
+	q := toss.ConditionalQuery{Status: "OPEN", Limit: 100}
+	for range stopPages {
+		page, err := b.t.Conditionals(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range page.Orders {
+			out = append(out, stopStatus(o))
+		}
+		if !page.More || page.Cursor == "" {
+			return out, nil
+		}
+		q.Cursor = page.Cursor
+	}
+	return nil, errors.New("trading: the open conditional orders do not end")
+}
+
+// SellsSince reads the account's sell orders of symbol ordered since since: the open ones and the
+// closed ones Toss lists from that Seoul date on.
+func (b *TossBroker) SellsSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error) {
+	open, err := b.t.Orders(ctx, toss.OrderQuery{Status: "OPEN", Symbol: symbol})
+	if err != nil {
+		return nil, err
+	}
+	orders := open.Orders
+	q := toss.OrderQuery{Status: "CLOSED", Symbol: symbol, From: since.In(shared.Seoul).Format(shared.DateLayout), Limit: 100}
+	for n := 0; ; n++ {
+		if n == stopPages {
+			return nil, errors.New("trading: the closed orders do not end")
+		}
+		page, err := b.t.Orders(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, page.Orders...)
+		if !page.More || page.Cursor == "" {
+			break
+		}
+		q.Cursor = page.Cursor
+	}
+	var out []OrderStatus
+	for _, o := range orders {
+		if o.Side == "SELL" && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(since)) {
+			out = append(out, tossStatus(o))
+		}
 	}
 	return out, nil
 }

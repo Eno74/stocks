@@ -21,10 +21,11 @@ import (
 const accountHeader = "X-Tossinvest-Account"
 
 // Trader is the order capability of one account of the client (docs/trading.md 3): it places, changes
-// and cancels orders and reads the account's orders, holdings and buying power, through traderRoute
-// only. It is the only place that sends the account header, and it sends the one account it was made
-// for. It shares the client's token with Market. It never sends an order request twice on its own, and
-// it has no way to confirm a high-value order (Toss refuses one of 100 million won or more without
+// and cancels orders, keeps the account's stops (conditional.go: Toss's conditional orders, a single
+// sell each) and reads the account's orders, holdings and buying power, through traderRoute only. It
+// is the only place that sends the account header, and it sends the one account it was made for. It
+// shares the client's token with Market. It never sends an order request twice on its own, and it has
+// no way to confirm a high-value order (Toss refuses one of 100 million won or more without
 // confirmHighValueOrder, which no request here carries).
 type Trader struct {
 	c       *Client
@@ -56,15 +57,19 @@ var (
 	orderActionRe = regexp.MustCompile(`^/api/v1/orders/` + orderID + `/(cancel|modify)$`)
 )
 
-// traderRoute reports whether Trader may send method to path. Anything else, a conditional order or
-// the account list among them, is refused before a token is issued or a request is sent.
+// traderRoute reports whether Trader may send method to path. Anything else, the change of a
+// conditional order or the account list among them, is refused before a token is issued or a request
+// is sent. Of the conditional orders it reaches the four calls the stops need: place, list, read and
+// cancel (conditional.go).
 func traderRoute(method, path string) bool {
 	switch method {
 	case http.MethodGet:
 		return path == "/api/v1/orders" || path == "/api/v1/holdings" || path == "/api/v1/buying-power" ||
-			orderPathRe.MatchString(path)
+			orderPathRe.MatchString(path) || path == conditionalsPath || conditionalPathRe.MatchString(path)
 	case http.MethodPost:
-		return path == "/api/v1/orders" || orderActionRe.MatchString(path)
+		return path == "/api/v1/orders" || orderActionRe.MatchString(path) || path == conditionalsPath
+	case http.MethodDelete:
+		return conditionalPathRe.MatchString(path)
 	}
 	return false
 }

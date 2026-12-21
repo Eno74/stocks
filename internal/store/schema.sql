@@ -987,6 +987,74 @@ BEGIN
   SELECT RAISE(ABORT, 'booked distributions are append-only');
 END;
 
+-- The stops the live engine keeps at its broker (internal/trading/stops.go, docs/trading.md 15): a
+-- conditional order at Toss that sells a sleeve's whole holding of a symbol once it trades at
+-- trigger_price, the holding's average price avg_price (in the symbol's currency) less width, at
+-- limit_price or at the market when that is NULL, until expire_date (Seoul). client_order_id: the unique
+-- key sent with it. state: 'placing' (written before it is sent, and while its outcome is unknown),
+-- 'watching' (the broker has it: broker_stop_id), 'canceling' (a cancel whose outcome is unknown),
+-- 'canceled' (by the engine), 'rejected' (the broker refused it: error_code, request_id), 'expired',
+-- 'gone' (the broker no longer shows it and it placed no order: canceled in the app or by the broker)
+-- and 'triggered' (it placed its order at triggered_at as the ledger learned: order_id once known,
+-- intent_id the intent that books that order's fills). One stop of a book, broker, sleeve and symbol
+-- stands at a time. created_at, updated_at, triggered_at Unix ms. The terms never change, an ended stop
+-- neither, and no row is deleted.
+CREATE TABLE IF NOT EXISTS trade_stops (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  book            TEXT    NOT NULL DEFAULT 'A' CHECK (book IN ('A', 'B')),
+  broker          TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  sleeve          TEXT    NOT NULL CHECK (sleeve <> ''),
+  symbol          TEXT    NOT NULL,
+  market          TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  currency        TEXT    NOT NULL CHECK (currency IN ('KRW', 'USD')),
+  client_order_id TEXT    NOT NULL UNIQUE,
+  quantity        REAL    NOT NULL CHECK (quantity > 0),
+  avg_price       REAL    NOT NULL CHECK (avg_price > 0),
+  width           REAL    NOT NULL CHECK (width > 0 AND width < 1),
+  trigger_price   REAL    NOT NULL CHECK (trigger_price > 0),
+  limit_price     REAL    CHECK (limit_price > 0),
+  expire_date     TEXT    NOT NULL,
+  state           TEXT    NOT NULL CHECK (state IN ('placing', 'watching', 'canceling', 'canceled', 'rejected',
+                                                    'expired', 'gone', 'triggered')),
+  broker_stop_id  TEXT,
+  order_id        TEXT,
+  intent_id       INTEGER REFERENCES trade_intents (id),
+  error_code      TEXT,
+  request_id      TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  triggered_at    INTEGER,
+  CHECK ((market = 'KR') = (currency = 'KRW')),
+  CHECK (state <> 'triggered' OR triggered_at IS NOT NULL),
+  CHECK (order_id IS NULL OR state = 'triggered'),
+  CHECK (intent_id IS NULL OR order_id IS NOT NULL)
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS trade_stops_standing ON trade_stops (book, broker, sleeve, symbol)
+  WHERE state IN ('placing', 'watching', 'canceling');
+CREATE INDEX IF NOT EXISTS trade_stops_triggered ON trade_stops (triggered_at) WHERE triggered_at IS NOT NULL;
+
+CREATE TRIGGER IF NOT EXISTS trade_stops_terms_fixed
+BEFORE UPDATE OF id, book, broker, sleeve, symbol, market, currency, client_order_id, quantity, avg_price, width,
+  trigger_price, limit_price, expire_date, created_at
+ON trade_stops
+BEGIN
+  SELECT RAISE(ABORT, 'trade stop terms are fixed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_stops_final
+BEFORE UPDATE ON trade_stops
+WHEN OLD.state IN ('canceled', 'rejected', 'expired', 'gone') OR (OLD.state = 'triggered' AND OLD.intent_id IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'an ended trade stop is final');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_stops_no_delete
+BEFORE DELETE ON trade_stops
+BEGIN
+  SELECT RAISE(ABORT, 'trade stops are never deleted');
+END;
+
 -- The decision ledger (internal/trading/decisions.go, docs/trading.md 13): each engine check, one row per
 -- sleeve whose market had its order window open, so the decision can be replayed. Rows are pruned by
 -- the retention (STOCKS_TRADING_DECISIONS_DAYS, STOCKS_TRADING_DECISIONS_MB), oldest first, and never
