@@ -9,18 +9,21 @@ and the cache outside the repository.
     python3 scripts/pit-universe.py --db <stocks.db copy> --cache <dir> --out <file.json.gz>
 
 Keys come from the environment, the server's names (deploy/server.env.example), and are never printed:
-KRX_OPENAPI_KEY, DATA_GO_KR_API_KEY, TIINGO_API_KEY. A source without its key is skipped with a warning.
+KRX_OPENAPI_KEY, TIINGO_API_KEY. A source without its key is skipped with a warning. Every answer is
+cached in --cache and never asked again.
 
-Sources (terms checked 2026-12-21, docs/trading.md 11):
+Sources (terms checked 2026-12-22, docs/trading.md 11):
 - KR members and bars: KRX Open API (KRX_OPENAPI_KEY; 유가증권·코스닥 일별매매정보, one call a market a
-  day, 2010 on) or, without it, the public data portal's 금융위원회_주식시세정보 (DATA_GO_KR_API_KEY;
-  getStockPriceInfo_V2, one call a month end and one a stock for its history). Each month end, the KOSPI
-  and KOSDAQ common stocks (no preferred shares, SPACs, REITs or foreign issuers) ranked by market
-  value; the first --kr-top are members. Without either key there is no KR part.
+  weekday, 2010 on, 10,000 calls a key a day: --krx-calls stops a run below that, and the next run goes
+  on from the cache). Each month's last trading day, the KOSPI and KOSDAQ common stocks (no preferred
+  shares, SPACs, REITs or foreign issuers) ranked by market value; the first --kr-top are members. The
+  prices are as traded: a day whose base price (its close less its change) is not the close before
+  scales the bars before it (splits, reverse splits, bonus and rights issues, capital reductions).
+  Without the key there is no KR part.
 - US members: the English Wikipedia article 'S&P 100' as its newest revision at each month end showed
   it (CC BY-SA 4.0, the Wikimedia API). Old tickers map to today's (aliases), one share class a company.
-- US bars: Tiingo's daily prices (TIINGO_API_KEY, adjusted for splits only here). Without it the
-  members the database lacks stay without bars.
+- US bars: Tiingo's daily prices (TIINGO_API_KEY, adjusted for splits only here). Without it only the
+  cached ones are read and the other members the database lacks stay without bars.
 """
 
 import argparse
@@ -38,7 +41,6 @@ import urllib.request
 
 # Wikimedia asks for a contact in the User-Agent: the repository's address.
 UA = "stocks-backtest-universe/1 (https://github.com/Eno74/stocks; personal research)"
-KR_API = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 TIINGO_API = "https://api.tiingo.com/tiingo/daily/"
 
@@ -79,15 +81,21 @@ def fetch(url, headers=None, tries=4, gap=1.0):
                 return None
             log(f"  http {e.code}, try {attempt + 1}")
             if e.code == 429:
-                time.sleep(int(e.headers.get("Retry-After") or 60))
+                if not e.headers.get("Retry-After"):
+                    raise SystemExit("the source's limit is reached (http 429): run again later, the answers so far are cached")
+                time.sleep(int(e.headers["Retry-After"]))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             log(f"  {type(e).__name__}, try {attempt + 1}")
         time.sleep(5 * (attempt + 1))
     raise SystemExit("a request kept failing")
 
 
+def cache_path(cache, name):
+    return os.path.join(cache, name + ".json.gz")
+
+
 def cached(cache, name, make):
-    path = os.path.join(cache, name + ".json.gz")
+    path = cache_path(cache, name)
     if os.path.exists(path):
         with gzip.open(path, "rt") as f:
             return json.load(f)
@@ -105,6 +113,7 @@ def trading_days(db, index):
 
 
 def month_ends(days, first):
+    """The last of days in each month from first on."""
     ends = {}
     for d in days:
         if d >= first:
@@ -143,74 +152,37 @@ def stored_symbols(db):
     return {r[0] for r in db.execute("SELECT DISTINCT symbol FROM stock_daily_candles WHERE kind = 'stock'")}
 
 
-# --- KR: the public data portal ---------------------------------------------------------------------
+# --- KR: the KRX Open API ---------------------------------------------------------------------------
 
-def kr_rows(key, params):
-    rows, page = [], 1
-    while True:
-        q = {"serviceKey": key, "resultType": "json", "numOfRows": 5000, "pageNo": page, **params}
-        got = fetch(KR_API + "?" + urllib.parse.urlencode(q))
-        header = (got or {}).get("response", {}).get("header", {})
-        if header.get("resultCode") != "00":
-            raise SystemExit(f"public data portal: result {header.get('resultCode')} {header.get('resultMsg')}")
-        body = got["response"]["body"]
-        items = body.get("items") or {}
-        batch = items.get("item") or [] if isinstance(items, dict) else []
-        if isinstance(batch, dict):
-            batch = [batch]
-        rows += [{k: r.get(k) for k in ("basDt", "srtnCd", "itmsNm", "mrktCtg", "mkp", "clpr", "trqu", "lstgStCnt", "mrktTotAmt")}
-                 for r in batch]
-        if page * 5000 >= int(body.get("totalCount") or 0):
-            return rows
-        page += 1
-
-
-def kr_common(row):
-    """A KOSPI or KOSDAQ common stock of a domestic issuer: no preferred share (a code not ending in 0),
-    SPAC, REIT or foreign issuer (codes from 9)."""
-    code, name = row["srtnCd"] or "", row["itmsNm"] or ""
-    code = code[-6:]
-    return (row["mrktCtg"] in ("KOSPI", "KOSDAQ") and re.fullmatch(r"[0-8][0-9A-Z]{4}0", code) is not None
-            and "스팩" not in name and "리츠" not in name and not name.endswith("호"))
-
-
-def kr_members(key, cache, ends, top):
-    snapshots = {}
-    for date in ends:
-        rows = cached(cache, f"kr-day-{date}", lambda: kr_rows(key, {"basDt": date.replace("-", "")}))
-        stocks = [r for r in rows if kr_common(r) and float(r["mrktTotAmt"] or 0) > 0]
-        stocks.sort(key=lambda r: -float(r["mrktTotAmt"]))
-        if not stocks:
-            log(f"  KR {date}: no rows")
-            continue
-        snapshots[date] = [r["srtnCd"][-6:] for r in stocks[:top]]
-    return snapshots
-
-
-def kr_bars(key, cache, code, first, last):
-    """A stock's daily bars from the portal (kr_series) and its last day in the data."""
-    after = (dt.date.fromisoformat(last) + dt.timedelta(days=1)).isoformat()  # endBasDt is exclusive
-    rows = cached(cache, f"kr-stock-{code}", lambda: kr_rows(key, {
-        "likeSrtnCd": code, "beginBasDt": first.replace("-", ""), "endBasDt": after.replace("-", "")}))
-    return kr_series(code, rows)
-
-
-# KRX Open API: one market's every stock on one day, as the portal's rows.
 KRX_API = "https://data-dbg.krx.co.kr/svc/apis/sto/"
 KRX_MARKETS = {"stk_bydd_trd": "KOSPI", "ksq_bydd_trd": "KOSDAQ"}
+# What a row keeps: code, name, division, open, close, change from the day before, volume, listed
+# shares, market value.
+KRX_FIELDS = ("ISU_CD", "ISU_NM", "SECT_TP_NM", "TDD_OPNPRC", "TDD_CLSPRC", "CMPPREVDD_PRC", "ACC_TRDVOL",
+              "LIST_SHRS", "MKTCAP")
 
 
-def krx_day(key, cache, date):
+class Calls:
+    """The KRX calls a run may still make (a key's day allows 10,000)."""
+
+    def __init__(self, left):
+        self.left = left
+
+    def take(self):
+        if self.left <= 0:
+            raise SystemExit("KRX: --krx-calls used up: run again tomorrow, the days so far are cached")
+        self.left -= 1
+
+
+def krx_day(key, cache, date, calls):
+    """Every KOSPI and KOSDAQ stock's row of date (none on a holiday): KRX_FIELDS and MKT, its market."""
     def get():
         rows = []
         for path, market in KRX_MARKETS.items():
+            calls.take()
             got = fetch(KRX_API + path + "?" + urllib.parse.urlencode({"basDd": date.replace("-", "")}),
-                        headers={"AUTH_KEY": key}, gap=0.3) or {}
-            for r in got.get("OutBlock_1") or []:
-                num = lambda k: (r.get(k) or "0").replace(",", "")
-                rows.append({"basDt": r.get("BAS_DD"), "srtnCd": r.get("ISU_CD"), "itmsNm": r.get("ISU_NM"),
-                             "mrktCtg": market, "mkp": num("TDD_OPNPRC"), "clpr": num("TDD_CLSPRC"),
-                             "trqu": num("ACC_TRDVOL"), "lstgStCnt": num("LIST_SHRS"), "mrktTotAmt": num("MKTCAP")})
+                        headers={"AUTH_KEY": key}) or {}
+            rows += [{"MKT": market, **{k: r.get(k) for k in KRX_FIELDS}} for r in got.get("OutBlock_1") or []]
         return rows
     return cached(cache, f"krx-day-{date}", get)
 
@@ -223,38 +195,46 @@ def krx_weekdays(first, last):
         d += dt.timedelta(days=1)
 
 
-def kr_series(code, rows):
-    """A stock's daily bars adjusted for splits, reverse splits and bonus issues (a day whose listed
-    shares changed by a factor of at least 1.5 while the price moved about as much the other way scales
-    the bars before it), the days without trading left out; and its last day in the data."""
-    rows = sorted((r for r in rows if (r["srtnCd"] or "")[-6:] == code), key=lambda r: r["basDt"])
-    seen, out = set(), []
-    for r in rows:
-        if r["basDt"] in seen:
-            continue
-        seen.add(r["basDt"])
-        out.append(r)
-    if not out:
+def num(row, key):
+    try:
+        return float((row.get(key) or "0").replace(",", ""))
+    except ValueError:
+        return 0.0
+
+
+def kr_common(row):
+    """A common stock of a domestic issuer: no preferred share (a code not ending in 0), SPAC, REIT, ship
+    fund or foreign issuer (codes from 9)."""
+    code, name = row["ISU_CD"] or "", row["ISU_NM"] or ""
+    return (re.fullmatch(r"[0-8][0-9A-Z]{4}0", code) is not None and "SPAC" not in (row["SECT_TP_NM"] or "")
+            and "스팩" not in name and "리츠" not in name and not name.endswith("호"))
+
+
+def kr_series(rows):
+    """A stock's daily bars from its (date, row) pairs, oldest first, and its last listed day (its last
+    row). The prices are as traded, so a day whose base price (its close less its change) is not the
+    latest close before it scales the prices before it by base / close and their volumes the other way:
+    splits, reverse splits, bonus and rights issues, capital reductions, spin-offs. Days without trading
+    are left out."""
+    if not rows:
         return [], ""
-    factor = [1.0] * len(out)
-    for i in range(len(out) - 1, 0, -1):
-        prev, cur = out[i - 1], out[i]
-        f = 1.0
-        s0, s1 = float(prev["lstgStCnt"] or 0), float(cur["lstgStCnt"] or 0)
-        p0, p1 = float(prev["clpr"] or 0), float(cur["mkp"] or 0) or float(cur["clpr"] or 0)
-        if s0 > 0 and s1 > 0 and p0 > 0 and p1 > 0:
-            r = s1 / s0
-            if (r >= 1.5 or r <= 1 / 1.5) and abs((p0 / p1) / r - 1) < 0.35:
-                f = 1 / r
-        factor[i - 1] = factor[i] * f
-    bars = []
-    for r, f in zip(out, factor):
-        o, c, v = float(r["mkp"] or 0), float(r["clpr"] or 0), float(r["trqu"] or 0)
+    closes = [num(r, "TDD_CLSPRC") for _, r in rows]
+    step, before = [1.0] * len(rows), 0.0
+    for i, (_, r) in enumerate(rows):
+        base = closes[i] - num(r, "CMPPREVDD_PRC")
+        if before > 0 and closes[i] > 0 and base > 0 and abs(base - before) >= 1:
+            step[i] = base / before
+        if closes[i] > 0:
+            before = closes[i]
+    bars, later = [], 1.0
+    for i in range(len(rows) - 1, -1, -1):
+        date, r = rows[i]
+        o, c, v = num(r, "TDD_OPNPRC"), closes[i], num(r, "ACC_TRDVOL")
         if o > 0 and c > 0 and v > 0:
-            date = f"{r['basDt'][:4]}-{r['basDt'][4:6]}-{r['basDt'][6:]}"
-            bars.append([date, round(o * f, 4), round(c * f, 4), round(v / f)])
-    last_row = out[-1]["basDt"]
-    return bars, f"{last_row[:4]}-{last_row[4:6]}-{last_row[6:]}"
+            bars.append([date, round(o * later, 4), round(c * later, 4), round(v / later)])
+        later *= step[i]
+    bars.reverse()
+    return bars, rows[-1][0]
 
 
 # --- US: Wikipedia and Tiingo -----------------------------------------------------------------------
@@ -372,51 +352,49 @@ def main():
     p.add_argument("--out", required=True, help="the universe file to write (.json or .json.gz)")
     p.add_argument("--from", dest="first", default="2016-11-01", help="first month end to take, YYYY-MM-DD")
     p.add_argument("--kr-top", type=int, default=122, help="KR members: the first this many by market value")
+    p.add_argument("--krx-calls", type=int, default=9000, help="KRX calls a run may make (a key's day allows 10,000)")
     a = p.parse_args()
     os.makedirs(a.cache, mode=0o700, exist_ok=True)
     db = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     stored = stored_symbols(db)
     out = {"members": {}, "bars": {}, "delisted": {}}
 
-    krx = os.environ.get("KRX_OPENAPI_KEY", "").strip()
-    # The portal issues its key encoded and decoded; queries are encoded here.
-    portal = "" if krx else urllib.parse.unquote(env_key("DATA_GO_KR_API_KEY", "KR from the public data portal"))
-    if not krx and not portal:
-        log("warning: KRX_OPENAPI_KEY is empty too: no KR members")
-    if krx or portal:
-        days = trading_days(db, "KOSPI")
-        ends = month_ends(days, a.first)
-        first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
-        log(f"KR: {len(ends)} month ends from {'KRX Open API' if krx else 'the public data portal'}")
-        if krx:
-            by_code, snapshots = {}, {}
-            for i, date in enumerate(krx_weekdays(first, days[-1])):
-                rows = krx_day(krx, a.cache, date)
-                for r in rows:
-                    by_code.setdefault((r["srtnCd"] or "")[-6:], []).append(r)
-                if date in ends and rows:
-                    ranked = sorted((r for r in rows if kr_common(r) and float(r["mrktTotAmt"]) > 0),
-                                    key=lambda r: -float(r["mrktTotAmt"]))
-                    snapshots[date] = [r["srtnCd"][-6:] for r in ranked[:a.kr_top]]
-                if (i + 1) % 250 == 0:
-                    log(f"  KRX days {i + 1}")
-        else:
-            snapshots = kr_members(portal, a.cache, ends, a.kr_top)
+    krx = env_key("KRX_OPENAPI_KEY", "KR members")
+    if krx:
+        stored_days = trading_days(db, "KOSPI")
+        start = (dt.date.fromisoformat(a.first) - dt.timedelta(days=400)).isoformat()
+        weekdays = list(krx_weekdays(start, stored_days[-1]))
+        new = sum(1 for d in weekdays if not os.path.exists(cache_path(a.cache, f"krx-day-{d}")))
+        log(f"KR: {len(weekdays)} weekdays from {start} on the KRX Open API, {new} not cached")
+        calls, days = Calls(a.krx_calls), []
+        for i, date in enumerate(weekdays):
+            if krx_day(krx, a.cache, date, calls):
+                days.append(date)
+            if (i + 1) % 250 == 0:
+                log(f"  KRX days {i + 1}/{len(weekdays)}")
+        empty = sorted(set(stored_days) & set(weekdays) - set(days))
+        if empty:
+            log(f"warning: KRX has no rows on {len(empty)} days the database's KOSPI traded: {', '.join(empty[:5])}")
+        snapshots = {}
+        for date in month_ends(days, a.first):
+            ranked = sorted((r for r in krx_day(krx, a.cache, date, calls) if kr_common(r) and num(r, "MKTCAP") > 0),
+                            key=lambda r: -num(r, "MKTCAP"))
+            snapshots[date] = [r["ISU_CD"] for r in ranked[:a.kr_top]]
         members = spans_of(snapshots, days)
         out["members"]["KR"] = members
-        missing = sorted(s for s in members if s not in stored)
+        missing = {s for s in members if s not in stored}
         log(f"KR: {len(members)} members ever, {len(missing)} without stored candles")
+        by_code = {}
+        for date in days:
+            for r in krx_day(krx, a.cache, date, calls):
+                if r["ISU_CD"] in missing:
+                    by_code.setdefault(r["ISU_CD"], []).append((date, r))
         ends_of = {}
-        for i, code in enumerate(missing):
-            if krx:
-                bars, last = kr_series(code, by_code.get(code, []))
-            else:
-                bars, last = kr_bars(portal, a.cache, code, first, days[-1])
+        for code in sorted(missing):
+            bars, last = kr_series(by_code.get(code, []))
             if bars:
                 out["bars"][code] = bars
             ends_of[code] = last
-            if (i + 1) % 25 == 0:
-                log(f"  KR bars {i + 1}/{len(missing)}")
         delisted(out, ends_of, days)
 
     days = trading_days(db, "SPX")
@@ -426,18 +404,22 @@ def main():
     out["members"]["US"] = members
     missing = sorted(s for s in members if s not in stored)
     log(f"US: {len(members)} members ever, {len(missing)} without stored candles")
-    token = env_key("TIINGO_API_KEY", "US bars of the members the database lacks")
-    if token:
-        first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
-        ends_of = {}
-        for symbol in missing:
-            bars, last = us_bars(token, a.cache, symbol, first, days[-1])
-            if bars and members[symbol][-1]["to"] and bars[0][0] >= members[symbol][-1]["to"]:
-                bars = []  # the ticker's bars start after its membership: another company's (MON)
-            if bars:
-                out["bars"][symbol] = bars
-                ends_of[symbol] = last
-        delisted(out, ends_of, days)
+    token = os.environ.get("TIINGO_API_KEY", "").strip()
+    first = (dt.date.fromisoformat(ends[0]) - dt.timedelta(days=400)).isoformat()
+    ends_of, lacking = {}, 0
+    for symbol in missing:
+        if not token and not os.path.exists(cache_path(a.cache, f"us-stock-{symbol}")):
+            lacking += 1
+            continue
+        bars, last = us_bars(token, a.cache, symbol, first, days[-1])
+        if bars and members[symbol][-1]["to"] and bars[0][0] >= members[symbol][-1]["to"]:
+            bars = []  # the ticker's bars start after its membership: another company's (MON)
+        if bars:
+            out["bars"][symbol] = bars
+            ends_of[symbol] = last
+    if lacking:
+        log(f"warning: TIINGO_API_KEY is empty: {lacking} US members the database lacks and the cache does not hold stay without bars")
+    delisted(out, ends_of, days)
 
     priced = sum(1 for m in out["members"].values() for s in m if s in stored or s in out["bars"])
     total = sum(len(m) for m in out["members"].values())
