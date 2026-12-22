@@ -46,3 +46,17 @@ export function useStockNames(symbols: readonly string[]): ReadonlyMap<string, s
 export function symbolText(symbol: string, known: ReadonlyMap<string, string>): string {
   return stockLabel(symbol, known.get(symbol));
 }
+
+/** text cut at each of symbols it names as symbolText writes them; a nameless one only as a word of its own. */
+export function splitSymbols(text: string, symbols: readonly string[], known: ReadonlyMap<string, string>): (string | { symbol: string })[] {
+  const byLabel = new Map(symbols.map((s) => [symbolText(s, known), s]));
+  if (byLabel.size === 0) return [text];
+  // The longest first: a name may start with another's.
+  const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length).map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return text.split(new RegExp(`(?<![0-9A-Za-z(])(${labels.join('|')})(?![0-9A-Za-z)])`))
+    .filter((part) => part !== '')
+    .map((part) => {
+      const symbol = byLabel.get(part);
+      return symbol === undefined ? part : { symbol };
+    });
+}

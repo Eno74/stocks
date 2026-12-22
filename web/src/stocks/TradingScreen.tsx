@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { Grid } from '../layout/Grid.tsx';
 import { PageTabPanel, PageTabs } from '../layout/PageTabs.tsx';
 import {
@@ -12,6 +12,7 @@ import {
   MISSING,
   toneAt,
 } from '../lib/format.ts';
+import { openScreen, useEntryState } from '../lib/historyEntry.ts';
 import type {
   TradingAccount,
   TradingAuditEntry,
@@ -28,7 +29,7 @@ import type {
   TradingSleeve,
   TradingStatus,
 } from '../lib/model.ts';
-import { pushHash, type TradingSub, tradingHash } from '../lib/route.ts';
+import { type TradingSub, tradingHash } from '../lib/route.ts';
 import {
   ACTOR_LABEL,
   getTradingAccount,
@@ -42,6 +43,7 @@ import {
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { type AccountRow, accountGroups, accountTotal, sharesText } from './realAccount.ts';
+import { AnalysisLink, StockLink } from './StockLink.tsx';
 import { symbolText, useStockNames } from './stockNames.ts';
 import { UniverseCard } from './UniverseCard.tsx';
 import {
@@ -170,8 +172,12 @@ function AccountView({ status }: { status: TradingStatus }) {
                       <span className="stocks-stat-why">
                         {status.sp500.parts.length === 0
                           ? '든 종목 없음'
-                          : status.sp500.parts.map((p) => `${symbolText(p.symbol, names)}${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${
-                            p.weight === null ? MISSING : percentText(p.weight)}`).join(' · ')}
+                          : status.sp500.parts.map((p, i) => (
+                            <Fragment key={p.symbol}>
+                              {i === 0 ? '' : ' · '}<StockLink symbol={p.symbol} names={names} />
+                              {`${p.index === 'S&P 500' ? '' : ` ${p.index}`} ${p.weight === null ? MISSING : percentText(p.weight)}`}
+                            </Fragment>
+                          ))}
                       </span>
                     </dd>
                   </div>
@@ -284,10 +290,10 @@ function RealAccountRow({ row: { position: p, valueKrw, pnlKrw, href } }: { row:
     // The name's link is the keyboard's way; the row's press only widens the pointer's target.
     <tr className={href === null ? undefined : 'is-link'}
       onClick={href === null ? undefined : (event) => {
-        if (!(event.target as Element).closest('a')) pushHash(href);
+        if (!(event.target as Element).closest('a')) openScreen(href);
       }}>
       <th scope="row">
-        {href === null ? p.name : <a href={href}>{p.name}</a>}
+        {href === null ? p.name : <AnalysisLink href={href}>{p.name}</AnalysisLink>}
         <small className="stocks-sub">{p.symbol}</small>
       </th>
       <td>{sharesText(p.quantity)}</td>
@@ -399,7 +405,7 @@ function SleeveHoldings({ sleeve: s, names }: { sleeve: TradingSleeve; names: Re
             <tbody>
               {s.holdings.map((h) => (
                 <tr key={h.symbol}>
-                  <th scope="row">{symbolText(h.symbol, names)}</th>
+                  <th scope="row"><StockLink symbol={h.symbol} names={names} market={h.currency === 'KRW' ? 'KR' : 'US'} /></th>
                   <td>{formatFixed(h.quantity, 0)}주</td>
                   <td>{priceText(h.avgPrice, h.currency)}</td>
                   <td>{h.price === null ? MISSING : priceText(h.price, h.currency)}</td>
@@ -453,7 +459,7 @@ function StrategyView({ status }: { status: TradingStatus }) {
   const loaded = useRead(status.quotesAt ?? status.tradingDay, getTradingPerformance, '성과를 읽지 못했습니다.');
   const perf = loaded !== null && 'value' in loaded ? loaded.value : null;
   const names = useStockNames(perf?.benchmark ? [perf.benchmark.symbol] : []);
-  const held = perf?.benchmark ? `${symbolText(perf.benchmark.symbol, names)} 보유` : 'S&P 500 ETF 보유';
+  const held = perf?.benchmark ? <><StockLink symbol={perf.benchmark.symbol} names={names} /> 보유</> : 'S&P 500 ETF 보유';
   return (
     <Grid rows={[
       [{ size: 'F', cards: {
@@ -554,7 +560,7 @@ function BooksCard({ comparison }: { comparison: TradingComparison }) {
 function Performance({ account, benchmark, held, bar }: {
   account: TradingCurve;
   benchmark: TradingBenchmark | null;
-  held: string;
+  held: ReactNode;
   bar: TradingBar;
 }) {
   const acc = curveStats(account.points, account.capital);
@@ -713,7 +719,7 @@ function BooksChart({ curve }: { curve: TradingComparison['curve'] }) {
 }
 
 /** The account's and the benchmark's return since the start, one point per curve point. */
-function EquityChart({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: string }) {
+function EquityChart({ account, benchmark, held }: { account: TradingCurve; benchmark: TradingBenchmark | null; held: ReactNode }) {
   const { box, width } = useChartWidth();
   const rate = (equity: number) => equity / account.capital - 1;
   const lines = [account.points.map((p) => rate(p.equity)), ...(benchmark === null ? [] : [benchmark.points.map((p) => rate(p.equity))])];
@@ -881,8 +887,10 @@ const SPANS = [7, 30, 90] as const;
 const OUTCOMES: readonly Outcome[] = ['filled', 'open', 'canceled', 'risk', 'book', 'broker', 'unknown'];
 
 function OrdersView({ status }: { status: TradingStatus }) {
-  const [days, setDays] = useState<(typeof SPANS)[number]>(7);
-  const [filter, setFilter] = useState<LogFilter>({ sleeve: '', symbol: '', outcome: '' });
+  const [days, setDays] = useEntryState<(typeof SPANS)[number]>('days', 7);
+  const [filter, setFilter] = useEntryState<LogFilter>('filter', { sleeve: '', symbol: '', outcome: '' });
+  // The orders the owner folded or unfolded, by id; the others show the newest eight unfolded.
+  const [folds, setFolds] = useEntryState<Readonly<Record<number, boolean>>>('folds', {});
   const { from, to } = logSpan(status.tradingDay, days);
   // A new intent shows with the next status (the newest one changes).
   const loaded = useRead(`${from}/${to}/${status.recentIntents[0]?.updatedAt ?? ''}`, () => getTradingLog(from, to),
@@ -938,7 +946,10 @@ function OrdersView({ status }: { status: TradingStatus }) {
               </CardState>
             ) : (
               <ol className="trading-timeline">
-                {shown.map((intent, index) => <IntentItem key={intent.id} intent={intent} names={names} open={index < 8} />)}
+                {shown.map((intent, index) => (
+                  <IntentItem key={intent.id} intent={intent} names={names} open={folds[intent.id] ?? index < 8}
+                    onFold={(open) => setFolds({ ...folds, [intent.id]: open })} />
+                ))}
               </ol>
             )}
           </Card>
@@ -972,16 +983,21 @@ function OrdersView({ status }: { status: TradingStatus }) {
   );
 }
 
-function IntentItem({ intent, names, open }: { intent: TradingIntent; names: ReadonlyMap<string, string>; open: boolean }) {
+function IntentItem({ intent, names, open, onFold }: {
+  intent: TradingIntent;
+  names: ReadonlyMap<string, string>;
+  open: boolean;
+  onFold(open: boolean): void;
+}) {
   const outcome = intentOutcome(intent);
   const side = intent.side === 'buy' ? '매수' : '매도';
   return (
     <li className="trading-intent">
-      <details open={open}>
+      <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onFold(event.currentTarget.open); }}>
         <summary className="trading-intent-head">
           <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time>
           <span className="trading-intent-what">
-            <strong>{symbolText(intent.symbol, names)}</strong> {side} {formatFixed(intent.quantity, 0)}주
+            <strong><StockLink symbol={intent.symbol} names={names} market={intent.market} /></strong> {side} {formatFixed(intent.quantity, 0)}주
             {intent.limitPrice !== null && ` · 지정가 ${priceText(intent.limitPrice, intent.currency)}`}
           </span>
           <span className="stocks-sub">{intent.sleeve}</span>
@@ -1008,7 +1024,7 @@ function DividendItem({ dividend: d, names }: { dividend: TradingDividend; names
   return (
     <li className="trading-audit-item">
       <div className="trading-step-head">
-        <strong>{symbolText(d.symbol, names)} 분배금 {formatKrw(d.net)}</strong>
+        <strong><StockLink symbol={d.symbol} names={names} market={d.currency === 'KRW' ? 'KR' : 'US'} /> 분배금 {formatKrw(d.net)}</strong>
         <time className="stocks-sub" dateTime={d.at}>{seoulTime(d.at)}</time>
       </div>
       <p>

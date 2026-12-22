@@ -1378,6 +1378,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .auto-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); padding: var(--space-6) 0; border-top: 1px solid var(--hair); font-size: var(--size-table); }
 .auto-item:first-child { border-top: 0; }
 .auto-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The clipped name would cut an outline drawn outside it. */
+.auto-what .stock-link:focus-visible { outline-offset: -2px; }
 .auto-figure { flex: none; font-variant-numeric: tabular-nums; }
 .auto-outcome { flex: none; white-space: nowrap; }
 .auto-when { display: block; color: var(--ink2); font-size: var(--size-aux); }

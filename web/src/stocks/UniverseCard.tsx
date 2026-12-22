@@ -1,10 +1,12 @@
 import { type FormEvent, Fragment, useEffect, useId, useState } from 'react';
 import { ServerError } from '../lib/api.ts';
 import { formatFixed, formatKrw, formatLargeAmount, formatSigned, MISSING } from '../lib/format.ts';
+import { useEntryState } from '../lib/historyEntry.ts';
 import type { TradingUniverse, TradingUniverseWeek } from '../lib/model.ts';
 import { getTradingUniverse, POOL_WHY_LABEL, setUniverseOverride } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { Chevron } from '../ui/Chevron.tsx';
+import { StockLink } from './StockLink.tsx';
 import { symbolText, useStockNames } from './stockNames.ts';
 import { seoulTime } from './tradingReport.ts';
 
@@ -32,13 +34,9 @@ export function UniverseCard() {
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The candidates whose review reason is unfolded under their row.
-  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const [unfolded, setUnfolded] = useEntryState<readonly string[]>('universe', []);
   const reasonId = useId();
-  const fold = (sym: string) => setUnfolded((now) => {
-    const next = new Set(now);
-    if (!next.delete(sym)) next.add(sym);
-    return next;
-  });
+  const fold = (sym: string) => setUnfolded(unfolded.includes(sym) ? unfolded.filter((s) => s !== sym) : [...unfolded, sym]);
   useEffect(() => {
     let current = true;
     getTradingUniverse().then(
@@ -119,14 +117,14 @@ export function UniverseCard() {
                 {week.picks.map((p) => {
                   const review = week.reviews[p.symbol];
                   const override = overrides.get(p.symbol);
-                  const open = unfolded.has(p.symbol);
+                  const open = unfolded.includes(p.symbol);
                   const rowId = `${reasonId}-${p.symbol}`;
                   return (
                     <Fragment key={p.symbol}>
                     <tr className={p.picked ? 'is-picked' : undefined}>
                       <td>{p.rank}</td>
                       <th scope="row" className="is-left">
-                        {symbolText(p.symbol, names)}
+                        <StockLink symbol={p.symbol} names={names} />
                         {override !== undefined && <small className="trading-tag"> 직접 {ACTION_LABEL[override.action]}</small>}
                       </th>
                       <td>{formatSigned(p.grade, 0)}</td>
@@ -164,7 +162,7 @@ export function UniverseCard() {
         <ul className="trading-overrides">
           {u.overrides.map((o) => (
             <li key={o.symbol}>
-              <strong>{symbolText(o.symbol, names)}</strong> 직접 {ACTION_LABEL[o.action]} · {o.reason} · {seoulTime(o.changedAt)}
+              <strong><StockLink symbol={o.symbol} names={names} /></strong> 직접 {ACTION_LABEL[o.action]} · {o.reason} · {seoulTime(o.changedAt)}
               {week?.reviews[o.symbol] !== undefined && ` · 평가 ${week.reviews[o.symbol]?.verdict === 'hold' ? '보류' : '통과'}`}
             </li>
           ))}

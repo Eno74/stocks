@@ -5,6 +5,7 @@ import { PageMenu } from '../layout/PageMenu.tsx';
 import { PageShell } from '../layout/PageShell.tsx';
 import { useRailColumn } from '../layout/Workspace.tsx';
 import { caches } from '../lib/cache.ts';
+import { useScrollReturn } from '../lib/historyEntry.ts';
 import { type RefreshTarget, requestRefresh, trackRefreshTarget } from '../lib/refresh.ts';
 import {
   filingsHash,
@@ -82,6 +83,7 @@ export function StocksScheduleLayout() {
 export function StocksPage() {
   const { session, account } = useActiveAccount();
   const hash = useShownHash();
+  useScrollReturn(hash);
   const view = stocksViewOf(hash);
   const { tab, symbol: shownSymbol, sub } = view;
   // The last symbol opened stays picked on the other views and is where 종목 분석 returns, on the
