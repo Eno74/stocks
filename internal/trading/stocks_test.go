@@ -205,45 +205,78 @@ func TestStocksVetoes(t *testing.T) {
 	checkDecision(t, "two vetoes", top3.Decide(s), map[string]float64{"A000001": 5}, 0, "2 of 3 picks wait on a veto (earnings 1, offering 1)", false)
 }
 
-// A pick whose one share costs more than its share buys one share, best rank first, from what the
-// other picks' shares and the vetoed picks' wait leave, and not when the share costs more than that or
-// than the position cap; one held is neither added to nor sold.
-func TestStocksBuysOneDearShare(t *testing.T) {
-	// Five picks at most: a share is 200,000 won. A000001, A000002 and A000003 take 200,000, 180,000
-	// and 200,000 (20,000 left over), so 400,000 won are free.
+// A pick whose one share costs more than its share is not bought and its share is left over. One held
+// at a cost over its share is neither added to nor sold while it is a pick, and is sold like any other
+// holding once it is none.
+func TestStocksDearShare(t *testing.T) {
 	five := Stocks{Candidates: judgedCandidates, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}
-	cheap := map[string]float64{"A000001": 4, "A000002": 6, "A000003": 10}
+	held := func(s *Snapshot) { s.Holdings["ZZZZ"], s.Cost["ZZZZ"] = 1, 392_000 }
 	for _, tc := range []struct {
 		name     string
 		change   func(s *Snapshot)
 		targets  map[string]float64
 		leftover float64
-		rest     string
 	}{
-		{name: "a share that fits what is left", change: func(s *Snapshot) { s.Quotes["ZZZZ"] = usQuote(280) },
-			targets: map[string]float64{"A000001": 4, "ZZZZ": 1, "A000002": 6, "A000003": 10}, leftover: 20_000},
-		{name: "a share over what is left", change: func(s *Snapshot) { s.Quotes["ZZZZ"] = usQuote(290) },
-			targets: cheap, leftover: 220_000},
-		{name: "the better rank first", change: func(s *Snapshot) {
-			s.Quotes["A000001"], s.Quotes["ZZZZ"] = krQuote(300_000), usQuote(250)
-		}, targets: map[string]float64{"A000001": 1, "A000002": 6, "A000003": 10}, leftover: 220_000},
-		{name: "a vetoed pick's share waits", change: func(s *Snapshot) {
-			s.Quotes["ZZZZ"] = usQuote(300) // 420,000 won: under the 620,000 unspent, over the 400,000 not waited on
-			s.Notices = append(s.Notices, Notice{Symbol: "A000003", Date: "2027-01-30", Kind: NoticeEarnings})
-		}, targets: map[string]float64{"A000001": 4, "A000002": 6}, leftover: 220_000, rest: "1 of 4 picks wait on a veto (earnings 1)"},
-		{name: "a share over the position cap", change: func(s *Snapshot) {
-			s.Quotes["ZZZZ"], s.PositionWeight = usQuote(300), 0.25
-		}, targets: cheap, leftover: 220_000},
-		{name: "a share held", change: func(s *Snapshot) {
-			s.Quotes["ZZZZ"] = usQuote(300)
-			s.Holdings["ZZZZ"], s.Cost["ZZZZ"] = 1, 420_000
-		}, targets: cheap, leftover: 20_000},
+		{"not bought", func(*Snapshot) {}, map[string]float64{"A000001": 4, "A000002": 6, "A000003": 10}, 220_000},
+		{"held", held, map[string]float64{"A000001": 4, "A000002": 6, "A000003": 10}, 20_000},
+		{"held and no longer a pick", func(s *Snapshot) {
+			held(s)
+			s.Grades["ZZZZ"] = []Grade{{"2027-01-28", 0, 0.5}}
+		}, map[string]float64{"A000001": 4, "ZZZZ": 0, "A000002": 6, "A000003": 10}, 20_000},
 	} {
 		s := judgedSnapshot(t)
-		s.PositionWeight = 1
+		s.Quotes["ZZZZ"] = usQuote(280) // 392,000 won; a pick's share is 200,000
 		tc.change(&s)
-		checkDecision(t, tc.name, five.Decide(s), tc.targets, tc.leftover, tc.rest, false)
+		checkDecision(t, tc.name, five.Decide(s), tc.targets, tc.leftover, "", false)
 	}
+}
+
+// A holding over the sleeve's position weight halts nothing and blocks neither the sleeve's other buys
+// nor its own sale.
+func TestEngineStocksDearHolding(t *testing.T) {
+	r := newRig(t, Sleeve{ID: "stocks", Weight: 0.1, PositionWeight: 1, Strategy: hold("A000001", 1)})
+	// A limit order fills once the price moves past its limit.
+	step := func(at string, dear, other float64) {
+		r.at(at)
+		r.quote("A000001", dear, time.Second)
+		r.quote("A000002", other, time.Second)
+		r.tick()
+	}
+	step("2027-02-01 10:00:00", 180_000, 5_000)
+	r.resume()
+	step("2027-02-01 10:01:00", 180_000, 5_000)
+	step("2027-02-01 10:02:00", 179_800, 5_000)
+
+	// About 180,000 won of the sleeve's 500,000: over a pick's 100,000 and the weight's 125,000.
+	grade := 2
+	r.cfg.Sleeves = []Sleeve{{ID: "stocks", Weight: 0.1, PositionWeight: 0.25,
+		Strategy: Stocks{Candidates: []string{"A000001", "A000002"}, Max: 5, MinGrade: 1, VetoDays: 30, Before: 7, After: 3}}}
+	r.cfg.Grades = func(context.Context, []string, string) (map[string][]Grade, error) {
+		return map[string][]Grade{"A000001": {{"2027-01-28", grade, 0.9}}, "A000002": {{"2027-01-28", 1, 0.5}}}, nil
+	}
+	r.cfg.Notices = func(context.Context, []string, string) ([]Notice, map[string]FilingCover, error) {
+		cover := FilingCover{From: "2024-02-01", ReadAt: r.clock.Add(-time.Hour), Company: true}
+		return nil, map[string]FilingCover{"A000001": cover, "A000002": cover}, nil
+	}
+	r.restart()
+	step("2027-02-01 11:00:00", 190_000, 5_000)
+	step("2027-02-01 11:01:00", 190_000, 4_990)
+	got := r.intents()
+	if len(got) != 2 || got[0].Symbol != "A000001" || got[0].State != StateFilled ||
+		got[1].Symbol != "A000002" || got[1].Side != SideBuy || got[1].Quantity != 20 || got[1].State != StateFilled {
+		t.Fatalf("intents beside the dear holding = %+v", got)
+	}
+	r.wantActive()
+
+	grade = 0
+	r.restart()
+	step("2027-02-01 12:00:00", 190_000, 5_000)
+	step("2027-02-01 12:01:00", 190_200, 5_000)
+	got = r.intents()
+	if len(got) != 3 || got[2].Symbol != "A000001" || got[2].Side != SideSell || got[2].Quantity != 1 || got[2].State != StateFilled {
+		t.Fatalf("intents once it is no pick = %+v", got)
+	}
+	r.wantActive()
 }
 
 // The engine reads the sleeve's grades and notices and orders its picks behind the halt state, the
