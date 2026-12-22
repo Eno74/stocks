@@ -38,6 +38,9 @@ type Book struct {
 	LastPrice float64   `json:"lastPrice"`
 	QuoteAt   time.Time `json:"quoteAt"`
 	FX        float64   `json:"fx"`
+	// BookAge is the age in seconds of the quote book that stands in for a trade older than
+	// LimitQuoteAgeSec (Orderbook.standsIn); nil when none was read or it does not.
+	BookAge *float64 `json:"bookAge,omitempty"`
 	// Universe holds the symbols the owner lets the bot trade.
 	Universe map[string]bool `json:"-"`
 	// Suspended: the symbol does not trade (krxTradingSuspended, nxtTradingSuspended). BuyWarning: the
@@ -88,10 +91,12 @@ type RiskResult struct {
 }
 
 // CheckOrder checks o against lim and b (docs/trading.md 5) and records every check it makes. Any
-// failed check rejects except the cooldown, which waits. An unset limit fails its check, so with no
-// limits set nothing passes. Amounts are in won (b.FX). A buy over the capital or the position weight
-// cap is trimmed to the whole shares that fit, and rejected when none do. A daily loss, the daily order
-// count and a stale quote call for REDUCING, a drawdown for HALTED.
+// failed check rejects except the cooldown and the quote's age, which wait. An unset limit fails its
+// check, so with no limits set nothing passes. Amounts are in won (b.FX). A buy over the capital or the
+// position weight cap is trimmed to the whole shares that fit, and rejected when none do. A quote older
+// than its limit waits like the cooldown, unless a quote book stands in for it (Book.BookAge): it is
+// that symbol's alone and moves no halt state. A daily loss and the daily order count call for REDUCING,
+// a drawdown for HALTED.
 func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 	r := RiskResult{Outcome: RiskPass, Quantity: o.Quantity}
 	// record keeps a check and, when it failed, moves the outcome to onFail (reject outranks wait).
@@ -149,9 +154,13 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 
 	age := math.Abs(b.Now.Sub(b.QuoteAt).Seconds())
 	v, l := limit(LimitQuoteAgeSec)
-	record("quote_age", age, l, l != nil && age <= v, RiskReject)
-	if l != nil && age > v {
-		escalate(TriggerStaleQuotes)
+	switch {
+	case l == nil:
+		record("quote_age", age, l, false, RiskReject)
+	case age > v && b.BookAge != nil && !b.QuoteAt.After(b.Now):
+		record("book_age", *b.BookAge, l, *b.BookAge <= v, RiskWait)
+	default:
+		record("quote_age", age, l, age <= v, RiskWait)
 	}
 
 	v, l = limit(LimitOrderAmountKRW)
@@ -236,6 +245,21 @@ type RiskVerdict struct {
 	// Stop marks the order a broker stop placed (stops.go): the broker sent it when the stop's trigger
 	// was touched, so the verdict passed it with no check.
 	Stop *StopRecord `json:"stop,omitempty"`
+}
+
+// waitsOnQuote reports whether the age of the quote is all that keeps v's order.
+func (v RiskVerdict) waitsOnQuote() bool {
+	if v.Outcome != RiskWait {
+		return false
+	}
+	for _, r := range []RiskResult{v.Sleeve, v.Account} {
+		for _, c := range r.Checks {
+			if !c.OK && c.Check != "quote_age" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // CheckSleeveOrder checks o with CheckOrder twice, for the sleeve and for the account, and combines

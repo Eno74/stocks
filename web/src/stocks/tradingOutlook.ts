@@ -86,7 +86,7 @@ export function waitLabel(p: TradingPendingOrder): string {
     case 'rejected': return at === null ? '위험 검사 거절' : `위험 검사 거절 · ${at} 다시`;
   }
   if (p.outcome === 'reject') return at === null ? '위험 검사 거절' : `위험 검사 거절 · ${at} 다시`;
-  if (p.outcome === 'wait') return '쿨다운·호가 대기';
+  if (p.outcome === 'wait') return '쿨다운·시세·호가 대기';
   return p.skip;
 }
 

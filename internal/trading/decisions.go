@@ -28,7 +28,7 @@ import (
 // DecisionCode is the version of the engine's decision code a record was written by: the order a target
 // asks for (plan.target), the adjustment of new buys and what the records keep. It goes up whenever
 // they change, so a replay tells a record of other code.
-const DecisionCode = 1
+const DecisionCode = 2
 
 // The retention of the decision ledger by default: about 1 MB a day with the default sleeves.
 const (

@@ -44,7 +44,7 @@ describe('sleeveLine', () => {
   it('names each hold of a pending order', () => {
     expect(waitLabel(order({ skip: 'stopped', at: null }))).toBe('시장 조치로 막힘');
     expect(waitLabel(order({ skip: 'rejected', side: '', at: '2026-12-21T01:30:00Z' }))).toBe('위험 검사 거절 · 12. 21. 10:30 다시');
-    expect(waitLabel(order({ skip: '', outcome: 'wait', at: null }))).toBe('쿨다운·호가 대기');
+    expect(waitLabel(order({ skip: '', outcome: 'wait', at: null }))).toBe('쿨다운·시세·호가 대기');
   });
 });
 

@@ -87,8 +87,19 @@ func TestCheckOrder(t *testing.T) {
 		}, outcome: RiskPass, quantity: 10},
 		{name: "price inside the band", edit: func(o *Order, _ *Book, _ Limits) { o.LimitPrice = 9_900 }, outcome: RiskPass, quantity: 10},
 		{name: "price off the band", edit: func(o *Order, _ *Book, _ Limits) { o.LimitPrice = 10_250 }, outcome: RiskReject, failed: []string{"price_band"}},
-		{name: "stale quote", edit: func(_ *Order, b *Book, _ Limits) { b.QuoteAt = riskNow.Add(-11 * time.Second) }, outcome: RiskReject, escalate: HaltReducing, failed: []string{"quote_age"}},
-		{name: "quote from the future", edit: func(_ *Order, b *Book, _ Limits) { b.QuoteAt = riskNow.Add(time.Minute) }, outcome: RiskReject, escalate: HaltReducing, failed: []string{"quote_age"}},
+		{name: "stale quote", edit: func(_ *Order, b *Book, _ Limits) { b.QuoteAt = riskNow.Add(-11 * time.Second) }, outcome: RiskWait, failed: []string{"quote_age"}},
+		{name: "stale quote a book stands in for", edit: func(_ *Order, b *Book, _ Limits) {
+			age := 1.0
+			b.QuoteAt, b.BookAge = riskNow.Add(-5*time.Minute), &age
+		}, outcome: RiskPass, quantity: 10},
+		{name: "stale quote under a halt", edit: func(_ *Order, b *Book, _ Limits) {
+			b.QuoteAt, b.Halt = riskNow.Add(-11*time.Second), HaltReducing
+		}, outcome: RiskReject, failed: []string{"halt", "quote_age"}},
+		{name: "quote from the future", edit: func(_ *Order, b *Book, _ Limits) { b.QuoteAt = riskNow.Add(time.Minute) }, outcome: RiskWait, failed: []string{"quote_age"}},
+		{name: "quote from the future with a book", edit: func(_ *Order, b *Book, _ Limits) {
+			age := 1.0
+			b.QuoteAt, b.BookAge = riskNow.Add(time.Minute), &age
+		}, outcome: RiskWait, failed: []string{"quote_age"}},
 		{name: "order amount at the cap", edit: func(o *Order, _ *Book, _ Limits) { o.Quantity = 100 }, outcome: RiskPass, quantity: 100},
 		{name: "order amount over the cap", edit: func(o *Order, _ *Book, _ Limits) { o.Quantity, o.Side = 101, SideSell }, outcome: RiskReject, failed: []string{"order_amount"}},
 		{name: "daily order count", edit: func(_ *Order, b *Book, _ Limits) { b.OrdersToday = 20 }, outcome: RiskReject, escalate: HaltReducing, failed: []string{"daily_orders"}},

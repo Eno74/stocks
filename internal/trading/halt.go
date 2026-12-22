@@ -15,7 +15,7 @@ type HaltTrigger string
 const (
 	TriggerDailyLoss    HaltTrigger = "daily_loss"         // today's loss reached LimitDailyLoss
 	TriggerDailyOrders  HaltTrigger = "daily_orders"       // the orders of the day reached LimitDailyOrders
-	TriggerStaleQuotes  HaltTrigger = "stale_quotes"       // a decision's quote was older than LimitQuoteAgeSec
+	TriggerStaleQuotes  HaltTrigger = "stale_quotes"       // a decision's quote was too old; no longer set, only lifted (Engine.liftStaleQuotes)
 	TriggerDrawdown     HaltTrigger = "drawdown"           // the loss from the peak reached LimitDrawdown
 	TriggerMismatch     HaltTrigger = "reconcile_mismatch" // the broker's orders or holdings differ from the ledger
 	TriggerUnknownOrder HaltTrigger = "unknown_order"      // an order's outcome could not be settled
@@ -44,9 +44,10 @@ func (t HaltTrigger) Halt() Halt {
 }
 
 // SelfClearing reports whether the server lifts a halt it set for t by itself once t's cause is gone
-// (docs/trading.md 6): only the stored daily bars falling behind, which the next collection brings
-// back with nothing for the owner to check. Every other halt waits for the owner's resume.
-func (t HaltTrigger) SelfClearing() bool { return t == TriggerDailyStale }
+// (docs/trading.md 6): the stored daily bars falling behind, which the next collection brings back with
+// nothing for the owner to check, and the stale quotes an earlier version halted the account for. Every
+// other halt waits for the owner's resume.
+func (t HaltTrigger) SelfClearing() bool { return t == TriggerDailyStale || t == TriggerStaleQuotes }
 
 // cleared is the reason of the active state the server returns to when it lifts its own halt for t.
 func (t HaltTrigger) cleared() string { return string(t) + "_cleared" }
@@ -54,7 +55,8 @@ func (t HaltTrigger) cleared() string { return string(t) + "_cleared" }
 // selfClearing reports whether st is a halt the server set for a self-clearing trigger, with nothing on
 // top of it: another cause or the owner's own halt at its level replaces its reason (applyHalt).
 func (st State) selfClearing() bool {
-	return st.Halt == HaltHalted && st.ChangedBy == ActorAuto && HaltTrigger(st.Reason).SelfClearing()
+	t := HaltTrigger(st.Reason)
+	return st.ChangedBy == ActorAuto && t.SelfClearing() && st.Halt == t.Halt()
 }
 
 // level orders the halt states from loosest to tightest; -1 for an unknown one.
@@ -162,9 +164,9 @@ var errHaltWay = errors.New("trading: the halt state change goes the other way")
 
 // applyHalt is ApplyHalt, refusing with errHaltWay a change to a state on the other side of the saved
 // one than way allows, and returning the audit action of the change ("" for none). A halt on top of a
-// saved self-clearing halt, for another cause or by the owner, is a change though the state stays
-// halted: it takes the saved reason's place (a halt audit row), so that halt waits for the owner's
-// resume like any other.
+// saved self-clearing halt, for another cause or by the owner, is a change though the state stays the
+// same: it takes the saved reason's place (a halt or reduce audit row), so that halt waits for the
+// owner's resume like any other.
 func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -179,9 +181,8 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return prev, "", fmt.Errorf("%w: from %s to %s", errHaltWay, prev.Halt, r.To)
 	}
 	halt, action, err := NextHalt(prev.Halt, r)
-	if err == nil && action == "" && r.To == HaltHalted && prev.selfClearing() &&
-		(r.Actor.Kind != ActorAuto || r.Reason != prev.Reason) {
-		action = AuditHalt
+	if err == nil && action == "" && prev.selfClearing() && (r.Actor.Kind != ActorAuto || r.Reason != prev.Reason) {
+		action = tightened(prev.Halt)
 	}
 	if err != nil || action == "" {
 		return prev, "", err
@@ -194,6 +195,14 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return State{}, "", err
 	}
 	return next, action, nil
+}
+
+// tightened is the audit action of a tightening to h.
+func tightened(h Halt) AuditAction {
+	if h == HaltHalted {
+		return AuditHalt
+	}
+	return AuditReduce
 }
 
 // liftHalt returns the saved state to the one before the halt the server set for t (docs/trading.md 6),
@@ -237,8 +246,8 @@ func (l *Ledger) liftHalt(ctx context.Context, t HaltTrigger, at time.Time) (Sta
 		return State{}, false, err
 	}
 	before := change.From.Halt
-	if actor != ActorAuto || action != AuditHalt || change.To != (stateDetail{prev.Mode, prev.Halt, prev.Reason}) ||
-		before != HaltActive && before != HaltReducing {
+	if actor != ActorAuto || action != tightened(prev.Halt) || change.To != (stateDetail{prev.Mode, prev.Halt, prev.Reason}) ||
+		before.level() < 0 || before.level() >= prev.Halt.level() {
 		return prev, false, nil
 	}
 	next := State{Mode: prev.Mode, Halt: before, Reason: change.From.Reason, ChangedAt: at, ChangedBy: ActorAuto}

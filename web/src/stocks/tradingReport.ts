@@ -325,7 +325,7 @@ export function filterIntents(intents: readonly TradingIntent[], f: LogFilter): 
 
 const CHECK_LABEL: Record<string, string> = {
   order: '주문 형식', halt: '정지 상태', universe: '대상 종목', suspended: '거래 정지', buy_warning: '매수 유의', session: '주문 창',
-  market_orders: '시장가', price_band: '가격 범위', quote_age: '시세 나이', order_amount: '주문 1건 금액', daily_orders: '일 주문 수',
+  market_orders: '시장가', price_band: '가격 범위', quote_age: '시세 나이', book_age: '호가 나이', order_amount: '주문 1건 금액', daily_orders: '일 주문 수',
   cooldown: '재주문 쿨다운', capital: '운용 자금', daily_loss: '일 손실', drawdown: '기간 손실', position_weight: '종목 비중',
   spread_bp: '스프레드', depth_ratio: '잔량 대비 수량',
 };
@@ -354,13 +354,24 @@ export function evidenceText(key: string, value: number): string {
   return `${label} ${Number.isInteger(value) ? value : formatFixed(value, 2)}`;
 }
 
-/** A check's value against its limit: "가격 범위 3.1% > 2.0%". */
+/** The checks that measure against no limit, in words when they fail. */
+const REFUSED: Record<string, string> = {
+  order: '주문 형식이나 시세가 올바르지 않아 거절', universe: '거래 대상 종목이 아니라 거절', suspended: '거래 정지 종목이라 거절',
+  buy_warning: '매수 유의 종목이라 거절', session: '주문 창 밖이라 거절',
+};
+
+/** A failed check in words, or its value against its limit: "가격 범위 3.1% > 2.0%". */
 export function checkText(c: TradingRiskCheck): string {
+  // The halt check's value is the state's level: 1 reducing, 2 halted.
+  if (c.check === 'halt') return c.value === 1 ? '계좌가 신규 매수 정지 중이라 거절' : '계좌가 정지 중이라 거절';
+  const refused = REFUSED[c.check];
+  if (refused !== undefined) return refused;
   const ratio = c.check === 'price_band' || c.check === 'daily_loss' || c.check === 'drawdown' || c.check === 'position_weight';
   const money = c.check === 'order_amount' || c.check === 'capital';
-  const shown = (v: number) => (ratio ? percentText(v) : money ? formatKrw(v) : c.check === 'spread_bp' ? `${formatFixed(v, 1)}bp` :
+  const seconds = c.check === 'quote_age' || c.check === 'book_age';
+  const shown = (v: number) => (seconds ? `${formatFixed(v, 1)}초` : ratio ? percentText(v) : money ? formatKrw(v) : c.check === 'spread_bp' ? `${formatFixed(v, 1)}bp` :
     Number.isInteger(v) ? String(v) : formatFixed(v, 2));
-  if (c.limit === null) return `${checkLabel(c.check)}: 한도 없음`;
+  if (c.limit === null) return `${checkLabel(c.check)}: 한도가 설정 안 됨`;
   return `${checkLabel(c.check)} ${shown(c.value)} ${c.ok ? '≤' : '>'} ${shown(c.limit)}`;
 }
 
@@ -374,6 +385,16 @@ export function premiumText(p: TradingPremium | null | undefined): { text: strin
   const over = p.navKind === 'inav' && p.limit > 0 && Math.abs(p.premium) > p.limit;
   const note = `${p.navKind === 'inav' ? 'iNAV' : '최근 NAV'} 기준${p.limit > 0 ? ` · 경고 ±${p.limit}%` : ''}`;
   return { text: `${formatSigned(p.premium, 2)}%`, note, over };
+}
+
+/** The failed checks of the sleeve and the account in lines: one both fail alike is named once. */
+function failedLines(sleeve: readonly TradingRiskCheck[], account: readonly TradingRiskCheck[]): string[] {
+  const own = sleeve.filter((c) => !c.ok).map(checkText);
+  const whole = account.filter((c) => !c.ok).map(checkText);
+  return [
+    ...own.map((text) => (whole.includes(text) ? text : `묶음 ${text}`)),
+    ...whole.filter((text) => !own.includes(text)).map((text) => `계좌 ${text}`),
+  ];
 }
 
 /** One step of an intent's timeline. */
@@ -406,14 +427,12 @@ export function timeline(intent: TradingIntent): Step[] {
   }
   const risk = intent.risk;
   if (risk !== null) {
-    const failed = [...risk.sleeve.checks.map((c) => ({ c, of: '묶음' })), ...risk.account.checks.map((c) => ({ c, of: '계좌' }))]
-      .filter(({ c }) => !c.ok);
     const passed = risk.sleeve.outcome === 'pass' && risk.account.outcome === 'pass';
     steps.push({
       kind: 'risk', at: null, title: passed ? '위험 검사 통과' : '위험 검사 거절', tone: passed ? 'ok' : 'fail',
       lines: passed
         ? [`묶음 ${risk.sleeve.checks.length}개 · 계좌 ${risk.account.checks.length}개 검사`]
-        : failed.map(({ c, of }) => `${of} ${checkText(c)}`),
+        : failedLines(risk.sleeve.checks, risk.account.checks),
     });
     const b = risk.book;
     if (b !== undefined) {
