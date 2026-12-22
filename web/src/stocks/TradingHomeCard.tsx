@@ -16,7 +16,8 @@ import {
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
-import { symbolText, useStockNames } from './stockNames.ts';
+import { LinkedText, StockLink } from './StockLink.tsx';
+import { useStockNames } from './stockNames.ts';
 import { nextLines, outlookSymbols, sleeveRows } from './tradingOutlook.ts';
 import { Rate, useRead, Won } from './TradingScreen.tsx';
 import {
@@ -57,8 +58,9 @@ function TradingHome({ status }: { status: TradingStatus }) {
   const perf = useRead(day, getTradingPerformance, '장부 비교를 읽지 못했습니다.');
   const recent = status.recentIntents.slice(0, RECENT);
   const held = heldSymbols(status);
-  const names = useStockNames([...recent.map((i) => i.symbol), ...held.slice(0, HELD).map((h) => h.symbol),
-    ...outlookSymbols(status)]);
+  const pending = outlookSymbols(status);
+  const names = useStockNames([...recent.map((i) => i.symbol), ...held.slice(0, HELD).map((h) => h.symbol), ...pending]);
+  const linked = (text: string) => <LinkedText text={text} symbols={pending} names={names} />;
   const next = nextLines(status, names);
   const rows = sleeveRows(status, names);
   const counts = log !== null && 'value' in log ? dayCounts(log.value.intents) : null;
@@ -89,8 +91,8 @@ function TradingHome({ status }: { status: TradingStatus }) {
           <p className="auto-next-line">
             <strong>다음 주문</strong>
             <span>
-              {next.a}
-              {next.b !== null && <small className="auto-trial">장부 B: {next.b}</small>}
+              {linked(next.a)}
+              {next.b !== null && <small className="auto-trial">장부 B: {linked(next.b)}</small>}
             </span>
           </p>
           <ul className="auto-rests">
@@ -98,8 +100,8 @@ function TradingHome({ status }: { status: TradingStatus }) {
               <li key={row.id} className="auto-rest">
                 <span className="auto-sleeve">{row.label}</span>
                 <span>
-                  {row.line}
-                  {row.trial !== null && <small className="auto-trial">장부 B: {row.trial}</small>}
+                  {linked(row.line)}
+                  {row.trial !== null && <small className="auto-trial">장부 B: {linked(row.trial)}</small>}
                 </span>
               </li>
             ))}
@@ -138,7 +140,7 @@ function TradingHome({ status }: { status: TradingStatus }) {
                 return (
                   <li key={intent.id} className="auto-item">
                     <span className="auto-what">
-                      {symbolText(intent.symbol, names)}
+                      <StockLink symbol={intent.symbol} names={names} market={intent.market} />
                       <small className="auto-when">
                         <time dateTime={intent.createdAt}>{seoulTime(intent.createdAt)}</time> · {intent.side === 'buy' ? '매수' : '매도'}{' '}
                         {formatFixed(intent.quantity, 0)}주
@@ -160,7 +162,7 @@ function TradingHome({ status }: { status: TradingStatus }) {
             <ul className="auto-list">
               {held.slice(0, HELD).map((h) => (
                 <li key={h.symbol} className="auto-item">
-                  <span className="auto-what">{symbolText(h.symbol, names)}</span>
+                  <span className="auto-what"><StockLink symbol={h.symbol} names={names} /></span>
                   <span className="auto-figure">
                     <Won value={h.unrealized} />{' '}
                     <Rate value={h.unrealized === null || h.cost <= 0 ? null : h.unrealized / h.cost} />

@@ -2,13 +2,11 @@
 // ordered as Toss's own holdings list is, 국내 주식 then 해외 주식, each by market value, its dollar
 // amounts also in won at Toss's USD/KRW middle rate.
 import type { TradingAccount, TradingAccountPosition } from '../lib/model.ts';
-import { stocksHash } from '../lib/route.ts';
-import { isStockSymbol, marketOf } from './stocks.ts';
+import { analysisHash } from './stocks.ts';
 
 /**
  * One holding with its market value and profit in won (the same for a won stock, null for a dollar one
- * without a rate), and the hash of its stock analysis screen: null when that screen cannot show it (a
- * symbol it does not take, or one it would read as the other market's).
+ * without a rate), and the hash of its stock analysis screen (analysisHash; null without one).
  */
 export interface AccountRow {
   position: TradingAccountPosition;
@@ -48,7 +46,7 @@ export function accountGroups(account: TradingAccount): AccountGroup[] {
       .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, 'ko'))
       .map((position) => ({
         position, valueKrw: inWon(position.value, currency), pnlKrw: inWon(position.pnl, currency),
-        href: isStockSymbol(position.symbol) && marketOf(position.symbol) === market ? stocksHash('stock', position.symbol) : null,
+        href: analysisHash(position.symbol, market),
       }));
     const cost = account.cost[key];
     const pnl = account.pnl[key];

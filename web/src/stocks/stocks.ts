@@ -1,6 +1,7 @@
 // Pure helpers for stock symbols, number formatting and candle charts.
 import type { DailyInterval, MinuteInterval, StockCandle, StockCurrency, StockInterval } from './model.ts';
 import { formatChangeRate, formatKrw, formatUsd, MINUS, MISSING } from '../lib/format.ts';
+import { stocksHash } from '../lib/route.ts';
 
 const SYMBOL_RE = /^[0-9A-Z][0-9A-Z.-]{0,11}$/;
 const KR_SYMBOL_RE = /^[0-9][0-9A-Z]{5}$/;
@@ -15,6 +16,14 @@ export function normalizeSymbol(input: string): string {
 
 export function marketOf(symbol: string): 'KR' | 'US' {
   return KR_SYMBOL_RE.test(symbol) ? 'KR' : 'US';
+}
+
+/**
+ * The hash of a symbol's analysis screen, a stock's or an ETF's; null when that screen cannot show it (a
+ * symbol it does not take, or one it would read as the other market's than `market`).
+ */
+export function analysisHash(symbol: string, market: 'KR' | 'US' = marketOf(symbol)): string | null {
+  return isStockSymbol(symbol) && marketOf(symbol) === market ? stocksHash('stock', symbol) : null;
 }
 
 export function currencyOf(symbol: string): StockCurrency {
