@@ -64,12 +64,15 @@ func (e *Engine) joinRound(ctx context.Context) error {
 }
 
 // nextRound ends the round in progress and starts the configured one at now: its orders in flight are
-// canceled and booked, and the new round starts from the capital limit, empty, under book A's halt
-// state. Nothing of the ended round is changed beyond those cancels. It waits for the KRX order window,
-// so a round's first day is one it could trade on, and for every order in flight to settle.
+// canceled and booked, and the new round starts from the capital limit, empty and active. Nothing of
+// the ended round is changed beyond those cancels. It waits for the KRX order window and while book A is
+// halted, so a round's first day is one it could trade on, and for every order in flight to settle.
 func (e *Engine) nextRound(ctx context.Context, now time.Time, usdkrw float64, account Limits) error {
 	if w, ok := OrderWindow("KR", now, account); !ok || !w.Contains(now) {
 		return nil
+	}
+	if a, err := e.lead.ledger.State(ctx); err != nil || a.Halt != HaltActive {
+		return err
 	}
 	open, err := e.openIntents(ctx)
 	if err != nil {
@@ -110,14 +113,7 @@ func (e *Engine) nextRound(ctx context.Context, now time.Time, usdkrw float64, a
 	if open, err = e.openIntents(ctx); err != nil || len(open) > 0 {
 		return err
 	}
-	st := State{Mode: e.mode, Halt: HaltHalted, Reason: "STOCKS_TRADING_B_ROUND"}
-	if e.lead != nil {
-		a, err := e.lead.ledger.State(ctx)
-		if err != nil {
-			return err
-		}
-		st.Halt = a.Halt
-	}
+	st := State{Mode: e.mode, Halt: HaltActive, Reason: "STOCKS_TRADING_B_ROUND"}
 	if err := e.ledger.startRound(ctx, e.cfg.Round, st, now); err != nil {
 		return err
 	}

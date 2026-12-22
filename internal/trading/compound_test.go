@@ -300,12 +300,21 @@ func TestRoundStartsBookBAnew(t *testing.T) {
 	}
 	before := p.tables(BookB, "2026-12-22")
 
+	// It waits while book A is halted: nothing would lift a halt the new round took from it.
+	if _, _, err := p.ledger.ApplyHalt(ctx, HaltRequest{Actor: Actor{Kind: ActorAuto}, To: HaltHalted, Reason: string(TriggerFeedDown)}, p.clock); err != nil {
+		t.Fatal(err)
+	}
+	p.both("2026-12-23 09:05:30", 10_100, 10_100)
+	if round, _, err := p.lb.latestRound(ctx); err != nil || round != 1 {
+		t.Fatalf("while book A is halted: round %d, %v", round, err)
+	}
+	p.resumeBoth()
 	p.both("2026-12-23 09:06:00", 10_100, 10_100)
 	if round, _, err := p.lb.latestRound(ctx); err != nil || round != 2 || p.b.pending.Load() {
 		t.Fatalf("in the order window: round %d, pending %v, %v", round, p.b.pending.Load(), err)
 	}
 	if h := p.haltOf(p.lb); h != HaltActive {
-		t.Fatalf("round 2 starts %s, want book A's state", h)
+		t.Fatalf("round 2 starts %s", h)
 	}
 	p.wantHeld("round 2's start", 0, 0)
 	p.both("2026-12-23 09:07:00", 10_000, 10_000)
