@@ -61,7 +61,9 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	adjust := f.String("adjust", "", "ewma: run again with the EWMA cut of the momentum sleeve's new buys (ledger in <out>.adjust) and compare")
 	synthetic := f.String("synthetic", "", "CSV of `server synthetic`: stand-in histories read in place of the stored ones before them")
 	rebalance := f.String("rebalance", envOr("STOCKS_TRADING_REBALANCE", "off"),
-		"reset of the sleeves' capitals to their weights of the equity: off, monthly, grow, abs:<points> or rel:<fraction> (the engine never resets)")
+		"reset of the sleeves' capitals to their weights of the equity: off, monthly, grow, abs:<points> or rel:<fraction> "+
+			"(the engine runs none of these), or yearly, book B's STOCKS_TRADING_B_REINVEST")
+	book := f.String("book", string(trading.BookA), "the paper book whose settings of this environment to run: A or B")
 	gainsTax := f.Float64("gains-tax", 0, "tax of a sale's gain of the -gains-taxed symbols")
 	gainsTaxed := f.String("gains-taxed", "", "KRX symbols whose sales pay -gains-tax on their gain (domestic listings of foreign indices or bonds)")
 	stop := f.Float64("stop", 0, "broker stop: sell a holding whole once it trades this fraction below its average price (0: none)")
@@ -87,6 +89,9 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 		}
 	default:
 		return fmt.Errorf("-adjust %q: want ewma", *adjust)
+	}
+	if b := trading.BookID(*book); b != trading.BookA && b != trading.BookB {
+		return fmt.Errorf("-book %q: want A or B", *book)
 	}
 	reset, err := trading.ParseRebalance(*rebalance)
 	if err != nil {
@@ -119,7 +124,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *path, err)
 	}
-	sleeves, problems, err := trading.BacktestSleeves(*strategy, watch)
+	sleeves, problems, err := trading.BacktestSleeves(trading.BookID(*book), *strategy, watch)
 	guard, more := trading.GuardFromEnv()
 	for _, p := range append(problems, more...) {
 		fmt.Fprintln(out, "warning:", p)
@@ -147,7 +152,7 @@ func runStrategyBacktest(args []string, out io.Writer) error {
 	case "-":
 		cfg.Benchmark = ""
 	case "":
-		if dca, _, err := trading.BacktestSleeves("dca", nil); err == nil {
+		if dca, _, err := trading.BacktestSleeves(trading.BookID(*book), "dca", nil); err == nil {
 			cfg.Benchmark = dca[0].Strategy.Symbols()[0]
 		}
 	}

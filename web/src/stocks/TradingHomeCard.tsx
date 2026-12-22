@@ -182,7 +182,8 @@ function TradingHome({ status }: { status: TradingStatus }) {
             ? perf.error
             : comparison === null
               ? '장부 B가 없거나 함께 끝난 거래일이 아직 없습니다.'
-              : `A ${formatSigned(comparison.a.return * 100, 2)}% · B ${formatSigned(comparison.b.return * 100, 2)}% · 판정: ${
+              : `A ${formatSigned(comparison.a.return * 100, 2)}% · B ${formatSigned(comparison.b.return * 100, 2)}%${
+                comparison.held === null ? '' : ` · S&P 500 보유 ${formatSigned(comparison.held.return * 100, 2)}%`} · 판정: ${
                 comparisonVerdict(comparison).decision}`}
       </p>
       <p className="stocks-source-note">

@@ -44,8 +44,8 @@ type curveJSON struct {
 }
 
 // benchmarkJSON is the account's capital put in Symbol at the last close before the start (BaseDate,
-// BaseClose) and held, at the account's points: each day's close (the last one on or before it) and
-// the latest quote.
+// BaseClose) and held, its distributions reinvested after their tax (heldGrowth), at the account's
+// points: each day's close (the last one on or before it) and the latest quote.
 type benchmarkJSON struct {
 	Symbol    string           `json:"symbol"`
 	BaseDate  string           `json:"baseDate"`
@@ -62,6 +62,8 @@ type performanceJSON struct {
 	// Comparison is book A against book B (compare.go); null without a book B or before both closed a
 	// day since it started.
 	Comparison *Comparison `json:"comparison"`
+	// Trial is what book B runs (rounds.go); null without a book B.
+	Trial *BookPlan `json:"trial"`
 	// Bar is the owner's bar the screen also holds the account against the benchmark by.
 	Bar OwnerBar `json:"bar"`
 }
@@ -99,6 +101,13 @@ func (a *API) performance(ctx context.Context) (performanceJSON, error) {
 	out.Start = new(start)
 	if out.Comparison, err = a.Compare(ctx, ""); err != nil {
 		return out, fmt.Errorf("compare the books: %w", err)
+	}
+	if b := a.engine.Trial(); b != nil {
+		plan, err := planOfBook(ctx, b)
+		if err != nil {
+			return out, fmt.Errorf("book B's plan: %w", err)
+		}
+		out.Trial = &plan
 	}
 	st, _, err := a.status(ctx)
 	if err != nil {
@@ -152,14 +161,63 @@ func (a *API) performance(ctx context.Context) (performanceJSON, error) {
 	if symbol == "" {
 		return out, nil
 	}
-	from := started.Add(-benchmarkLead).In(shared.Seoul).Format(shared.DateLayout)
-	closes, err := a.engine.cfg.Daily(ctx, []string{symbol}, from)
+	closes, ds, err := a.benchmarkData(ctx, symbol, started)
 	if err != nil {
-		return out, fmt.Errorf("benchmark closes: %w", err)
+		return out, err
 	}
 	quotes, _, _ := a.engine.Seen()
-	out.Benchmark = benchmark(symbol, closes[symbol], quotes[symbol], account)
+	out.Benchmark = benchmark(symbol, closes, ds, quotes[symbol], account)
 	return out, nil
+}
+
+// benchmarkData is the benchmark's total-return closes and distributions from benchmarkLead before
+// start on.
+func (a *API) benchmarkData(ctx context.Context, symbol string, start time.Time) ([]Close, []Dividend, error) {
+	from := start.Add(-benchmarkLead).In(shared.Seoul).Format(shared.DateLayout)
+	closes, err := a.engine.cfg.Daily(ctx, []string{symbol}, from)
+	if err != nil {
+		return nil, nil, fmt.Errorf("benchmark closes: %w", err)
+	}
+	if a.engine.cfg.Dividends == nil {
+		return closes[symbol], nil, nil
+	}
+	ds, err := a.engine.cfg.Dividends(ctx, []string{symbol}, from)
+	if err != nil {
+		return nil, nil, fmt.Errorf("benchmark distributions: %w", err)
+	}
+	return closes[symbol], ds, nil
+}
+
+// heldGrowth is what a won in a KRX listing at the last of closes before start has grown to at the last
+// close on or before a day from start on, its distributions ds reinvested on their ex-dates after their
+// tax, as the books' are taxed. closes reinvest them whole: each one since the start takes its tax's
+// part of the close before it off. Nil without a close before start.
+func heldGrowth(closes []Close, ds []Dividend, start string) func(date string) float64 {
+	i := sort.Search(len(closes), func(i int) bool { return closes[i].Date >= start })
+	if i == 0 || closes[i-1].Close <= 0 {
+		return nil
+	}
+	base := closes[i-1].Close
+	return func(date string) float64 {
+		// j > 0: the base is on or before every day asked for.
+		j := sort.Search(len(closes), func(i int) bool { return closes[i].Date > date })
+		return closes[j-1].Close / base * taxedPart(closes, ds, start, date)
+	}
+}
+
+// taxedPart is what is left of a holding's growth from start to date once the tax of its distributions
+// is taken from what they reinvest.
+func taxedPart(closes []Close, ds []Dividend, start, date string) float64 {
+	left := 1.0
+	for _, d := range ds {
+		if d.Date < start || d.Date > date || !(d.Amount > 0) {
+			continue
+		}
+		if k := sort.Search(len(closes), func(i int) bool { return closes[i].Date >= d.Date }); k > 0 && closes[k-1].Close > d.Amount {
+			left *= 1 - DividendTaxKR*d.Amount/closes[k-1].Close
+		}
+	}
+	return left
 }
 
 // equityCurve is the equity points of the sleeves whose rows mine picks, with ps their positions and now
@@ -207,30 +265,26 @@ func equityCurve(start, today string, capital float64, rows []DailyPnL, mine fun
 }
 
 // benchmark is the account's capital in symbol at the last of closes before the start, held through the
-// account's points: at a day's end the last close on or before that day, now the latest quote (the last
-// close without one). Nil without a close before the start.
-func benchmark(symbol string, closes []Close, quote Quote, account curveJSON) *benchmarkJSON {
+// account's points with its distributions ds reinvested after their tax (heldGrowth): at a day's end the
+// last close on or before that day, now the latest quote (the last close without one). Nil without a
+// close before the start.
+func benchmark(symbol string, closes []Close, ds []Dividend, quote Quote, account curveJSON) *benchmarkJSON {
 	start := account.Points[0].Date
-	i := sort.Search(len(closes), func(i int) bool { return closes[i].Date >= start })
-	if i == 0 || closes[i-1].Close <= 0 {
+	growth := heldGrowth(closes, ds, start)
+	if growth == nil {
 		return nil
 	}
-	base := closes[i-1]
-	shares := account.Capital / base.Close
-	lastOn := func(date string) float64 {
-		j := sort.Search(len(closes), func(i int) bool { return closes[i].Date > date })
-		return closes[j-1].Close // j ≥ i > 0: base is on or before every point's date
-	}
+	base := closes[sort.Search(len(closes), func(i int) bool { return closes[i].Date >= start })-1]
 	b := &benchmarkJSON{Symbol: symbol, BaseDate: base.Date, BaseClose: base.Close, Points: make([]curvePointJSON, 0, len(account.Points))}
 	for _, p := range account.Points {
-		price := lastOn(p.Date)
+		grown := growth(p.Date)
 		switch {
 		case p.Kind == pointStart:
-			price = base.Close
+			grown = 1
 		case p.Kind == pointNow && quote.Price > 0:
-			price = quote.Price
+			grown = quote.Price / base.Close * taxedPart(closes, ds, start, p.Date)
 		}
-		b.Points = append(b.Points, curvePointJSON{Date: p.Date, Kind: p.Kind, Equity: shares * price})
+		b.Points = append(b.Points, curvePointJSON{Date: p.Date, Kind: p.Kind, Equity: account.Capital * grown})
 	}
 	return b
 }

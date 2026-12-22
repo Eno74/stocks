@@ -102,18 +102,19 @@ const DUE_LABEL: Record<string, string> = { accumulate: '다음 적립', dual_mo
 
 /**
  * One sleeve's state in a line: its pending orders and why each waits, its strategy's reason to rest,
- * the won whole shares leave unbought (when it buys nothing), and its next scheduled change.
+ * the won whole shares leave unbought (when it buys nothing; the cash sleeve takes it when the book has
+ * one, `swept`), and its next scheduled change.
  */
-export function sleeveLine(s: TradingSleeveOutlook, names: ReadonlyMap<string, string>): string {
-  return sleeveParts(s, names).join(' · ');
+export function sleeveLine(s: TradingSleeveOutlook, names: ReadonlyMap<string, string>, swept = true): string {
+  return sleeveParts(s, names, swept).join(' · ');
 }
 
-function sleeveParts(s: TradingSleeveOutlook, names: ReadonlyMap<string, string>): string[] {
+function sleeveParts(s: TradingSleeveOutlook, names: ReadonlyMap<string, string>, swept: boolean): string[] {
   if (s.waits) return ['다른 묶음의 판단을 기다림(시세 없는 묶음이 있음)'];
   const parts = s.orders.map((p) => `${orderText(p, names)} · ${waitLabel(p)}`);
   if (s.rest !== '') parts.push(restLabel(s.rest));
   if (s.leftover > 0 && !s.orders.some((p) => p.side === 'buy')) {
-    parts.push(`1주 값에 못 미치는 ${formatKrw(s.leftover)}은 현금 묶음으로`);
+    parts.push(`1주 값에 못 미치는 ${formatKrw(s.leftover)}은 ${swept ? '현금 묶음으로' : '현금으로 둠'}`);
   }
   if (s.due !== null) parts.push(`${DUE_LABEL[s.strategy] ?? '다음 변경'} ${seoulDate(s.due)}`);
   return parts.length === 0 ? ['목표대로 보유'] : parts;
@@ -136,13 +137,14 @@ export function sleeveRows(status: TradingStatus, names: ReadonlyMap<string, str
   const a = status.outlook;
   if (a === null) return [];
   const b = status.trialOutlook;
+  const [sweptA, sweptB] = [a, b].map((o) => o?.sleeves.some((s) => s.strategy === 'park') ?? false);
   return a.sleeves.map((s) => {
-    const parts = sleeveParts(s, names);
+    const parts = sleeveParts(s, names, sweptA ?? false);
     const row = { id: s.id, label: strategyLabel(s.strategy), line: parts.join(' · '), trial: null as string | null };
     if (b === null) return row;
     const other = b.sleeves.find((t) => t.id === s.id);
     if (other === undefined) return { ...row, trial: '묶음 없음' };
-    const theirs = sleeveParts(other, names);
+    const theirs = sleeveParts(other, names, sweptB ?? false);
     const more = theirs.filter((p) => !parts.includes(p));
     if (more.length > 0) return { ...row, trial: more.join(' · ') };
     if (theirs.length === parts.length) return row;

@@ -68,18 +68,32 @@ const isBookRecord = (v: unknown, book: string) => isRecord(v) && v.book === boo
 
 const DECISIONS: readonly string[] = ['adopt', 'keep', 'early'];
 
+const isVerdict = (v: unknown) => isRecord(v) && isNum(v.returnGain) && isNum(v.sharpeGain) && isNum(v.drawdownRise) &&
+  isNum(v.drawdownLimit) && typeof v.pass === 'boolean';
+
+const isHeldRecord = (v: unknown) => isRecord(v) && typeof v.symbol === 'string' && isNum(v.return) && isNum(v.cagr) &&
+  isNum(v.maxDrawdown) && isNum(v.volatility) && isNum(v.sharpe) && isNum(v.sortino) && isNum(v.calmar) && isVerdict(v.versusA) &&
+  isVerdict(v.versusB);
+
 const isComparison = (v: unknown) => isRecord(v) && typeof v.from === 'string' && typeof v.to === 'string' && isNum(v.days) &&
   isNum(v.minDays) && typeof v.enough === 'boolean' && typeof v.trial === 'string' && isBookRecord(v.a, 'A') && isBookRecord(v.b, 'B') &&
-  isRecord(v.verdict) && isNum(v.verdict.returnGain) && isNum(v.verdict.sharpeGain) && isNum(v.verdict.drawdownRise) &&
-  isNum(v.verdict.drawdownLimit) && typeof v.verdict.pass === 'boolean' && DECISIONS.includes(v.decision as string) &&
-  Array.isArray(v.curve) && v.curve.every((p) => isRecord(p) && typeof p.date === 'string' && isNum(p.a) && isNum(p.b));
+  (v.held === null || isHeldRecord(v.held)) && isVerdict(v.verdict) && DECISIONS.includes(v.decision as string) &&
+  Array.isArray(v.curve) && v.curve.every((p) => isRecord(p) && typeof p.date === 'string' && isNum(p.a) && isNum(p.b) &&
+    (p.held === null || isNum(p.held)));
+
+const isBookPlan = (v: unknown) => isRecord(v) && isNum(v.round) && isStrOrNull(v.start) && typeof v.waiting === 'boolean' &&
+  typeof v.compound === 'boolean' && isNum(v.drawdown) && isNum(v.dailyLoss) && Array.isArray(v.sleeves) &&
+  v.sleeves.every((s) => isRecord(s) && typeof s.id === 'string' && typeof s.strategy === 'string' && isNum(s.weight) &&
+    Array.isArray(s.symbols) && s.symbols.every((x) => typeof x === 'string') && typeof s.cash === 'string' && isNum(s.top) &&
+    typeof s.filter === 'string' && isNum(s.maMonths) && isNum(s.installments));
 
 /** The curves of GET /api/trading/performance; a curve's first point is its start. */
 export function isTradingPerformance(v: unknown): v is TradingPerformance {
   return isRecord(v) && isStrOrNull(v.start) && (v.account === null || isCurve(v.account)) &&
     Array.isArray(v.sleeves) && v.sleeves.every((s) => isCurve(s) && typeof s.id === 'string') &&
     (v.benchmark === null || isRecord(v.benchmark) && typeof v.benchmark.symbol === 'string' && isCurvePoints(v.benchmark.points)) &&
-    (v.comparison === null || isComparison(v.comparison)) && isRecord(v.bar) && isNum(v.bar.minDays) && isNum(v.bar.drawdownRise);
+    (v.comparison === null || isComparison(v.comparison)) && (v.trial === null || isBookPlan(v.trial)) &&
+    isRecord(v.bar) && isNum(v.bar.minDays) && isNum(v.bar.drawdownRise);
 }
 
 export async function getTradingPerformance(): Promise<TradingPerformance> {

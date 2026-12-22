@@ -70,7 +70,7 @@ func TestDemoTrading(t *testing.T) {
 		expect(t, do(h, "GET", path, "", token, ""), http.StatusOK)
 	}
 	// The chart marks the made-up fills of both books, each with its signal.
-	rec = do(h, "GET", "/api/trading/fills?symbol=0DTF02", "", token, "")
+	rec = do(h, "GET", "/api/trading/fills?symbol=0DTF04", "", token, "")
 	expect(t, rec, http.StatusOK)
 	var fills struct {
 		Fills []struct {
@@ -90,8 +90,8 @@ func TestDemoTrading(t *testing.T) {
 		}
 		books[f.Book]++
 	}
-	if books["A"] != 3 || books["B"] != 2 {
-		t.Fatalf("demo fills of 0DTF02 = %s", rec.Body.String())
+	if books["A"] != 1 || books["B"] != 2 {
+		t.Fatalf("demo fills of 0DTF04 = %s", rec.Body.String())
 	}
 	// The performance screen compares the made-up record with the made-up closes of the dca sleeve's symbol.
 	rec = do(h, "GET", "/api/trading/performance", "", token, "")
@@ -100,12 +100,19 @@ func TestDemoTrading(t *testing.T) {
 		Account   *struct{ Points []struct{ Kind string } }
 		Sleeves   []struct{ ID string }
 		Benchmark *struct{ Symbol string }
+		// Book B's second round compounds, compared with book A and the held benchmark.
+		Comparison *struct{ Held *struct{ Symbol string } }
+		Trial      *struct {
+			Round             int
+			Waiting, Compound bool
+		}
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &perf); err != nil {
 		t.Fatal(err)
 	}
 	if perf.Account == nil || len(perf.Account.Points) != 4 || perf.Account.Points[3].Kind != "now" || len(perf.Sleeves) != 5 ||
-		perf.Benchmark == nil || perf.Benchmark.Symbol != "0DTF01" {
+		perf.Benchmark == nil || perf.Benchmark.Symbol != "0DTF01" || perf.Comparison == nil || perf.Comparison.Held == nil ||
+		perf.Trial == nil || perf.Trial.Round != 2 || perf.Trial.Waiting || !perf.Trial.Compound {
 		t.Fatalf("demo performance = %s", rec.Body.String())
 	}
 	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)

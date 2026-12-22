@@ -306,11 +306,18 @@ func replayRecord(res *ReplayResult, r DecisionRecord, cfg DecisionConfig, quote
 	account := ResolveLimits(cfg.Caps, cfg.Defaults, s.Limits)
 	limits := sleeveLimits(sc, cfg.order(), leftovers, account, s.Limits)
 	holdings, cost := orEmpty(s.Holdings), orEmpty(s.Cost)
+	if s.Compound != nil {
+		// A compounding book's money comes of its whole record: it is replayed as it was.
+		limits, account = compoundLimits(limits, s.Capital), accountLimits(account, s.Compound.AccountCapital)
+	}
 	snap := snapshotOf(st.Symbols(), s.Now, quotes, s.USDKRW, holdings, cost, limits, s.Started, *in)
+	if s.Compound != nil {
+		snap.Equity = s.Compound.Equity
+	}
 	if snap.Capital != s.Capital || snap.PositionWeight != s.PositionWeight {
 		res.Differs = append(res.Differs, "capital")
 	}
-	d := st.Decide(snap)
+	d := decideOn(st, snap)
 	if !sameJSON(d, r.Output.Decision) {
 		res.Differs = append(res.Differs, "decision")
 	}

@@ -2,8 +2,10 @@ package trading
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"strings"
 
 	"stocks/internal/shared"
@@ -147,8 +149,9 @@ func EWMAFromEnv(sleeves []Sleeve) (*EWMAAdjuster, []string) {
 // (on, 1 or true; empty or off: no), and trial is cfg with book B's own settings. Its sleeves read
 // STOCKS_TRADING_B_SLEEVES and each kind's STOCKS_TRADING_B_* twin (bookBEnv), so an unset twin keeps
 // book A's value; its adjuster is the EWMA cut unless STOCKS_TRADING_B_ADJUST is off. watch are the
-// stocks sleeve's default candidates. Problems are named by variable only; a value of
-// STOCKS_TRADING_BOOK_B that does not read keeps book B off.
+// stocks sleeve's default candidates. Its own are also STOCKS_TRADING_B_REINVEST (Config.Compound),
+// STOCKS_TRADING_B_ROUND (Config.Round) and the caps of bookBCaps. Problems are named by variable only;
+// a value of STOCKS_TRADING_BOOK_B that does not read keeps book B off.
 func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems []string) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("STOCKS_TRADING_BOOK_B"))) {
 	case "", "off", "0", "false":
@@ -184,5 +187,37 @@ func TrialFromEnv(cfg Config, watch []string) (trial Config, on bool, problems [
 	default:
 		problems = append(problems, bookBPrefix+"ADJUST is not ewma or off: book B adjusts nothing")
 	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(bookBPrefix + "REINVEST"))) {
+	case "", "off":
+	case "on":
+		trial.Compound = true
+	default:
+		problems = append(problems, bookBPrefix+"REINVEST is not on or off: book B reinvests nothing")
+	}
+	round, ok := envInt(bookBPrefix+"ROUND", 0, 1, 10_000)
+	if !ok {
+		round, problems = 0, append(problems, bookBPrefix+"ROUND is not 1 to 10000: book B stays in its round")
+	}
+	trial.Round = round
+	trial.Caps = maps.Clone(cfg.Caps)
+	for _, key := range bookBCaps {
+		name := bookBPrefix + "MAX_" + strings.ToUpper(key)
+		v, ok := envFloat(name, -1, 0, 1)
+		switch {
+		case !ok || v == 0:
+			problems = append(problems, name+" is not above 0 to 1: book A's limit is kept")
+		case v > 0:
+			trial.Caps[key] = v
+		}
+	}
+	for _, key := range limitOrder {
+		if name := bookBPrefix + "MAX_" + strings.ToUpper(key); !slices.Contains(bookBCaps, key) && strings.TrimSpace(os.Getenv(name)) != "" {
+			problems = append(problems, name+" is not read: book B keeps book A's limit")
+		}
+	}
 	return trial, true, problems
 }
+
+// bookBCaps are the only limits book B may have of its own, wider than book A's too
+// (STOCKS_TRADING_B_MAX_<KEY>): it places no real order. Every other limit is book A's.
+var bookBCaps = []string{LimitDrawdown, LimitPositionWeight}

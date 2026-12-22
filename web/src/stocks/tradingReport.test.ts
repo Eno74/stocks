@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TradingCurvePoint, TradingIntent, TradingRiskCheck, TradingRiskVerdict, TradingStatus } from '../lib/model.ts';
 import {
   auditText,
+  bookRules,
   booksLines,
   checkText,
   comparisonVerdict,
@@ -90,16 +91,36 @@ describe('comparisonVerdict', () => {
 
 describe('booksLines', () => {
   it('starts both books at 0 and holds each one’s peak through its fall, from no day to a few', () => {
-    expect(booksLines([])).toEqual({ labels: ['시작'], a: { values: [0], peaks: [0] }, b: { values: [0], peaks: [0] } });
-    const one = booksLines([{ date: '2026-12-21', a: 0.99, b: 1.02 }]);
+    expect(booksLines([])).toEqual({ labels: ['시작'], a: { values: [0], peaks: [0] }, b: { values: [0], peaks: [0] }, held: null });
+    const one = booksLines([{ date: '2026-12-21', a: 0.99, b: 1.02, held: 1.5 }]);
+    expect(one.held).toEqual([0, 0.5]);
     expect(one.labels).toEqual(['시작', '12-21']);
     expect(one.a.peaks).toEqual([0, 0]);
     expect(one.b.peaks.at(-1)).toBeCloseTo(0.02);
-    const few = booksLines([{ date: '2026-12-21', a: 1.03, b: 1 }, { date: '2026-12-22', a: 1.01, b: 1.01 }, { date: '2026-12-23', a: 1.04, b: 0.98 }]);
+    const few = booksLines([{ date: '2026-12-21', a: 1.03, b: 1, held: 1 }, { date: '2026-12-22', a: 1.01, b: 1.01, held: null },
+      { date: '2026-12-23', a: 1.04, b: 0.98, held: 1 }]);
+    expect(few.held).toBeNull();
     expect(few.a.peaks.map((v) => Number(v.toFixed(4)))).toEqual([0, 0.03, 0.03, 0.04]);
     expect(few.a.values[2]).toBeCloseTo(0.01);
     expect(few.b.peaks.map((v) => Number(v.toFixed(4)))).toEqual([0, 0, 0.01, 0.01]);
   });
+});
+
+it('tells book B’s rules from its plan', () => {
+  const sleeve = { cash: '', top: 0, filter: '' as const, maMonths: 0, installments: 0 };
+  const plan = { round: 2, start: '2026-12-21', waiting: false, compound: true, drawdown: 0.35, dailyLoss: 0.02, sleeves: [
+    { ...sleeve, id: 'dca', strategy: 'accumulate', weight: 0.7, symbols: ['X1'], installments: 1 },
+    { ...sleeve, id: 'momentum', strategy: 'dual_momentum', weight: 0.3, symbols: ['X2', 'X1'], cash: 'X3', top: 1, filter: 'both' as const, maMonths: 6 },
+  ] };
+  expect(bookRules(plan, (s) => `이름${s}`)).toEqual([
+    '이름X1 70%: 첫날부터 다 사서 계속 듭니다.',
+    '모멘텀 30%: 이름X2, 이름X1 가운데 지난 12개월에 가장 많이 오른 1개를 듭니다. 이름X3보다 못 벌었거나 최근 6개월 평균보다 낮으면 그 자리는 이름X3로 쉽니다. 달마다 한 번 다시 고릅니다.',
+    '번 돈과 분배금은 다시 투자하고, 매년 첫 거래일에 70/30 비중으로 다시 맞춥니다.',
+    '계좌가 가장 높았던 때보다 35% 떨어지면 주문을 모두 멈추고, 소유자가 재개해야 다시 움직입니다. 하루에 2% 넘게 떨어진 날은 사지 않고 다음 거래일에 이어서 삽니다.',
+  ]);
+  // A book that does not reinvest tells its sleeves alone.
+  expect(bookRules({ ...plan, compound: false, sleeves: [{ ...sleeve, id: 'drift', strategy: 'earnings_drift', weight: 0.05, symbols: [] }] },
+    (s) => s)).toEqual(['실적 드리프트 5%.']);
 });
 
 const book = { capital: 1_000_000, cash: 0, invested: 0, value: 0, realized: 0, dividends: 0, unrealized: 0, dayPnl: 0, drawdown: 0,

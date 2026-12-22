@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,8 @@ type PaperBroker struct {
 	db   *sql.DB
 	book BookID
 	now  func() time.Time
+	// since is when the book's round began (Ledger.since): the account holds the orders from it on.
+	since *atomic.Int64
 }
 
 // paperSlippage is how much worse than the trade a paper market order fills.
@@ -30,7 +33,7 @@ func NewPaperBroker(db *sql.DB) *PaperBroker { return NewBookPaperBroker(db, Boo
 
 // NewBookPaperBroker is book's paper broker of the stocks database db.
 func NewBookPaperBroker(db *sql.DB, book BookID) *PaperBroker {
-	return &PaperBroker{db: db, book: book, now: time.Now}
+	return &PaperBroker{db: db, book: book, now: time.Now, since: new(atomic.Int64)}
 }
 
 func (p *PaperBroker) Broker() Broker { return BrokerPaper }
@@ -69,8 +72,8 @@ func (po paperOrder) status() OrderStatus {
 }
 
 func (p *PaperBroker) orders(ctx context.Context, where string, args ...any) ([]paperOrder, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE book = ? AND `+where+` ORDER BY id`,
-		append([]any{p.book}, args...)...)
+	rows, err := p.db.QueryContext(ctx, `SELECT `+paperColumns+` FROM paper_orders WHERE book = ? AND created_at >= ? AND `+where+
+		` ORDER BY id`, append([]any{p.book, p.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +115,8 @@ func (p *PaperBroker) Submit(ctx context.Context, o Order, clientOrderID string)
 	if o.Side == SideSell {
 		var sellable float64
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(CASE side WHEN 'buy' THEN quantity ELSE -quantity END), 0)
-			FROM paper_orders WHERE book = ? AND symbol = ? AND (state = 'filled' OR side = 'sell' AND state = 'open')`,
-			p.book, o.Symbol).Scan(&sellable); err != nil {
+			FROM paper_orders WHERE book = ? AND symbol = ? AND created_at >= ?
+				AND (state = 'filled' OR side = 'sell' AND state = 'open')`, p.book, o.Symbol, p.since.Load()).Scan(&sellable); err != nil {
 			return "", err
 		}
 		if o.Quantity > sellable {
@@ -197,7 +200,8 @@ func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) { return 
 // starting with AND, its arguments in args) replayed in fill order, by symbol.
 func (p *PaperBroker) holdings(ctx context.Context, and string, args ...any) ([]Holding, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT symbol, currency, side, quantity, avg_price, filled_at
-		FROM paper_orders WHERE book = ? AND state = 'filled' `+and+` ORDER BY filled_at, id`, append([]any{p.book}, args...)...)
+		FROM paper_orders WHERE book = ? AND created_at >= ? AND state = 'filled' `+and+` ORDER BY filled_at, id`,
+		append([]any{p.book, p.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}

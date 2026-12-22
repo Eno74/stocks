@@ -1792,6 +1792,7 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-memo { padding: var(--space-10) var(--space-12); border-radius: var(--radius-control); background: var(--well); font-size: var(--size-table); }
 .trading-memo p { margin: 0 0 var(--space-4); }
 .trading-memo p:last-child { margin: 0; }
+.trading-memo ul { margin: 0; padding-inline-start: var(--space-16); }
 
 /* Target against actual weight: the target an outline, the actual filled in ink. */
 /* position: the header's hidden label stays inside the scrolling table instead of widening the page. */

@@ -4,6 +4,8 @@
 import { formatFixed, formatKrw, formatSigned, formatUsd, MISSING } from '../lib/format.ts';
 import type {
   TradingAuditEntry,
+  TradingBarVerdict,
+  TradingBookPlan,
   TradingBooksPoint,
   TradingComparison,
   TradingCurvePoint,
@@ -95,6 +97,50 @@ export function barText(drawdownRise: number): string {
   return `연수익↑·샤프↑, 최대 낙폭 +${Number((drawdownRise * 100).toPrecision(3))}%p 이내`;
 }
 
+/** The bar's figures in points and what they say: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과". */
+export function verdictText(v: TradingBarVerdict): string {
+  const points = (fraction: number) => `${formatSigned(fraction * 100, 2)}%p`;
+  return `연수익 ${points(v.returnGain)} · 샤프 ${formatSigned(v.sharpeGain, 2)} · 최대 낙폭 ${points(v.drawdownRise)}(허용 +${
+    Number((v.drawdownLimit * 100).toPrecision(3))}%p) → ${v.pass ? '통과' : '미통과'}`;
+}
+
+/**
+ * What paper book B does, one sentence a rule in the owner's words, from its plan: each sleeve, what it
+ * does with what it earns and when it stops. `nameOf` names a symbol.
+ */
+export function bookRules(plan: TradingBookPlan, nameOf: (symbol: string) => string): string[] {
+  const share = (weight: number) => `${Number((weight * 100).toPrecision(3))}%`;
+  const rules = plan.sleeves.map((s) => {
+    const names = s.symbols.map(nameOf).join(', ');
+    switch (s.strategy) {
+      case 'accumulate':
+        return `${names} ${share(s.weight)}: ${s.installments === 1 ? '첫날부터 다 사서 계속 듭니다.' : `${s.installments}달에 나눠 사서 계속 듭니다.`}`;
+      case 'park':
+        return `${names} ${share(s.weight)}: 현금 대신 듭니다.`;
+      case 'dual_momentum': {
+        const rest = {
+          cash: `${nameOf(s.cash)}보다 못 벌었으면`,
+          ma: `최근 ${s.maMonths}개월 평균보다 낮으면`,
+          both: `${nameOf(s.cash)}보다 못 벌었거나 최근 ${s.maMonths}개월 평균보다 낮으면`,
+          '': '조건에 들지 않으면',
+        }[s.filter];
+        return `모멘텀 ${share(s.weight)}: ${names} 가운데 지난 12개월에 가장 많이 오른 ${s.top}개를 듭니다. ${rest} 그 자리는 ${
+          nameOf(s.cash)}로 쉽니다. 달마다 한 번 다시 고릅니다.`;
+      }
+      default:
+        return `${strategyLabel(s.strategy)} ${share(s.weight)}.`;
+    }
+  });
+  if (plan.compound) {
+    rules.push(
+      `번 돈과 분배금은 다시 투자하고, 매년 첫 거래일에 ${plan.sleeves.map((s) => Number((s.weight * 100).toPrecision(3))).join('/')} 비중으로 다시 맞춥니다.`,
+      `계좌가 가장 높았던 때보다 ${share(plan.drawdown)} 떨어지면 주문을 모두 멈추고, 소유자가 재개해야 다시 움직입니다. 하루에 ${
+        share(plan.dailyLoss)} 넘게 떨어진 날은 사지 않고 다음 거래일에 이어서 삽니다.`,
+    );
+  }
+  return rules;
+}
+
 /**
  * The owner's bar on the paper books' comparison, as the screens write it: what it says of book B
  * ('' for a weekly review made under the earlier bar, which has no decision of this one), what book B
@@ -105,13 +151,10 @@ export function comparisonVerdict(c: Pick<TradingComparison, 'days' | 'minDays' 
   decision: TradingDecision | '';
 }): { decision: string; line: string; pass: boolean; warning: string | null } {
   if (c.decision === '') return { decision: '판정 없음', line: '이전 기준으로 만든 회고라 지금 기준의 판정이 없습니다.', pass: false, warning: null };
-  const v = c.verdict;
-  const points = (fraction: number) => `${formatSigned(fraction * 100, 2)}%p`;
   return {
     decision: DECISION_LABEL[c.decision],
-    line: `연수익 ${points(v.returnGain)} · 샤프 ${formatSigned(v.sharpeGain, 2)} · 최대 낙폭 ${points(v.drawdownRise)}(허용 +${
-      Number((v.drawdownLimit * 100).toPrecision(3))}%p) → ${v.pass ? '통과' : '미통과'}`,
-    pass: v.pass,
+    line: verdictText(c.verdict),
+    pass: c.verdict.pass,
     warning: c.enough ? null : `표본 부족: 거래일 ${c.days}일 / 최소 ${c.minDays}일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.`,
   };
 }
@@ -170,15 +213,18 @@ export interface BookLine {
 
 /**
  * The paper books' chart (docs/trading.md 14 '비교와 판정'): each book's return from its equity just
- * before the first compared day, a first point where both are 0, then each compared day's close.
+ * before the first compared day, a first point where both are 0, then each compared day's close. `held`
+ * is the benchmark's return at the same points, null when a day lacks it.
  */
-export function booksLines(curve: readonly TradingBooksPoint[]): { labels: string[]; a: BookLine; b: BookLine } {
+export function booksLines(curve: readonly TradingBooksPoint[]): { labels: string[]; a: BookLine; b: BookLine; held: number[] | null } {
   const line = (equity: (p: TradingBooksPoint) => number): BookLine => {
     const values = [0, ...curve.map((p) => equity(p) - 1)];
     let peak = 0;
     return { values, peaks: values.map((v) => (peak = Math.max(peak, v))) };
   };
-  return { labels: ['시작', ...curve.map((p) => p.date.slice(5))], a: line((p) => p.a), b: line((p) => p.b) };
+  const held = curve.flatMap((p) => (p.held === null ? [] : [p.held - 1]));
+  return { labels: ['시작', ...curve.map((p) => p.date.slice(5))], a: line((p) => p.a), b: line((p) => p.b),
+    held: held.length === curve.length && held.length > 0 ? [0, ...held] : null };
 }
 
 /**

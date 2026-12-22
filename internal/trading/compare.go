@@ -143,11 +143,33 @@ func (r BookRecord) Metrics() BarMetrics {
 	return BarMetrics{CAGR: r.CAGR, Sharpe: r.Sharpe, MaxDrawdown: r.MaxDrawdown}
 }
 
+// HeldRecord is the benchmark over the compared days beside the books: Symbol bought whole at the last
+// close before the first day and held, its distributions reinvested after their tax (heldGrowth). VersusA
+// and VersusB are the bar applied to each book against it, shown only.
+type HeldRecord struct {
+	Symbol      string     `json:"symbol"`
+	Return      float64    `json:"return"`
+	CAGR        float64    `json:"cagr"`
+	MaxDrawdown float64    `json:"maxDrawdown"`
+	Volatility  float64    `json:"volatility"`
+	Sharpe      float64    `json:"sharpe"`
+	Sortino     float64    `json:"sortino"`
+	Calmar      float64    `json:"calmar"`
+	VersusA     BarVerdict `json:"versusA"`
+	VersusB     BarVerdict `json:"versusB"`
+}
+
+// Metrics is what the bar reads of the benchmark.
+func (r HeldRecord) Metrics() BarMetrics {
+	return BarMetrics{CAGR: r.CAGR, Sharpe: r.Sharpe, MaxDrawdown: r.MaxDrawdown}
+}
+
 // Comparison is book A against book B over the trading days From to To (Days of them) both closed since
 // book B started. Enough is whether Days reaches MinDays (STOCKS_TRADING_AB_MIN_DAYS): before that the
 // numbers are a sample too short to judge, Verdict is a reading only and Decision is early. Trial names
-// what book B's adjuster is ("" for none). Curve is the two books' equity at each compared day over
-// their own equity just before From (1 is where each started the comparison).
+// what book B's adjuster is ("" for none). Held is the benchmark over the same days; nil without its
+// closes. Curve is the two books' equity, and the benchmark's, at each compared day over their own just
+// before From (1 is where each started the comparison).
 type Comparison struct {
 	From     string       `json:"from"`
 	To       string       `json:"to"`
@@ -157,17 +179,19 @@ type Comparison struct {
 	Trial    string       `json:"trial"`
 	A        BookRecord   `json:"a"`
 	B        BookRecord   `json:"b"`
+	Held     *HeldRecord  `json:"held"`
 	Verdict  BarVerdict   `json:"verdict"`
 	Decision BookDecision `json:"decision"`
 	Curve    []BooksPoint `json:"curve"`
 }
 
 // BooksPoint is the two books' equity at the close of Date over each one's base, as the comparison
-// measures them.
+// measures them, and the benchmark's (nil without its closes).
 type BooksPoint struct {
-	Date string  `json:"date"`
-	A    float64 `json:"a"`
-	B    float64 `json:"b"`
+	Date string   `json:"date"`
+	A    float64  `json:"a"`
+	B    float64  `json:"b"`
+	Held *float64 `json:"held"`
 }
 
 // allDays is a trading day after every stored one: equityCurve stops before it.
@@ -326,7 +350,37 @@ func (a *API) Compare(ctx context.Context, to string) (*Comparison, error) {
 	}
 	out.Verdict = bar.Judge(out.A.Metrics(), out.B.Metrics())
 	out.Decision = bar.Decide(out.Days, out.Verdict)
+	if err := a.held(ctx, out, first, years, bar); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// held puts the benchmark over c's days into c; first is the first day and years how long they span.
+func (a *API) held(ctx context.Context, c *Comparison, first time.Time, years float64, bar OwnerBar) error {
+	symbol := benchmarkSymbol(a.engine.cfg.Sleeves)
+	if symbol == "" || a.engine.cfg.Daily == nil {
+		return nil
+	}
+	closes, ds, err := a.benchmarkData(ctx, symbol, first)
+	if err != nil {
+		return err
+	}
+	growth := heldGrowth(closes, ds, c.From)
+	if growth == nil {
+		return nil
+	}
+	equity := make([]float64, len(c.Curve))
+	for i := range c.Curve {
+		equity[i] = growth(c.Curve[i].Date)
+		c.Curve[i].Held = &equity[i]
+	}
+	r := HeldRecord{Symbol: symbol, Return: equity[len(equity)-1] - 1}
+	r.CAGR, r.MaxDrawdown, r.Volatility = curve(1, equity, years)
+	r.Sharpe, r.Sortino, r.Calmar = ratios(1, equity, years, r.CAGR, r.MaxDrawdown)
+	r.VersusA, r.VersusB = bar.Judge(r.Metrics(), c.A.Metrics()), bar.Judge(r.Metrics(), c.B.Metrics())
+	c.Held = &r
+	return nil
 }
 
 // bar is the API's bar, the default where Bar is unset.
@@ -348,8 +402,14 @@ func (c *Comparison) summaryText() string {
 	if !c.Enough {
 		short = fmt.Sprintf(" (표본 부족: %d일 / 최소 %d일, 참고만)", c.Days, c.MinDays)
 	}
-	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s\n판정(%s): %s · %s%s", c.From, c.To, c.Days, line(c.A), line(c.B),
-		OwnerBar{MinDays: c.MinDays, DrawdownRise: c.Verdict.DrawdownLimit}.Text(), decisionText[c.Decision], c.Verdict.Text(), short)
+	held, versus := "", ""
+	if h := c.Held; h != nil {
+		held = fmt.Sprintf("\nS&P 500 ETF 보유: 누적 %s, 연수익 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f, 칼마 %.2f",
+			percentText(h.Return*100), percentText(h.CAGR*100), h.MaxDrawdown*100, h.Volatility*100, h.Sharpe, h.Sortino, h.Calmar)
+		versus = "\n장부 B를 S&P 500 ETF 보유와 견주면(참고): " + h.VersusB.Text()
+	}
+	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s%s\n판정(%s): %s · %s%s%s", c.From, c.To, c.Days, line(c.A), line(c.B), held,
+		OwnerBar{MinDays: c.MinDays, DrawdownRise: c.Verdict.DrawdownLimit}.Text(), decisionText[c.Decision], c.Verdict.Text(), short, versus)
 }
 
 // Text is the verdict's figures in the owner's words: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.00%p(허용 +5%p) → 통과".
