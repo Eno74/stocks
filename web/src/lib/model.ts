@@ -563,11 +563,65 @@ export interface TradingBarVerdict {
   pass: boolean;
 }
 
-/** The two books' equity at the close of `date`, each over its own equity just before the comparison's first day. */
+/**
+ * The two books' equity at the close of `date`, each over its own equity just before the comparison's
+ * first day, and the held benchmark's over its last close before it (null without its closes).
+ */
 export interface TradingBooksPoint {
   date: string;
   a: number;
   b: number;
+  held: number | null;
+}
+
+/**
+ * The benchmark over the compared days: `symbol` bought whole just before them and held, its
+ * distributions reinvested after their tax. `versusA` and `versusB` are the bar applied to each book
+ * against it, shown only.
+ */
+export interface TradingHeldRecord {
+  symbol: string;
+  return: number;
+  cagr: number;
+  maxDrawdown: number;
+  volatility: number;
+  sharpe: number;
+  sortino: number;
+  calmar: number;
+  versusA: TradingBarVerdict;
+  versusB: TradingBarVerdict;
+}
+
+/** One sleeve of a book's plan; the fields a strategy does not have are empty or 0. */
+export interface TradingSleevePlan {
+  id: string;
+  strategy: string;
+  weight: number;
+  symbols: string[];
+  /** The symbol a momentum sleeve rests in. */
+  cash: string;
+  /** How many a momentum sleeve picks. */
+  top: number;
+  /** What a momentum pick must beat: the cash symbol's return, its moving average, or both. */
+  filter: '' | 'cash' | 'ma' | 'both';
+  maMonths: number;
+  /** How many months an accumulating sleeve spreads its capital over. */
+  installments: number;
+}
+
+/**
+ * What paper book B runs: its round and the trading day it started (null before its first check),
+ * whether the round it is configured for waits for the next KRX order window, whether it reinvests what
+ * it earns, and its loss limits as fractions.
+ */
+export interface TradingBookPlan {
+  round: number;
+  start: string | null;
+  waiting: boolean;
+  compound: boolean;
+  drawdown: number;
+  dailyLoss: number;
+  sleeves: TradingSleevePlan[];
 }
 
 /** What the bar says of book B: adopt it (shown only), keep book A's rules, or too early before the minimum days. */
@@ -587,6 +641,8 @@ export interface TradingComparison {
   trial: string;
   a: TradingBookRecord;
   b: TradingBookRecord;
+  /** Null without the benchmark's closes. */
+  held: TradingHeldRecord | null;
   verdict: TradingBarVerdict;
   decision: TradingDecision;
   /** One point per compared day, oldest first. */
@@ -604,6 +660,8 @@ export interface TradingPerformance {
   benchmark: TradingBenchmark | null;
   /** Null without a book B, or before both books closed a day since it started. */
   comparison: TradingComparison | null;
+  /** What book B runs; null without one. */
+  trial: TradingBookPlan | null;
   /** The bar the account is also held against the benchmark by. */
   bar: TradingBar;
 }

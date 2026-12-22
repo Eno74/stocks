@@ -37,6 +37,8 @@ describe('sleeveLine', () => {
       .toBe('가람 미국대형주(0DTF01) 매수 10주 · 장 열리면 12. 22. 09:05 · 다음 적립 1. 1.');
     expect(sleeveLine(sleeve({ id: 'drift', strategy: 'earnings_drift', leftover: 41_200, rest: 'no candidates' }), names))
       .toBe('후보 없음 · 1주 값에 못 미치는 41,200원은 현금 묶음으로');
+    // A book without a cash sleeve keeps it as won.
+    expect(sleeveRows(status(outlook([sleeve({ leftover: 41_200 })])), names)[0]?.line).toBe('1주 값에 못 미치는 41,200원은 현금으로 둠');
     expect(sleeveLine(sleeve({ id: 'cash', strategy: 'park' }), names)).toBe('목표대로 보유');
     expect(sleeveLine(sleeve({ id: 'cash', strategy: 'park', waits: true }), names)).toBe('다른 묶음의 판단을 기다림(시세 없는 묶음이 있음)');
   });

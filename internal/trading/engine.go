@@ -119,6 +119,13 @@ type Config struct {
 	Funds map[string]string
 	// Adjuster gives the sleeves' decisions their adjustment of new buys (adjust.go; nil: none).
 	Adjuster Adjuster
+	// Compound and Round are book B's alone (docs/trading.md 14); any other engine drops them. Compound
+	// reinvests what the book earns and resets its sleeves to their weights each year (compound.go);
+	// its loss limits are then of its equity, and a daily loss at its limit refuses the day's buys
+	// without a halt. Round is the round the book is to run: one later than the ledger's starts anew at
+	// the next KRX order window (rounds.go; 0: the round in progress).
+	Compound bool
+	Round    int
 	// Decisions is how much of the decision ledger the engine keeps (decisions.go), EnvHash the hash of
 	// the environment the configuration came from that its records name.
 	Decisions DecisionRetention
@@ -248,6 +255,11 @@ type Engine struct {
 	cashDown  bool                    // the dollar buying power did not read, logged and alerted once
 	cashShort map[sleeveSymbol]string // the trading day a sleeve's dollar buy was last alerted as not covered
 	remindAt  time.Time               // the dollar target is not checked again before this
+
+	// The compounding book and its rounds (compound.go, rounds.go).
+	own     *compounded  // the book's money at the check in progress; nil without Config.Compound
+	round   atomic.Int64 // the round in progress
+	pending atomic.Bool  // the configured round waits to start: nothing is decided before it does
 }
 
 // sleeveInputs are one sleeve's part of the inputs the engine read (inputsFor) and, once a record
@@ -272,6 +284,7 @@ func NewPaperEngine(db *sql.DB, cfg Config) (*Engine, error) {
 func newPaperEngine(db *sql.DB, book BookID, cfg Config) *Engine {
 	paper := NewBookPaperBroker(db, book)
 	e := newEngine(db, book, paper, paper.Match, cfg)
+	paper.since = &e.ledger.since
 	e.defaults = PaperDefaults
 	paper.now = func() time.Time { return e.now() }
 	return e
@@ -279,6 +292,9 @@ func newPaperEngine(db *sql.DB, book BookID, cfg Config) *Engine {
 
 func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Context, map[string]Quote) error, cfg Config) *Engine {
 	cfg.Guard = cfg.Guard.withDefaults()
+	if book != BookB {
+		cfg.Compound, cfg.Round = false, 0
+	}
 	_, pooled := PoolStocks(cfg.Sleeves)
 	e := &Engine{ledger: NewBookLedger(db, book), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
@@ -640,6 +656,9 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err := e.snapshot(ctx, now, books, mkt, account, saved); err != nil {
 		return err
 	}
+	if e.pending.Load() {
+		return e.nextRound(ctx, now, mkt.usdkrw, account)
+	}
 	if st, err = e.liftStaleQuotes(ctx, now, st); err != nil {
 		return err
 	}
@@ -681,9 +700,9 @@ func (e *Engine) tick(ctx context.Context) error {
 func (e *Engine) inputs(ctx context.Context, now time.Time) error {
 	if e.started.IsZero() {
 		// Book B's strategies count from book A's start, so a schedule (the accumulation's installments)
-		// is at the same step in both.
+		// is at the same step in both; a later round counts from its own.
 		l := e.ledger
-		if e.lead != nil {
+		if e.lead != nil && e.ledger.since.Load() == 0 {
 			l = e.lead.ledger
 		}
 		started, err := l.started(ctx)
@@ -1213,7 +1232,7 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 	account Limits, saved []Limit) error {
 	broker := e.name
 	day := tradingDay(dayStart(now).Add(-time.Hour))
-	if e.closed[day] {
+	if e.closed[day] || day < e.ledger.firstDay() {
 		return nil
 	}
 	date, _ := time.ParseInLocation(shared.DateLayout, day, shared.Seoul)
@@ -1229,10 +1248,23 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 	}
 	weights := map[string]float64{}
 	sleeves := allSleeves(books)
-	for _, s := range e.cfg.Sleeves {
-		weights[s.ID] = s.Weight
-		if books[s.ID] == nil {
-			sleeves = append(sleeves, s.ID)
+	var ended map[string]float64
+	if e.pending.Load() {
+		// The configuration is the next round's: this one closes with the sleeves and capitals it had.
+		if ended, err = e.roundCapitals(ctx); err != nil {
+			return err
+		}
+		for id := range ended {
+			if books[id] == nil {
+				sleeves = append(sleeves, id)
+			}
+		}
+	} else {
+		for _, s := range e.cfg.Sleeves {
+			weights[s.ID] = s.Weight
+			if books[s.ID] == nil {
+				sleeves = append(sleeves, s.ID)
+			}
 		}
 	}
 	type sleeveDay struct {
@@ -1264,6 +1296,9 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 			return err
 		}
 		capital := SleeveLimits(account, sleeve, weights[sleeve], 0, saved)[LimitCapitalKRW]
+		if e.pending.Load() {
+			capital = ended[sleeve]
+		}
 		if capital <= 0 {
 			continue
 		}
@@ -1353,8 +1388,14 @@ func (e *Engine) run(now time.Time, i int, s Sleeve, books map[string]*positions
 			}
 		}
 	}
+	if e.own != nil {
+		limits = compoundLimits(limits, e.own.capitals[s.ID])
+	}
 	snap := snapshotOf(s.Strategy.Symbols(), now, mkt.quotes, mkt.usdkrw, holdings, cost, limits, e.started, in.in)
-	d := s.Strategy.Decide(snap)
+	if e.own != nil {
+		snap.Equity = e.own.sleeves[s.ID].equity()
+	}
+	d := decideOn(s.Strategy, snap)
 	if e.rests[s.ID] != d.Rest {
 		e.rests[s.ID] = d.Rest
 		if d.Rest == "" {
@@ -1520,6 +1561,13 @@ type candidate struct {
 // (recordDecisions), written after its orders.
 func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []Intent, books map[string]*positions,
 	mkt market, account Limits, saved []Limit) error {
+	if e.cfg.Compound {
+		own, ok, err := e.money(ctx, now, halt, books, mkt, account)
+		if err != nil || !ok {
+			return err
+		}
+		e.own, account = own, accountLimits(account, own.capital)
+	}
 	last, err := e.ledger.lastIntents(ctx, e.name)
 	if err != nil {
 		return err
@@ -1799,12 +1847,16 @@ func (e *Engine) recordDecisions(ctx context.Context, now time.Time, halt Halt, 
 				limits = append(limits, l)
 			}
 		}
+		var own *CompoundSnapshot
+		if e.own != nil {
+			own = &CompoundSnapshot{Equity: r.snap.Equity, AccountEquity: e.own.equity, AccountCapital: e.own.capital}
+		}
 		rows = append(rows, decisionRow{inputs: inputs, rec: DecisionRecord{At: at, Broker: e.name, Mode: e.mode,
 			Sleeve: r.sleeve.ID, Strategy: r.sleeve.Strategy.Name(), Version: r.sleeve.Strategy.Version(),
 			Config: e.decisionConfig.hash, Inputs: r.inputs.doc.hash,
 			Snapshot: DecisionSnapshot{Now: now, Quotes: r.snap.Quotes, QuotesAt: mkt.at, USDKRW: mkt.usdkrw, Holdings: r.snap.Holdings,
 				Cost: r.snap.Cost, FillsAt: e.fillsAt, Capital: r.snap.Capital, PositionWeight: r.snap.PositionWeight,
-				Leftovers: r.leftovers, Started: e.started, InputsAt: e.inputsRead, Halt: halt, Limits: limits},
+				Leftovers: r.leftovers, Started: e.started, InputsAt: e.inputsRead, Halt: halt, Limits: limits, Compound: own},
 			Output: DecisionOutput{Decision: r.d, Adjust: r.adjust, Targets: r.targets}}})
 	}
 	if len(rows) == 0 {
@@ -1918,6 +1970,9 @@ func (e *Engine) riskBooks(now time.Time, halt Halt, c candidate, open []Intent,
 	whole.Invested, whole.Holding = invested(sleevesOf(books, all...), open, mkt.usdkrw), held*q.Price*fx
 	whole.DayPnL, whole.Drawdown = accountDay, accountDrawdown
 	whole.OrdersToday, whole.LastOrderAt = orders, lastPassed
+	if e.own != nil {
+		sleeve.Equity, whole.Equity = e.own.sleeves[id].equity(), e.own.equity
+	}
 	return sleeve, whole, true
 }
 

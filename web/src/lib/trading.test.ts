@@ -60,26 +60,31 @@ describe('trading requests', () => {
 
   it('reads the performance before the start and after it', async () => {
     const bar = { minDays: 60, drawdownRise: 0.05 };
-    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null, comparison: null, bar }));
+    server(() => Response.json({ start: null, account: null, sleeves: [], benchmark: null, comparison: null, trial: null, bar }));
     expect((await getTradingPerformance()).account).toBeNull();
     const curve = { capital: 5_000_000, points: [{ date: '2026-12-21', kind: 'start', equity: 5_000_000 }] };
     const book = { halt: 'active', return: 0.01, cagr: 0.3, maxDrawdown: 0.004, volatility: 0.06, sharpe: 1.2, sortino: 1.8, calmar: 75,
       turnover: 0.4, orders: 3 };
+    const verdict = { returnGain: 0, sharpeGain: 0, drawdownRise: 0, drawdownLimit: 0.05, pass: false };
     const comparison = { from: '2026-12-21', to: '2026-12-22', days: 2, minDays: 60, enough: false, trial: 'ewma/1',
-      a: { ...book, book: 'A' }, b: { ...book, book: 'B' },
-      verdict: { returnGain: 0, sharpeGain: 0, drawdownRise: 0, drawdownLimit: 0.05, pass: false }, decision: 'early',
-      curve: [{ date: '2026-12-21', a: 1.004, b: 0.998 }, { date: '2026-12-22', a: 1.01, b: 1.01 }] };
+      a: { ...book, book: 'A' }, b: { ...book, book: 'B' }, held: { ...book, symbol: '0DTF01', versusA: verdict, versusB: verdict },
+      verdict, decision: 'early',
+      curve: [{ date: '2026-12-21', a: 1.004, b: 0.998, held: 1.001 }, { date: '2026-12-22', a: 1.01, b: 1.01, held: null }] };
+    const trial = { round: 2, start: '2026-12-21', waiting: false, compound: true, drawdown: 0.35, dailyLoss: 0.02,
+      sleeves: [{ id: 'dca', strategy: 'accumulate', weight: 0.7, symbols: ['0DTF01'], cash: '', top: 0, filter: '', maMonths: 0,
+        installments: 1 }] };
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [{ ...curve, id: 'dca' }],
-      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison, bar }));
+      benchmark: { symbol: '0DTF01', baseDate: '2026-12-18', baseClose: 21_000, points: curve.points }, comparison, trial, bar }));
     const read = await getTradingPerformance();
     expect(read.benchmark?.symbol).toBe('0DTF01');
     expect(read.comparison?.b.book).toBe('B');
+    expect(read.trial?.sleeves[0]?.installments).toBe(1);
     server(() => Response.json({ start: '2026-12-21', account: { ...curve, points: [{ date: '2026-12-21', kind: 'later', equity: 1 }] },
-      sleeves: [], benchmark: null, comparison: null }));
+      sleeves: [], benchmark: null, comparison: null, trial: null, bar }));
     await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
     // A comparison whose books are swapped is not one.
     server(() => Response.json({ start: '2026-12-21', account: curve, sleeves: [], benchmark: null,
-      comparison: { ...comparison, a: comparison.b } }));
+      comparison: { ...comparison, a: comparison.b }, trial, bar }));
     await expect(getTradingPerformance()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
   });
 

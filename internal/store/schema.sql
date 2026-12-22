@@ -987,6 +987,54 @@ BEGIN
   SELECT RAISE(ABORT, 'booked distributions are append-only');
 END;
 
+-- The rounds of a paper book (internal/trading/rounds.go, docs/trading.md 14 '회차'), from its second on:
+-- the book started anew, empty, at started_at (Unix ms). A running book reads the rows of the tables
+-- above from its latest round's start on; the rows before it are the ended rounds' record and stay as
+-- they were. No row: the book is in round 1, from its first row. Append-only.
+CREATE TABLE IF NOT EXISTS trading_rounds (
+  book       TEXT    NOT NULL CHECK (book IN ('A', 'B')),
+  round      INTEGER NOT NULL CHECK (round > 1),
+  started_at INTEGER NOT NULL,
+  PRIMARY KEY (book, round)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS trading_rounds_no_update
+BEFORE UPDATE ON trading_rounds
+BEGIN
+  SELECT RAISE(ABORT, 'the rounds are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trading_rounds_no_delete
+BEFORE DELETE ON trading_rounds
+BEGIN
+  SELECT RAISE(ABORT, 'the rounds are append-only');
+END;
+
+-- The yearly reset of a compounding book's sleeves to their weights (internal/trading/compound.go,
+-- docs/trading.md 14): on the trading day date, amount won moved to sleeve (below 0: from it), at Unix
+-- ms. A sleeve's money is its weight of the starting capital, its realized profit and these.
+-- Append-only.
+CREATE TABLE IF NOT EXISTS trading_transfers (
+  book   TEXT    NOT NULL CHECK (book IN ('A', 'B')),
+  date   TEXT    NOT NULL,
+  sleeve TEXT    NOT NULL CHECK (sleeve <> ''),
+  amount REAL    NOT NULL,
+  at     INTEGER NOT NULL,
+  PRIMARY KEY (book, date, sleeve)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS trading_transfers_no_update
+BEFORE UPDATE ON trading_transfers
+BEGIN
+  SELECT RAISE(ABORT, 'the yearly resets are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trading_transfers_no_delete
+BEFORE DELETE ON trading_transfers
+BEGIN
+  SELECT RAISE(ABORT, 'the yearly resets are append-only');
+END;
+
 -- The stops the live engine keeps at its broker (internal/trading/stops.go, docs/trading.md 15): a
 -- conditional order at Toss that sells a sleeve's whole holding of a symbol once it trades at
 -- trigger_price, the holding's average price avg_price (in the symbol's currency) less width, at

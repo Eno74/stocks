@@ -18,6 +18,7 @@ import type {
   TradingAuditEntry,
   TradingBar,
   TradingBenchmark,
+  TradingBookPlan,
   TradingBookRecord,
   TradingComparison,
   TradingCurve,
@@ -50,6 +51,7 @@ import {
   accountEquity,
   auditText,
   barText,
+  bookRules,
   booksLines,
   COMMON_GUARDS,
   comparisonVerdict,
@@ -68,6 +70,7 @@ import {
   STRATEGY_HELP,
   strategyLabel,
   timeline,
+  verdictText,
   yardstick,
 } from './tradingReport.ts';
 
@@ -479,8 +482,8 @@ function StrategyView({ status }: { status: TradingStatus }) {
           </Card>
         ),
       } }],
-      ...(perf === null || perf.comparison === null ? [] : [
-        [{ size: 'F' as const, cards: { books: <BooksCard comparison={perf.comparison} /> } }],
+      ...(perf === null || perf.trial === null ? [] : [
+        [{ size: 'F' as const, cards: { books: <BooksCard comparison={perf.comparison} plan={perf.trial} /> } }],
       ]),
       [{ size: 'F', cards: { weights: <WeightsCard status={status} perf={perf} /> } }],
       [{ size: 'F', cards: { universe: <UniverseCard /> } }],
@@ -490,69 +493,110 @@ function StrategyView({ status }: { status: TradingStatus }) {
 
 const BOOK_LABEL: Record<TradingBookRecord['book'], string> = { A: '장부 A · 현행 규칙', B: '장부 B · 시험 설정' };
 
-/** Paper book A against book B over the days both closed, and the owner's bar on the two. */
-function BooksCard({ comparison }: { comparison: TradingComparison }) {
-  const verdict = comparisonVerdict(comparison);
+/** Paper book A against book B and the held S&P 500 ETF over the days both closed, and what book B does. */
+function BooksCard({ comparison, plan }: { comparison: TradingComparison | null; plan: TradingBookPlan }) {
+  const held = comparison?.held ?? null;
+  const names = useStockNames([...plan.sleeves.flatMap((s) => [...s.symbols, s.cash]), held?.symbol ?? ''].filter((s) => s !== ''));
+  const round = `장부 B ${plan.round}회차${plan.start === null ? '' : ` ${plan.start} 시작`}`;
+  const heldName = held === null ? null : <><StockLink symbol={held.symbol} names={names} /> 보유</>;
   return (
-    <Card title="장부 A·B 비교" meta={`${comparison.from} ~ ${comparison.to} · 거래일 ${comparison.days}일 · 같은 시세·같은 확인 주기`}>
+    <Card title="장부 A·B 비교" meta={comparison === null ? round
+      : `${round} · ${comparison.from} ~ ${comparison.to} · 거래일 ${comparison.days}일`}>
       <div className="trading-performance">
-        {comparison.curve.length === 0 ? (
+        {comparison === null ? (
           <CardState kind="empty">두 장부가 함께 끝낸 거래일이 아직 없습니다. 첫 거래일이 끝나면 곡선을 그립니다.</CardState>
         ) : (
-          <BooksChart curve={comparison.curve} />
+          <BooksResult comparison={comparison} held={heldName} />
         )}
-        <div className="stocks-table-wrap">
-          <table className="stocks-table trading-table">
-            <thead>
-              <tr>
-                <th scope="col">장부</th>
-                <th scope="col">누적 수익</th>
-                <th scope="col">연수익</th>
-                <th scope="col">최대 낙폭</th>
-                <th scope="col">변동성(연)</th>
-                <th scope="col">샤프</th>
-                <th scope="col">소르티노</th>
-                <th scope="col">칼마</th>
-                <th scope="col">회전율(연)</th>
-                <th scope="col">체결 주문</th>
-                <th scope="col">상태</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[comparison.a, comparison.b].map((r) => (
-                <tr key={r.book}>
-                  <th scope="row"><span className={`trading-key is-book-${r.book.toLowerCase()}`} aria-hidden="true" />{BOOK_LABEL[r.book]}</th>
-                  <td><Rate value={r.return} /></td>
-                  <td><Rate value={r.cagr} /></td>
-                  <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
-                  <td>{formatFixed(r.volatility * 100, 2)}%</td>
-                  <td>{formatFixed(r.sharpe, 2)}</td>
-                  <td>{formatFixed(r.sortino, 2)}</td>
-                  <td>{formatFixed(r.calmar, 2)}</td>
-                  <td>{formatFixed(r.turnover, 2)}</td>
-                  <td>{r.orders}건</td>
-                  <td><span className={`trading-halt is-${r.halt}`}>{HALT_LABEL[r.halt]}</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
         <div className="trading-memo">
-          {verdict.warning !== null && <p><strong>{verdict.warning}</strong></p>}
-          <p>
-            <strong>판정: {verdict.decision}</strong> {verdict.line}
-            {verdict.warning === null ? '' : '(참고)'}
-          </p>
-          <p className="stocks-sub">
-            두 장부는 같은 시세와 같은 확인 시각으로 돌고 가짜 주문 처리기·현금·보유·손익은 따로입니다. 장부 B가 시작한 뒤 둘 다 끝난 거래일만
-            비교하고, 각 장부는 그 직전 자산에서 잽니다. 기준은 {barText(comparison.verdict.drawdownLimit)}입니다: 연수익이 더 높고 샤프 비율도
-            같이 높아야 하며, 최대 낙폭이 장부 A보다 그만큼 넘게 커지면 탈락입니다. 거래일 {comparison.minDays}일이 차면 'B 채택'이나 '유지'로
-            판정하고 그 전에는 '판단 이르다'입니다. 채택은 표시만 하고 설정은 바꾸지 않습니다.
-            {comparison.trial === '' ? '' : ` 장부 B의 보정: ${comparison.trial}.`}
-          </p>
+          <p><strong>장부 B의 규칙</strong>{plan.waiting ? ' · 새 회차는 다음 국내 주문 시간에 이 규칙으로 시작합니다' : ''}</p>
+          <ul>
+            {bookRules(plan, (symbol) => symbolText(symbol, names)).map((rule) => <li key={rule}>{rule}</li>)}
+          </ul>
         </div>
       </div>
     </Card>
+  );
+}
+
+function BooksResult({ comparison, held }: { comparison: TradingComparison; held: ReactNode }) {
+  const verdict = comparisonVerdict(comparison);
+  return (
+    <>
+      <BooksChart curve={comparison.curve} held={held} />
+      <div className="stocks-table-wrap">
+        <table className="stocks-table trading-table">
+          <thead>
+            <tr>
+              <th scope="col">장부</th>
+              <th scope="col">누적 수익</th>
+              <th scope="col">연수익</th>
+              <th scope="col">최대 낙폭</th>
+              <th scope="col">변동성(연)</th>
+              <th scope="col">샤프</th>
+              <th scope="col">소르티노</th>
+              <th scope="col">칼마</th>
+              <th scope="col">회전율(연)</th>
+              <th scope="col">체결 주문</th>
+              <th scope="col">상태</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[comparison.a, comparison.b].map((r) => (
+              <tr key={r.book}>
+                <th scope="row"><span className={`trading-key is-book-${r.book.toLowerCase()}`} aria-hidden="true" />{BOOK_LABEL[r.book]}</th>
+                <td><Rate value={r.return} /></td>
+                <td><Rate value={r.cagr} /></td>
+                <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
+                <td>{formatFixed(r.volatility * 100, 2)}%</td>
+                <td>{formatFixed(r.sharpe, 2)}</td>
+                <td>{formatFixed(r.sortino, 2)}</td>
+                <td>{formatFixed(r.calmar, 2)}</td>
+                <td>{formatFixed(r.turnover, 2)}</td>
+                <td>{r.orders}건</td>
+                <td><span className={`trading-halt is-${r.halt}`}>{HALT_LABEL[r.halt]}</span></td>
+              </tr>
+            ))}
+            {comparison.held !== null && (
+              <tr>
+                <th scope="row"><span className="trading-key is-benchmark" aria-hidden="true" />{held}</th>
+                <td><Rate value={comparison.held.return} /></td>
+                <td><Rate value={comparison.held.cagr} /></td>
+                <td>{formatFixed(comparison.held.maxDrawdown * 100, 2)}%</td>
+                <td>{formatFixed(comparison.held.volatility * 100, 2)}%</td>
+                <td>{formatFixed(comparison.held.sharpe, 2)}</td>
+                <td>{formatFixed(comparison.held.sortino, 2)}</td>
+                <td>{formatFixed(comparison.held.calmar, 2)}</td>
+                <td>{MISSING}</td>
+                <td>{MISSING}</td>
+                <td>{MISSING}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <div className="trading-memo">
+        {verdict.warning !== null && <p><strong>{verdict.warning}</strong></p>}
+        <p>
+          <strong>판정(B 대 A): {verdict.decision}</strong> {verdict.line}
+          {verdict.warning === null ? '' : '(참고)'}
+        </p>
+        {comparison.held !== null && (
+          <>
+            <p>장부 B 대 S&amp;P 500 보유: {verdictText(comparison.held.versusB)}(표시만)</p>
+            <p>장부 A 대 S&amp;P 500 보유: {verdictText(comparison.held.versusA)}(표시만)</p>
+          </>
+        )}
+        <p className="stocks-sub">
+          두 장부는 같은 시세와 같은 확인 시각으로 돌고 가짜 주문 처리기·현금·보유·손익은 따로입니다. 장부 B의 이번 회차가 시작한 뒤 둘 다
+          끝난 거래일만 비교하고, 두 장부와 S&amp;P 500 보유 모두 그 직전에서 잽니다. S&amp;P 500 보유는 분배금을 세금 뗀 뒤 다시 산
+          것입니다. 기준은 {barText(comparison.verdict.drawdownLimit)}입니다: 연수익이 더 높고 샤프 비율도
+          같이 높아야 하며, 최대 낙폭이 장부 A보다 그만큼 넘게 커지면 탈락입니다. 거래일 {comparison.minDays}일이 차면 'B 채택'이나 '유지'로
+          판정하고 그 전에는 '판단 이르다'입니다. 채택은 표시만 하고 설정은 바꾸지 않습니다.
+          {comparison.trial === '' ? '' : ` 장부 B의 보정: ${comparison.trial}.`}
+        </p>
+      </div>
+    </>
   );
 }
 
@@ -626,7 +670,7 @@ function Performance({ account, benchmark, held, bar }: {
           </p>
         )}
         <p className="stocks-sub">
-          {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금 재투자를 반영한 종가입니다. 계좌도 분배금을 원천징수 뒤 현금으로 받아 둘 다 총수익입니다(비교 대상은 세전이라 분배금 세금만큼 앞섭니다). `}
+          {benchmark === null ? '' : `비교 대상은 ${benchmark.baseDate} 종가(${formatKrw(benchmark.baseClose)})에 자금 전체로 사서 든 것으로, 분배금은 세금을 뗀 뒤 다시 산 것으로 봅니다. 계좌의 분배금도 세금을 뗀 값입니다. `}
           {days === 0 ? '아직 끝난 거래일이 없습니다. ' : `거래일 ${days}일치 기록입니다. `}
           {days < bar.minDays
             ? `거래일 ${bar.minDays}일이 쌓이기 전에는 판정하지 않고 참고로만 봅니다.`
@@ -681,13 +725,14 @@ function ChartTicks({ ticks, width, y }: { ticks: readonly number[]; width: numb
 
 /**
  * Both paper books' returns over the compared days on one chart, each from its own equity just before
- * the first, and each book's fall from its running high shaded faintly in its colour.
+ * the first, with the held benchmark's (`held` names it), and each book's fall from its running high
+ * shaded faintly in its colour.
  */
-function BooksChart({ curve }: { curve: TradingComparison['curve'] }) {
+function BooksChart({ curve, held }: { curve: TradingComparison['curve']; held: ReactNode }) {
   const { box, width } = useChartWidth();
-  const { labels, a, b } = booksLines(curve);
+  const { labels, a, b, held: heldValues } = booksLines(curve);
   const n = labels.length;
-  const { x, y, path, ticks } = chartScale(width, n, [...a.values, ...b.values]);
+  const { x, y, path, ticks } = chartScale(width, n, [...a.values, ...b.values, ...(heldValues ?? [])]);
   const every = Math.max(1, Math.ceil(n / 6));
   const books = [{ id: 'b', line: b }, { id: 'a', line: a }] as const;
   return (
@@ -695,10 +740,13 @@ function BooksChart({ curve }: { curve: TradingComparison['curve'] }) {
       <figcaption className="trading-legend">
         <span className="trading-legend-item"><span className="trading-key is-book-a" aria-hidden="true" />{BOOK_LABEL.A}</span>
         <span className="trading-legend-item"><span className="trading-key is-book-b" aria-hidden="true" />{BOOK_LABEL.B}</span>
+        {heldValues !== null && (
+          <span className="trading-legend-item"><span className="trading-key is-benchmark" aria-hidden="true" />{held}</span>
+        )}
         <span className="stocks-sub">비교 시작 직전 대비 수익률, 거래일 끝 · 옅은 면은 고점 대비 하락 구간</span>
       </figcaption>
       <svg viewBox={`0 0 ${width} ${CHART.height}`} width={width} height={CHART.height} role="img"
-        aria-label={`장부 A ${formatSigned((a.values.at(-1) ?? 0) * 100, 2)}%, 장부 B ${formatSigned((b.values.at(-1) ?? 0) * 100, 2)}%`}>
+        aria-label={`장부 A ${formatSigned((a.values.at(-1) ?? 0) * 100, 2)}%, 장부 B ${formatSigned((b.values.at(-1) ?? 0) * 100, 2)}%${heldValues === null ? '' : `, S&P 500 보유 ${formatSigned((heldValues.at(-1) ?? 0) * 100, 2)}%`}`}>
         <ChartTicks ticks={ticks} width={width} y={y} />
         {/* The band between a book's high and its curve, drawn only where the book fell below its high. */}
         {books.map(({ id, line }) => line.values.some((v, i) => v < (line.peaks[i] ?? v)) && (
@@ -709,6 +757,7 @@ function BooksChart({ curve }: { curve: TradingComparison['curve'] }) {
           <text key={label} className="trading-axis" x={x(i)} y={CHART.height - 6}
             textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{label}</text>
         ))}
+        {heldValues !== null && <path className="trading-line is-benchmark" d={path(heldValues)} />}
         {books.map(({ id, line }) => <path key={id} className={`trading-line is-book-${id}`} d={path(line.values)} />)}
         {books.map(({ id, line }) => line.values.map((v, i) => (
           <circle key={`${id}-${labels[i]}`} className={`trading-dot is-book-${id}`} cx={x(i)} cy={y(v)} r={2.5} />

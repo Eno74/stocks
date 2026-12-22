@@ -443,6 +443,32 @@ func TestTrialFromEnv(t *testing.T) {
 		t.Fatalf("book B's adjuster = %+v, %v", trial.Adjuster, problems)
 	}
 
+	if trial.Compound || trial.Round != 0 || !reflect.DeepEqual(trial.Caps, cfg.Caps) {
+		t.Fatalf("book B by default compounds %v, round %d, caps %v", trial.Compound, trial.Round, trial.Caps)
+	}
+	t.Setenv("STOCKS_TRADING_B_EWMA_DAYS", "")
+	t.Setenv("STOCKS_TRADING_B_REINVEST", "on")
+	t.Setenv("STOCKS_TRADING_B_ROUND", "2")
+	t.Setenv("STOCKS_TRADING_B_MAX_DRAWDOWN", "0.35")
+	t.Setenv("STOCKS_TRADING_B_MAX_POSITION_WEIGHT", "0.9")
+	t.Setenv("STOCKS_TRADING_B_MAX_DAILY_LOSS", "0.5") // not one of book B's own
+	trial, _, problems = TrialFromEnv(cfg, nil)
+	if want := map[string]float64{LimitDrawdown: 0.35, LimitPositionWeight: 0.9}; !trial.Compound || trial.Round != 2 ||
+		!reflect.DeepEqual(trial.Caps, want) || len(problems) != 1 {
+		t.Fatalf("book B's own limits: compounds %v, round %d, caps %v, %v", trial.Compound, trial.Round, trial.Caps, problems)
+	}
+	if again, _ := ConfigFromEnv(nil); len(cfg.Caps) != 0 || len(again.Caps) != 0 || again.Compound || again.Round != 0 {
+		t.Fatalf("book A takes book B's: %+v, caps %v", again.Caps, cfg.Caps)
+	}
+	t.Setenv("STOCKS_TRADING_B_REINVEST", "yes")
+	t.Setenv("STOCKS_TRADING_B_ROUND", "-1")
+	t.Setenv("STOCKS_TRADING_B_MAX_DRAWDOWN", "35")
+	t.Setenv("STOCKS_TRADING_B_MAX_DAILY_LOSS", "")
+	trial, _, problems = TrialFromEnv(cfg, nil)
+	if _, capped := trial.Caps[LimitDrawdown]; trial.Compound || trial.Round != 0 || capped || len(problems) != 3 {
+		t.Fatalf("book B with values that do not read: %+v, %v", trial.Caps, problems)
+	}
+
 	if bar, problems := OwnerBarFromEnv(); bar != (OwnerBar{MinDays: 60, DrawdownRise: 0.05}) || problems != nil {
 		t.Fatalf("bar = %+v, %v", bar, problems)
 	}

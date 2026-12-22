@@ -82,21 +82,22 @@ var demoOrders = []demoOrder{
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_450}},
 }
 
-// demoTrialOrders are book B's made-up orders: the same as book A's but the momentum sleeve's new buy,
-// which the EWMA cut makes smaller, each half a minute after book A's.
+// demoTrialOrders are book B's made-up orders: its two sleeves bought whole over two days.
 var demoTrialOrders = []demoOrder{
-	{ago: 72*time.Hour - 30*time.Second, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 12, price: 21_100, end: EventFilled,
-		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "cost_krw": 0, "price_krw": 21_100}},
-	{ago: 72*time.Hour - 150*time.Second, sleeve: "cash", symbol: "0DTF02", side: SideBuy, qty: 7, price: 104_900, end: EventFilled,
-		evidence: map[string]float64{"capital_krw": 750_000, "cost_krw": 0, "price_krw": 104_900},
-		note:     &SignalNote{Want: 7, Shares: 7, Order: 7}},
-	{ago: 48*time.Hour - 30*time.Second, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 13, price: 18_400, end: EventFilled,
+	{ago: 72*time.Hour - 30*time.Second, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 23, price: 21_100, end: EventFilled,
+		evidence: map[string]float64{"installment": 1, "months": 1, "goal_krw": 3_500_000, "cost_krw": 0, "price_krw": 21_100},
+		note:     &SignalNote{Want: 165, Shares: 165, Order: 23}},
+	{ago: 72*time.Hour - 90*time.Second, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 27, price: 18_400, end: EventFilled,
 		evidence: map[string]float64{"return_0DTF03": 0.021, "return_0DTF04": 0.124, "cash_return": 0.031, "candidates": 2, "picks": 1,
 			"price_krw": 18_400},
-		note: &SignalNote{Want: 20, Shares: 13, Order: 13, Multiplier: 0.68, Source: "ewma"}},
-	{ago: 3*time.Hour - 30*time.Second, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled,
-		evidence: map[string]float64{"capital_krw": 1_100_000, "budget_krw": 640_000, "cost_krw": 734_300, "price_krw": 105_600},
-		note:     &SignalNote{Held: 7, Want: 6, Shares: 6, Order: 1}},
+		note: &SignalNote{Want: 81, Shares: 81, Order: 27}},
+	{ago: 48*time.Hour - 30*time.Second, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 142, price: 21_300, end: EventFilled,
+		evidence: map[string]float64{"installment": 1, "months": 1, "goal_krw": 3_500_000, "cost_krw": 485_300, "price_krw": 21_300},
+		note:     &SignalNote{Held: 23, Want: 165, Shares: 165, Order: 142}},
+	{ago: 48*time.Hour - 90*time.Second, sleeve: "momentum", symbol: "0DTF04", side: SideBuy, qty: 54, price: 18_500, end: EventFilled,
+		evidence: map[string]float64{"return_0DTF03": 0.021, "return_0DTF04": 0.124, "cash_return": 0.031, "candidates": 2, "picks": 1,
+			"cost_krw": 496_800, "price_krw": 18_500},
+		note: &SignalNote{Held: 27, Want: 81, Shares: 81, Order: 54}},
 }
 
 // demoDaily is the made-up daily closes of the dca sleeve's symbol, the benchmark of the performance
@@ -177,9 +178,15 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	for symbol := range demoQuotes {
 		cfg.Universe[symbol] = true
 	}
-	// Book B beside it: the same mix with the EWMA cut of the momentum sleeve's new buys.
+	// Book B beside it: 70% of the S&P 500 listing and 30% of momentum, compounding, in its second round.
 	trial := cfg
-	trial.Adjuster = NewEWMAAdjuster(cfg.Sleeves, defaultEWMATarget, defaultEWMALambda, defaultEWMADays)
+	trial.Sleeves = []Sleeve{
+		{ID: "dca", Weight: 0.7, PositionWeight: 1, Strategy: Accumulate{Symbol: "0DTF01", Day: 1, Months: 1}},
+		{ID: "momentum", Weight: 0.3, PositionWeight: 1, Strategy: DualMomentum{Candidates: []string{"0DTF03", "0DTF04"}, Cash: "0DTF02",
+			Months: momentumMonths, Top: momentumTop, Trend: TrendRule{Months: 6, Both: true}}},
+	}
+	trial.Caps = map[string]float64{LimitDrawdown: 0.35, LimitPositionWeight: 0.9}
+	trial.Compound, trial.Round = true, 2
 	e, err := NewPaperBooks(db, cfg, trial)
 	if err != nil {
 		return nil, nil, err
@@ -187,7 +194,10 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	if err := seedDemoLedger(context.Background(), e.ledger, cfg.Sleeves, now); err != nil {
 		return nil, nil, err
 	}
-	if err := seedDemoTrial(context.Background(), e.trial.ledger, cfg.Sleeves, now); err != nil {
+	if err := seedDemoTrial(context.Background(), e.trial.ledger, trial.Sleeves, now); err != nil {
+		return nil, nil, err
+	}
+	if err := e.trial.joinRound(context.Background()); err != nil {
 		return nil, nil, err
 	}
 	selector, err := demoSelector(context.Background(), db, now)
@@ -203,7 +213,10 @@ func NewDemoEngine(db *sql.DB, now time.Time) (*Engine, *Selector, error) {
 	e.seen.Store(&seenMarket{at: now.Add(-20 * time.Second), mkt: market{quotes: quotes, usdkrw: demoUSDKRW}})
 	e.reconciled.Store(true)
 	e.next.Store(demoOutlook(now, 3))
-	e.trial.next.Store(demoOutlook(now, 2))
+	e.trial.next.Store(&Outlook{At: now.Add(-20 * time.Second), Halt: HaltActive, Sleeves: []SleeveOutlook{
+		{ID: "dca", Strategy: "accumulate", Leftover: 14_100},
+		{ID: "momentum", Strategy: "dual_momentum", Due: nextMonth(now), Leftover: 4_200},
+	}})
 	return e, selector, nil
 }
 
@@ -281,11 +294,11 @@ func demoSelector(ctx context.Context, db *sql.DB, now time.Time) (*Selector, er
 	return s, nil
 }
 
-// seedDemoTrial writes book B's made-up record to l: started with book A, the same two trading days at
-// closes of its own, the second below the first so the screen shows a fall from a high.
+// seedDemoTrial writes book B's made-up record to l: its second round started with book A, the same two
+// trading days at closes of its own, the second below the first so the screen shows a fall from a high.
 func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Time) error {
-	if err := l.SetState(ctx, State{Mode: ModePaper, Halt: HaltActive, Reason: "STOCKS_TRADING_BOOK_B"}, Actor{Kind: ActorAuto},
-		AuditMode, now.Add(-74*time.Hour)); err != nil {
+	if err := l.startRound(ctx, 2, State{Mode: ModePaper, Halt: HaltActive, Reason: "STOCKS_TRADING_B_ROUND"},
+		now.Add(-74*time.Hour)); err != nil {
 		return err
 	}
 	strategies := map[string]Strategy{}
@@ -297,7 +310,7 @@ func seedDemoTrial(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.Ti
 			return err
 		}
 	}
-	unrealized := map[string][2]float64{"dca": {1_800, 1_100}, "cash": {600, 900}, "momentum": {1_400, 600}, "drift": {-900, -1_400}, "stocks": {300, -500}}
+	unrealized := map[string][2]float64{"dca": {31_400, 18_200}, "momentum": {16_900, 9_700}}
 	for i, day := range []string{tradingDay(now.Add(-48 * time.Hour)), tradingDay(now.Add(-24 * time.Hour))} {
 		for _, s := range sleeves {
 			p := DailyPnL{Date: day, Broker: BrokerPaper, Sleeve: s.ID, Unrealized: unrealized[s.ID][i],

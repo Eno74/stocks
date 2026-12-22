@@ -59,6 +59,11 @@ type Book struct {
 	// (zero for none).
 	OrdersToday int       `json:"ordersToday"`
 	LastOrderAt time.Time `json:"lastOrderAt,omitzero"`
+	// Equity is what a compounding book is worth now (compound.go), 0 for any other. With it the
+	// position weight is a fraction of the equity, the day's loss one of the equity the day began with
+	// and the drawdown one of the highest equity, in place of fractions of the capital; and a daily
+	// loss at its limit refuses the day's buys without asking for a halt.
+	Equity float64 `json:"equity,omitempty"`
 }
 
 // Outcome is what the risk check decided for an order.
@@ -185,19 +190,23 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 	}
 
 	capital, capLimit := limit(LimitCapitalKRW)
-	if capLimit == nil || capital <= 0 {
+	whole, dayBase, peak := capital, capital, capital
+	if b.Equity > 0 {
+		whole, dayBase, peak = b.Equity, b.Equity-b.DayPnL, b.Equity+b.Drawdown
+	}
+	if capLimit == nil || whole <= 0 {
 		record("capital", b.Invested+amount, capLimit, false, RiskReject)
 		r.Quantity = 0
 		return r
 	}
-	loss := -b.DayPnL / capital
+	loss := -b.DayPnL / dayBase
 	v, l = limit(LimitDailyLoss)
 	breached := l == nil || loss >= v
 	record("daily_loss", loss, l, l != nil && (!breached || !buy), RiskReject)
-	if l != nil && breached {
+	if l != nil && breached && b.Equity <= 0 {
 		escalate(TriggerDailyLoss)
 	}
-	drawdown := b.Drawdown / capital
+	drawdown := b.Drawdown / peak
 	v, l = limit(LimitDrawdown)
 	record("drawdown", drawdown, l, l != nil && drawdown < v, RiskReject)
 	if l != nil && drawdown >= v {
@@ -211,10 +220,10 @@ func CheckOrder(o Order, b Book, lim Limits) RiskResult {
 		w, wl := limit(LimitPositionWeight)
 		weightRoom := 0.0
 		if wl != nil {
-			weightRoom = w*capital - b.Holding
+			weightRoom = w*whole - b.Holding
 			room = math.Min(room, weightRoom)
 		}
-		record("position_weight", (b.Holding+amount)/capital, wl, wl != nil && price <= weightRoom, RiskReject)
+		record("position_weight", (b.Holding+amount)/whole, wl, wl != nil && price <= weightRoom, RiskReject)
 		if amount > room {
 			r.Quantity = math.Floor(room / price)
 		}

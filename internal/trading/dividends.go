@@ -325,8 +325,8 @@ func (l *Ledger) dividends(ctx context.Context, broker Broker, where string, arg
 	if where == "" {
 		where = "1"
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT `+dividendColumns+` FROM trade_dividends WHERE book = ? AND broker = ? AND `+where+
-		` ORDER BY id`, append([]any{l.book, broker}, args...)...)
+	rows, err := l.db.QueryContext(ctx, `SELECT `+dividendColumns+` FROM trade_dividends WHERE book = ? AND broker = ? AND at >= ? AND `+
+		where+` ORDER BY id`, append([]any{l.book, broker, l.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}

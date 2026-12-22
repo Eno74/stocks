@@ -390,18 +390,23 @@ func sleevesFrom(raw string, watch []string, get func(string) string) ([]Sleeve,
 	return sleeves, problems
 }
 
-// BacktestSleeves are the sleeves a backtest of strategy runs (docs/trading.md 11): "all" is the mix
-// STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum, drift, stocks)
-// that sleeve alone with the whole capital. Each kind reads its own variables as the server does, watch
-// being the watchlist the stocks sleeve's candidates default to; problems are named by variable.
-func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error) {
+// BacktestSleeves are the sleeves a backtest of strategy runs with book's settings (docs/trading.md
+// 11): "all" is the mix STOCKS_TRADING_SLEEVES configures (or the default), a kind (dca, cash, momentum,
+// drift, stocks) that sleeve alone with the whole capital. Each kind reads its own variables as the
+// server does, watch being the watchlist the stocks sleeve's candidates default to; problems are named
+// by variable.
+func BacktestSleeves(book BookID, strategy string, watch []string) ([]Sleeve, []string, error) {
 	var sleeves []Sleeve
 	var problems []string
+	get := os.Getenv
+	if book == BookB {
+		get = bookBEnv
+	}
 	switch _, kind := sleevePositionWeight[strategy]; {
 	case strategy == "all":
-		sleeves, problems = sleevesFromEnv(watch)
+		sleeves, problems = sleevesFrom(get("STOCKS_TRADING_SLEEVES"), watch, get)
 	case kind:
-		sleeves, problems = sleevesFrom(strategy+":1", watch, os.Getenv)
+		sleeves, problems = sleevesFrom(strategy+":1", watch, get)
 	default:
 		return nil, nil, fmt.Errorf("%w: strategy %q is not all, dca, cash, momentum, drift or stocks", ErrBacktest, strategy)
 	}

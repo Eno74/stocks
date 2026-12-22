@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -141,6 +142,9 @@ const (
 type Ledger struct {
 	db   *sql.DB
 	book BookID
+	// since is when the round a running book is in began (rounds.go; Unix ms, 0: the book's beginning):
+	// the ledger reads the signals, intents, fills, distributions, daily rows and audit from it on.
+	since atomic.Int64
 }
 
 // NewLedger is the ledger of book A, the only book of a database without a trial.
@@ -308,8 +312,8 @@ type rowQueryer interface {
 // started is when the trading state was first saved (its first mode audit row), zero when it never was.
 func (l *Ledger) started(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64
-	if err := l.db.QueryRowContext(ctx, `SELECT MIN(at) FROM trading_audit WHERE book = ? AND action = ?`, l.book, AuditMode).
-		Scan(&at); err != nil {
+	if err := l.db.QueryRowContext(ctx, `SELECT MIN(at) FROM trading_audit WHERE book = ? AND action = ? AND at >= ?`, l.book, AuditMode,
+		l.since.Load()).Scan(&at); err != nil {
 		return time.Time{}, err
 	}
 	if !at.Valid {
@@ -509,7 +513,7 @@ func (l *Ledger) AuditBetween(ctx context.Context, from, to time.Time) ([]AuditE
 
 func (l *Ledger) audit(ctx context.Context, tail string, args ...any) ([]AuditEntry, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT id, at, actor, action, user_id, session, detail FROM trading_audit
-		WHERE book = ? `+tail, append([]any{l.book}, args...)...)
+		WHERE book = ? AND at >= ? `+tail, append([]any{l.book, l.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +560,7 @@ func (l *Ledger) Signals(ctx context.Context, from, to time.Time) ([]Signal, err
 // signals reads the signals of l's book that match where (after "WHERE book = ? AND ").
 func (l *Ledger) signals(ctx context.Context, where string, args ...any) ([]Signal, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT id, sleeve, strategy, version, mode, as_of, symbol, target_kind, target, evidence,
-		created_at, note FROM trade_signals WHERE book = ? AND `+where, append([]any{l.book}, args...)...)
+		created_at, note FROM trade_signals WHERE book = ? AND created_at >= ? AND `+where, append([]any{l.book, l.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -644,8 +648,8 @@ func scanIntent(row scanner) (Intent, error) {
 }
 
 func (l *Ledger) intents(ctx context.Context, where string, args ...any) ([]Intent, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE book = ? AND `+where+
-		` ORDER BY created_at, id`, append([]any{l.book}, args...)...)
+	rows, err := l.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM trade_intents WHERE book = ? AND created_at >= ? AND `+where+
+		` ORDER BY created_at, id`, append([]any{l.book, l.since.Load()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +816,7 @@ func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
 			i.currency, i.side
 		FROM trade_order_events e JOIN trade_intents i ON i.id = e.intent_id
-		WHERE i.book = ? AND i.broker = ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker)
+		WHERE i.book = ? AND i.broker = ? AND i.created_at >= ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker, l.since.Load())
 	if err != nil {
 		return nil, err
 	}
@@ -850,7 +854,7 @@ type sleeveSymbol struct{ sleeve, symbol string }
 func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymbol]lastIntent, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, symbol, max(CASE WHEN risk_passed = 1 THEN created_at END),
 			max(CASE WHEN risk_passed = 0 THEN created_at END)
-		FROM trade_intents WHERE book = ? AND broker = ? GROUP BY sleeve, symbol`, l.book, broker)
+		FROM trade_intents WHERE book = ? AND broker = ? AND created_at >= ? GROUP BY sleeve, symbol`, l.book, broker, l.since.Load())
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +881,8 @@ func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymb
 // passedSince counts broker's intents that passed the risk check from since on, by sleeve.
 func (l *Ledger) passedSince(ctx context.Context, broker Broker, since time.Time) (map[string]int, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, count(*) FROM trade_intents
-		WHERE book = ? AND broker = ? AND risk_passed = 1 AND created_at >= ? GROUP BY sleeve`, l.book, broker, since.UnixMilli())
+		WHERE book = ? AND broker = ? AND risk_passed = 1 AND created_at >= ? GROUP BY sleeve`, l.book, broker,
+		max(since.UnixMilli(), l.since.Load()))
 	if err != nil {
 		return nil, err
 	}
@@ -954,6 +959,7 @@ func (l *Ledger) RecordPnL(ctx context.Context, p DailyPnL) error {
 // PnL reads one broker's daily profit and loss of every sleeve from date from to date to (inclusive),
 // oldest first.
 func (l *Ledger) PnL(ctx context.Context, broker Broker, from, to string) ([]DailyPnL, error) {
+	from = max(from, l.firstDay())
 	rows, err := l.db.QueryContext(ctx, `SELECT date, broker, sleeve, realized, unrealized, fees, taxes, capital
 		FROM trade_pnl_daily WHERE book = ? AND broker = ? AND date >= ? AND date <= ? ORDER BY date, sleeve`, l.book, broker, from, to)
 	if err != nil {

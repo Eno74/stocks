@@ -71,8 +71,11 @@ func topUp(s Snapshot, symbol string, budget float64, evidence map[string]float6
 	if !ok {
 		return nil, 0, false
 	}
-	held := s.Holdings[symbol]
-	room := math.Min(budget-s.Cost[symbol], s.PositionWeight*s.Capital-held*price)
+	held, whole := s.Holdings[symbol], s.Capital
+	if s.Equity > 0 {
+		whole = s.Equity
+	}
+	room := math.Min(budget-s.Cost[symbol], s.PositionWeight*whole-held*price)
 	if room <= 0 {
 		return nil, 0, true
 	}

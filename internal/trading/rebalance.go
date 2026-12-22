@@ -19,8 +19,12 @@ import (
 // new capital. Abs and Rel reset (as monthly, selling) on the first trading day a sleeve's share of
 // the equity is more than Band off its weight: Band in points of the equity for Abs, a fraction of the
 // weight for Rel.
+//
+// Yearly is not one of these resets but the compounding book as the engine runs it (compound.go): each
+// sleeve reinvests what it realizes, and the first trading day of a year moves won between the sleeves
+// to their weights of the equity.
 type Rebalance struct {
-	Mode string // "" (off), RebalanceMonthly, RebalanceGrow, RebalanceAbs or RebalanceRel
+	Mode string // "" (off), RebalanceMonthly, RebalanceGrow, RebalanceAbs, RebalanceRel or RebalanceYearly
 	Band float64
 }
 
@@ -29,16 +33,17 @@ const (
 	RebalanceGrow    = "grow"
 	RebalanceAbs     = "abs"
 	RebalanceRel     = "rel"
+	RebalanceYearly  = "yearly"
 )
 
-// ParseRebalance reads off (or ""), monthly, grow, abs:<points of the equity, 0 to 1> or
+// ParseRebalance reads off (or ""), monthly, grow, yearly, abs:<points of the equity, 0 to 1> or
 // rel:<fraction of the weight, 0 to 1>.
 func ParseRebalance(v string) (Rebalance, error) {
 	v = strings.TrimSpace(v)
 	switch v {
 	case "", "off":
 		return Rebalance{}, nil
-	case RebalanceMonthly, RebalanceGrow:
+	case RebalanceMonthly, RebalanceGrow, RebalanceYearly:
 		return Rebalance{Mode: v}, nil
 	}
 	mode, band, ok := strings.Cut(v, ":")
@@ -47,7 +52,7 @@ func ParseRebalance(v string) (Rebalance, error) {
 			return Rebalance{Mode: mode, Band: f}, nil
 		}
 	}
-	return Rebalance{}, fmt.Errorf("rebalance %q: want off, monthly, grow, abs:<0..1> or rel:<0..1>", v)
+	return Rebalance{}, fmt.Errorf("rebalance %q: want off, monthly, grow, yearly, abs:<0..1> or rel:<0..1>", v)
 }
 
 func (r Rebalance) String() string {

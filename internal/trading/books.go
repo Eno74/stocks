@@ -188,8 +188,8 @@ func (f *tickFeed) share(cfg Config) Config {
 
 // NewPaperBooks is the paper engine of book A with cfg and, checked in step with it, book B's with
 // trial: Run on the engine it returns checks both. trial's readers are cfg's (whatever it names); its
-// sleeves, adjuster, caps and symbols are its own, and it alerts nothing but the daily summary the API
-// of the pair posts (NewAPI).
+// sleeves, adjuster, caps, symbols, compounding and round are its own, and it alerts nothing but the
+// daily summary the API of the pair posts (NewAPI).
 func NewPaperBooks(db *sql.DB, cfg, trial Config) (*Engine, error) {
 	if err := checkSleeves(cfg.Sleeves); err != nil {
 		return nil, err
@@ -197,14 +197,18 @@ func NewPaperBooks(db *sql.DB, cfg, trial Config) (*Engine, error) {
 	if err := checkSleeves(trial.Sleeves); err != nil {
 		return nil, err
 	}
-	sleeves, adjuster, caps, universe := trial.Sleeves, trial.Adjuster, trial.Caps, trial.Universe
+	own := trial
 	trial = cfg
-	trial.Sleeves, trial.Adjuster, trial.Caps, trial.Universe, trial.Alerts = sleeves, adjuster, caps, universe, nil
+	trial.Sleeves, trial.Adjuster, trial.Caps, trial.Universe, trial.Alerts = own.Sleeves, own.Adjuster, own.Caps, own.Universe, nil
+	trial.Compound, trial.Round = own.Compound, own.Round
 	feed := &tickFeed{}
 	feed.reset(time.Time{})
 	a, b := newPaperEngine(db, BookA, feed.share(cfg)), newPaperEngine(db, BookB, feed.share(trial))
 	a.trial, b.lead, a.pair, b.pair = b, a, feed, feed
 	a.wall, a.now, b.now = time.Now, feed.clock, feed.clock
+	if err := b.joinRound(context.Background()); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 

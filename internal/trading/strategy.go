@@ -36,6 +36,9 @@ type Snapshot struct {
 	// most one symbol may be of it at market value (the sleeve's position_weight limit, 0 when unset).
 	Capital        float64
 	PositionWeight float64
+	// Equity is what the sleeve of a compounding book is worth now (compound.go), which PositionWeight
+	// is then a fraction of; 0 for any other. Capital holds what the sleeve realized then.
+	Equity float64
 	// USDKRW is the won per dollar of the tick, 0 when no dollar symbol needed it.
 	USDKRW float64
 	// Started is when the engine first ran on this ledger (its first saved trading state).

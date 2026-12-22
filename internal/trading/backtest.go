@@ -368,7 +368,7 @@ type SleeveResult struct {
 }
 
 // BenchmarkResult is the yardstick: the whole capital in one symbol from its first session of the run,
-// bought and held under the same costs, its distributions kept as cash.
+// bought and held under the same costs, its distributions reinvested in whole shares after their tax.
 type BenchmarkResult struct {
 	Symbol      string  `json:"symbol"`
 	Equity      float64 `json:"equity"`
@@ -442,6 +442,7 @@ type backtest struct {
 	month      string  // and its month
 	leftover   float64 // the other sleeves' leftovers of the latest tick, the sweep sleeve's extra
 	rebalances []string
+	moved      map[string]float64 // the won a compounding run's yearly resets moved to each sleeve
 	gainsTaxes float64
 	// The stop (StopRule): barred is until when a symbol a stop sold is not bought again, stops the
 	// holdings sold.
@@ -529,6 +530,7 @@ func Backtest(ctx context.Context, l *Ledger, cfg BacktestConfig, data BacktestD
 	}
 	b.capital, b.base, b.mark, b.caps = map[string]float64{}, map[string]float64{}, map[string]map[string]float64{},
 		map[string]map[string]float64{}
+	b.moved = map[string]float64{}
 	for _, s := range cfg.Sleeves {
 		b.books[s.ID], b.today[s.ID] = newPositions(), &flows{}
 		b.capital[s.ID] = s.Weight * cfg.Capital
@@ -846,14 +848,89 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 	daily, earnings, cal, grades, spread := b.daily(t), b.earnings(t), b.calendar(t), b.grades(t), b.highYield(t)
 	notices, filings := b.notices(t)
 	b.repick(t, grades, notices, filings)
+	sold, err := b.decide(ctx, market, t, quotes, daily, earnings, cal, grades, notices, filings, spread, halted, holdBuys)
+	if err == nil && sold && b.cfg.Rebalance.Mode == RebalanceYearly {
+		// The engine buys with a sale's won within the day: a compounding run decides once more.
+		_, err = b.decide(ctx, market, t, quotes, daily, earnings, cal, grades, notices, filings, spread, halted, holdBuys)
+	}
+	if err != nil {
+		return err
+	}
+	// The rest of the session: a holding whose low reaches its trigger is sold there.
+	if err := b.stopOut(ctx, market, t, quotes, false); err != nil {
+		return err
+	}
+	if b.bench != nil {
+		if q, ok := quotes[b.bench.symbol]; ok && q.Market == market && q.At.Equal(t) {
+			unit := q.Price * (1 + paperSlippage) * wonPer(q.Currency, b.cfg.USDKRW) * (1 + b.fee(q.Market))
+			if shares := math.Floor(b.bench.cash / unit); shares > 0 {
+				b.bench.shares += shares
+				b.bench.cash -= shares * unit
+			}
+		}
+	}
+	return nil
+}
+
+// moneys are the sleeves' money at t in a compounding run, in their order, with what they may buy up to
+// (spendable, less the slippage and commission a fill adds), and the account's equity.
+func (b *backtest) moneys(market string, t time.Time, quotes map[string]Quote) ([]sleeveMoney, []float64, float64, error) {
+	profits, equity, err := b.profits(market, t, quotes)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	ms := make([]sleeveMoney, len(b.cfg.Sleeves))
+	for i, s := range b.cfg.Sleeves {
+		for symbol, l := range b.books[s.ID].lots {
+			if l.qty == 0 {
+				continue
+			}
+			q, ok := quotes[symbol]
+			if !ok {
+				q, _ = b.quote(symbol, market, t)
+			}
+			ms[i].cost += l.cost
+			ms[i].value += l.qty * q.Price * wonPer(l.currency, b.cfg.USDKRW)
+		}
+		ms[i].capital = b.capital[s.ID] + b.moved[s.ID] + profits[i] - (ms[i].value - ms[i].cost)
+	}
+	capitals := spendable(ms)
+	for i, m := range ms {
+		if capitals[i] > m.cost {
+			capitals[i] = m.cost + (capitals[i]-m.cost)/((1+paperSlippage)*(1+b.fee(market)))
+		}
+	}
+	return ms, capitals, equity, nil
+}
+
+// decide runs every sleeve's strategy on what was known at t and fills the targets that move a holding of a
+// symbol trading now. It reports whether one of them was a sale.
+func (b *backtest) decide(ctx context.Context, market string, t time.Time, quotes map[string]Quote, daily map[string][]Close,
+	earnings []Earnings, cal Calendar, grades map[string][]Grade, notices []Notice, filings map[string]FilingCover,
+	spread []Observation, halted, holdBuys bool) (bool, error) {
+	var ms []sleeveMoney
+	var capitals []float64
+	if b.cfg.Rebalance.Mode == RebalanceYearly {
+		var err error
+		if ms, capitals, _, err = b.moneys(market, t, quotes); err != nil {
+			return false, err
+		}
+	}
+	sold := false
 	var runs []ran
 	leftover, partial, sweep := 0.0, false, -1
 	run := func(i int, s Sleeve, extra float64) ran {
 		limits := SleeveLimits(b.account, s.ID, (b.capital[s.ID]+extra)/b.cfg.Capital, s.PositionWeight, nil)
+		if ms != nil {
+			limits = compoundLimits(limits, capitals[i])
+		}
 		snap := Snapshot{Now: t, Quotes: map[string]Quote{}, Holdings: map[string]float64{}, Cost: map[string]float64{},
 			Capital: limits[LimitCapitalKRW], PositionWeight: limits[LimitPositionWeight], USDKRW: b.cfg.USDKRW,
 			Started: b.started, Daily: daily, Earnings: earnings, Calendar: cal, Grades: grades, Notices: notices,
 			Filings: filings, HighYield: spread}
+		if ms != nil {
+			snap.Equity = ms[i].equity()
+		}
 		for _, symbol := range s.Strategy.Symbols() {
 			if q, ok := quotes[symbol]; ok {
 				snap.Quotes[symbol] = q
@@ -864,7 +941,7 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 				snap.Holdings[symbol], snap.Cost[symbol] = l.qty, l.cost+b.mark[s.ID][symbol]
 			}
 		}
-		d := s.Strategy.Decide(snap)
+		d := decideOn(s.Strategy, snap)
 		b.rests[s.ID] = d.Rest
 		return ran{index: i, sleeve: s, limits: limits, d: d, adjust: b.adjustment(s.ID, snap)}
 	}
@@ -910,25 +987,14 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 			}
 			want = adjustPinned(b.pins, r.adjust, r.sleeve.ID, target.Symbol, want, held)
 			if qty := want - held; qty != 0 {
+				sold = sold || qty < 0
 				if err := b.fill(ctx, t, r.sleeve, target, q, qty); err != nil {
-					return err
+					return sold, err
 				}
 			}
 		}
 	}
-	// The rest of the session: a holding whose low reaches its trigger is sold there.
-	if err := b.stopOut(ctx, market, t, quotes, false); err != nil {
-		return err
-	}
-	if b.bench != nil && b.bench.shares == 0 {
-		if q, ok := quotes[b.bench.symbol]; ok && q.Market == market && q.At.Equal(t) {
-			price := q.Price * (1 + paperSlippage) * wonPer(q.Currency, b.cfg.USDKRW)
-			fee := b.fee(q.Market)
-			b.bench.shares = math.Floor(b.bench.cash / (price * (1 + fee)))
-			b.bench.cash -= b.bench.shares * price * (1 + fee)
-		}
-	}
-	return nil
+	return sold, nil
 }
 
 // stopOut sells the holdings of market's symbols trading at its tick at t that the run's stop
@@ -1019,6 +1085,31 @@ func (b *backtest) profits(market string, t time.Time, quotes map[string]Quote) 
 func (b *backtest) rebalance(ctx context.Context, market string, t time.Time, quotes map[string]Quote, halted bool) error {
 	r := b.cfg.Rebalance
 	if r.Mode == "" {
+		return nil
+	}
+	if r.Mode == RebalanceYearly {
+		if market != "KR" {
+			return nil
+		}
+		if b.checked == "" {
+			b.checked = tradingDay(t)
+		}
+		if halted || !newYear(b.checked, t) {
+			return nil
+		}
+		ms, _, equity, err := b.moneys(market, t, quotes)
+		if err != nil {
+			return err
+		}
+		weights := make([]float64, len(ms))
+		for i, s := range b.cfg.Sleeves {
+			weights[i] = s.Weight
+		}
+		for i, v := range yearlyTransfers(weights, ms, equity) {
+			b.moved[b.cfg.Sleeves[i].ID] += v
+		}
+		b.checked = tradingDay(t)
+		b.rebalances = append(b.rebalances, b.checked)
 		return nil
 	}
 	if day := tradingDay(t); day != b.checked {

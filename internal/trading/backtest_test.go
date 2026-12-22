@@ -438,8 +438,11 @@ func TestBacktestCosts(t *testing.T) {
 	if res.Days != 5 || res.From != "2023-03-06" || res.To != "2023-03-10" || res.Orders != 2 {
 		t.Errorf("days %d %s..%s, orders %d", res.Days, res.From, res.To, res.Orders)
 	}
+	// The distribution buys the benchmark more shares at that day's open.
 	shares := math.Floor(1_000_000 / (10_010 * 1.001))
-	near("benchmark", res.Benchmark.Equity, 1_000_000-shares*10_010*1.001+shares*100*0.9+shares*10_450)
+	cash, unit := 1_000_000-shares*10_010*1.001+shares*100*0.9, 10_200*1.001*1.001
+	more := math.Floor(cash / unit)
+	near("benchmark", res.Benchmark.Equity, cash-more*unit+(shares+more)*10_450)
 
 	pnl, err := l.PnL(context.Background(), BrokerPaper, "2023-03-01", "2023-03-31")
 	if err != nil || len(pnl) != 5 {
@@ -626,18 +629,28 @@ func TestBacktestRefuses(t *testing.T) {
 		}
 	}
 	// One kind alone runs with the whole capital; an unknown kind is refused.
-	sleeves, _, err := BacktestSleeves("momentum", nil)
+	sleeves, _, err := BacktestSleeves(BookA, "momentum", nil)
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].ID != "momentum" {
 		t.Fatalf("momentum alone: %+v (%v)", sleeves, err)
 	}
 	t.Setenv("STOCKS_TRADING_STOCKS_UNIVERSE", "watchlist")
-	sleeves, _, err = BacktestSleeves("stocks", []string{"9C0001", "CUS"})
+	sleeves, _, err = BacktestSleeves(BookA, "stocks", []string{"9C0001", "CUS"})
 	if err != nil || len(sleeves) != 1 || sleeves[0].Weight != 1 || sleeves[0].PositionWeight != 0.25 ||
 		!reflect.DeepEqual(sleeves[0].Strategy.Symbols(), []string{"9C0001", "CUS"}) {
 		t.Fatalf("stocks alone: %+v (%v)", sleeves, err)
 	}
-	if _, _, err := BacktestSleeves("grades", nil); err == nil || !strings.Contains(err.Error(), "grades") {
+	if _, _, err := BacktestSleeves(BookA, "grades", nil); err == nil || !strings.Contains(err.Error(), "grades") {
 		t.Fatalf("unknown kind: %v", err)
+	}
+	// Book B's run reads its own settings where it has them, book A's elsewhere.
+	t.Setenv("STOCKS_TRADING_SLEEVES", "dca:0.5,momentum:0.5")
+	t.Setenv("STOCKS_TRADING_B_SLEEVES", "dca:0.7,momentum:0.3")
+	t.Setenv("STOCKS_TRADING_B_DCA_MONTHS", "1")
+	for book, want := range map[BookID][2]float64{BookA: {0.5, defaultDCAMonths}, BookB: {0.7, 1}} {
+		sleeves, _, err := BacktestSleeves(book, "all", nil)
+		if err != nil || len(sleeves) != 2 || sleeves[0].Weight != want[0] || float64(sleeves[0].Strategy.(Accumulate).Months) != want[1] {
+			t.Fatalf("book %s: %+v (%v)", book, sleeves, err)
+		}
 	}
 }
 
@@ -711,7 +724,7 @@ func TestBacktestRebalance(t *testing.T) {
 }
 
 func TestParseRebalance(t *testing.T) {
-	for in, want := range map[string]string{"": "off", "off": "off", "monthly": "monthly", "grow": "grow", "abs:0.05": "abs:0.05",
+	for in, want := range map[string]string{"": "off", "off": "off", "monthly": "monthly", "grow": "grow", "yearly": "yearly", "abs:0.05": "abs:0.05",
 		" rel:0.2 ": "rel:0.2"} {
 		if r, err := ParseRebalance(in); err != nil || r.String() != want {
 			t.Errorf("%q: %v (%v), want %s", in, r, err, want)

@@ -28,7 +28,7 @@ import (
 // DecisionCode is the version of the engine's decision code a record was written by: the order a target
 // asks for (plan.target), the adjustment of new buys and what the records keep. It goes up whenever
 // they change, so a replay tells a record of other code.
-const DecisionCode = 2
+const DecisionCode = 3
 
 // The retention of the decision ledger by default: about 1 MB a day with the default sleeves.
 const (
@@ -136,6 +136,7 @@ type DecisionConfig struct {
 	Universe   []string           `json:"universe,omitempty"`
 	SpreadBp   float64            `json:"spreadBp"`
 	DepthRatio float64            `json:"depthRatio"`
+	Compound   bool               `json:"compound,omitempty"`
 }
 
 // SleeveConfig is one sleeve of a DecisionConfig: Strategy names its strategy (Strategy.Name, "" for
@@ -155,7 +156,7 @@ type SleeveConfig struct {
 func DecisionConfigOf(cfg Config, defaults map[string]float64) DecisionConfig {
 	guard := cfg.Guard.withDefaults()
 	dc := DecisionConfig{Code: DecisionCode, Build: buildRevision(), EnvHash: cfg.EnvHash, Caps: cfg.Caps, Defaults: defaults,
-		SpreadBp: guard.SpreadBp, DepthRatio: guard.DepthRatio}
+		SpreadBp: guard.SpreadBp, DepthRatio: guard.DepthRatio, Compound: cfg.Compound}
 	for _, s := range cfg.Sleeves {
 		sc := SleeveConfig{ID: s.ID, Weight: s.Weight, PositionWeight: s.PositionWeight, Sweep: s.Sweep}
 		if s.Strategy != nil {
@@ -291,6 +292,8 @@ type DecisionSnapshot struct {
 	InputsAt       time.Time          `json:"inputsAt,omitzero"`
 	Halt           Halt               `json:"halt"`
 	Limits         []Limit            `json:"limits,omitempty"`
+	// Compound is the money of a compounding book, which Capital is then the sleeve's part of.
+	Compound *CompoundSnapshot `json:"compound,omitempty"`
 }
 
 // The reasons a target asks for no order (TargetRecord.Skip).
@@ -561,7 +564,7 @@ func (l *Ledger) pruneDecisions(ctx context.Context, cutoff time.Time, maxBytes 
 func (l *Ledger) lastAdjust(ctx context.Context, broker Broker, sleeve string) (*AdjustRecord, error) {
 	var output []byte
 	err := l.db.QueryRowContext(ctx, `SELECT output FROM trade_decisions WHERE book = ? AND broker = ? AND sleeve = ?
-		AND adjust_source <> '' ORDER BY id DESC LIMIT 1`, l.book, broker, sleeve).Scan(&output)
+		AND adjust_source <> '' AND at >= ? ORDER BY id DESC LIMIT 1`, l.book, broker, sleeve, l.since.Load()).Scan(&output)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
