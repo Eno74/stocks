@@ -199,6 +199,7 @@ type Engine struct {
 	closed     map[string]bool            // trading days whose snapshot is written
 	waiting    map[sleeveSymbol]time.Time // since when a sleeve has wanted to order a symbol
 	holds      map[sleeveSymbol]BookHold  // the buys the book check holds (spread.go), this trading day
+	aged       map[sleeveSymbol]bool      // the orders waiting on an old quote, logged once a wait
 
 	hours map[string]brokerHours // the broker's market hours as last read, by market
 
@@ -281,7 +282,7 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 	_, pooled := PoolStocks(cfg.Sleeves)
 	e := &Engine{ledger: NewBookLedger(db, book), name: broker.Broker(), broker: broker, match: match, mode: ModePaper, cfg: cfg,
 		now: time.Now, newID: newClientOrderID, busy: make(chan struct{}, 1), closed: map[string]bool{},
-		waiting: map[sleeveSymbol]time.Time{}, holds: map[sleeveSymbol]BookHold{}, rests: map[string]string{},
+		waiting: map[sleeveSymbol]time.Time{}, holds: map[sleeveSymbol]BookHold{}, aged: map[sleeveSymbol]bool{}, rests: map[string]string{},
 		rejected: map[sleeveSymbol]string{}, hours: map[string]brokerHours{}, failing: map[HaltTrigger]time.Time{},
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
@@ -639,6 +640,9 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err := e.snapshot(ctx, now, books, mkt, account, saved); err != nil {
 		return err
 	}
+	if st, err = e.liftStaleQuotes(ctx, now, st); err != nil {
+		return err
+	}
 	if st.Halt == HaltHalted {
 		if err := e.cancelOpen(ctx, open); err != nil {
 			return err
@@ -649,7 +653,7 @@ func (e *Engine) tick(ctx context.Context) error {
 		}
 		return e.liftDaily(ctx, now, st, mkt, books)
 	}
-	halted, err := e.watchMarket(ctx, now, mkt, stalled)
+	halted, err := e.watchMarket(ctx, now, mkt, stalled, account)
 	if err == nil && !halted {
 		halted, err = e.watchDaily(ctx, now, mkt, books)
 	}
@@ -1596,6 +1600,11 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 			delete(e.holds, key)
 		}
 	}
+	for key := range e.aged {
+		if !queued[key] {
+			delete(e.aged, key)
+		}
+	}
 	err = e.order(ctx, now, halt, queue, runs, open, books, mkt, account, last)
 	if rerr := e.recordDecisions(ctx, now, halt, runs, mkt, account, saved); rerr != nil {
 		err = errors.Join(err, fmt.Errorf("decision ledger: %w", rerr))
@@ -1608,6 +1617,8 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 // without an intent in flight is checked, the others wait for it. The risk check of the sleeve and of
 // the account decides, a halt the account's check calls for is applied, an order that passed is
 // checked against its quote book (Engine.book), and the intent is written before the order is sent.
+// An order whose quote is too old is not sent this check, unless its quote book stands in for the quote
+// (Engine.standIn); the next check decides it anew, and the other symbols' orders go on.
 // A dollar buy that passed the risk check goes on only when the account's dollars cover it
 // (Engine.funded): one they do not cover waits, and the next in line of its symbol is decided.
 func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []candidate, runs []ran, open []Intent,
@@ -1658,6 +1669,21 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		tr.Check = &CheckRecord{Sleeve: sleeveBook, Account: accountBook}
 		v := CheckSleeveOrder(c.order, sleeveBook, c.limits, accountBook, account)
+		key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
+		if v.waitsOnQuote() {
+			if age, ok := e.standIn(ctx, now, c.target.Symbol, c.quote, account, tr.Check); ok {
+				tr.Check.Sleeve.BookAge, tr.Check.Account.BookAge = &age, &age
+				v = CheckSleeveOrder(c.order, tr.Check.Sleeve, c.limits, tr.Check.Account, account)
+			}
+		}
+		if waits := v.waitsOnQuote(); waits != e.aged[key] {
+			if waits {
+				e.aged[key] = true
+				log.Printf("trading: sleeve %s waits on an old quote of a %s symbol", c.sleeve.ID, c.order.Market)
+			} else {
+				delete(e.aged, key)
+			}
+		}
 		if v.Escalate != "" {
 			if err := e.autoHalt(ctx, now, v.Trigger); err != nil {
 				return err
@@ -1697,7 +1723,6 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 				return err
 			}
 			tr.Intent = in.ID
-			key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
 			delete(e.waiting, key)
 			if in.RiskPassed {
 				delete(e.rejected, key)
@@ -1896,22 +1921,42 @@ func (e *Engine) riskBooks(now time.Time, halt Halt, c candidate, open []Intent,
 	return sleeve, whole, true
 }
 
+// standIn reads the top of the book of symbol, whose quote q is too old, and reports whether it stands
+// in for a recent trade under account's quote age limit (Orderbook.standsIn), and its age. rec keeps
+// what was read; nil keeps nothing.
+func (e *Engine) standIn(ctx context.Context, now time.Time, symbol string, q Quote, account Limits, rec *CheckRecord) (float64, bool) {
+	maxAge, ok := account[LimitQuoteAgeSec]
+	if !ok || e.cfg.Orderbook == nil || q.Market != "KR" || !q.ETF {
+		return 0, false
+	}
+	top, err := e.cfg.Orderbook(ctx, symbol)
+	if err != nil {
+		log.Printf("trading: order book: %v", err)
+		return 0, false
+	}
+	if rec != nil {
+		rec.Book, rec.Orderbook, rec.BookAt = true, &top, e.now()
+	}
+	return top.standsIn(q, now, maxAge, e.cfg.Guard)
+}
+
 // book reads the top of the book of c's symbol and checks c's order, as v (which passed) lets it be
 // sent, against it (CheckBook): the last check before its order window closes skips a buy the book
 // still holds. A hold is kept for the trading day while the sleeve keeps wanting the symbol, and the
 // intent written at its end (sent or skipped) carries it. The read failing is recorded as no book.
-// rec keeps what was read and when.
+// rec keeps what was read and when; a book it already holds (Engine.standIn) is not read again.
 func (e *Engine) book(ctx context.Context, now time.Time, c candidate, v RiskVerdict, rec *CheckRecord) RiskVerdict {
 	o := c.order
 	o.Quantity = v.Quantity
-	var top *Orderbook
-	if ob, err := e.cfg.Orderbook(ctx, o.Symbol); err != nil {
-		log.Printf("trading: order book: %v", err)
-	} else {
-		top = &ob
+	if rec.Orderbook == nil {
+		if ob, err := e.cfg.Orderbook(ctx, o.Symbol); err != nil {
+			log.Printf("trading: order book: %v", err)
+		} else {
+			rec.Orderbook = &ob
+		}
+		rec.Book, rec.BookAt = true, e.now()
 	}
-	rec.Book, rec.Orderbook, rec.BookAt = true, top, e.now()
-	b := CheckBook(o, top, c.quote.ETF, now, e.cfg.Guard, !now.Add(tradeEvery).Before(c.closes))
+	b := CheckBook(o, rec.Orderbook, c.quote.ETF, now, e.cfg.Guard, !now.Add(tradeEvery).Before(c.closes))
 	key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
 	h, held := e.holds[key]
 	held = held && tradingDay(h.Since) == tradingDay(now)

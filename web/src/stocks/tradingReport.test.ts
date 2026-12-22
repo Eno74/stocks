@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { TradingCurvePoint, TradingIntent, TradingRiskVerdict, TradingStatus } from '../lib/model.ts';
+import type { TradingCurvePoint, TradingIntent, TradingRiskCheck, TradingRiskVerdict, TradingStatus } from '../lib/model.ts';
 import {
   auditText,
   booksLines,
+  checkText,
   comparisonVerdict,
   curveStats,
   evidenceText,
@@ -225,6 +226,21 @@ describe('the order log', () => {
     // A latest NAV read outside the session is no alert, whatever the gap.
     expect(premiumText({ state: 'ok', navKind: 'nav', premium: -3.1, limit: 1 })).toEqual({ text: '−3.10%', note: '최근 NAV 기준 · 경고 ±1%', over: false });
     expect(premiumText(null)).toEqual({ text: '—', note: '', over: false });
+  });
+
+  it('names a check without a limit in words, and one the sleeve and the account fail alike once', () => {
+    const failing = (...checks: TradingRiskCheck[]) => ({ outcome: 'reject' as const, quantity: 0, checks });
+    const lines = (sleeve: TradingRiskCheck[], account: TradingRiskCheck[]) => timeline(intent({ riskPassed: false,
+      risk: { ...verdict({}), outcome: 'reject', sleeve: failing(...sleeve), account: failing(...account) } }))
+      .find((s) => s.kind === 'risk')?.lines;
+    const halt = { check: 'halt', value: 1, limit: null, ok: false };
+    const age = { check: 'quote_age', value: 41.12, limit: 10, ok: false };
+    expect(lines([halt, age], [halt, age])).toEqual(['계좌가 신규 매수 정지 중이라 거절', '시세 나이 41.1초 > 10.0초']);
+    expect(lines([{ ...halt, value: 2 }], [{ ...halt, value: 2 }])).toEqual(['계좌가 정지 중이라 거절']);
+    expect(lines([{ check: 'capital', value: 1, limit: null, ok: false }], [])).toEqual(['묶음 운용 자금: 한도가 설정 안 됨']);
+    for (const check of ['universe', 'suspended', 'buy_warning', 'session', 'order']) {
+      expect(checkText({ check, value: 0, limit: null, ok: false })).toMatch(/거절$/);
+    }
   });
 
   it('names the failed checks and the broker’s code', () => {

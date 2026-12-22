@@ -66,7 +66,7 @@ type WeekCount struct {
 var checkText = map[string]string{
 	"order": "주문 형식", "halt": "정지 상태", "universe": "허용 종목 밖", "suspended": "거래 정지 종목",
 	"buy_warning": "매수 유의 종목", "session": "주문 시간 밖", "market_orders": "시장가 금지", "price_band": "가격 범위",
-	"quote_age": "시세 오래됨", "order_amount": "주문 금액 한도", "daily_orders": "일 주문 수 상한", "cooldown": "재주문 간격",
+	"quote_age": "시세 오래됨", "book_age": "호가 오래됨", "order_amount": "주문 금액 한도", "daily_orders": "일 주문 수 상한", "cooldown": "재주문 간격",
 	"capital": "운용 자금 한도", "daily_loss": "일 손실 한도", "drawdown": "기간 손실 한도", "position_weight": "종목 비중 상한",
 	"spread_bp": "호가 간격", "depth_ratio": "최우선 잔량",
 }

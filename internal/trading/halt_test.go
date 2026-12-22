@@ -59,8 +59,9 @@ func TestHaltTriggers(t *testing.T) {
 		if got := trigger.Halt(); got != want {
 			t.Errorf("%s calls for %s, want %s", trigger, got, want)
 		}
-		// Only stored daily bars that fell behind lift by themselves; every other halt is the owner's.
-		if got := trigger.SelfClearing(); got != (trigger == TriggerDailyStale) {
+		// Stored daily bars that fell behind and an earlier version's stale quotes lift by themselves; every
+		// other halt is the owner's.
+		if got := trigger.SelfClearing(); got != (trigger == TriggerDailyStale || trigger == TriggerStaleQuotes) {
 			t.Errorf("%s self-clearing = %v", trigger, got)
 		}
 	}

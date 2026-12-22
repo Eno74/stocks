@@ -934,7 +934,7 @@ function OrdersView({ status }: { status: TradingStatus }) {
               <CardState kind="empty">
                 {log !== null && log.intents.length > 0
                   ? `조건에 맞는 주문이 없습니다(이 기간 전체 ${log.intents.length}건).`
-                  : '이 기간에 주문 의도가 없습니다. 전략이 판단해 위험 검사까지 간 주문만 남습니다(쿨다운·호가 대기는 남지 않습니다).'}
+                  : '이 기간에 주문 의도가 없습니다. 전략이 판단해 위험 검사까지 간 주문만 남습니다(쿨다운·시세·호가 대기는 남지 않습니다).'}
               </CardState>
             ) : (
               <ol className="trading-timeline">

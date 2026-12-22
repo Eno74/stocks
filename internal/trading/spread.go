@@ -29,6 +29,26 @@ type OrderbookFunc func(ctx context.Context, symbol string) (Orderbook, error)
 // and holds nothing.
 const bookMaxAge = time.Minute
 
+// sound reports whether b can be traded on: a time, both sides with a volume, and a bid below the ask
+// (a single-price auction's expected book crosses).
+func (b Orderbook) sound() bool {
+	return !b.At.IsZero() && b.Bid > 0 && b.Ask > b.Bid && b.BidVolume > 0 && b.AskVolume > 0 && !math.IsInf(b.Ask, 0)
+}
+
+// standsIn reports whether b, read in the check of now, stands in for a recent trade of q, and b's age
+// then in seconds (docs/trading.md 5 '거래가 뜸한 ETF'): q is a KRX ETF or ETN, whose liquidity providers
+// quote it while nobody trades; b is sound and at most maxAge seconds old; and q's price lies within
+// g.SpreadBp of its bid and ask, so that an order at that price is not off the market. A book taken
+// after the check began has the age 0.
+func (b Orderbook) standsIn(q Quote, now time.Time, maxAge float64, g Guard) (float64, bool) {
+	age := now.Sub(b.At).Seconds()
+	if q.Market != "KR" || !q.ETF || q.Suspended || !b.sound() || age > maxAge || age < -bookMaxAge.Seconds() {
+		return 0, false
+	}
+	off := g.SpreadBp / 1e4
+	return math.Max(0, age), q.Price >= b.Bid*(1-off) && q.Price <= b.Ask*(1+off)
+}
+
 // The states of a book check: only BookOK can hold a buy.
 const (
 	BookOK      = "ok"
@@ -86,8 +106,7 @@ func CheckBook(o Order, top *Orderbook, etf bool, now time.Time, g Guard, final 
 		b.At = &at
 	}
 	switch {
-	case top.At.IsZero() || !(top.Bid > 0) || !(top.Ask > top.Bid) || !(top.BidVolume > 0) || !(top.AskVolume > 0) ||
-		math.IsInf(top.Ask, 0):
+	case !top.sound():
 		b.State = BookInvalid
 		return b
 	case now.Sub(top.At).Abs() > bookMaxAge:

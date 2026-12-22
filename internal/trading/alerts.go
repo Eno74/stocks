@@ -142,7 +142,8 @@ var triggerText = map[string]string{
 	string(TriggerBadPrice): "가격 이상(0원 이하)", string(TriggerNoFX): "환율 누락", string(TriggerDailyStale): "일봉 수집 밀림",
 	string(TriggerKRBreaker): "국내 서킷브레이커(지수 급락 추정)", string(TriggerUSBreaker): "미국 서킷브레이커(SPY 급락 추정)",
 	// The reason of the state the server returned to by itself (Ledger.liftHalt).
-	TriggerDailyStale.cleared(): "일봉 수집 회복(자동 해제)",
+	TriggerDailyStale.cleared():  "일봉 수집 회복(자동 해제)",
+	TriggerStaleQuotes.cleared(): "시세 오래됨 해제(자동)",
 }
 
 // priceText is a price in its currency: whole won with separators, or dollars and cents.

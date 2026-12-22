@@ -545,12 +545,32 @@ func (e *Engine) liftDaily(ctx context.Context, now time.Time, st State, mkt mar
 	return nil
 }
 
+// liftStaleQuotes lifts a stale_quotes halt an earlier version saved and returns the state after
+// (docs/trading.md 6): one symbol's old quote no longer moves the account's state, so nothing is left to
+// wait for once the check's quotes read. A halt with another cause or the owner's stays.
+func (e *Engine) liftStaleQuotes(ctx context.Context, now time.Time, st State) (State, error) {
+	if !st.selfClearing() || st.Reason != string(TriggerStaleQuotes) {
+		return st, nil
+	}
+	next, lifted, err := e.ledger.liftHalt(ctx, TriggerStaleQuotes, now)
+	if err != nil {
+		return st, err
+	}
+	if lifted {
+		log.Printf("trading: book %s: the stale_quotes halt is lifted to %s", e.Book(), next.Halt)
+		e.cfg.Alerts.haltLifted(next, TriggerStaleQuotes, now)
+	}
+	return next, nil
+}
+
 // watchMarket runs, for each market in its continuous session, the market checks before the sleeves
 // decide (docs/trading.md 6): a circuit breaker its references show halts; a sidecar, or references
 // that do not read, hold its buys; and each of its quoted symbols is blocked as its flags say (stalled,
 // Config.Warnings each tick, Config.Status every statusEvery; a source that fails flags them unknown).
+// A stalled ETF whose quote book stands in for its trades (Engine.standIn) is only seldom traded: it is
+// not flagged stalled, and the other flags still tell a trading halt.
 // A market out of session keeps its blocks until its next session. It reports whether it halted.
-func (e *Engine) watchMarket(ctx context.Context, now time.Time, mkt market, stalled []string) (bool, error) {
+func (e *Engine) watchMarket(ctx context.Context, now time.Time, mkt market, stalled []string, account Limits) (bool, error) {
 	g := e.cfg.Guard
 	for _, m := range []string{"KR", "US"} {
 		if s, ok := OrderSession(m, now); !ok || !s.Contains(now) {
@@ -588,7 +608,11 @@ func (e *Engine) watchMarket(ctx context.Context, now time.Time, mkt market, sta
 		sort.Strings(symbols)
 		flags := map[string][]string{}
 		for _, s := range stalled {
-			if q := mkt.quotes[s]; q.Market == m {
+			q := mkt.quotes[s]
+			if q.Market != m {
+				continue
+			}
+			if _, quoted := e.standIn(ctx, now, s, q, account, nil); !quoted {
 				flags[s] = append(flags[s], FlagStall)
 			}
 		}
