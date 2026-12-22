@@ -117,6 +117,17 @@ func (p *positions) apply(f fill) {
 	}
 }
 
+// writeOff drops the holding of symbol at nothing, its cost a realized loss of at's trading day (a
+// delisted stock without a price, delistingPrice).
+func (p *positions) writeOff(symbol string, at time.Time) {
+	l := p.lots[symbol]
+	if l == nil || l.qty == 0 {
+		return
+	}
+	p.realized[tradingDay(at)] -= l.cost
+	l.qty, l.cost, l.local = 0, 0, 0
+}
+
 // held is the shares of symbol held.
 func (p *positions) held(symbol string) float64 {
 	if p == nil || p.lots[symbol] == nil {

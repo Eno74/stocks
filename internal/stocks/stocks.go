@@ -222,6 +222,15 @@ var stockSymbolRe = regexp.MustCompile(`^[0-9A-Z][0-9A-Z.\-]{0,11}$`)
 
 var krSymbolRe = regexp.MustCompile(`^[0-9][0-9A-Z]{5}$`)
 
+// SymbolMarket is the market of a symbol of Toss's form: "KR" for a 6-character domestic code, "US"
+// for a ticker; false for anything else.
+func SymbolMarket(symbol string) (string, bool) {
+	if !stockSymbolRe.MatchString(symbol) {
+		return "", false
+	}
+	return stockMarketOf(symbol), true
+}
+
 func stockMarketOf(symbol string) string {
 	if krSymbolRe.MatchString(symbol) {
 		return "KR"

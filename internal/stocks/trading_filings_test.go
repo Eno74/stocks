@@ -334,3 +334,54 @@ func TestPriceGrades(t *testing.T) {
 		t.Fatal("a US symbol without a universe has no grade of its own past")
 	}
 }
+
+// The point-in-time grades rank each day among that day's members: a stock that joins later (from
+// bars the store does not have) is placed among them before, without moving the members' grades, and
+// moves them once it is a member.
+func TestPointInTimeGrades(t *testing.T) {
+	ctx := context.Background()
+	s, _ := thesesTestServer(t)
+	dates := gradeDays(time.Date(2027, 1, 29, 0, 0, 0, 0, time.UTC), 420)
+	var members []string
+	for k := range 12 {
+		symbol := fmt.Sprintf("9G%04d", k)
+		members = append(members, symbol)
+		insertCandles(t, s, symbol, trendCandles(dates, 0.0002*float64(k-6), float64(k)))
+	}
+	var later []PriceBar
+	for _, c := range trendCandles(dates, 0.003, 0.5) { // far ahead of the members
+		later = append(later, PriceBar{Date: c.date, Open: c.close, Close: c.close, Volume: 1000})
+	}
+	joins := dates[350]
+	with := PointInTimeUniverse{Symbols: append(slices.Clone(members), "9F0003"), Bars: map[string][]PriceBar{"9F0003": later},
+		Member: func(symbol, date string) bool { return symbol != "9F0003" || date >= joins }}
+	without := PointInTimeUniverse{Symbols: members, Member: func(string, string) bool { return true }}
+	got, err := s.PointInTimeGrades(ctx, append(slices.Clone(members), "9F0003"), with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alone, err := s.PointInTimeGrades(ctx, members, without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := got["9G0011"]
+	if len(top) < 100 || len(top) != len(alone["9G0011"]) || len(got["9F0003"]) != len(top) {
+		t.Fatalf("%d, %d and %d grades", len(top), len(alone["9G0011"]), len(got["9F0003"]))
+	}
+	moved := false
+	for i, g := range top {
+		before := alone["9G0011"][i]
+		if g.Date < joins && g != before {
+			t.Fatalf("on %s, before the outsider joins, the top member's grade %+v differs from %+v without it", g.Date, g, before)
+		}
+		if out := got["9F0003"][i]; out.Score < 1-1.0/24 || out.Grade != 2 {
+			t.Fatalf("on %s the outsider ahead of every member is graded %+v", out.Date, out)
+		}
+		if g.Date >= joins && before.Score == 1 && g.Score < 1 {
+			moved = true
+		}
+	}
+	if !moved {
+		t.Fatal("the member that joined never moved the top member's score")
+	}
+}

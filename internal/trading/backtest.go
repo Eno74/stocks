@@ -92,6 +92,14 @@ type BacktestData struct {
 	// Synthetic are stand-in histories by symbol, read in place of the stored bars and closes up to
 	// their last dates (withSynthetic).
 	Synthetic map[string]Synthetic
+	// Members are, for a point-in-time pool (docs/trading.md 11 '시점별 종목 범위'), the market-local
+	// dates each stock of Pool was a member of its market's universe; a week's pick reads only the
+	// members of its day. Nil: every stock of Pool is a member throughout (today's universe).
+	Members map[string][]Span
+	// Delisted are the market-local dates stocks stopped being listed on (the first day without a
+	// listing): a holding of one is sold at the first tick of its market from that day on
+	// (delistingPrice).
+	Delisted map[string]string
 }
 
 // Synthetic is a stand-in history of a symbol for a time its stored one lacks (docs/trading.md 11 '가상
@@ -173,6 +181,40 @@ func withSynthetic(data BacktestData, symbols []string) (BacktestData, []Synthet
 	return data, spans, nil
 }
 
+// Span is a stretch of market-local dates from From up to To, To itself not included; To "" leaves it
+// open.
+type Span struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// MemberOn reports whether date falls in one of spans.
+func MemberOn(spans []Span, date string) bool {
+	return slices.ContainsFunc(spans, func(s Span) bool { return s.From <= date && (s.To == "" || date < s.To) })
+}
+
+// delistGap is how long before its delisting a stock's last bar may be for that close to price the
+// holding: a later bar is the last of its trading, liquidation trading (KRX 정리매매) included, and a
+// merger or a tender pays about that price. A stock halted longer and then delisted without
+// liquidation trading in the bars is written off.
+const delistGap = 60 * 24 * time.Hour
+
+// delistingPrice is what a holding of a stock delisted on date (market-local) with bars (oldest first)
+// is sold at: the close of its last bar before date, or nothing when that bar is more than delistGap
+// before date or there is none.
+func delistingPrice(bars []Bar, date string) float64 {
+	j := sort.Search(len(bars), func(i int) bool { return bars[i].Date >= date }) - 1
+	if j < 0 {
+		return 0
+	}
+	last, err1 := time.Parse(shared.DateLayout, bars[j].Date)
+	end, err2 := time.Parse(shared.DateLayout, date)
+	if err1 != nil || err2 != nil || end.Sub(last) > delistGap {
+		return 0
+	}
+	return bars[j].Close
+}
+
 // backtestReferences are the stored indices a backtest's market checks read, by market: the KRX
 // indices the engine reads, and the S&P 500 itself for the SPY the engine reads.
 var backtestReferences = map[string][]string{"KR": {"KOSPI", "KOSDAQ"}, "US": {"SPX"}}
@@ -247,15 +289,28 @@ type BacktestResult struct {
 	Universe      *UniverseResult    `json:"universe,omitempty"`
 	Synthetic     []SyntheticSpan    `json:"synthetic,omitempty"`
 	// Stops are the holdings the run's stop sold (StopRule), oldest first; nil without a stop.
-	Stops []StopOut `json:"stops,omitempty"`
+	Stops    []StopOut         `json:"stops,omitempty"`
+	Delisted []DelistedHolding `json:"delisted,omitempty"`
 }
 
 // UniverseResult is what a rule picked for a stocks sleeve over a backtest: how many weeks it picked
-// on, the picks a week on average, and how many weeks each stock was picked.
+// on, the picks and the stocks of the pool with bars it picked from a week on average, and how many
+// weeks each stock was picked.
 type UniverseResult struct {
 	Weeks     int            `json:"weeks"`
 	MeanPicks float64        `json:"meanPicks"`
+	MeanPool  float64        `json:"meanPool"`
 	Picked    map[string]int `json:"picked"`
+}
+
+// DelistedHolding is a holding a delisting sold: the market-local date of the tick, the sleeve, the
+// symbol, its shares and the price a share went at in its currency (0: written off).
+type DelistedHolding struct {
+	Date   string  `json:"date"`
+	Sleeve string  `json:"sleeve"`
+	Symbol string  `json:"symbol"`
+	Shares float64 `json:"shares"`
+	Price  float64 `json:"price"`
 }
 
 // AdjustResult is what the adjuster of a run's new buys did (nil without one): each signal it gave a
@@ -390,8 +445,9 @@ type backtest struct {
 	gainsTaxes float64
 	// The stop (StopRule): barred is until when a symbol a stop sold is not bought again, stops the
 	// holdings sold.
-	barred map[string]time.Time
-	stops  []StopOut
+	barred   map[string]time.Time
+	stops    []StopOut
+	delisted []DelistedHolding
 }
 
 // holding is the benchmark: shares of one symbol and the won beside them.
@@ -769,6 +825,9 @@ func (b *backtest) tick(ctx context.Context, market string, t time.Time) error {
 		b.started = t
 	}
 	b.credit(market, t)
+	if err := b.delist(ctx, market, t); err != nil {
+		return err
+	}
 	quotes := map[string]Quote{}
 	for symbol := range b.data.Prices {
 		if q, ok := b.quote(symbol, market, t); ok {
@@ -1054,9 +1113,17 @@ func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Noti
 		b.week, b.picks = week, map[string][]string{}
 		pool := make(map[string]PriceHistory, len(b.data.Pool))
 		for _, symbol := range b.data.Pool {
-			if ph, ok := b.data.Prices[symbol]; ok {
-				pool[symbol] = ph
+			ph, ok := b.data.Prices[symbol]
+			if !ok {
+				continue
 			}
+			if b.data.Members != nil {
+				loc, _ := locationOf(ph.Market)
+				if !MemberOn(b.data.Members[symbol], t.In(loc).Format(shared.DateLayout)) {
+					continue
+				}
+			}
+			pool[symbol] = ph
 		}
 		for _, s := range b.cfg.Sleeves {
 			j, ok := s.Strategy.(Stocks)
@@ -1071,6 +1138,7 @@ func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Noti
 			}
 			n := float64(b.universe.Weeks)
 			b.universe.MeanPicks = (b.universe.MeanPicks*n + float64(len(b.picks[s.ID]))) / (n + 1)
+			b.universe.MeanPool = (b.universe.MeanPool*n + float64(len(pool))) / (n + 1)
 			b.universe.Weeks++
 		}
 	}
@@ -1088,6 +1156,43 @@ func (b *backtest) repick(t time.Time, grades map[string][]Grade, notices []Noti
 		j.Candidates = UniverseView{Picks: b.picks[s.ID]}.candidates(*j.Pool, held)
 		b.cfg.Sleeves[i].Strategy = j
 	}
+}
+
+// delist sells, at a tick of market on or after a stock's delisting date, every sleeve's holding of
+// that market's delisted stocks at delistingPrice, as an ordinary sale of the tick (0.1% worse,
+// commission and transaction tax), before the strategies decide; a holding priced at nothing is
+// written off without an order.
+func (b *backtest) delist(ctx context.Context, market string, t time.Time) error {
+	if len(b.data.Delisted) == 0 {
+		return nil
+	}
+	loc, _ := locationOf(market)
+	today := t.In(loc).Format(shared.DateLayout)
+	for _, s := range b.cfg.Sleeves {
+		book := b.books[s.ID]
+		var gone []string
+		for symbol, l := range book.lots {
+			if date, ok := b.data.Delisted[symbol]; ok && l.qty > 0 && date <= today && b.data.Prices[symbol].Market == market {
+				gone = append(gone, symbol)
+			}
+		}
+		slices.Sort(gone)
+		for _, symbol := range gone {
+			ph, shares := b.data.Prices[symbol], book.held(symbol)
+			price := delistingPrice(ph.Bars, b.data.Delisted[symbol])
+			b.delisted = append(b.delisted, DelistedHolding{Date: today, Sleeve: s.ID, Symbol: symbol, Shares: shares, Price: price})
+			if !(price > 0) {
+				book.writeOff(symbol, t)
+				continue
+			}
+			target := Target{Symbol: symbol, Kind: TargetQuantity, Evidence: map[string]float64{"delisted": 1}}
+			q := Quote{Market: ph.Market, Currency: ph.Currency, Price: price, At: t}
+			if err := b.fill(ctx, t, s, target, q, -shares); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // adjustment asks the run's adjuster for the adjustment of sleeve's new buys on snap, as the engine
@@ -1317,7 +1422,7 @@ func (b *backtest) result(symbols []string, from time.Time) BacktestResult {
 	r.Return = r.Equity/r.Capital - 1
 	r.CAGR, r.MaxDrawdown, r.Volatility = curve(r.Capital, b.equity, years)
 	r.Sharpe, r.Sortino, r.Calmar = ratios(r.Capital, b.equity, years, r.CAGR, r.MaxDrawdown)
-	r.Universe = b.universe
+	r.Universe, r.Delisted = b.universe, b.delisted
 	if r.Rebalances == nil {
 		r.Rebalances = []string{}
 	}

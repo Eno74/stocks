@@ -279,6 +279,69 @@ func (s *Server) PriceGrades(ctx context.Context, symbols []string, from string)
 	return out, nil
 }
 
+// PointInTimeUniverse is a backtest's grade universe as it was on each day (docs/trading.md 11 '시점별
+// 종목 범위'): the stocks that were ever members, whether one was a member of its market's universe on
+// a market-local date, and the daily bars of stocks the store has no candles of (delisted ones, or
+// ones never collected), oldest first.
+type PointInTimeUniverse struct {
+	Symbols []string
+	Member  func(symbol, date string) bool
+	Bars    map[string][]PriceBar
+}
+
+// PointInTimeGrades is PriceGrades among the members of each day: on every trading day of symbols,
+// each market's cross-section is that day's members of u, and a symbol that is not a member that day
+// is placed among them without moving them (scoreDayAmong). A stock's candles are the stored ones, or
+// u's bars when none are stored. The grades of every day, oldest first, by symbol.
+func (s *Server) PointInTimeGrades(ctx context.Context, symbols []string, u PointInTimeUniverse) (map[string][]TradingGrade, error) {
+	asked := uniqueSymbols(symbols)
+	groups := map[string][]*gradeSeries{}
+	own := map[*gradeSeries]bool{}
+	for _, sym := range uniqueSymbols(append(slices.Clone(asked), u.Symbols...)) {
+		candles, err := loadGradeCandles(ctx, s.db, sym, "")
+		if err != nil {
+			return nil, err
+		}
+		if len(candles) == 0 {
+			for _, b := range u.Bars[sym] {
+				candles = append(candles, gradeCandle{date: b.Date, high: max(b.Open, b.Close), close: b.Close, volume: b.Volume})
+			}
+		}
+		se, err := newGradeSeries(sym, candles, nil, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		market := stockMarketOf(sym)
+		groups[market] = append(groups[market], se)
+		if slices.Contains(asked, sym) {
+			own[se] = true
+		}
+	}
+	var days []int
+	for se := range own {
+		days = append(days, se.days...)
+	}
+	slices.Sort(days)
+	days = slices.Compact(days)
+	out := map[string][]TradingGrade{}
+	prev := map[*gradeSeries]*int{}
+	for _, day := range days {
+		date := dayDate(day)
+		for _, market := range []string{"KR", "US"} {
+			group := groups[market]
+			for se, r := range scoreDayAmong(group, day, func(k int) bool { return u.Member(group[k].symbol, date) }) {
+				if !own[se] {
+					continue
+				}
+				g := applyHysteresis(r.score, prev[se])
+				prev[se] = &g
+				out[se.symbol] = append(out[se.symbol], TradingGrade{Date: date, Grade: g, Score: r.score})
+			}
+		}
+	}
+	return out, nil
+}
+
 // DailyClose is one stored Yahoo close of a symbol, adjusted for splits and dividends: its
 // market-local date ('YYYY-MM-DD') and adj_close.
 type DailyClose struct {

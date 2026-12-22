@@ -532,6 +532,78 @@ func TestBacktestStandIns(t *testing.T) {
 	}
 }
 
+// A delisted holding is sold at the first tick from its delisting on, at the close of its last bar, as
+// an ordinary sale; one whose last bar is too long before the delisting is written off without an
+// order.
+func TestBacktestDelisting(t *testing.T) {
+	data := madeUpData(t, "2023-03-01", "2023-06-30", madeUpSymbol{"9C0002", "KR", 5_000, 0})
+	data.Prices["9C0001"] = PriceHistory{Market: "KR", Currency: "KRW", Bars: []Bar{
+		{Date: "2023-03-06", Open: 10_000, Close: 10_050}, {Date: "2023-03-07", Open: 10_100, Close: 10_200}}}
+	data.Delisted = map[string]string{"9C0001": "2023-03-18"}
+	cfg := BacktestConfig{Sleeves: []Sleeve{{ID: "s", Weight: 1, PositionWeight: 1, Strategy: script{"2023-03-06": 10}}},
+		Capital: 1_000_000, From: "2023-03-01", To: "2023-03-31", Costs: Costs{FeeKR: 0.001, SellTaxKR: 0.002}}
+	near := func(what string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-6 {
+			t.Errorf("%s = %.6f, want %.6f", what, got, want)
+		}
+	}
+	res, err := Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buy, sale := 10*10_010.0, 10*10_200*0.999
+	near("equity", res.Equity, 1_000_000+sale-buy-buy*0.001-sale*0.001-sale*0.002)
+	want := []DelistedHolding{{Date: "2023-03-20", Sleeve: "s", Symbol: "9C0001", Shares: 10, Price: 10_200}}
+	if !reflect.DeepEqual(res.Delisted, want) || res.Orders != 2 {
+		t.Errorf("delisted %+v, orders %d", res.Delisted, res.Orders)
+	}
+
+	data.Delisted["9C0001"] = "2023-05-10"
+	cfg.To = "2023-05-31"
+	res, err = Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near("equity written off", res.Equity, 1_000_000-buy-buy*0.001)
+	want = []DelistedHolding{{Date: "2023-05-10", Sleeve: "s", Symbol: "9C0001", Shares: 10}}
+	if !reflect.DeepEqual(res.Delisted, want) || res.Orders != 1 {
+		t.Errorf("written off: delisted %+v, orders %d", res.Delisted, res.Orders)
+	}
+}
+
+// A point-in-time pool picks each week among that week's members only.
+func TestBacktestPicksMembersOnly(t *testing.T) {
+	data := madeUpData(t, "2023-01-02", "2023-06-30", madeUpSymbol{"9C0001", "KR", 10_000, 0}, madeUpSymbol{"9C0002", "KR", 20_000, 0})
+	data.Pool = []string{"9C0001", "9C0002"}
+	data.Grades, data.Filings = map[string][]Grade{}, map[string]FilingCover{}
+	for grade, symbol := range map[int]string{1: "9C0001", 2: "9C0002"} {
+		for _, bar := range data.Prices[symbol].Bars {
+			data.Grades[symbol] = append(data.Grades[symbol], Grade{Date: bar.Date, Grade: grade, Score: 0.4 + 0.2*float64(grade)})
+		}
+		data.Filings[symbol] = FilingCover{From: "2022-01-03", Company: true}
+	}
+	cfg := BacktestConfig{Sleeves: []Sleeve{{ID: "stocks", Weight: 1, PositionWeight: 0.25,
+		Strategy: Stocks{Max: 1, MinGrade: 1, VetoDays: 30, Before: 7, After: 3, Pool: &UniverseRule{Size: 1, MaxPrice: 1e9}}}},
+		Capital: 1_000_000, From: "2023-03-01", To: "2023-04-28"}
+	res, err := Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := res.Universe; u.Weeks != 9 || !reflect.DeepEqual(u.Picked, map[string]int{"9C0002": 9}) || u.MeanPool != 2 {
+		t.Fatalf("today's pool: %+v", u)
+	}
+	data.Members = map[string][]Span{"9C0001": {{From: "2022-01-03"}}, "9C0002": {{From: "2023-04-01"}}}
+	res, err = Backtest(context.Background(), backtestLedger(t), cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := res.Universe; u.Weeks != 9 || !reflect.DeepEqual(u.Picked, map[string]int{"9C0001": 5, "9C0002": 4}) ||
+		math.Abs(u.MeanPool-13.0/9) > 1e-9 {
+		t.Fatalf("point-in-time pool: %+v", u)
+	}
+}
+
 // A run refuses a span, capital or symbol it cannot replay.
 func TestBacktestRefuses(t *testing.T) {
 	data := madeUpData(t, "2023-01-02", "2023-03-31", madeUpSymbol{"9C0001", "KR", 10_000, 0}, madeUpSymbol{"CUS", "US", 10, 0})
