@@ -34,10 +34,7 @@ const (
 // markets' grades of the signal are stored before the month starts and no later grade moves it) and
 // picks the first Max whose grade is MinGrade or better. A pick is bought at cost up to its share of
 // the sleeve's capital, 1/Max of it and at most PositionWeight; a ranked holding that is no pick is
-// sold; nothing else trades in the month. A pick held in no share whose one share costs more than its
-// share buys one share, best rank first, once the other picks took their shares, when the share fits
-// in what is left of the sleeve's capital (less the vetoed picks' shares and the leftover) and under
-// PositionWeight.
+// sold; nothing else trades in the month.
 //
 // A veto blocks only the entry of a pick, never its place in the ranking or a sale: an adverse filing
 // (a Notice of an adverse kind) in the last VetoDays days, a results release in the last After days or
@@ -65,14 +62,14 @@ type Stocks struct {
 
 func (j Stocks) Name() string { return "stocks" }
 
-// Version is 3, plus 1 for a sleeve whose candidates a rule picks, so its signals stay apart from those
-// of the watchlist's candidates; 1 and 2 were the same before a pick dearer than its share bought one
-// share.
+// Version is 5, plus 1 for a sleeve whose candidates a rule picks, so its signals stay apart from those
+// of the watchlist's candidates. Versions 3 and 4 also bought one share dearer than a pick's share; 1
+// and 2 decided as now.
 func (j Stocks) Version() int {
 	if j.Pool != nil {
-		return 4
+		return 6
 	}
-	return 3
+	return 5
 }
 
 func (j Stocks) Symbols() []string { return append([]string{}, j.Candidates...) }
@@ -218,10 +215,6 @@ func (j Stocks) Decide(s Snapshot) Decision {
 
 	perName := s.Capital * math.Min(s.PositionWeight, 1/float64(j.Max))
 	room := s.Capital - s.sleeveCost()
-	// reserved is the won the vetoed picks' shares wait on; dear are the ranks of the picks held in no
-	// share whose one share costs more than a pick's share, best first.
-	reserved := 0.0
-	var dear []int
 	vetoes := map[string]int{}
 	for _, rank := range picks {
 		p := ranks[rank-1]
@@ -231,41 +224,20 @@ func (j Stocks) Decide(s Snapshot) Decision {
 		}
 		if why := j.veto(s, p.symbol, q); why != "" {
 			vetoes[why]++
-			reserved += math.Max(0, perName-s.Cost[p.symbol])
 			continue
 		}
-		price, ok := s.wonPrice(p.symbol)
+		ev := evidence(rank, p.grade)
+		ev["picks"] = float64(len(picks))
+		t, leftover, ok := topUp(s, p.symbol, math.Min(perName, s.Cost[p.symbol]+math.Max(0, room)), ev)
 		if !ok {
 			return Decision{Rest: "no quote", Partial: true}
 		}
-		if s.Holdings[p.symbol] <= 0 && price > perName {
-			dear = append(dear, rank)
-			continue
-		}
-		ev := evidence(rank, p.grade)
-		ev["picks"] = float64(len(picks))
-		t, leftover, _ := topUp(s, p.symbol, math.Min(perName, s.Cost[p.symbol]+math.Max(0, room)), ev)
 		d.Leftover += leftover
 		if t != nil {
 			d.Targets = append(d.Targets, *t)
+			price, _ := s.wonPrice(p.symbol)
 			room -= (t.Value - s.Holdings[p.symbol]) * price
 		}
-	}
-	// A dear pick buys one share, best rank first, when it fits in the won the other picks leave (less
-	// what the vetoed picks wait on and what is already left over to the sweep sleeve) and under the
-	// sleeve's position cap; otherwise its share is left over.
-	for _, rank := range dear {
-		p := ranks[rank-1]
-		price, _ := s.wonPrice(p.symbol)
-		if free := room - reserved - d.Leftover; price > free || price > s.PositionWeight*s.Capital {
-			d.Leftover += math.Max(0, math.Min(perName, free))
-			continue
-		}
-		ev := evidence(rank, p.grade)
-		ev["picks"] = float64(len(picks))
-		ev["budget_krw"], ev["cost_krw"], ev["price_krw"] = perName, 0, price
-		d.Targets = append(d.Targets, Target{Symbol: p.symbol, Kind: TargetQuantity, Value: 1, Evidence: ev})
-		room -= price
 	}
 	var rests []string
 	switch {

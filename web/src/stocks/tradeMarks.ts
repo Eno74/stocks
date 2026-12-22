@@ -172,18 +172,14 @@ function ruleOf(fill: TradingFill): { rule: string; facts: string[] } {
       };
     }
     case 'stocks': {
-      const { month_end: end, rank, grade, score, picks, budget_krw: budget, price_krw: price } = ev;
+      const { month_end: end, rank, grade, score, picks, budget_krw: budget } = ev;
       const graded = [
         grade === undefined ? null : `등급 ${gradeText(grade)}`,
         score === undefined ? null : `점수 ${formatFixed(score, 2)}`,
       ].filter((s) => s !== null).join(', ');
       const facts = end === undefined ? [] : [`월말 ${dateOf(end)} 등급 순위${graded === '' ? '' : `(${graded})`}`];
       if (!buy) return { rule: `등급 순위 ${rank ?? '?'}위로 고른 종목에서 빠짐`, facts };
-      if (budget !== undefined && price !== undefined && price > budget) {
-        facts.push(`1주 ${formatKrw(price)}가 종목 몫 ${formatKrw(budget)}보다 비싸 남은 돈으로 1주`);
-      } else if (budget !== undefined) {
-        facts.push(`종목 몫 ${formatKrw(budget)}까지`);
-      }
+      if (budget !== undefined) facts.push(`종목 몫 ${formatKrw(budget)}까지`);
       return { rule: `등급 순위 ${rank ?? '?'}위${picks === undefined ? '' : `, 고른 ${picks}종목 중 하나`}`, facts };
     }
     default:

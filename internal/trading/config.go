@@ -59,10 +59,8 @@ var symbolRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.\-]{0,11}$`)
 // The first sleeve mix (docs/trading.md 9), the owner's choice of 2026-12-20, and its defaults: each
 // sleeve kind's symbols, the accumulation's day and installments, the stocks sleeve's rules, and each
 // kind's position weight within its sleeve (one ETF may fill a sleeve; one stock at most 0.2 of the
-// drift sleeve; in the stocks sleeve one share of a stock may cost up to what is left of the sleeve, so
-// its strategy's own share of a pick is the cap, the owner's choice of 2026-12-21). The stocks sleeve
-// joined the default mix with 0.10 out of the cash sleeve's weight (the owner's choice of 2026-12-21,
-// after its backtest met the owner's bar).
+// drift sleeve and 0.25 of the stocks sleeve). The stocks sleeve joined the default mix with 0.10 out
+// of the cash sleeve's weight (the owner's choice of 2026-12-21, after its backtest met the owner's bar).
 const (
 	defaultSleeves         = "dca:0.55,cash:0.15,momentum:0.15,drift:0.05,stocks:0.10"
 	defaultDCASymbol       = "360750"        // TIGER 미국S&P500
@@ -136,7 +134,7 @@ var overseasListings = map[string]bool{
 	"453850": true, // ACE 미국30년국채액티브(H)
 }
 
-var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "stocks": 1}
+var sleevePositionWeight = map[string]float64{"dca": 1, "cash": 1, "momentum": 1, "drift": 0.2, "stocks": 0.25}
 
 // etfKinds are the sleeve kinds that hold ETFs (docs/trading.md 9): a KRX sale of theirs pays no
 // transaction tax.
@@ -413,10 +411,9 @@ func BacktestSleeves(strategy string, watch []string) ([]Sleeve, []string, error
 	return sleeves, problems, nil
 }
 
-// PricePools sets the share price limit of each stocks sleeve whose candidates a rule picks: the most
-// one stock may be of the sleeve at capital won of trading capital (the sleeve's weight of it, times its
-// position weight), so a picked stock is one whose share the sleeve can buy when enough of it is left
-// (the strategy checks what is left at each buy; the pick is shared by the books).
+// PricePools sets the share price limit of each stocks sleeve whose candidates a rule picks: its
+// share of a stock at capital won of trading capital (the sleeve's weight of it, times the smaller of
+// its position weight and 1/Max), so a picked stock is one it can buy a share of.
 func PricePools(sleeves []Sleeve, capital float64) {
 	for i, s := range sleeves {
 		j, ok := s.Strategy.(Stocks)
@@ -424,7 +421,7 @@ func PricePools(sleeves []Sleeve, capital float64) {
 			continue
 		}
 		rule := *j.Pool
-		rule.MaxPrice = math.Floor(capital * s.Weight * s.PositionWeight)
+		rule.MaxPrice = math.Floor(capital * s.Weight * math.Min(s.PositionWeight, 1/float64(max(j.Max, 1))))
 		j.Pool = &rule
 		sleeves[i].Strategy = j
 	}

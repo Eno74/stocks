@@ -615,7 +615,7 @@ func TestSleevesFromEnv(t *testing.T) {
 			{"cash", 0.15, 1, true, []string{"153130"}},
 			{"momentum", 0.15, 1, false, []string{"069500", "379800", "153130"}},
 			{"drift", 0.05, 0.2, false, []string{}},
-			{"stocks", 0.10, 1, false, []string{"A000009", "XXXX"}},
+			{"stocks", 0.10, 0.25, false, []string{"A000009", "XXXX"}},
 		}},
 		{name: "without the stocks sleeve", env: map[string]string{"STOCKS_TRADING_SLEEVES": "dca:0.55,cash:0.25,momentum:0.15,drift:0.05"}, want: []sleeve{
 			{"dca", 0.55, 1, false, []string{"360750"}},

@@ -76,16 +76,16 @@ describe('why a fill happened', () => {
       .toBe('고른 종목이 없는 칸을 현금 ETF로 채움(고른 종목 1개)');
   });
 
-  it('says what held a stocks pick back: the veto of other picks, the reviewer, the cut to one share', () => {
+  it('says what held a stocks pick back: the veto of other picks, the reviewer', () => {
     const r = fillReason(fill({ review: { symbol: 'X', verdict: 'pass', reason: '특이 사항 없음', at: '2026-12-01T00:00:00Z' } }, {
-      signal: signal({ strategy: 'stocks', evidence: { month_end: 20261130, rank: 1, grade: 2, score: 0.91, picks: 2, budget_krw: 50_000,
+      signal: signal({ strategy: 'stocks', evidence: { month_end: 20261130, rank: 1, grade: 2, score: 0.91, picks: 2, budget_krw: 100_000,
         price_krw: 56_785 }, note: { rest: '1 of 2 picks wait on a veto (earnings 1, filings unread 1); 1 holdings without a grade or filings are held',
         held: 0, want: 1, shares: 1, order: 1 } }),
     }));
     expect(r.sleeve).toBe('종목 판단');
     expect(r.rule).toBe('등급 순위 1위, 고른 2종목 중 하나');
     expect(r.facts).toEqual([
-      '월말 2026-11-30 등급 순위(등급 +2, 점수 0.91)', '1주 56,785원가 종목 몫 50,000원보다 비싸 남은 돈으로 1주', '보유 0주 → 목표 1주',
+      '월말 2026-11-30 등급 순위(등급 +2, 점수 0.91)', '종목 몫 100,000원까지', '보유 0주 → 목표 1주',
       '평가자 통과: 특이 사항 없음',
     ]);
     expect(r.blocked).toEqual(['고른 2종목 중 1종목은 거부권으로 진입 보류(실적 발표 전후 1, 공시를 읽지 못함 1)', '등급·공시가 없는 보유 1종목은 그대로 둠']);

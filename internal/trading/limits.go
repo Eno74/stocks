@@ -35,7 +35,7 @@ var limitKeys = map[string]bool{
 // (docs/trading.md 5): the owner's paper capital of 5,000,000 won, one order at most 10% of it, and the
 // values the auto-trading report proposed, except the position weight: 0.6 lets the accumulation
 // sleeve (55%) hold its one ETF, and each sleeve sets its own (Sleeve.PositionWeight; 0.2 for the
-// drift sleeve). One window margin serves both markets, so its close is the larger of the
+// sleeve of single stocks). One window margin serves both markets, so its close is the larger of the
 // proposals (15 minutes: KRX stops at 15:05, NYSE at 15:45).
 var PaperDefaults = map[string]float64{
 	LimitCapitalKRW: 5_000_000, LimitOrderAmountKRW: 500_000, LimitPositionWeight: 0.6, LimitPriceBand: 0.02,
