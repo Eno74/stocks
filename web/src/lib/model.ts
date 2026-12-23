@@ -381,7 +381,8 @@ export interface TradingSignal {
  * What the engine saw around an order (docs/trading.md 8 '화면 API'): the strategy's English reason to hold still in whole
  * or part that check (`rest`, a veto of other picks, the credit rule), the sleeve's shares held, those the target asked
  * (`want`) and those after the adjustment of new buys (`shares`), the order's shares before the risk check (`order`, cut
- * to the order amount limit), and the adjustment (`multiplier`, `source`) when it cut the new buys.
+ * to the order amount limit), the adjustment (`multiplier`, `source`) when it cut the new buys, and for an order that takes
+ * the place of ones that day left unfilled how many they are (`reprice`) and the first one's limit price (`first`).
  */
 export interface TradingSignalNote {
   rest?: string;
@@ -391,6 +392,8 @@ export interface TradingSignalNote {
   order: number;
   multiplier?: number;
   source?: string;
+  reprice?: number;
+  first?: number;
 }
 
 /** The reviewer's verdict on a candidate of the stocks sleeve (docs/trading.md 9 '평가 거부권'). */

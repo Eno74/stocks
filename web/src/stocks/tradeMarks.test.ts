@@ -102,6 +102,11 @@ describe('why a fill happened', () => {
     ]);
   });
 
+  it('tells an order that took the place of unfilled ones', () => {
+    const r = fillReason(fill({}, { signal: signal({ note: { held: 0, want: 10, shares: 10, order: 10, reprice: 2, first: 21_000 } }) }));
+    expect(r.blocked).toEqual(['앞 주문 2건이 체결되지 않아 지정가를 다시 매겨 냄(처음 21,000원)']);
+  });
+
   it('holds up without a signal, a note or values', () => {
     expect(fillReason(fill({}, { signal: undefined, sleeve: 'cash' }))).toEqual({ sleeve: 'cash', rule: '판단 기록 없음', facts: [], blocked: [] });
     expect(fillReason(fill({}, { side: 'sell', signal: signal({ strategy: 'stocks', evidence: null }) })).rule).toBe('설정 후보에서 빠진 종목 정리');

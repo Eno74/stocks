@@ -200,6 +200,9 @@ export function fillReason(fill: TradingFill): FillReason {
       const by = note.source === 'ewma' ? 'EWMA 변동성 축소' : `보정(${note.source ?? ''})`;
       blocked.push(`${by} ×${formatFixed(note.multiplier, 2)}: 목표 ${formatFixed(note.want, 0)}주 → ${formatFixed(note.shares, 0)}주`);
     }
+    if (note.reprice !== undefined && note.first !== undefined) {
+      blocked.push(`앞 주문 ${note.reprice}건이 체결되지 않아 지정가를 다시 매겨 냄(처음 ${priceText(note.first, intent.currency)})`);
+    }
     const step = Math.abs(note.shares - note.held);
     if (note.order < step) blocked.push(`주문 1건 한도로 ${formatFixed(step, 0)}주 중 ${formatFixed(note.order, 0)}주만 주문(나머지는 다음 주문)`);
     if (intent.quantity < note.order) {
