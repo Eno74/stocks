@@ -366,10 +366,15 @@ func replayRecord(res *ReplayResult, r DecisionRecord, cfg DecisionConfig, quote
 			// The line and the books of the check decided as recorded.
 			switch was := recorded[t.Symbol]; {
 			case was.Skip == skipBusy || was.Skip == skipUnmeasured || was.Skip == skipHalted || was.Skip == skipCash:
-				tr.Skip = was.Skip
+				tr.Skip, tr.Reprice = was.Skip, was.Reprice
 			case was.Check == nil:
 				tr.Skip = skipUnchecked
 			default:
+				if r := was.Reprice; r != nil {
+					q := quotes[t.Symbol]
+					o, _ := reprice(*tr.Order, r.First, q, was.Check.Orderbook, s.Now, wonPer(q.Currency, s.USDKRW), limits, account)
+					tr.Order, tr.Reprice = &o, r
+				}
 				v := recheck(*tr.Order, *was.Check, limits, account, universe, quotes[t.Symbol], s.Now, closes, guard, was.Verdict)
 				tr.Check, tr.Verdict = was.Check, &v
 			}

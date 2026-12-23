@@ -612,7 +612,7 @@ func (e *Engine) watchMarket(ctx context.Context, now time.Time, mkt market, sta
 			if q.Market != m {
 				continue
 			}
-			if _, quoted := e.standIn(ctx, now, s, q, account, nil); !quoted {
+			if _, quoted := e.standIn(ctx, now, s, q, account, &CheckRecord{}); !quoted {
 				flags[s] = append(flags[s], FlagStall)
 			}
 		}

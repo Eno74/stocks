@@ -1667,6 +1667,8 @@ func (e *Engine) decide(ctx context.Context, now time.Time, halt Halt, open []In
 // checked against its quote book (Engine.book), and the intent is written before the order is sent.
 // An order whose quote is too old is not sent this check, unless its quote book stands in for the quote
 // (Engine.standIn); the next check decides it anew, and the other symbols' orders go on.
+// An order in flight that has rested too long is asked to be canceled (Engine.cancelResting), and the one
+// that takes its place is priced at the quote book (reprice).
 // A dollar buy that passed the risk check goes on only when the account's dollars cover it
 // (Engine.funded): one they do not cover waits, and the next in line of its symbol is decided.
 func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []candidate, runs []ran, open []Intent,
@@ -1675,6 +1677,16 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		return nil
 	}
 	broker := e.name
+	unfilled, err := e.ledger.unfilled(ctx, broker, dayStart(now))
+	if err != nil {
+		return err
+	}
+	for i, c := range queue {
+		// The order that takes the place of one that did not fill keeps its place in line.
+		if unfilled[sleeveSymbol{c.sleeve.ID, c.target.Symbol}].pending(c.order.Side) {
+			queue[i].since = time.Time{}
+		}
+	}
 	sort.SliceStable(queue, func(i, j int) bool {
 		a, b := queue[i], queue[j]
 		if a.target.Symbol != b.target.Symbol {
@@ -1704,9 +1716,14 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 	var usd dollars
 	for qi, c := range queue {
 		tr := &runs[c.run].targets[c.slot]
+		key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
+		before := unfilled[key]
 		// The first in line of a symbol is decided; the others wait for it to settle.
 		if busy[c.target.Symbol] {
 			tr.Skip = skipBusy
+			if before.open != 0 && !e.firing[c.target.Symbol] {
+				tr.Reprice = e.cancelResting(ctx, now, halt, c, before, open, books, mkt, account, rows, counts, last)
+			}
 			continue
 		}
 		busy[c.target.Symbol] = true
@@ -1716,14 +1733,13 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 			continue
 		}
 		tr.Check = &CheckRecord{Sleeve: sleeveBook, Account: accountBook}
-		v := CheckSleeveOrder(c.order, sleeveBook, c.limits, accountBook, account)
-		key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
-		if v.waitsOnQuote() {
-			if age, ok := e.standIn(ctx, now, c.target.Symbol, c.quote, account, tr.Check); ok {
-				tr.Check.Sleeve.BookAge, tr.Check.Account.BookAge = &age, &age
-				v = CheckSleeveOrder(c.order, tr.Check.Sleeve, c.limits, tr.Check.Account, account)
-			}
+		if before.pending(c.order.Side) {
+			e.readBook(ctx, c.target.Symbol, tr.Check)
+			c.order, _ = reprice(c.order, before.first, c.quote, tr.Check.Orderbook, now, wonPer(c.order.Currency, mkt.usdkrw),
+				c.limits, account)
+			tr.Order, tr.Reprice = &c.order, &RepriceRecord{First: before.first, Orders: before.orders}
 		}
+		v := e.check(ctx, now, c, account, tr.Check)
 		if waits := v.waitsOnQuote(); waits != e.aged[key] {
 			if waits {
 				e.aged[key] = true
@@ -1739,7 +1755,7 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		cost := 0.0
 		if v.Outcome == RiskPass && c.order.Side == SideBuy && c.order.Currency == "USD" {
-			cost = v.Quantity * c.quote.Price
+			cost = v.Quantity * c.order.LimitPrice
 			if !e.funded(ctx, now, c, v.Quantity, cost, &usd) {
 				tr.Skip, tr.Check = skipCash, nil
 				busy[c.target.Symbol] = false
@@ -1766,7 +1782,11 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		tr.Verdict = &v
 		if v.Outcome != RiskWait {
-			in, err := e.record(ctx, now, c, v, signalNote(runs[c.run], *tr, c.order))
+			note := signalNote(runs[c.run], *tr, c.order)
+			if tr.Reprice != nil {
+				note.Reprice, note.First = tr.Reprice.Orders, tr.Reprice.First
+			}
+			in, err := e.record(ctx, now, c, v, note)
 			if err != nil {
 				return err
 			}
@@ -1976,23 +1996,32 @@ func (e *Engine) riskBooks(now time.Time, halt Halt, c candidate, open []Intent,
 	return sleeve, whole, true
 }
 
-// standIn reads the top of the book of symbol, whose quote q is too old, and reports whether it stands
-// in for a recent trade under account's quote age limit (Orderbook.standsIn), and its age. rec keeps
-// what was read; nil keeps nothing.
+// check is the risk check of c's order on the books of rec, for its sleeve and the account. When only the
+// quote's age keeps it, the symbol's quote book may stand in for the quote (Engine.standIn): rec keeps
+// what was read.
+func (e *Engine) check(ctx context.Context, now time.Time, c candidate, account Limits, rec *CheckRecord) RiskVerdict {
+	v := CheckSleeveOrder(c.order, rec.Sleeve, c.limits, rec.Account, account)
+	if v.waitsOnQuote() {
+		if age, ok := e.standIn(ctx, now, c.target.Symbol, c.quote, account, rec); ok {
+			rec.Sleeve.BookAge, rec.Account.BookAge = &age, &age
+			v = CheckSleeveOrder(c.order, rec.Sleeve, c.limits, rec.Account, account)
+		}
+	}
+	return v
+}
+
+// standIn reads the top of the book of symbol, whose quote q is too old, into rec and reports whether it
+// stands in for a recent trade under account's quote age limit (Orderbook.standsIn), and its age.
 func (e *Engine) standIn(ctx context.Context, now time.Time, symbol string, q Quote, account Limits, rec *CheckRecord) (float64, bool) {
 	maxAge, ok := account[LimitQuoteAgeSec]
 	if !ok || e.cfg.Orderbook == nil || q.Market != "KR" || !q.ETF {
 		return 0, false
 	}
-	top, err := e.cfg.Orderbook(ctx, symbol)
-	if err != nil {
-		log.Printf("trading: order book: %v", err)
+	e.readBook(ctx, symbol, rec)
+	if rec.Orderbook == nil {
 		return 0, false
 	}
-	if rec != nil {
-		rec.Book, rec.Orderbook, rec.BookAt = true, &top, e.now()
-	}
-	return top.standsIn(q, now, maxAge, e.cfg.Guard)
+	return rec.Orderbook.standsIn(q, now, maxAge, e.cfg.Guard)
 }
 
 // book reads the top of the book of c's symbol and checks c's order, as v (which passed) lets it be
@@ -2003,14 +2032,7 @@ func (e *Engine) standIn(ctx context.Context, now time.Time, symbol string, q Qu
 func (e *Engine) book(ctx context.Context, now time.Time, c candidate, v RiskVerdict, rec *CheckRecord) RiskVerdict {
 	o := c.order
 	o.Quantity = v.Quantity
-	if rec.Orderbook == nil {
-		if ob, err := e.cfg.Orderbook(ctx, o.Symbol); err != nil {
-			log.Printf("trading: order book: %v", err)
-		} else {
-			rec.Orderbook = &ob
-		}
-		rec.Book, rec.BookAt = true, e.now()
-	}
+	e.readBook(ctx, o.Symbol, rec)
 	b := CheckBook(o, rec.Orderbook, c.quote.ETF, now, e.cfg.Guard, !now.Add(tradeEvery).Before(c.closes))
 	key := sleeveSymbol{c.sleeve.ID, c.target.Symbol}
 	h, held := e.holds[key]

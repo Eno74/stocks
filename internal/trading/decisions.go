@@ -28,7 +28,7 @@ import (
 // DecisionCode is the version of the engine's decision code a record was written by: the order a target
 // asks for (plan.target), the adjustment of new buys and what the records keep. It goes up whenever
 // they change, so a replay tells a record of other code.
-const DecisionCode = 3
+const DecisionCode = 4
 
 // The retention of the decision ledger by default: about 1 MB a day with the default sleeves.
 const (
@@ -317,21 +317,23 @@ const (
 // (Want) and after the adjustment of new buys (Shares), the sleeve's holding, the order (also when a
 // halt or a market check refused it), why no order went to the risk check (Skip), the gates the engine
 // keeps (a standing risk rejection, the broker's hours, the market checks), the risk check's books
-// (Check) and verdict, and the intent written (0 for none). Quote is the target's quote when its
+// (Check) and verdict, the unfilled orders it goes on from (Reprice), and the intent written (0 for
+// none). Quote is the target's quote when its
 // symbol is no symbol of the strategy's.
 type TargetRecord struct {
-	Symbol     string       `json:"symbol"`
-	Want       float64      `json:"want"`
-	Shares     float64      `json:"shares"`
-	Held       float64      `json:"held,omitempty"`
-	Quote      *Quote       `json:"quote,omitempty"`
-	Order      *Order       `json:"order,omitempty"`
-	Skip       string       `json:"skip,omitempty"`
-	RejectedAt time.Time    `json:"rejectedAt,omitzero"`
-	Stopped    bool         `json:"stopped,omitempty"`
-	Check      *CheckRecord `json:"check,omitempty"`
-	Verdict    *RiskVerdict `json:"verdict,omitempty"`
-	Intent     int64        `json:"intent,omitempty"`
+	Symbol     string         `json:"symbol"`
+	Want       float64        `json:"want"`
+	Shares     float64        `json:"shares"`
+	Held       float64        `json:"held,omitempty"`
+	Quote      *Quote         `json:"quote,omitempty"`
+	Order      *Order         `json:"order,omitempty"`
+	Skip       string         `json:"skip,omitempty"`
+	RejectedAt time.Time      `json:"rejectedAt,omitzero"`
+	Stopped    bool           `json:"stopped,omitempty"`
+	Check      *CheckRecord   `json:"check,omitempty"`
+	Verdict    *RiskVerdict   `json:"verdict,omitempty"`
+	Reprice    *RepriceRecord `json:"reprice,omitempty"`
+	Intent     int64          `json:"intent,omitempty"`
 }
 
 // CheckRecord is what the risk check of an order read: the sleeve's and the account's books (their

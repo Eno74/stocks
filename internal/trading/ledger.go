@@ -229,6 +229,10 @@ type SignalNote struct {
 	Order      float64 `json:"order"`
 	Multiplier float64 `json:"multiplier,omitempty"`
 	Source     string  `json:"source,omitempty"`
+	// Reprice is how many orders before it the day left unfilled, which it takes the place of, and First
+	// the limit price of the first of them (reprice.go).
+	Reprice int     `json:"reprice,omitempty"`
+	First   float64 `json:"first,omitempty"`
 }
 
 // Intent is one order the executor decided for a sleeve.
