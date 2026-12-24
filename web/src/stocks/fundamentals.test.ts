@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getStockFundamentals } from './api.ts';
-import { fundamentalCell, fundamentalsBasis, fundamentalsNote } from './fundamentals.ts';
+import { fundamentalCell, fundamentalsBasis, fundamentalsNote, lossUnknown } from './fundamentals.ts';
 import type { FundamentalsSnapshot, StockFundamentals } from './model.ts';
 
 const snapshot: FundamentalsSnapshot = {
   date: '2026-11-23', currency: 'KRW', price: 70000, shares: 1000, marketCap: 70_000_000, eps: -500, bps: 20000, dps: 1400,
   per: null, pbr: 3.5, dividendYield: 2, roe: -2.5, foreignRate: null, period: '2025', quoteSource: 'kis',
-  statementSource: 'dart', dividendSource: 'dart', missing: { per: 'deficit', foreignRate: 'no-data' },
+  statementSource: 'dart', dividendSource: 'dart', incomeEnd: null, missing: { per: 'deficit', foreignRate: 'no-data' },
 };
 
 function answer(latest: FundamentalsSnapshot | null, over: Partial<StockFundamentals> = {}): StockFundamentals {
@@ -20,7 +20,7 @@ describe('fundamentals', () => {
     const data = answer(snapshot);
     expect(fundamentalCell(data, 'pbr')).toEqual({ text: '3.5배', reason: null });
     expect(fundamentalCell(data, 'dividendYield')).toEqual({ text: '2.00%', reason: null });
-    expect(fundamentalCell(data, 'per')).toEqual({ text: '—', reason: '적자' });
+    expect(fundamentalCell(data, 'per')).toEqual({ text: '적자', reason: null });
     expect(fundamentalCell(data, 'foreignRate')).toEqual({ text: '—', reason: '자료 없음' });
     expect(fundamentalCell(null, 'per')).toEqual({ text: '…', reason: null });
   });
@@ -43,6 +43,19 @@ describe('fundamentals', () => {
     expect(fundamentalsBasis(snapshot)).toEqual({ per: '2025년 실적', pbr: '2025년 말', dividendYield: '2025년 배당' });
     expect(fundamentalsBasis({ ...snapshot, currency: 'USD', period: null, statementSource: 'kis' }))
       .toEqual({ per: '최근 실적', pbr: '최근 결산', dividendYield: '최근 1년 배당' });
+  });
+
+  it('says when a US profit may be a loss the quote source writes without its minus', () => {
+    const us: FundamentalsSnapshot = { ...snapshot, currency: 'USD', period: null, statementSource: 'kis', eps: 9.15, per: 16.8, missing: {} };
+    expect(lossUnknown(us)).toBe(true);
+    expect(fundamentalsBasis(us).per).toBe('적자 미확인');
+    expect(fundamentalsNote(us)).toMatch(/ · 한국투자증권은 적자도 부호 없이 주는데 SEC에 최근 4분기 순이익이 없어 적자인지 확인하지 못함$/);
+    const known = { ...us, incomeEnd: '2026-09-30' };
+    expect(lossUnknown(known)).toBe(false);
+    expect(fundamentalsBasis(known).per).toBe('최근 실적');
+    expect(fundamentalsNote(known)).toMatch(/ · 적자 여부 SEC 공시\(2026-09-30까지 4분기 순이익\)$/);
+    // A loss, a missing EPS and a domestic stock have nothing to doubt.
+    for (const over of [{ eps: -9.15 }, { eps: null }, { currency: 'KRW' as const }]) expect(lossUnknown({ ...us, ...over })).toBe(false);
   });
 
   it('reads the API answer and rejects a null figure without a known reason', async () => {

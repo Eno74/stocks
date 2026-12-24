@@ -464,6 +464,31 @@ function monthlyEvents(year: number, month: number): MarketEvent[] {
   ];
 }
 
+/**
+ * The rows of a list of at most `limit`, in date order. A watched stock's earnings take their place first,
+ * the rest fill it by date, so a run of closures never pushes an earnings date out; closures and special
+ * hours of one date are one row. `hidden` counts the rows left out.
+ */
+export function upcomingRows(events: readonly MarketEvent[], limit: number): { shown: MarketEvent[]; hidden: number } {
+  const rows: MarketEvent[] = [];
+  const closures = new Map<string, number>();
+  for (const e of [...events].sort((a, b) =>
+    a.date.localeCompare(b.date) || (a.time ?? '').localeCompare(b.time ?? '') || a.id.localeCompare(b.id))) {
+    const at = e.category === 'closure' ? closures.get(e.date) : undefined;
+    const same = at === undefined ? undefined : rows[at];
+    if (at !== undefined && same !== undefined) {
+      rows[at] = { ...same, title: `${same.title}, ${e.title}`, detail: `${same.detail} / ${e.detail}` };
+      continue;
+    }
+    if (e.category === 'closure') closures.set(e.date, rows.length);
+    rows.push(e);
+  }
+  const earnings = rows.filter((e) => e.kind === 'earnings').slice(0, limit);
+  const rest = rows.filter((e) => e.kind !== 'earnings').slice(0, limit - earnings.length);
+  const kept = new Set([...earnings, ...rest]);
+  return { shown: rows.filter((e) => kept.has(e)), hidden: rows.length - kept.size };
+}
+
 const MARKET_NAME: Readonly<Record<Market, string>> = { KR: '국내', US: '미국' };
 
 /**

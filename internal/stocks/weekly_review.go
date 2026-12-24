@@ -138,21 +138,30 @@ func abBar(ab *WeeklyAB) string {
 	return fmt.Sprintf("연수익↑·샤프↑, 최대 낙폭 +%.3g%%p 이내, 최소 %d거래일", ab.DrawdownLimit*100, ab.MinDays)
 }
 
-// abVerdict is the comparison's decision and verdict in the review's words.
+// abVerdict is the comparison's decision and verdict in the review's words. Days too few to judge say
+// neither the yearly return nor whether it passes.
 func abVerdict(ab *WeeklyAB) string {
 	if ab.Decision == "" {
 		return "판정 없음(이전 기준으로 만든 회고)"
+	}
+	rest := fmt.Sprintf("샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p)", ab.SharpeGain, ab.DrawdownRise*100, ab.DrawdownLimit*100)
+	if !ab.Enough {
+		return fmt.Sprintf("%s · %s (표본 부족 %d일/최소 %d일, 참고만)", abDecisionText[ab.Decision], rest, ab.Days, ab.MinDays)
 	}
 	pass := "미통과"
 	if ab.Pass {
 		pass = "통과"
 	}
-	verdict := fmt.Sprintf("%s · 연수익 %+.2f%%p · 샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p) → %s", abDecisionText[ab.Decision],
-		ab.ReturnGain*100, ab.SharpeGain, ab.DrawdownRise*100, ab.DrawdownLimit*100, pass)
+	return fmt.Sprintf("%s · 연수익 %+.2f%%p · %s → %s", abDecisionText[ab.Decision], ab.ReturnGain*100, rest, pass)
+}
+
+// yearly is a figure made yearly as format writes it; "" while the days compared are too few to judge
+// (Enough false), as on the screen.
+func (ab *WeeklyAB) yearly(format string, v float64) string {
 	if !ab.Enough {
-		verdict += fmt.Sprintf(" (표본 부족 %d일/최소 %d일, 참고만)", ab.Days, ab.MinDays)
+		return ""
 	}
-	return verdict
+	return fmt.Sprintf(format, v)
 }
 
 // WeeklyBook is one sleeve's (or the account's, ID "") week: return and worst decline, nil without the
@@ -525,9 +534,10 @@ func weeklyPrompt(rep WeeklyReport) string {
 				name string
 				book WeeklyABBook
 			}{{"A(현행 규칙)", ab.A}, {"B(시험 설정)", ab.B}} {
-				fmt.Fprintf(&b, "- 페이퍼 장부 %s, 비교 %d거래일: 누적 %+.2f%%, 연수익 %+.2f%%, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, "+
-					"소르티노 %.2f, 칼마 %.2f, 회전율 %.2f\n", s.name, ab.Days, s.book.Return*100, s.book.CAGR*100, s.book.MaxDrawdown*100,
-					s.book.Volatility*100, s.book.Sharpe, s.book.Sortino, s.book.Calmar, s.book.Turnover)
+				fmt.Fprintf(&b, "- 페이퍼 장부 %s, 비교 %d거래일: 누적 %+.2f%%%s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, "+
+					"소르티노 %.2f%s, 회전율 %.2f\n", s.name, ab.Days, s.book.Return*100, ab.yearly(", 연수익 %+.2f%%", s.book.CAGR*100),
+					s.book.MaxDrawdown*100, s.book.Volatility*100, s.book.Sharpe, s.book.Sortino, ab.yearly(", 칼마 %.2f", s.book.Calmar),
+					s.book.Turnover)
 			}
 			fmt.Fprintf(&b, "- 장부 비교 판정(%s): %s\n", abBar(ab), abVerdict(ab))
 		}
@@ -752,9 +762,9 @@ func weeklyTradingLines(t *WeeklyTrading) []string {
 			name string
 			book WeeklyABBook
 		}{{"A", ab.A}, {"B", ab.B}} {
-			lines = append(lines, fmt.Sprintf("- %s 누적 %+.2f%% · 연수익 %+.2f%% · 최대 낙폭 %.2f%% · 샤프 %.2f · 소르티노 %.2f · 칼마 %.2f · "+
-				"회전율 %.2f", s.name, s.book.Return*100, s.book.CAGR*100, s.book.MaxDrawdown*100, s.book.Sharpe, s.book.Sortino, s.book.Calmar,
-				s.book.Turnover))
+			lines = append(lines, fmt.Sprintf("- %s 누적 %+.2f%%%s · 최대 낙폭 %.2f%% · 샤프 %.2f · 소르티노 %.2f%s · 회전율 %.2f", s.name,
+				s.book.Return*100, ab.yearly(" · 연수익 %+.2f%%", s.book.CAGR*100), s.book.MaxDrawdown*100, s.book.Sharpe, s.book.Sortino,
+				ab.yearly(" · 칼마 %.2f", s.book.Calmar), s.book.Turnover))
 		}
 		lines = append(lines, "판정: "+abVerdict(ab))
 	}

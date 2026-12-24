@@ -24,7 +24,8 @@ import (
 //   - KR quote: KIS 주식현재가 시세 (stock_fundamentals_kis.go): price, listed shares, foreign holdings.
 //   - KR statements: the OpenDART business report of the last fiscal year (stock_fundamentals_dart.go):
 //     EPS, controlling equity over outstanding shares (BPS), cash dividend per common share.
-//   - US quote: KIS 해외주식 현재가상세: price, shares, EPS, BPS.
+//   - US quote: KIS 해외주식 현재가상세: price, shares, EPS, BPS. The EPS comes without its minus, so a loss
+//     is read from SEC EDGAR (stock_fundamentals_sign.go).
 //   - US dividends: KIS 해외주식 기간별권리조회: confirmed cash dividends of the last 365 days. KIS lists
 //     amounts the company never paid (11.51 dollars for a stock that paid 0.76) and does not restate
 //     them for a later split, so a stock with Yahoo's history is read from that instead
@@ -83,9 +84,11 @@ type FundamentalsSnapshot struct {
 	QuoteSource     string            `json:"quoteSource"`     // "kis"
 	StatementSource *string           `json:"statementSource"` // source of EPS, BPS and DPS: "dart" (KR) or "kis" (US)
 	DividendSource  *string           `json:"dividendSource"`  // source of DPS when read: StatementSource, or "yahoo" (US)
+	IncomeEnd       *string           `json:"incomeEnd"`       // US: end of the four quarters whose net income gave EPS its sign; nil: not known
 	Missing         map[string]string `json:"missing"`
 
 	statementsAt *int64 // Unix seconds the statements were fetched; nil: none fetched
+	incomeAt     *int64 // Unix seconds SEC answered for the sign of EPS; nil: not yet for this EPS
 }
 
 // StockFundamentals is the answer of GET /api/stocks/fundamentals. Configured: the KIS key is set, so
@@ -144,6 +147,8 @@ type fundamentalsCollector struct {
 	// rebuildable since start.
 	edgar      *edgarSource
 	edgarTried map[string]bool
+	// income tells a US loss from a profit (stock_fundamentals_sign.go); set by New, nil in tests unless set.
+	income *incomeSource
 
 	runMu sync.Mutex // one run at a time
 
@@ -189,7 +194,7 @@ func (c *fundamentalsCollector) kick() {
 }
 
 // collect stores the snapshot of every collected symbol that has none for the slot of now, or one with a
-// failed part, then drops the rows older than fundamentalsKeepDays and those of symbols no longer
+// failed part or an EPS whose sign is to be asked for, then drops the rows older than fundamentalsKeepDays and those of symbols no longer
 // collected. It returns how many symbols failed. Symbols stay out of the log: they reveal holdings.
 func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int {
 	if !c.runMu.TryLock() {
@@ -216,7 +221,7 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 			log.Printf("fundamentals: read: %v", err)
 			return failed + 1
 		}
-		if prev != nil && prev.Date == date && !prev.hasUpstream() {
+		if prev != nil && prev.Date == date && !prev.hasUpstream() && !c.signDue(prev, now) {
 			continue
 		}
 		snap, err := c.snapshot(ctx, sym, date, prev, now)
@@ -233,7 +238,7 @@ func (c *fundamentalsCollector) collect(ctx context.Context, now time.Time) int 
 			continue
 		}
 		stored++
-		if snap.hasUpstream() {
+		if snap.hasUpstream() || c.signDue(snap, now) {
 			failed++
 		}
 	}
@@ -301,6 +306,7 @@ func (c *fundamentalsCollector) snapshot(ctx context.Context, sym, date string, 
 		snap.Missing["foreignRate"] = missingNotApplicable
 		snap.EPS = orMissing(snap.Missing, "eps", q.eps, missingNoData)
 		snap.BPS = orMissing(snap.Missing, "bps", q.bps, missingNoData)
+		c.signEPS(ctx, sym, snap, prev, now)
 	}
 
 	if prev != nil && prev.statementsAt != nil && now.Sub(time.Unix(*prev.statementsAt, 0)) < statementsTTL {
@@ -482,26 +488,29 @@ func storeFundamentals(ctx context.Context, db *sql.DB, symbol string, snap *Fun
 		return err
 	}
 	_, err = db.ExecContext(ctx, `INSERT INTO stock_fundamentals
-		(symbol, date, currency, price, shares, eps, bps, dps, foreign_rate, period, quote_source, statement_source, statements_at, missing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(symbol, date, currency, price, shares, eps, bps, dps, foreign_rate, period, quote_source, statement_source, statements_at, missing,
+			income_end, income_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (symbol, date) DO UPDATE SET currency = excluded.currency, price = excluded.price,
 			shares = excluded.shares, eps = excluded.eps, bps = excluded.bps, dps = excluded.dps,
 			foreign_rate = excluded.foreign_rate, period = excluded.period, quote_source = excluded.quote_source,
-			statement_source = excluded.statement_source, statements_at = excluded.statements_at, missing = excluded.missing`,
+			statement_source = excluded.statement_source, statements_at = excluded.statements_at, missing = excluded.missing,
+			income_end = excluded.income_end, income_at = excluded.income_at`,
 		symbol, snap.Date, snap.Currency, snap.Price, snap.Shares, snap.EPS, snap.BPS, snap.DPS, snap.ForeignRate,
-		snap.Period, snap.QuoteSource, snap.StatementSource, snap.statementsAt, string(missing))
+		snap.Period, snap.QuoteSource, snap.StatementSource, snap.statementsAt, string(missing),
+		snap.IncomeEnd, snap.incomeAt)
 	return err
 }
 
 const fundamentalsColumns = `date, currency, price, shares, eps, bps, dps, foreign_rate, period,
-	quote_source, statement_source, statements_at, missing`
+	quote_source, statement_source, statements_at, missing, income_end, income_at`
 
 // scanFundamentals reads one row of fundamentalsColumns without derived fields.
 func scanFundamentals(row interface{ Scan(...any) error }) (*FundamentalsSnapshot, error) {
 	f := &FundamentalsSnapshot{}
 	var missing string
 	if err := row.Scan(&f.Date, &f.Currency, &f.Price, &f.Shares, &f.EPS, &f.BPS, &f.DPS, &f.ForeignRate, &f.Period,
-		&f.QuoteSource, &f.StatementSource, &f.statementsAt, &missing); err != nil {
+		&f.QuoteSource, &f.StatementSource, &f.statementsAt, &missing, &f.IncomeEnd, &f.incomeAt); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(missing), &f.Missing); err != nil {

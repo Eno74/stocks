@@ -137,9 +137,8 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
           {grade === undefined ? <span className="stocks-head-none">등급 없음</span> : <GradeChip grade={grade.grade} strong={grade.strong} />}
         </Fact>
         <Fact
-          name={earnings === null
-            ? '다음 실적'
-            : `다음 실적 D-${earnings.days}${earnings.event.timing === null ? '' : ` ${TIMING_SHORT[earnings.event.timing]}`}`}
+          name={earnings === null ? '다음 실적' : `다음 실적 D-${earnings.days}`}
+          note={earnings?.event.timing == null ? null : TIMING_SHORT[earnings.event.timing]}
           className={earnings !== null && earnings.days <= EVENT_WARNING_DAYS ? 'is-soon' : undefined}
           title={earnings === null ? undefined : `${stockEventTitle(earnings.event)} · ${earnings.event.date}`}
         >

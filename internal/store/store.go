@@ -59,6 +59,7 @@ var addedColumns = []struct{ table, column, kind string }{
 	{"stock_flows", "other_finance_net", "REAL"}, {"stock_flows", "credit_balance", "REAL"}, {"stock_flows", "credit_rate", "REAL"},
 	{"stock_flows", "short_balance", "REAL"}, {"stock_flows", "short_balance_value", "REAL"},
 	{"stock_flows", "short_balance_rate", "REAL"},
+	{"stock_fundamentals", "income_end", "TEXT"}, {"stock_fundamentals", "income_at", "INTEGER"},
 	{"trade_signals", "note", "TEXT CHECK (note IS NULL OR json_valid(note))"},
 }
 

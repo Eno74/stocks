@@ -8,6 +8,7 @@ import {
   type MarketEventCategory,
   marketEvents,
   SCHEDULE_COVERAGE_END,
+  upcomingRows,
 } from './marketSchedule.ts';
 import { attributionOf, sourceNotes, stockScheduleEvents } from './stockEvents.ts';
 import { useCached } from '../lib/useCached.ts';
@@ -66,16 +67,16 @@ const UPCOMING_LIMIT = 8;
 
 /**
  * The home's upcoming list: the market and watchlist events from today through `UPCOMING_DAYS` ahead, one
- * row each top to bottom, the first `UPCOMING_LIMIT` of them. A watchlist event has a heavy rule.
+ * row each top to bottom, `UPCOMING_LIMIT` of them with the watchlist's earnings first in line
+ * (`upcomingRows`). A watchlist event has a heavy rule.
  */
 export function UpcomingSchedule() {
   const stockEvents = useCached(caches.stocksEvents);
   useCached(caches.stocksCalendar);
   const today = kstToday(new Date());
   const until = addDays(today, UPCOMING_DAYS);
-  const all = [...marketEvents(today, until), ...stockScheduleEvents(stockEvents.data?.events ?? [], today, until)]
-    .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '').localeCompare(b.time ?? '') || a.id.localeCompare(b.id));
-  const shown = all.slice(0, UPCOMING_LIMIT);
+  const { shown, hidden } = upcomingRows(
+    [...marketEvents(today, until), ...stockScheduleEvents(stockEvents.data?.events ?? [], today, until)], UPCOMING_LIMIT);
   const notes = sourceNotes(stockEvents.data?.sources ?? []);
   return (
     <div className="stocks-schedule">
@@ -83,7 +84,7 @@ export function UpcomingSchedule() {
       {shown.length === 0
         ? <p className="card-note">{UPCOMING_DAYS}일 안에 일정이 없습니다.</p>
         : <ScheduleList events={shown} today={today} label="다가오는 일정" />}
-      {all.length > shown.length && <p className="stocks-sub">외 {all.length - shown.length}건 · 일정 탭에서 전체 보기</p>}
+      {hidden > 0 && <p className="stocks-sub">외 {hidden}건 · 일정 탭에서 전체 보기</p>}
       {stockEvents.data === null && stockEvents.error === null && <p className="card-note">아직 종목 일정을 가져오지 않았습니다.</p>}
       {notes.length > 0 && (
         <ul className="stocks-schedule-notes" aria-label="종목 일정 출처 상태">

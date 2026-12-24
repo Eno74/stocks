@@ -1006,6 +1006,11 @@ export interface FundamentalsSnapshot {
   statementSource: string | null;
   /** Source of the dividend per share: `statementSource`, or `yahoo` (US, its distributions of the last year). */
   dividendSource: string | null;
+  /**
+   * US: end of the four quarters whose net income in the SEC filings says whether `eps` is a loss (the quote
+   * source leaves the minus out); null when SEC has none, or not yet, so a loss may stand as a profit.
+   */
+  incomeEnd: string | null;
   missing: Partial<Record<FundamentalField, FundamentalReason>>;
 }
 

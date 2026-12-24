@@ -449,15 +449,15 @@ func TestWeeklyBooksComparison(t *testing.T) {
 		ReturnGain: -0.05, SharpeGain: 0.3, DrawdownRise: -0.0027, DrawdownLimit: 0.05, Decision: "early"}}
 	lines := strings.Join(weeklyTradingLines(tr), "\n")
 	for _, want := range []string{"**장부 A·B** 2026-12-07 ~ 2026-12-18 (10거래일)",
-		"- A 누적 +1.12% · 연수익 +34.00% · 최대 낙폭 0.91% · 샤프 4.20 · 소르티노 6.80 · 칼마 37.40 · 회전율 0.42",
-		"- B 누적 +0.98% · 연수익 +29.00% · 최대 낙폭 0.64%",
-		"판정: 판단 이르다 · 연수익 -5.00%p · 샤프 +0.30 · 최대 낙폭 -0.27%p(허용 +5%p) → 미통과 (표본 부족 10일/최소 60일, 참고만)"} {
+		"- A 누적 +1.12% · 최대 낙폭 0.91% · 샤프 4.20 · 소르티노 6.80 · 회전율 0.42",
+		"- B 누적 +0.98% · 최대 낙폭 0.64%",
+		"판정: 판단 이르다 · 샤프 +0.30 · 최대 낙폭 -0.27%p(허용 +5%p) (표본 부족 10일/최소 60일, 참고만)"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("the message lacks %q:\n%s", want, lines)
 		}
 	}
 	prompt := weeklyPrompt(WeeklyReport{Week: "2026-12-14", To: "2026-12-20", Trading: tr})
-	for _, want := range []string{"페이퍼 장부 A(현행 규칙), 비교 10거래일: 누적 +1.12%", "샤프 4.20, 소르티노 6.80, 칼마 37.40",
+	for _, want := range []string{"페이퍼 장부 A(현행 규칙), 비교 10거래일: 누적 +1.12%, 최대 낙폭 0.91%", "샤프 4.20, 소르티노 6.80, 회전율 0.42",
 		"페이퍼 장부 B(시험 설정)", "장부 비교 판정(연수익↑·샤프↑, 최대 낙폭 +5%p 이내, 최소 60거래일): 판단 이르다",
 		"(표본 부족 10일/최소 60일, 참고만)"} {
 		if !strings.Contains(prompt, want) {
@@ -468,6 +468,14 @@ func TestWeeklyBooksComparison(t *testing.T) {
 	tr.AB.ReturnGain = 0.012
 	if got := abVerdict(tr.AB); got != "B 채택 · 연수익 +1.20%p · 샤프 +0.30 · 최대 낙폭 -0.27%p(허용 +5%p) → 통과" {
 		t.Errorf("verdict with enough days = %q", got)
+	}
+	if lines := strings.Join(weeklyTradingLines(tr), "\n"); !strings.Contains(lines,
+		"- A 누적 +1.12% · 연수익 +34.00% · 최대 낙폭 0.91% · 샤프 4.20 · 소르티노 6.80 · 칼마 37.40 · 회전율 0.42") {
+		t.Errorf("the message of enough days lacks the yearly figures:\n%s", lines)
+	}
+	if prompt := weeklyPrompt(WeeklyReport{Week: "2026-12-14", To: "2026-12-20", Trading: tr}); !strings.Contains(prompt,
+		"누적 +1.12%, 연수익 +34.00%, 최대 낙폭 0.91%") || !strings.Contains(prompt, "소르티노 6.80, 칼마 37.40") {
+		t.Errorf("the prompt of enough days lacks the yearly figures:\n%s", prompt)
 	}
 	// A review made under the earlier bar has no decision of this one.
 	if got := abVerdict(&WeeklyAB{Pass: true}); got != "판정 없음(이전 기준으로 만든 회고)" {

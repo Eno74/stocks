@@ -60,7 +60,9 @@ func DashboardBackup(t *testing.T, schema string, drop ...string) string {
 	mustExec(t, db, `INSERT INTO stock_consensus VALUES ('A000001', '2026-11-27', 'kis', 'buy', 120, NULL)`)
 	mustExec(t, db, `INSERT INTO stock_consensus_brokers VALUES ('A000001', '2026-11-27', 'Broker One', 'buy', 120, NULL)`)
 	mustExec(t, db, `INSERT INTO stock_consensus_changes VALUES ('A000001', '2026-11-27', '', 'target', 'up', NULL, NULL, 110, 120)`)
-	mustExec(t, db, `INSERT INTO stock_fundamentals VALUES ('A000001', '2026-11-27', 'KRW', 105, 10, 1, 2, 0.5, 10, '2025', 'toss', 'dart', 1, '{}')`)
+	mustExec(t, db, `INSERT INTO stock_fundamentals (symbol, date, currency, price, shares, eps, bps, dps, foreign_rate, period,
+		quote_source, statement_source, statements_at, missing)
+		VALUES ('A000001', '2026-11-27', 'KRW', 105, 10, 1, 2, 0.5, 10, '2025', 'toss', 'dart', 1, '{}')`)
 	mustExec(t, db, `INSERT INTO stock_flows (symbol, date, foreign_net) VALUES ('A000001', '2026-11-27', -5)`)
 	mustExec(t, db, `INSERT INTO stock_short_volume VALUES ('FAKE', '2026-11-26', 10, 100)`)
 	mustExec(t, db, `INSERT INTO stock_news VALUES ('A000001', 'n1', '2026-11-28T01:00:00Z', 'Made-up headline', 'Made-up press', 'https://example.com')`)

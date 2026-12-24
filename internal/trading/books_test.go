@@ -203,8 +203,8 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 	}
 	got := drain(alerts)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "장부 B 일일 요약: 2026-12-21 ~ 2026-12-21 (1거래일)") ||
-		!strings.Contains(got[0], "판정(연수익↑·샤프↑, 최대 낙폭 +5%p 이내, 최소 60거래일): 판단 이르다 · 연수익") ||
-		!strings.Contains(got[0], "샤프 ") || !strings.Contains(got[0], "소르티노 ") || !strings.Contains(got[0], "칼마 ") ||
+		!strings.Contains(got[0], "판정(연수익↑·샤프↑, 최대 낙폭 +5%p 이내, 최소 60거래일): 판단 이르다 · 샤프") ||
+		!strings.Contains(got[0], "소르티노 ") || strings.Contains(got[0], "연수익 ") || strings.Contains(got[0], "칼마") || strings.Contains(got[0], "통과") ||
 		!strings.Contains(got[0], "표본 부족: 1일 / 최소 60일") {
 		t.Fatalf("alerts of the day's end = %q", got)
 	}
@@ -226,6 +226,10 @@ func TestBooksTradeApartOnTheSameReadings(t *testing.T) {
 	api.Bar = OwnerBar{MinDays: 1, DrawdownRise: 0.05}
 	if c, err = api.Compare(ctx, "2026-12-21"); err != nil || c == nil || !c.Enough || c.Decision == DecideEarly {
 		t.Fatalf("comparison with a day as the minimum = %+v, %v", c, err)
+	}
+	if text := c.summaryText(); strings.Count(text, ", 연수익 ") < 2 || strings.Count(text, "칼마 ") < 2 || !strings.Contains(text, "%p · 샤프") ||
+		!strings.Contains(text, "→ 미통과") {
+		t.Errorf("summary of enough days = %q", text)
 	}
 	if c, err = api.Compare(ctx, "2026-12-20"); err != nil || c != nil {
 		t.Fatalf("comparison before either closed = %+v, %v", c, err)

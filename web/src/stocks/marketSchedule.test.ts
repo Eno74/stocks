@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { caches } from '../lib/cache.ts';
 import {
-  addSessions, ddayLabel, easternToKst, kstToday, marketEvents, marketSession, marketSessionText, regularSessionOpen, type Venue,
-  venueStatus, venueStatusText, venueStatusWhen,
+  addSessions, ddayLabel, easternToKst, kstToday, type MarketEvent, marketEvents, marketSession, marketSessionText, regularSessionOpen,
+  upcomingRows, type Venue, venueStatus, venueStatusText, venueStatusWhen,
 } from './marketSchedule.ts';
 
 const find = (id: string) => marketEvents('2026-11-20', '2027-12-31').find((e) => e.id === id);
@@ -59,6 +59,36 @@ describe('marketEvents', () => {
     expect(events.map((e) => e.date)).toEqual([...events.map((e) => e.date)].sort());
     expect(events.some((e) => e.id === 'cpi-2026-11-10')).toBe(false);
     expect(marketEvents('2027-12-20', '2028-06-30').every((e) => e.date <= '2027-12-31')).toBe(true);
+  });
+});
+
+describe('upcomingRows', () => {
+  const event = (date: string, over: Partial<MarketEvent>): MarketEvent => ({
+    id: `${over.kind}-${date}-${over.title}`, date, time: null, kind: 'closure', category: 'closure', region: 'KR', title: '휴장', detail: 'd', ...over,
+  });
+  const earnings = (date: string, title: string) => event(date, { kind: 'earnings', category: 'mine', title });
+
+  it('keeps the watched earnings and stays in date order', () => {
+    const days = ['12-24', '12-25', '12-26', '12-28', '12-29', '12-30', '12-31'].map((d) => event(`2026-${d}`, {}));
+    const { shown, hidden } = upcomingRows([...days, event('2027-01-04', { kind: 'exports', category: 'economy' }), earnings('2027-01-07', '실적')], 4);
+    expect(shown.map((e) => e.date)).toEqual(['2026-12-24', '2026-12-25', '2026-12-26', '2027-01-07']);
+    expect(hidden).toBe(5);
+  });
+
+  it('fills the list with earnings alone when there are as many', () => {
+    const { shown, hidden } = upcomingRows([event('2026-12-24', {}), earnings('2027-01-05', 'a'), earnings('2027-01-06', 'b'), earnings('2027-01-07', 'c')], 2);
+    expect(shown.map((e) => e.title)).toEqual(['a', 'b']);
+    expect(hidden).toBe(2);
+  });
+
+  it('puts one date’s closures and special hours in one row', () => {
+    const { shown, hidden } = upcomingRows([
+      event('2026-12-31', { title: '국내 증시 휴장', detail: '연말' }),
+      event('2026-12-31', { title: '미국 증시 13:00 조기 폐장(현지)', detail: '한국 시간', region: 'US' }),
+      event('2026-12-31', { kind: 'cpi', category: 'economy', title: 'CPI', time: '22:30' }),
+    ], 8);
+    expect(shown.map((e) => `${e.title} · ${e.detail}`)).toEqual(['국내 증시 휴장, 미국 증시 13:00 조기 폐장(현지) · 연말 / 한국 시간', 'CPI · d']);
+    expect(hidden).toBe(0);
   });
 });
 

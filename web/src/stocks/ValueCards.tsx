@@ -17,7 +17,7 @@ import {
 import { fundamentalsBasis } from './fundamentals.ts';
 import type { GradeFactor, StockFundamentals, StockValuation } from './model.ts';
 import { toneOf } from './stocks.ts';
-import { hasMultiples, multipleRows, rankText } from './valuation.ts';
+import { multipleRows, perDiffers, rankText } from './valuation.ts';
 import { VALUATION_SOURCE_NOTE, type ValuationState } from './ValuationCard.tsx';
 
 /** The card body while the statements load, failed or are not there; null once there are quarters to show. */
@@ -100,7 +100,7 @@ export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref
             </p>
           )}
           <p className="stocks-source-note">5년 위치는 멀티플 밴드의 지난 5년 거래일 값 가운데 지금 값의 순위
-            {basis !== null && hasMultiples(data) && ` · 위쪽 머리글의 PER은 ${basis.per} 기준이라 이 표와 다릅니다`}
+            {perDiffers(per, latest) && ` · 위쪽 머리글의 PER은 ${basis?.per} 기준이라 이 표와 다릅니다`}
           </p>
         </>
       )}
