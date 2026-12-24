@@ -19,8 +19,6 @@ import (
 const (
 	// recentFilingsWindow is how far back a filing or report counts as new: the morning summary's lookback.
 	recentFilingsWindow = morningLookback
-	// recentFilingsMax caps the list; the stock tab's filings sub-tab has the rest.
-	recentFilingsMax = 8
 )
 
 // WatchFigures is one watchlist symbol's stored figures. MarketCap is the newest fundamentals
@@ -116,8 +114,8 @@ type RecentFiling struct {
 }
 
 // RecentFilings answers GET /api/stocks/recent-filings: the watchlist's filings and days of broker report
-// changes of the last recentFilingsWindow, newest first, at most recentFilingsMax. DART: domestic
-// filings are read (DART_API_KEY is set). Consensus: the server collects broker reports (KIS key).
+// changes of the last recentFilingsWindow, newest first: all of them, so the page counts them. DART:
+// domestic filings are read (DART_API_KEY is set). Consensus: the server collects broker reports (KIS key).
 type RecentFilings struct {
 	DART      bool           `json:"dart"`
 	Consensus bool           `json:"consensus"`
@@ -178,7 +176,6 @@ func (s *Server) recentFilings(ctx context.Context, symbols []string, now time.T
 	slices.SortStableFunc(out.Items, func(a, b RecentFiling) int {
 		return cmp.Or(cmp.Compare(b.Date, a.Date), cmp.Compare(filingAt(b), filingAt(a)), cmp.Compare(filingRank(a), filingRank(b)))
 	})
-	out.Items = out.Items[:min(len(out.Items), recentFilingsMax)]
 	return out, nil
 }
 

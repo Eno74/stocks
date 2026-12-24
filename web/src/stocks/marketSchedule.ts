@@ -8,9 +8,9 @@
 import { caches } from '../lib/cache.ts';
 import type { MarketCalendar } from './model.ts';
 
-export type MarketEventCategory = 'economy' | 'flow' | 'mine';
+export type MarketEventCategory = 'economy' | 'flow' | 'closure' | 'mine';
 export type MarketEventKind =
-  | 'fomc' | 'cpi' | 'option-expiry' | 'index-review' | 'exports' | 'earnings' | 'dividend' | 'lockup' | 'distribution';
+  | 'fomc' | 'cpi' | 'option-expiry' | 'index-review' | 'exports' | 'closure' | 'earnings' | 'dividend' | 'lockup' | 'distribution';
 
 export interface MarketEvent {
   id: string;
@@ -464,6 +464,46 @@ function monthlyEvents(year: number, month: number): MarketEvent[] {
   ];
 }
 
+const MARKET_NAME: Readonly<Record<Market, string>> = { KR: '국내', US: '미국' };
+
+/**
+ * The weekdays an exchange is closed and the days its regular session moves, from `from` through `to` on
+ * the market's local dates: the calendar the order sessions and the weekly review use. Both exchanges
+ * closed on one date are one event.
+ */
+function closureEvents(from: string, to: string): MarketEvent[] {
+  const events: MarketEvent[] = [];
+  for (let date = from; date <= to; date = addDays(date, 1)) {
+    const closed = (['KR', 'US'] as const).filter((market) => holidayOf(date, market) !== undefined);
+    if (closed.length > 0) {
+      const names = new Set(closed.map((market) => holidayOf(date, market)).filter((name) => name != null));
+      events.push({
+        id: `closure-${date}`, date, time: null, kind: 'closure', category: 'closure', region: closed[0] ?? 'KR',
+        title: `${closed.map((market) => MARKET_NAME[market]).join('·')} 증시 휴장`,
+        detail: `${[...names].join(', ') || '거래소 휴장'}${closed.includes('US') ? ' (현지 날짜)' : ''}`,
+      });
+    }
+    for (const market of ['KR', 'US'] as const) {
+      const hours = isOpen(date, market) ? serverDays(market)?.hours.get(date) : undefined;
+      if (hours === undefined) continue;
+      const [open, close] = hours;
+      const clock = (minutes: number) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+      const [usualOpen, usualClose] = SESSION_MINUTES[market];
+      const change = open === usualOpen ? `${clock(close)} ${close < usualClose ? '조기 폐장' : '늦은 폐장'}`
+        : close === usualClose ? `${clock(open)} ${open > usualOpen ? '늦게 개장' : '이른 개장'}`
+        : `${clock(open)}~${clock(close)} 정규장`;
+      const seoul = market === 'US' ? easternToKst(date, Math.floor(close / 60), close % 60) : null;
+      events.push({
+        id: `hours-${market}-${date}`, date, time: null, kind: 'closure', category: 'closure', region: market,
+        title: `${MARKET_NAME[market]} 증시 ${change}${market === 'US' ? '(현지)' : ''}`,
+        detail: seoul === null ? `정규장 ${clock(open)}~${clock(close)}`
+          : `한국 시간 ${Number(seoul.date.slice(5, 7))}/${Number(seoul.date.slice(8, 10))} ${seoul.time} 마감 (현지 날짜)`,
+      });
+    }
+  }
+  return events;
+}
+
 /** The server's stored market events: the auto-trading ETFs' projected distribution ex-dates. */
 function serverEvents(): MarketEvent[] {
   return (caches.stocksCalendar.get().data?.events ?? []).map((e): MarketEvent => ({
@@ -475,7 +515,7 @@ function serverEvents(): MarketEvent[] {
 /** Events from `today` through `until` (inclusive, capped at the coverage end), by date then time. */
 export function marketEvents(today: string, until: string): MarketEvent[] {
   const last = until < SCHEDULE_COVERAGE_END ? until : SCHEDULE_COVERAGE_END;
-  const events = [...fomcEvents(), ...cpiEvents(), ...msciEvents(), ...serverEvents()];
+  const events = [...fomcEvents(), ...cpiEvents(), ...msciEvents(), ...closureEvents(today, last), ...serverEvents()];
   for (let k = Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - 1; ymd(Math.floor(k / 12), (k % 12) + 1, 1) <= last; k++) {
     events.push(...monthlyEvents(Math.floor(k / 12), (k % 12) + 1));
   }

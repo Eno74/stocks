@@ -49,7 +49,7 @@ export interface HeadEarnings {
   days: number;
 }
 
-export function StockHead({ symbol, market, name, quote, quoteError, quoteLoading, liveLabel, currency, daily, cell, statsNote, grade, earnings, actions }: {
+export function StockHead({ symbol, market, name, quote, quoteError, quoteLoading, liveLabel, currency, daily, cell, statsNote, basis, grade, earnings, actions }: {
   symbol: string;
   market: string;
   name: string;
@@ -61,6 +61,8 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
   daily: readonly StockCandle[] | null;
   cell: (field: 'marketCap' | 'per' | 'pbr') => FundamentalCell;
   statsNote: string | undefined;
+  /** What PER and PBR are measured on (fundamentalsBasis); null without a snapshot. */
+  basis: { per: string; pbr: string } | null;
   grade: StockGrade | undefined;
   earnings: HeadEarnings | null;
   /** The buttons under the name: the watchlist star (when the watchlist is known) and 알림 추가. */
@@ -129,8 +131,8 @@ export function StockHead({ symbol, market, name, quote, quoteError, quoteLoadin
             </>
           )}
         </Fact>
-        <Fact name="PER" note={fields.per.reason}><FigureValue cell={fields.per} /></Fact>
-        <Fact name="PBR" note={fields.pbr.reason}><FigureValue cell={fields.pbr} /></Fact>
+        <Fact name="PER" note={fields.per.reason ?? basis?.per}><FigureValue cell={fields.per} /></Fact>
+        <Fact name="PBR" note={fields.pbr.reason ?? basis?.pbr}><FigureValue cell={fields.pbr} /></Fact>
         <Fact name={gradeTitle(grade)}>
           {grade === undefined ? <span className="stocks-head-none">등급 없음</span> : <GradeChip grade={grade.grade} strong={grade.strong} />}
         </Fact>

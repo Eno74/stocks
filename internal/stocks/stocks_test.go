@@ -538,7 +538,7 @@ func TestWithdrawnStockRoutesAreGone(t *testing.T) {
 }
 
 func TestSearchStocks(t *testing.T) {
-	_, h, _, _ := stocksTestServer(t, true, false)
+	s, h, _, _ := stocksTestServer(t, true, false)
 	for q, want := range map[string]string{"삼성": "005930,005935", "aapl": "AAPL", "0059": "005930,005935", "zzzz": ""} {
 		var got []StockSearchResult
 		getStocksJSON(t, h, "/api/stocks/search?q="+url.QueryEscape(q), &got)
@@ -554,6 +554,37 @@ func TestSearchStocks(t *testing.T) {
 	getStocksJSON(t, h, "/api/stocks/search?q=AAPL", &got)
 	if len(got) != 1 || got[0].Name != "애플" || got[0].Market != "NASDAQ" {
 		t.Fatalf("AAPL search = %+v", got)
+	}
+
+	// SEC's company names find the US stocks Toss lists in Korean; without them the search still answers.
+	reads := 0
+	sec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if reads++; reads == 1 {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"0":{"cik_str":320193,"ticker":"AAPL","title":"Apple Inc."},"1":{"cik_str":1,"ticker":"PNPL","title":"Pineapple Corp"}}`)
+	}))
+	t.Cleanup(sec.Close)
+	t.Setenv("SEC_BASE_URL", sec.URL)
+	s.stocks.sec = newEdgarSource("a@example.com")
+	s.stocks.sec.gap = 0
+	getStocksJSON(t, h, "/api/stocks/search?q=apple", &got)
+	if len(got) != 0 {
+		t.Fatalf("apple without SEC's names = %+v", got)
+	}
+	getStocksJSON(t, h, "/api/stocks/search?q=apple", &got)
+	if reads != 1 {
+		t.Fatalf("%d reads right after a failed one", reads)
+	}
+	s.stocks.titlesDue = time.Time{}
+	for q, want := range map[string]int{"apple": 1, "APPLE INC": 1, "inc": 1, "pple": 0} {
+		if getStocksJSON(t, h, "/api/stocks/search?q="+url.QueryEscape(q), &got); len(got) != want || want == 1 && got[0].Symbol != "AAPL" {
+			t.Fatalf("search %q = %+v", q, got)
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("%d reads of SEC's names, want 2", reads)
 	}
 	testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/search?q=%20", ""), http.StatusBadRequest)
 	testutil.Expect(t, testutil.Do(h, http.MethodGet, "/api/stocks/search?q="+strings.Repeat("a", 41), ""), http.StatusBadRequest)

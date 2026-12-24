@@ -173,6 +173,11 @@ type stocksService struct {
 	fx        fxEntry                   // USD/KRW, stockFxTTL
 	universe  map[string]universeEntry  // per market, 24h
 	listedAt  time.Time                 // last /stocks/all call, spaced by toss.universeGap
+	// sec gives the search the US companies' English names, which Toss's list lacks (set by New; nil:
+	// Toss names alone). titles are the last ones read, by Toss symbol, and titlesDue when to read again.
+	sec       *edgarSource
+	titles    map[string]string
+	titlesDue time.Time
 }
 
 // newStocksService returns nil when STOCKS_OWNER_EMAIL is empty, which disables /api/stocks.
@@ -738,17 +743,50 @@ func (st *stocksService) universeOf(ctx context.Context, market string) ([]Stock
 	return list, nil
 }
 
+// titlesRetry spaces the reads of the English names after a failed one, and titlesTimeout bounds how long
+// a search waits for them.
+const (
+	titlesRetry   = 10 * time.Minute
+	titlesTimeout = 5 * time.Second
+)
+
+var latinRe = regexp.MustCompile(`[A-Za-z]`)
+
+// englishNames are the US companies' names as SEC lists them, in lower case by Toss symbol, read once in
+// edgarTickerTTL. Without them (a failed read) the search goes on with Toss's Korean names.
+func (st *stocksService) englishNames(ctx context.Context) map[string]string {
+	now := time.Now()
+	if st.sec == nil || now.Before(st.titlesDue) {
+		return st.titles
+	}
+	// A search the page gave up on still reads the names for the next one.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), titlesTimeout)
+	defer cancel()
+	titles, err := st.sec.tickerTitles(ctx)
+	if err != nil {
+		log.Printf("stock search: English names: %v", err)
+		st.titlesDue = now.Add(titlesRetry)
+		return st.titles
+	}
+	st.titles, st.titlesDue = make(map[string]string, len(titles)), now.Add(edgarTickerTTL)
+	for ticker, title := range titles {
+		st.titles[strings.ReplaceAll(ticker, "-", ".")] = strings.ToLower(title)
+	}
+	return st.titles
+}
+
 // searchRank orders matches: 1 exact symbol, 2 symbol prefix, 3 name prefix, 4 name contains; 0 no match.
-func searchRank(r StockSearchResult, upper, lower string) int {
+// english is the company's English name in lower case ("" for none), matched at the start of its words.
+func searchRank(r StockSearchResult, english, upper, lower string) int {
 	name := strings.ToLower(r.Name)
 	switch {
 	case r.Symbol == upper:
 		return 1
 	case strings.HasPrefix(r.Symbol, upper):
 		return 2
-	case strings.HasPrefix(name, lower):
+	case strings.HasPrefix(name, lower), strings.HasPrefix(english, lower):
 		return 3
-	case strings.Contains(name, lower):
+	case strings.Contains(name, lower), strings.Contains(english, " "+lower):
 		return 4
 	}
 	return 0
@@ -762,6 +800,10 @@ func (st *stocksService) search(ctx context.Context, q string) ([]StockSearchRes
 		rank, market, nameLen int
 	}
 	upper, lower := strings.ToUpper(q), strings.ToLower(q)
+	var english map[string]string
+	if latinRe.MatchString(q) {
+		english = st.englishNames(ctx)
+	}
 	var hits []hit
 	for mi, m := range stockSearchMarkets {
 		list, err := st.universeOf(ctx, m)
@@ -769,7 +811,7 @@ func (st *stocksService) search(ctx context.Context, q string) ([]StockSearchRes
 			return nil, err
 		}
 		for _, r := range list {
-			if rank := searchRank(r, upper, lower); rank > 0 {
+			if rank := searchRank(r, english[r.Symbol], upper, lower); rank > 0 {
 				hits = append(hits, hit{r: r, rank: rank, market: mi, nameLen: utf8.RuneCountInString(r.Name)})
 			}
 		}

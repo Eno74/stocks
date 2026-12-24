@@ -1000,7 +1000,7 @@ const FUNDAMENTAL_REASONS: readonly FundamentalReason[] = [
 /** A snapshot whose every figure is a number or null with a known reason; unknown reasons fail. */
 function toFundamentalsSnapshot(v: unknown): FundamentalsSnapshot | null {
   if (!isRecord(v) || typeof v.date !== 'string' || !isCurrency(v.currency) || !isStrOrNull(v.period) ||
-    typeof v.quoteSource !== 'string' || !isStrOrNull(v.statementSource) || !isRecord(v.missing)) return null;
+    typeof v.quoteSource !== 'string' || !isStrOrNull(v.statementSource) || !isStrOrNull(v.dividendSource) || !isRecord(v.missing)) return null;
   const missing: FundamentalsSnapshot['missing'] = {};
   const figures: Partial<Record<FundamentalField, number | null>> = {};
   for (const field of FUNDAMENTAL_FIELDS) {
@@ -1031,6 +1031,7 @@ function toFundamentalsSnapshot(v: unknown): FundamentalsSnapshot | null {
     period: v.period,
     quoteSource: v.quoteSource,
     statementSource: v.statementSource,
+    dividendSource: v.dividendSource,
     missing,
   };
 }

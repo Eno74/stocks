@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +27,8 @@ import (
 //
 // Headlines are fetched when a session reads them and the symbol's last fetch is older than newsTTL,
 // in a background run, so a page view never waits for KIS. Rows older than newsKeepDays and those of
-// symbols no account tracks any more are deleted after each run.
+// symbols no account tracks any more are deleted after each run. Some presses send advertisements down
+// the same feed; the certain ones (newsAd) are left out when the headlines are read.
 
 const (
 	kisNewsTR         = "FHKST01011800"
@@ -352,25 +354,42 @@ func pruneNews(ctx context.Context, db *sql.DB, tracked []string, now time.Time)
 	return res.RowsAffected()
 }
 
-// readNews returns the newest limit headlines of symbols, newest first.
+// newsAdRes are the wordings of the advertisements the press sends as headlines: loans to buy stocks
+// with, chat rooms and signal services. Each names the offer and the pitch together, so an article about
+// such loans, rooms or services ("스탁론 연체율 상승", "텔레그램 무료 리딩방 사기 주의") stays.
+var newsAdRes = []*regexp.Regexp{
+	regexp.MustCompile(`예수금\s*부족\s*\?.*(충전|대출|스탁론)`),
+	regexp.MustCompile(`(텔레그램|카카오톡|카톡|단톡방|오픈채팅).*무료\s*(공개|입장|제공|체험)\s*!`),
+	regexp.MustCompile(`정보\s*하나로\s*결정\s*!`),
+	regexp.MustCompile(`(?i)(event|이벤트).*종목\s*추천.*무료\s*체험`),
+}
+
+// newsAd reports whether title is certainly an advertisement.
+func newsAd(title string) bool {
+	return slices.ContainsFunc(newsAdRes, func(re *regexp.Regexp) bool { return re.MatchString(title) })
+}
+
+// readNews returns the newest limit headlines of symbols that are not advertisements, newest first.
 func readNews(ctx context.Context, q queryer, symbols []string, limit int) ([]StockNewsItem, error) {
 	list, err := json.Marshal(append([]string{}, symbols...))
 	if err != nil {
 		return nil, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id, symbol, at, title, press FROM stock_news
-		WHERE symbol IN (SELECT value FROM json_each(?)) ORDER BY at DESC, symbol, id LIMIT ?`, string(list), limit)
+		WHERE symbol IN (SELECT value FROM json_each(?)) ORDER BY at DESC, symbol, id`, string(list))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []StockNewsItem{}
-	for rows.Next() {
+	for len(out) < limit && rows.Next() {
 		var it StockNewsItem
 		if err := rows.Scan(&it.ID, &it.Symbol, &it.At, &it.Title, &it.Press); err != nil {
 			return nil, err
 		}
-		out = append(out, it)
+		if !newsAd(it.Title) {
+			out = append(out, it)
+		}
 	}
 	return out, rows.Err()
 }

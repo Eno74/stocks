@@ -124,6 +124,52 @@ func TestStockNews(t *testing.T) {
 	}
 }
 
+// Advertisements sent as headlines are left out, not the articles about the same things, and they take
+// no place of the limit.
+func TestNewsAds(t *testing.T) {
+	ads := []string{
+		"갈 종목 뻔히 보이는데 예수금 부족? 복잡한 서류 없이 당일 예수금 충전!",
+		"한 발 빠른 주식 실시간정보! 텔레그램에서 평생 무료 공개!",
+		"시장 역전의 기회, 이 정보 하나로 결정!!",
+		"연말 BIG EVENT… AI 종목추천 알고리즘 16개 '2주 무료체험'",
+	}
+	articles := []string{
+		"증권사 예수금 부족에 반대매매 급증…개미 '비명'",
+		"예수금 부족? 증거금 제도 바뀐다",
+		"스탁론 연체율 상승…금감원, 대출 충전식 광고 점검",
+		"텔레그램 무료 리딩방 사기 주의보…피해액 1000억",
+		"금감원 \"카톡방 무료 입장 미끼 투자사기 급증\"",
+		"'무료체험' 미끼 종목추천 서비스 환불 분쟁 늘어",
+		"무료체험 이벤트 끝낸 가상전자, 구독 매출 껑충",
+		"삼성, 이 정보 하나로 공급망 바꿨다",
+		"빅테크 AI 에이전트 무료 공세…소비자 접점 선점 경쟁 격화",
+	}
+	for _, title := range ads {
+		if !newsAd(title) {
+			t.Errorf("kept the advertisement %q", title)
+		}
+	}
+	for _, title := range articles {
+		if newsAd(title) {
+			t.Errorf("dropped the article %q", title)
+		}
+	}
+
+	s, _, _, _ := newsTestServer(t)
+	items := []StockNewsItem{
+		{ID: "4", At: "2026-11-23T04:00:00Z", Title: ads[0]}, {ID: "3", At: "2026-11-23T03:00:00Z", Title: "기사 셋"},
+		{ID: "2", At: "2026-11-23T02:00:00Z", Title: ads[1]}, {ID: "1", At: "2026-11-23T01:00:00Z", Title: "기사 하나"},
+		{ID: "0", At: "2026-11-23T00:00:00Z", Title: "기사 영"},
+	}
+	if err := storeNews(t.Context(), s.db, "005930", items); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readNews(t.Context(), s.db, []string{"005930"}, 2)
+	if err != nil || len(got) != 2 || got[0].ID != "3" || got[1].ID != "1" {
+		t.Fatalf("news = %+v, %v", got, err)
+	}
+}
+
 func TestStockNewsUnconfigured(t *testing.T) {
 	s, h := newTestServer(t, t.TempDir()+"/d.db")
 	enableStocks(t, s)

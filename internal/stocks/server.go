@@ -108,6 +108,7 @@ func New(db *sql.DB, brokers Brokers) *Server {
 	s.stocks = newStocksService(brokers)
 	s.universe = gradeUniverses
 	if s.stocks != nil {
+		s.stocks.sec = newEdgarSource(s.stocks.owner)
 		s.events = newEventCollector(s)
 		s.disclosures = newDisclosureService(s)
 		s.digests = newFilingDigester(s)

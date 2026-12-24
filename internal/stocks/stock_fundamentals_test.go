@@ -258,6 +258,34 @@ func TestFundamentalsCollect(t *testing.T) {
 	}
 	checkMissing(t, "ZZZZ", f, all)
 
+	// With Yahoo's history the dividend is its distributions of the last year, whatever KIS lists; a history
+	// that stopped is not used.
+	day := func(back int) string { return now.In(shared.Seoul).AddDate(0, 0, -back).Format(shared.DateLayout) }
+	bars := func(newest int) {
+		t.Helper()
+		if _, err := c.s.db.Exec(`DELETE FROM stock_yahoo_candles`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.s.db.Exec(`INSERT INTO stock_yahoo_candles (symbol, date, open, high, low, close, adj_close, volume)
+			VALUES ('AAPL', ?, 1, 1, 1, 1, 1, 1)`, day(newest)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.s.db.Exec(`INSERT INTO stock_dividends (symbol, date, amount) VALUES ('AAPL', ?, 9), ('AAPL', ?, 0.5), ('AAPL', ?, 0.7)`,
+		day(400), day(200), day(100)); err != nil {
+		t.Fatal(err)
+	}
+	bars(3)
+	f = getFundamentals(t, h, "AAPL").Latest
+	if !near(f.DPS, 1.2) || !near(f.DividendYield, 0.6) || f.DividendSource == nil || *f.DividendSource != "yahoo" ||
+		*f.StatementSource != "kis" || !near(f.PER, 25) {
+		t.Fatalf("AAPL with Yahoo's dividends %+v", *f)
+	}
+	bars(yahooFreshDays + 5)
+	if f = getFundamentals(t, h, "AAPL").Latest; !near(f.DPS, 0.5) || *f.DividendSource != "kis" {
+		t.Fatalf("AAPL with a stale Yahoo history %+v", *f)
+	}
+
 	// The accessor of the value and quality factors gives the same derived snapshot.
 	acc, err := latestFundamentals(context.Background(), c.s.db, []string{"005930", "AAPL", "NONE"})
 	if err != nil || len(acc) != 2 || !near(acc["005930"].PER, 10) || !near(acc["AAPL"].DividendYield, 0.25) {

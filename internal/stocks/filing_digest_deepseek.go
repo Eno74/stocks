@@ -58,7 +58,8 @@ type deepseekRequest struct {
 	Temperature float64           `json:"temperature"`
 	Stream      bool              `json:"stream"`
 	// Thinking off: a summary of a few titles needs no chain of thought, which would also spend
-	// the max_tokens of the answer.
+	// the max_tokens of the answer. A server that thinks anyway bills the hidden tokens against
+	// max_tokens, so the callers leave room for them.
 	Thinking struct {
 		Type string `json:"type"`
 	} `json:"thinking"`
@@ -69,6 +70,7 @@ type deepseekResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage deepseekUsage `json:"usage"`
 }
@@ -81,6 +83,7 @@ type deepseekUsage struct {
 }
 
 // complete asks the model for one answer of at most maxTokens tokens, with the usage the API reports.
+// An answer the limit cut off (finish_reason "length") is an error: its last sentence has no end.
 func (c *deepseekClient) complete(ctx context.Context, system, user string, maxTokens int) (answer string, usage deepseekUsage, err error) {
 	req := deepseekRequest{
 		Model:       c.model,
@@ -115,6 +118,9 @@ func (c *deepseekClient) complete(ctx context.Context, system, user string, maxT
 	}
 	if len(out.Choices) == 0 {
 		return "", out.Usage, errors.New("deepseek: no answer")
+	}
+	if out.Choices[0].FinishReason == "length" {
+		return "", out.Usage, errors.New("deepseek: answer cut off at max_tokens")
 	}
 	return out.Choices[0].Message.Content, out.Usage, nil
 }

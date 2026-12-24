@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { briefingHeadline, briefingLines, type NearThesis, nearTheses, recentFilingText } from './briefing.ts';
-import type { MarketIndex, MarketWeather, PriceAlert, RecentFiling, StockEvent, StockQuote, StockThesis } from './model.ts';
+import { briefingHeadline, briefingLines, type NearThesis, nearTheses, pickRecent, recentFilingText } from './briefing.ts';
+import type { MarketIndex, MarketWeather, PriceAlert, RecentFiling, StockEvent, StockQuote, StockReturns, StockThesis } from './model.ts';
 
 function thesis(id: number, symbol: string, direction: 'up' | 'down', start: number, target: number, close: number | null, status: StockThesis['status'] = 'open'): StockThesis {
   return {
@@ -62,7 +62,11 @@ describe('morning headline', () => {
 });
 
 describe('morning lines', () => {
-  const nasdaq: MarketIndex = { code: 'COMP', name: '나스닥', value: 1, change: 1, changeRate: 0.65, at: null, error: null, history: [] };
+  const nasdaq: MarketIndex = { code: 'COMP', name: '나스닥', value: 101, change: 1, changeRate: 0.65, at: null, error: null,
+    history: [{ date: '2026-12-01', close: 100 }, { date: '2026-12-02', close: 101 }] };
+  const closed = (symbol: string, date: string, change: number | null) => ({
+    symbol, date, close: 1, returns: { '1d': change === null ? null : { from: '2026-12-01', change } },
+  }) as StockReturns;
   const earnings: StockEvent = {
     symbol: '0DEMO2', name: '누리반도체', kind: 'earnings', date: '2026-12-03', estimated: false, timing: 'post', amount: null,
     exDate: null, shares: null, source: 'dart',
@@ -85,7 +89,9 @@ describe('morning lines', () => {
       now,
       today: '2026-12-03',
       indices: [nasdaq],
-      quotes: [quote('ACM1', 1.2), quote('FLX1', -0.4), quote('0DEMO2', 2), quote('CYN1', null)],
+      quotes: null,
+      returns: [closed('ACM1', '2026-12-02', 0.012), closed('FLX1', '2026-12-02', -0.004), closed('0DEMO2', '2026-12-02', 0.02),
+        closed('CYN1', '2026-12-02', null)],
       events: [earnings, { ...earnings, date: '2026-12-04' }],
       near: [nearOf('A', 0.01), nearOf('B', 0.02)],
       alerts: [alert(true), alert(false, '2026-12-02T05:00:00Z'), alert(true, '2026-11-20T05:00:00Z')],
@@ -93,18 +99,40 @@ describe('morning lines', () => {
       recent: { dart: true, consensus: true, items: [filing, report] },
     });
     expect(lines).toEqual([
-      { label: '미국 장', text: '나스닥 +0.65%. 미국 관심 종목 2개 중 1개가 올랐습니다.' },
+      { label: '미국 장', text: '12/2 정규장 나스닥 +0.65%. 미국 관심 종목 2개 중 1개가 올랐습니다.' },
       { label: '오늘 일정', text: '누리반도체 실적 발표(장 마감 후).' },
       { label: '새 자료', text: '지난 7일 동안 공시 1건, 리포트 1건이 들어왔고, 가장 최근은 가람전자 분기보고서입니다.' },
       { label: '알림', text: 'Acme $100.00 이상 알림이 울렸습니다. 대기 2건, 가설 근접 2건.' },
     ]);
   });
 
+  it('counts the US stocks in the session of the indices, not at the prices after it', () => {
+    const line = (at: string, over: { nasdaq?: Partial<MarketIndex>; returns?: StockReturns[] } = {}) => briefingLines({
+      now: new Date(at), today: '2026-12-03', indices: [{ ...nasdaq, ...over.nasdaq }], quotes: [quote('ACM1', -1), quote('FLX1', -2)],
+      returns: over.returns ?? [closed('ACM1', '2026-12-02', 0.01), closed('FLX1', '2026-12-02', 0.02)],
+      events: null, near: null, alerts: null, weather: null, recent: null,
+    })[0]?.text;
+    expect(line('2026-12-03T03:00:00Z')).toBe('12/2 정규장 나스닥 +0.65%. 미국 관심 종목 2개 중 2개가 올랐습니다.'); // noon in Seoul
+    expect(line('2026-12-03T15:00:00Z')).toBe('나스닥 +0.65%. 미국 관심 종목 2개 중 0개가 올랐습니다.'); // 10:00 in New York
+    // A symbol without a close of that session is not counted; nor is any once the index is past its stored close.
+    expect(line('2026-12-03T03:00:00Z', { returns: [closed('ACM1', '2026-12-02', 0.01), closed('FLX1', '2026-12-01', 0.02)] }))
+      .toBe('12/2 정규장 나스닥 +0.65%. 미국 관심 종목 1개 중 1개가 올랐습니다.');
+    expect(line('2026-12-03T21:10:00Z', { nasdaq: { value: 105 } })).toBe('나스닥 +0.65%.');
+  });
+
+  it('keeps every symbol in a short list of a busy week', () => {
+    const busy = ['A', 'A', 'A', 'B', 'A', 'C', 'A'].map((symbol, i): RecentFiling => ({ ...filing, symbol, date: `2026-12-0${9 - i}` }));
+    expect(pickRecent(busy, 3).map((f) => f.symbol + f.date.slice(-1))).toEqual(['A9', 'B6', 'C4']);
+    expect(pickRecent(busy, 5).map((f) => f.symbol + f.date.slice(-1))).toEqual(['A9', 'A8', 'A7', 'B6', 'C4']);
+    expect(pickRecent(busy, 2).map((f) => f.symbol)).toEqual(['A', 'B']);
+    expect(pickRecent(busy, 20)).toEqual(busy);
+  });
+
   it('leaves out what is not known yet', () => {
-    expect(briefingLines({ now, today: '2026-12-03', indices: null, quotes: null, events: null, near: null, alerts: null, weather: null, recent: null }))
+    expect(briefingLines({ now, today: '2026-12-03', indices: null, quotes: null, returns: null, events: null, near: null, alerts: null, weather: null, recent: null }))
       .toEqual([{ label: '오늘 일정', text: '잡힌 일정이 없습니다.' }]);
     expect(briefingLines({
-      now, today: '2026-12-03', indices: null, quotes: null, events: null, near: null, alerts: null, weather: null,
+      now, today: '2026-12-03', indices: null, quotes: null, returns: null, events: null, near: null, alerts: null, weather: null,
       recent: { dart: true, consensus: false, items: [] },
     })[1]).toEqual({ label: '새 자료', text: '지난 7일 동안 들어온 공시·리포트가 없습니다.' });
   });

@@ -398,7 +398,7 @@ export type RecentFiling = { symbol: string; name: string; date: string } & (
 
 /**
  * GET /api/stocks/recent-filings: the watchlist's filings and days of broker report changes of the last
- * 7 days, newest first, at most 8. `dart`: domestic filings are read (DART key set); `consensus`: the
+ * 7 days, newest first, all of them. `dart`: domestic filings are read (DART key set); `consensus`: the
  * server collects broker reports (KIS key).
  */
 export interface RecentFilings {
@@ -1004,6 +1004,8 @@ export interface FundamentalsSnapshot {
   quoteSource: string;
   /** Source of EPS, BPS and dividend per share: `dart` (KR) or `kis` (US). */
   statementSource: string | null;
+  /** Source of the dividend per share: `statementSource`, or `yahoo` (US, its distributions of the last year). */
+  dividendSource: string | null;
   missing: Partial<Record<FundamentalField, FundamentalReason>>;
 }
 

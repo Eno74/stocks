@@ -6,10 +6,10 @@ import { caches } from '../lib/cache.ts';
 import { useCached } from '../lib/useCached.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import { getMorningSummaryStatus, getRecentFilings, getStockAlerts, getStockTheses } from './api.ts';
-import { briefingHeadline, briefingLines, type NearThesis, nearTheses, recentFilingSource, recentFilingText } from './briefing.ts';
+import { briefingHeadline, briefingLines, type NearThesis, nearTheses, pickRecent, recentCounts, recentFilingSource, recentFilingText } from './briefing.ts';
 import { useLive, withLiveTick } from './live.ts';
 import { kstToday } from './marketSchedule.ts';
-import type { MorningSummaryStatus, PriceAlert, RecentFilings, StockThesis } from './model.ts';
+import type { MorningSummaryStatus, PriceAlert, RecentFilings, StockReturns, StockThesis } from './model.ts';
 import { filingsHash } from '../lib/route.ts';
 import { recentFilingKey } from './filingFeed.ts';
 
@@ -74,7 +74,11 @@ const SEOUL_DAY = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeri
  * the alerts, all recomputed from what the page holds now. The meta says whether today's Discord morning
  * summary went out.
  */
-export function MorningCard({ near, recent }: { near: readonly NearThesis[] | null; recent: RecentState | null }) {
+export function MorningCard({ near, recent, returns }: {
+  near: readonly NearThesis[] | null;
+  recent: RecentState | null;
+  returns: readonly StockReturns[] | null;
+}) {
   const [status, setStatus] = useState<MorningSummaryStatus | null>(null);
   const [alerts, setAlerts] = useState<readonly PriceAlert[] | null>(null);
   const indices = useCached(caches.stocksIndices).data;
@@ -92,7 +96,7 @@ export function MorningCard({ near, recent }: { near: readonly NearThesis[] | nu
   const today = kstToday(now);
   const recentData = recent !== null && 'data' in recent ? recent.data : null;
   const headline = briefingHeadline({ quotes, near, weather });
-  const lines = briefingLines({ now, today, indices, quotes, events: events?.events ?? null, near, alerts, weather, recent: recentData });
+  const lines = briefingLines({ now, today, indices, quotes, returns, events: events?.events ?? null, near, alerts, weather, recent: recentData });
 
   return (
     <Card
@@ -123,10 +127,10 @@ export function MorningCard({ near, recent }: { near: readonly NearThesis[] | nu
 }
 
 /**
- * 새 공시·리포트 under the watchlist rail: the last week's filings and broker report changes of the
- * watchlist, newest first. A row reads its entry in the 공시·리포트 tab, over the whole watchlist's list.
+ * 새 공시·리포트 under the watchlist rail: how many filings and broker report changes the watchlist had in
+ * the last week, and the newest of them with every symbol's own newest first in line (pickRecent). A row reads its entry in the 공시·리포트 tab, over the whole watchlist's list.
  */
-export function RecentFilingsCard({ recent, limit }: {
+export function RecentFilingsCard({ recent, limit = 8 }: {
   recent: RecentState | null;
   /** Rows shown; the rail keeps room for the watchlist above. */
   limit?: number;
@@ -136,8 +140,13 @@ export function RecentFilingsCard({ recent, limit }: {
     <Card
       title="새 공시·리포트"
       className="recent"
-      meta={<span className="stocks-sub">지난 7일{data === null ? '' : ` ${data.items.length}건`}</span>}
-      summary={data === null ? undefined : `${data.items.length}건`}
+      meta={
+        <>
+          <span className="stocks-sub">지난 7일{data === null ? '' : ` ${recentCounts(data.items) || '0건'}`}</span>
+          {data !== null && data.items.length > limit && <a className="card-meta-link" href={filingsHash(null)}>모두 보기</a>}
+        </>
+      }
+      summary={data === null ? undefined : recentCounts(data.items) || '0건'}
     >
       {recent === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>
@@ -151,7 +160,7 @@ export function RecentFilingsCard({ recent, limit }: {
         </CardState>
       ) : (
         <ul className="recent-list">
-          {recent.data.items.slice(0, limit).map((item) => (
+          {pickRecent(recent.data.items, limit).map((item) => (
             <li key={`${item.symbol}|${item.filing?.id ?? 'reports'}|${item.date}`} className="recent-item">
               <a className="recent-open" href={filingsHash(null, recentFilingKey(item))}>{recentFilingText(item)}</a>
               <span className="recent-source">

@@ -97,11 +97,16 @@ export function barText(drawdownRise: number): string {
   return `연수익↑·샤프↑, 최대 낙폭 +${Number((drawdownRise * 100).toPrecision(3))}%p 이내`;
 }
 
-/** The bar's figures in points and what they say: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과". */
-export function verdictText(v: TradingBarVerdict): string {
+/**
+ * The bar's figures in points and what they say: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과".
+ * Over too few days (`enough` false) a year's return is a few days' stretched to a year, so neither it nor
+ * the verdict that rests on it is written.
+ */
+export function verdictText(v: TradingBarVerdict, enough: boolean): string {
   const points = (fraction: number) => `${formatSigned(fraction * 100, 2)}%p`;
-  return `연수익 ${points(v.returnGain)} · 샤프 ${formatSigned(v.sharpeGain, 2)} · 최대 낙폭 ${points(v.drawdownRise)}(허용 +${
-    Number((v.drawdownLimit * 100).toPrecision(3))}%p) → ${v.pass ? '통과' : '미통과'}`;
+  const rest = `샤프 ${formatSigned(v.sharpeGain, 2)} · 최대 낙폭 ${points(v.drawdownRise)}(허용 +${
+    Number((v.drawdownLimit * 100).toPrecision(3))}%p)`;
+  return enough ? `연수익 ${points(v.returnGain)} · ${rest} → ${v.pass ? '통과' : '미통과'}` : rest;
 }
 
 /**
@@ -153,7 +158,7 @@ export function comparisonVerdict(c: Pick<TradingComparison, 'days' | 'minDays' 
   if (c.decision === '') return { decision: '판정 없음', line: '이전 기준으로 만든 회고라 지금 기준의 판정이 없습니다.', pass: false, warning: null };
   return {
     decision: DECISION_LABEL[c.decision],
-    line: verdictText(c.verdict),
+    line: verdictText(c.verdict, c.enough),
     pass: c.verdict.pass,
     warning: c.enough ? null : `표본 부족: 거래일 ${c.days}일 / 최소 ${c.minDays}일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.`,
   };

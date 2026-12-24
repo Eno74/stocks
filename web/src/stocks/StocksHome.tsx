@@ -62,6 +62,8 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
   const near = useNearTheses(theses);
   const recent = useRecentFilings();
   const events = useCached(caches.stocksEvents).data;
+  // marketEvents (today's count here, 아침 요약's line) reads the exchanges' days from it.
+  useCached(caches.stocksCalendar);
   const today = kstToday(new Date());
   const todayEvents = (events?.events ?? []).filter((e) => e.date === today).length + marketEvents(today, today).length;
   const flows = useMarketFlows();
@@ -167,7 +169,7 @@ export function StocksHome({ rail, selected, onOpen }: { rail: ReactNode; select
         {/* The morning summary beside the market weather; in a column narrower than 600px the weather follows it. */}
         <Grid
           rows={[[
-            { size: 'L', cards: { morning: <MorningCard near={near} recent={recent} /> } },
+            { size: 'L', cards: { morning: <MorningCard near={near} recent={recent} returns={returns !== null && 'rows' in returns ? returns.rows : null} /> } },
             { size: 'S', cards: { weather: <MarketWeatherPanel /> } },
           ]]}
         />

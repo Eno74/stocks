@@ -217,7 +217,7 @@ func TestWeeklyReviewGoesOutWhenTheAIFails(t *testing.T) {
 		t.Fatalf("rows %+v, posts %d", rows, len(p.sent))
 	}
 	// Without the usage the call counts at its reserve: a few won at most.
-	if rows[0].cost <= 0 || rows[0].cost > 3 {
+	if rows[0].cost <= 0 || rows[0].cost > 10 {
 		t.Errorf("cost of a failed call %v", rows[0].cost)
 	}
 	if len(p.sent[0].Embeds) != 3 {

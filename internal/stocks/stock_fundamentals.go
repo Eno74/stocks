@@ -25,7 +25,10 @@ import (
 //   - KR statements: the OpenDART business report of the last fiscal year (stock_fundamentals_dart.go):
 //     EPS, controlling equity over outstanding shares (BPS), cash dividend per common share.
 //   - US quote: KIS 해외주식 현재가상세: price, shares, EPS, BPS.
-//   - US dividends: KIS 해외주식 기간별권리조회: confirmed cash dividends of the last 365 days.
+//   - US dividends: KIS 해외주식 기간별권리조회: confirmed cash dividends of the last 365 days. KIS lists
+//     amounts the company never paid (11.51 dollars for a stock that paid 0.76) and does not restate
+//     them for a later split, so a stock with Yahoo's history is read from that instead
+//     (yahooDividends).
 //
 // The Toss Open API has no fundamentals endpoint. Alpha Vantage OVERVIEW is not used: the event
 // collector already spends most of its 25 calls a day.
@@ -79,6 +82,7 @@ type FundamentalsSnapshot struct {
 	Period          *string           `json:"period"`          // fiscal year of the DART business report; nil otherwise
 	QuoteSource     string            `json:"quoteSource"`     // "kis"
 	StatementSource *string           `json:"statementSource"` // source of EPS, BPS and DPS: "dart" (KR) or "kis" (US)
+	DividendSource  *string           `json:"dividendSource"`  // source of DPS when read: StatementSource, or "yahoo" (US)
 	Missing         map[string]string `json:"missing"`
 
 	statementsAt *int64 // Unix seconds the statements were fetched; nil: none fetched
@@ -530,11 +534,42 @@ func latestFundamentals(ctx context.Context, q queryer, symbols []string) (map[s
 			return nil, err
 		}
 		if f != nil {
+			f.DividendSource = f.StatementSource
+			if stockMarketOf(sym) == "US" {
+				if err := f.yahooDividends(ctx, q, sym); err != nil {
+					return nil, err
+				}
+			}
 			f.derive()
 			out[sym] = *f
 		}
 	}
 	return out, nil
+}
+
+// yahooFreshDays: Yahoo's history of a stock is used while its newest close is at most this much older
+// than the snapshot.
+const yahooFreshDays = 14
+
+// yahooDividends replaces the dividend per share by the sum of Yahoo's stored distributions with an
+// ex-date in the year up to the snapshot, on today's share basis. A stock without a current Yahoo
+// history keeps the stored one.
+func (f *FundamentalsSnapshot) yahooDividends(ctx context.Context, q queryer, symbol string) error {
+	day, err := time.Parse(shared.DateLayout, f.Date)
+	if err != nil {
+		return err
+	}
+	var fresh bool
+	var sum float64
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stock_yahoo_candles WHERE symbol = ?1 AND date >= ?2),
+		(SELECT coalesce(sum(amount), 0.0) FROM stock_dividends WHERE symbol = ?1 AND date > ?3 AND date <= ?4)`,
+		symbol, day.AddDate(0, 0, -yahooFreshDays).Format(shared.DateLayout), day.AddDate(-1, 0, 0).Format(shared.DateLayout),
+		f.Date).Scan(&fresh, &sum); err != nil || !fresh {
+		return err
+	}
+	f.DPS, f.DividendSource = &sum, new("yahoo")
+	delete(f.Missing, "dps")
+	return nil
 }
 
 // fundamentalsSince returns the stored snapshots of symbol dated from on, oldest first, with the

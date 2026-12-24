@@ -52,6 +52,19 @@ export function fundamentalCell(data: StockFundamentals | null, field: Fundament
   return { text: MISSING, reason: why === undefined ? null : REASON_TEXT[why] };
 }
 
+/**
+ * What the figures of a snapshot are measured on, in a word or two beside each: a domestic stock's last
+ * business report; a US stock's EPS and BPS as KIS gives them (the last fiscal year for some stocks, the
+ * last four quarters for others) and a year of dividends. The multiple bands are on the last four
+ * quarters, so the two differ.
+ */
+export function fundamentalsBasis(latest: FundamentalsSnapshot): Record<'per' | 'pbr' | 'dividendYield', string> {
+  const year = latest.statementSource === 'dart' ? latest.period : null;
+  return year === null
+    ? { per: '최근 실적', pbr: '최근 결산', dividendYield: '최근 1년 배당' }
+    : { per: `${year}년 실적`, pbr: `${year}년 말`, dividendYield: `${year}년 배당` };
+}
+
 /** Where the snapshot came from: 11/23 수집 · 시세 한국투자증권 · 재무 DART 2025 사업보고서. */
 export function fundamentalsNote(latest: FundamentalsSnapshot): string {
   const date = `${Number(latest.date.slice(5, 7))}/${Number(latest.date.slice(8, 10))} 수집`;
@@ -59,7 +72,7 @@ export function fundamentalsNote(latest: FundamentalsSnapshot): string {
   if (latest.statementSource === 'dart' && latest.period !== null) {
     parts.push(`재무 DART ${latest.period} 사업보고서`);
   } else if (latest.statementSource === 'kis') {
-    parts.push('재무 한국투자증권 · 배당 최근 1년');
+    parts.push('재무 한국투자증권(종목마다 지난 사업연도 또는 최근 4분기)', `배당 ${latest.dividendSource === 'yahoo' ? '야후 ' : ''}최근 1년`);
   }
   return parts.join(' · ');
 }

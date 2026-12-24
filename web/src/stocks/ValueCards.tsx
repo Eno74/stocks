@@ -2,7 +2,7 @@
 // 밸류 요약 (where the multiples stand, with the dividend yield and the grade's value factor) and 재무 (the
 // filed quarters as a table).
 import type { ReactNode } from 'react';
-import { formatMultiple, MISSING } from '../lib/format.ts';
+import { MISSING } from '../lib/format.ts';
 import { Card, CardState } from '../ui/Card.tsx';
 import {
   FINANCIAL_ROWS,
@@ -14,9 +14,10 @@ import {
   financialValue,
   yearEarlier,
 } from './financials.ts';
-import type { GradeFactor, StockFundamentals, StockValuation, ValuationMetricId } from './model.ts';
+import { fundamentalsBasis } from './fundamentals.ts';
+import type { GradeFactor, StockFundamentals, StockValuation } from './model.ts';
 import { toneOf } from './stocks.ts';
-import { bandOf, rankText } from './valuation.ts';
+import { hasMultiples, multipleRows, rankText } from './valuation.ts';
 import { VALUATION_SOURCE_NOTE, type ValuationState } from './ValuationCard.tsx';
 
 /** The card body while the statements load, failed or are not there; null once there are quarters to show. */
@@ -31,15 +32,10 @@ function valuationGate(state: ValuationState | null): ReactNode {
   return null;
 }
 
-const SUMMARY_METRICS: readonly { id: ValuationMetricId; label: string; field: 'per' | 'pbr' }[] = [
-  { id: 'per', label: 'PER (TTM)', field: 'per' },
-  { id: 'pbr', label: 'PBR', field: 'pbr' },
-];
-
 /**
  * 밸류 요약: PER and PBR now and where they stand in their five-year band, the dividend yield, and the
- * grade's value factor (earnings yield ranked among the peers). The band's own TTM multiples come first;
- * without them (not on the watchlist, or no filings) the daily fundamentals fill the current values.
+ * grade's value factor (earnings yield ranked among the peers). Each figure says what it is measured on
+ * (multipleRows): the header's PER is a year's results, this one the last four quarters'.
  */
 export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref }: {
   valuation: ValuationState | null;
@@ -50,12 +46,9 @@ export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref
 }) {
   const data: StockValuation | null = valuation?.kind === 'done' ? valuation.data : null;
   const latest = fundamentals?.latest ?? null;
-  const rows = SUMMARY_METRICS.map(({ id, label, field }) => {
-    const metric = data?.metrics.find((m) => m.id === id);
-    const current = metric?.current ?? latest?.[field] ?? null;
-    const rank = metric?.current == null ? null : bandOf(metric, 5)?.rank ?? null;
-    return { id, label, current: formatMultiple(current), position: rankText(rank) };
-  });
+  const waiting = valuation === null || (data?.tracked === true && data.status === 'pending');
+  const rows = multipleRows(data, waiting, latest);
+  const basis = latest === null ? null : fundamentalsBasis(latest);
   const dividend = latest?.dividendYield ?? null;
   const value = factors?.find((f) => f.id === 'value');
   const valueRank = value?.status === 'ok' && value.percentile !== null ? rankText(value.percentile) : null;
@@ -70,7 +63,7 @@ export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref
           <a className="card-meta-link" href={reportsHref}>증권사 리포트</a>
         </>
       }
-      summary={per === undefined || per.current === MISSING ? undefined : `PER ${per.current} · ${per.position}`}
+      summary={per === undefined || !/\d/.test(per.current) ? undefined : `PER ${per.current}(${per.basis}) · ${per.position}`}
     >
       {valuation === null && fundamentals === null ? (
         <CardState kind="loading">불러오는 중입니다…</CardState>
@@ -88,13 +81,13 @@ export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.id}>
-                    <th scope="row">{row.label}</th>
+                    <th scope="row">{row.label}{row.basis !== '' && <small className="stocks-basis">{row.basis}</small>}</th>
                     <td>{row.current}</td>
                     <td>{row.position}</td>
                   </tr>
                 ))}
                 <tr>
-                  <th scope="row">배당수익률</th>
+                  <th scope="row">배당수익률{dividend !== null && basis !== null && <small className="stocks-basis">{basis.dividendYield}</small>}</th>
                   <td>{dividend === null ? MISSING : `${dividend.toFixed(1)}%`}</td>
                   <td title="배당수익률의 과거 값은 저장하지 않습니다">{MISSING}</td>
                 </tr>
@@ -106,7 +99,9 @@ export function ValueSummaryCard({ valuation, fundamentals, factors, reportsHref
               등급의 밸류 요인: 이익수익률이 비교군 {valueRank}(위일수록 쌈){value.graded ? '' : ' · 이 종목 등급에는 참고로만 씀'}
             </p>
           )}
-          <p className="stocks-source-note">5년 위치는 멀티플 밴드의 지난 5년 거래일 값 가운데 지금 값의 순위 · 배당수익률은 최근 1년 배당 ÷ 주가</p>
+          <p className="stocks-source-note">5년 위치는 멀티플 밴드의 지난 5년 거래일 값 가운데 지금 값의 순위
+            {basis !== null && hasMultiples(data) && ` · 위쪽 머리글의 PER은 ${basis.per} 기준이라 이 표와 다릅니다`}
+          </p>
         </>
       )}
     </Card>

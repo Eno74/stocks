@@ -41,16 +41,20 @@ describe('the real account', () => {
     expect(kr?.rate).toBeCloseTo(3_000 / 207_000);
     expect(us).toMatchObject({ currency: 'USD', value: 400, valueKrw: 560_000, pnl: 10, pnlKrw: 14_000 });
     expect(us?.rows[0]).toMatchObject({ valueKrw: 420_000, pnlKrw: -14_000 });
-    expect(accountTotal(account)).toEqual({ value: 770_000, cost: 753_000, pnl: 17_000, dayPnl: -1_800 });
+    const total = accountTotal(account);
+    expect(total).toMatchObject({ value: 770_000, cost: 753_000, pnl: 17_000, dayPnl: -1_800 });
+    // The rates belong to the amounts beside them, not to Toss's own (0.0225 and 0.0004), which counts the exchange rate.
+    expect(total.rate).toBeCloseTo(17_000 / 753_000);
+    expect(total.dayRate).toBeCloseTo(-1_800 / 771_800);
   });
 
   it('has no won total of dollar stocks without the rate, and needs none without them', () => {
     const noRate = { ...account, usdkrw: null };
-    expect(accountTotal(noRate)).toEqual({ value: null, cost: null, pnl: null, dayPnl: null });
+    expect(accountTotal(noRate)).toEqual({ value: null, cost: null, pnl: null, dayPnl: null, rate: null, dayRate: null });
     expect(accountGroups(noRate)[1]).toMatchObject({ valueKrw: null, pnlKrw: null });
     const won = { ...noRate, positions: account.positions.filter((p) => p.currency === 'KRW'), cost: { krw: 207_000, usd: 0 },
       value: { krw: 210_000, usd: 0 }, pnl: { krw: 3_000, usd: 0 }, dayPnl: { krw: 1_000, usd: 0 } };
-    expect(accountTotal(won)).toEqual({ value: 210_000, cost: 207_000, pnl: 3_000, dayPnl: 1_000 });
+    expect(accountTotal(won)).toMatchObject({ value: 210_000, cost: 207_000, pnl: 3_000, dayPnl: 1_000 });
     expect(accountGroups(won).map((g) => g.market)).toEqual(['KR']);
   });
 

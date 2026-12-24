@@ -440,6 +440,10 @@
 .card.is-collapsed .card-title { display: block; overflow: hidden; font-size: var(--size-body); text-overflow: ellipsis; white-space: nowrap; }
 .card.is-collapsed .card-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card.is-collapsed .card-summary { color: var(--ink); font-size: var(--size-table); font-variant-numeric: tabular-nums; }
+/* Phones: a row takes a second line rather than cut its title or key figure. */
+@media (max-width: 640px) {
+  .card.is-collapsed .card-title, .card.is-collapsed .card-meta { white-space: normal; }
+}
 /* A folded card in a grid slot stays one line instead of stretching to its row. */
 .layout-slot > .card.is-collapsed { flex: none; }
 /* First body line: period and view switches at the start, secondary toggles at the end. */
@@ -668,6 +672,8 @@ html:has(.drawer[open]) { overflow: hidden; }
 .trading-reason { color: var(--ink2); font-size: var(--size-aux); }
 /* A candidate's review reason folds under its row; the chevron turns over while it is open. */
 .trading-reason-toggle {
+  min-width: 24px;
+  min-height: 24px;
   margin-inline-start: var(--space-4);
   padding: 0 var(--space-4);
   border: 0;

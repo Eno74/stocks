@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getStockFundamentals } from './api.ts';
-import { fundamentalCell, fundamentalsNote } from './fundamentals.ts';
+import { fundamentalCell, fundamentalsBasis, fundamentalsNote } from './fundamentals.ts';
 import type { FundamentalsSnapshot, StockFundamentals } from './model.ts';
 
 const snapshot: FundamentalsSnapshot = {
   date: '2026-11-23', currency: 'KRW', price: 70000, shares: 1000, marketCap: 70_000_000, eps: -500, bps: 20000, dps: 1400,
   per: null, pbr: 3.5, dividendYield: 2, roe: -2.5, foreignRate: null, period: '2025', quoteSource: 'kis',
-  statementSource: 'dart', missing: { per: 'deficit', foreignRate: 'no-data' },
+  statementSource: 'dart', dividendSource: 'dart', missing: { per: 'deficit', foreignRate: 'no-data' },
 };
 
 function answer(latest: FundamentalsSnapshot | null, over: Partial<StockFundamentals> = {}): StockFundamentals {
@@ -33,9 +33,16 @@ describe('fundamentals', () => {
 
   it('names the sources', () => {
     expect(fundamentalsNote(snapshot)).toBe('11/23 수집 · 시세 한국투자증권 · 재무 DART 2025 사업보고서');
-    expect(fundamentalsNote({ ...snapshot, currency: 'USD', period: null, statementSource: 'kis' }))
-      .toBe('11/23 수집 · 시세 한국투자증권 · 재무 한국투자증권 · 배당 최근 1년');
+    const us: FundamentalsSnapshot = { ...snapshot, currency: 'USD', period: null, statementSource: 'kis', dividendSource: 'kis' };
+    expect(fundamentalsNote(us)).toBe('11/23 수집 · 시세 한국투자증권 · 재무 한국투자증권(종목마다 지난 사업연도 또는 최근 4분기) · 배당 최근 1년');
+    expect(fundamentalsNote({ ...us, dividendSource: 'yahoo' })).toMatch(/ · 배당 야후 최근 1년$/);
     expect(fundamentalsNote({ ...snapshot, period: null })).toBe('11/23 수집 · 시세 한국투자증권');
+  });
+
+  it('says what each ratio is measured on', () => {
+    expect(fundamentalsBasis(snapshot)).toEqual({ per: '2025년 실적', pbr: '2025년 말', dividendYield: '2025년 배당' });
+    expect(fundamentalsBasis({ ...snapshot, currency: 'USD', period: null, statementSource: 'kis' }))
+      .toEqual({ per: '최근 실적', pbr: '최근 결산', dividendYield: '최근 1년 배당' });
   });
 
   it('reads the API answer and rejects a null figure without a known reason', async () => {

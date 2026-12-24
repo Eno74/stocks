@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { StockValuation, ValuationBand, ValuationMetric } from './model.ts';
-import { barRange, missingText, multipleText, rankText, rankTone, trendSegments, windowSeries } from './valuation.ts';
+import type { FundamentalsSnapshot, StockValuation, ValuationBand, ValuationMetric } from './model.ts';
+import { barRange, missingText, multipleRows, multipleText, rankText, rankTone, trendSegments, windowSeries } from './valuation.ts';
 
 const band = (p: Partial<ValuationBand>): ValuationBand => ({
   years: 5, from: '2021-12-06', days: 1200, p10: 10, p25: 14, p50: 18, p75: 22, p90: 30, rank: 0.4, ...p,
@@ -27,6 +27,30 @@ describe('valuation band text', () => {
     expect(missingText(m('evEbitda', 'deficit'))).toBe('EBITDA 적자');
     expect(missingText(m('pbr', 'impaired'))).toBe('자본잠식');
     expect(missingText(m('psr', 'no-data'))).toBe('재무 자료 없음');
+  });
+});
+
+describe('the value summary', () => {
+  const latest = { per: 27.4, pbr: 2.8, period: '2025', statementSource: 'dart' } as FundamentalsSnapshot;
+  const metric = (id: ValuationMetric['id'], current: number | null, missing: ValuationMetric['missing'] = null): ValuationMetric =>
+    ({ id, current, missing, bands: [band({ rank: 0.03 })] });
+  const data = (over: Partial<StockValuation>) =>
+    ({ tracked: true, status: 'ok', quarters: 44, date: '2026-12-23', metrics: [metric('per', 5.6), metric('pbr', 2.1)], ...over }) as StockValuation;
+  const cells = (...args: Parameters<typeof multipleRows>) => multipleRows(...args).map((r) => `${r.label} ${r.basis}: ${r.current} ${r.position}`);
+
+  it('names what each multiple is measured on', () => {
+    expect(cells(data({}), false, latest)).toEqual(['PER 최근 4분기: 5.6배 하위 3%', 'PBR 최근 분기 말: 2.1배 하위 3%']);
+    // A loss over the four quarters is not the year's multiple.
+    expect(cells(data({ metrics: [metric('per', null, 'deficit'), metric('pbr', 2.1)] }), false, latest)[0]).toBe('PER 최근 4분기: 적자 —');
+  });
+
+  it('puts no yearly multiple in the four quarters’ place while the statements load', () => {
+    const waiting = ['PER 최근 4분기: 받는 중 —', 'PBR 최근 분기 말: 받는 중 —'];
+    expect(cells(null, true, latest)).toEqual(waiting);
+    expect(cells(data({ status: 'pending', quarters: 0, date: null }), true, latest)).toEqual(waiting);
+    // Without filed quarters the yearly ones stand under their own name.
+    expect(cells(data({ quarters: 0, date: null }), false, latest)).toEqual(['PER 2025년 실적: 27.4배 —', 'PBR 2025년 말: 2.8배 —']);
+    expect(cells(null, false, null)).toEqual(['PER : — —', 'PBR : — —']);
   });
 });
 
