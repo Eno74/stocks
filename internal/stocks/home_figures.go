@@ -17,8 +17,9 @@ import (
 // (the home's 새 공시·리포트 and the 아침 요약's 새 자료 line).
 
 const (
-	// recentFilingsWindow is how far back a filing or report counts as new: the morning summary's lookback.
-	recentFilingsWindow = morningLookback
+	// recentFilingsDays is how many Seoul dates, today included, a filing or report counts as new: the
+	// filings tab's week (web filingFeed.ts NEW_DAYS), so the two count the same.
+	recentFilingsDays = 7
 )
 
 // WatchFigures is one watchlist symbol's stored figures. MarketCap is the newest fundamentals
@@ -114,7 +115,7 @@ type RecentFiling struct {
 }
 
 // RecentFilings answers GET /api/stocks/recent-filings: the watchlist's filings and days of broker report
-// changes of the last recentFilingsWindow, newest first: all of them, so the page counts them. DART:
+// changes of the last recentFilingsDays, newest first: all of them, so the page counts them. DART:
 // domestic filings are read (DART_API_KEY is set). Consensus: the server collects broker reports (KIS key).
 type RecentFilings struct {
 	DART      bool           `json:"dart"`
@@ -130,7 +131,7 @@ func (s *Server) recentFilings(ctx context.Context, symbols []string, now time.T
 		Consensus: s.stocks.consensus != nil,
 		Items:     []RecentFiling{},
 	}
-	from := now.Add(-recentFilingsWindow)
+	from := now.In(shared.Seoul).AddDate(0, 0, 1-recentFilingsDays).Format(shared.DateLayout)
 	names := s.stocks.stockNames(ctx, symbols)
 	for _, symbol := range symbols {
 		name := cmp.Or(names[symbol], symbol)
@@ -141,9 +142,9 @@ func (s *Server) recentFilings(ctx context.Context, symbols []string, now time.T
 				return out, err
 			}
 			if st != nil {
-				fromDay, today := marketToday(symbol, from), marketToday(symbol, now)
+				today := marketToday(symbol, now)
 				for _, x := range st.items {
-					if !x.Estimated && x.Date >= fromDay && x.Date <= today {
+					if !x.Estimated && x.Date >= from && x.Date <= today {
 						out.Items = append(out.Items, RecentFiling{Symbol: symbol, Name: name, Date: x.Date, Filing: &x})
 					}
 				}
@@ -156,7 +157,7 @@ func (s *Server) recentFilings(ctx context.Context, symbols []string, now time.T
 		if latest == nil {
 			continue
 		}
-		_, changes, err := consensusSince(ctx, s.db, symbol, latest.Source, from.In(shared.Seoul).Format(shared.DateLayout))
+		_, changes, err := consensusSince(ctx, s.db, symbol, latest.Source, from)
 		if err != nil {
 			return out, err
 		}
