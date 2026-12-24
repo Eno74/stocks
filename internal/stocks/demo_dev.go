@@ -863,6 +863,7 @@ func (s *Server) seedDemoFundamentals(ctx context.Context, now time.Time) error 
 			snap.Period, snap.StatementSource = new(strconv.Itoa(now.Year()-1)), new("dart")
 		} else {
 			snap.StatementSource = new("kis")
+			snap.IncomeEnd, snap.incomeAt = new(day.AddDate(0, -1, -day.Day()).Format(shared.DateLayout)), &fetched
 			snap.Missing["foreignRate"] = missingNotApplicable
 		}
 		for back := 30; back >= 0; back-- {

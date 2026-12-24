@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FundamentalsSnapshot, StockValuation, ValuationBand, ValuationMetric } from './model.ts';
-import { barRange, missingText, multipleRows, multipleText, rankText, rankTone, trendSegments, windowSeries } from './valuation.ts';
+import { barRange, missingText, multipleRows, multipleText, perDiffers, rankText, rankTone, trendSegments, windowSeries } from './valuation.ts';
 
 const band = (p: Partial<ValuationBand>): ValuationBand => ({
   years: 5, from: '2021-12-06', days: 1200, p10: 10, p25: 14, p50: 18, p75: 22, p90: 30, rank: 0.4, ...p,
@@ -31,7 +31,7 @@ describe('valuation band text', () => {
 });
 
 describe('the value summary', () => {
-  const latest = { per: 27.4, pbr: 2.8, period: '2025', statementSource: 'dart' } as FundamentalsSnapshot;
+  const latest = { per: 27.4, pbr: 2.8, period: '2025', statementSource: 'dart', missing: {} } as FundamentalsSnapshot;
   const metric = (id: ValuationMetric['id'], current: number | null, missing: ValuationMetric['missing'] = null): ValuationMetric =>
     ({ id, current, missing, bands: [band({ rank: 0.03 })] });
   const data = (over: Partial<StockValuation>) =>
@@ -51,6 +51,23 @@ describe('the value summary', () => {
     // Without filed quarters the yearly ones stand under their own name.
     expect(cells(data({ quarters: 0, date: null }), false, latest)).toEqual(['PER 2025년 실적: 27.4배 —', 'PBR 2025년 말: 2.8배 —']);
     expect(cells(null, false, null)).toEqual(['PER : — —', 'PBR : — —']);
+    // A loss says so there too.
+    const loss = { ...latest, per: null, missing: { per: 'deficit' } } as FundamentalsSnapshot;
+    expect(cells(data({ quarters: 0, date: null }), false, loss)[0]).toBe('PER 2025년 실적: 적자 —');
+  });
+
+  it('tells the header’s PER from the table’s only when they read differently', () => {
+    const differs = (per: number | null, missing: FundamentalsSnapshot['missing'], current: string) =>
+      perDiffers({ id: 'per', label: 'PER', basis: '', current, position: '—' }, { ...latest, per, missing });
+    expect(differs(27.4, {}, '5.6배')).toBe(true);
+    expect(differs(15.13, {}, '15.1배')).toBe(false);
+    expect(differs(142.6, {}, '143배')).toBe(false);
+    expect(differs(16.4, {}, '재무 자료 없음')).toBe(false);
+    expect(differs(16.4, {}, '적자')).toBe(true);
+    expect(differs(null, { per: 'deficit' }, '적자')).toBe(false);
+    expect(differs(null, { per: 'deficit' }, '12.0배')).toBe(true);
+    expect(differs(null, { per: 'no-data' }, '12.0배')).toBe(false);
+    expect(perDiffers(undefined, latest)).toBe(false);
   });
 });
 

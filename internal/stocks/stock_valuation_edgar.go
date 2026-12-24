@@ -82,11 +82,9 @@ func (s edgarSpan) days() int {
 
 func (s edgarSpan) fiscalYear() bool { return s.days() >= edgarMinYear && s.days() <= edgarMaxYear }
 
-// yearToDate reports a span of one, two or three quarters.
-func (s edgarSpan) yearToDate() bool {
-	d := s.days()
-	return d >= 80 && d <= 100 || d >= 170 && d <= 190 || d >= 260 && d <= 290
-}
+// yearToDate reports a span of one to three quarters. They need not be of 13 weeks: some companies'
+// quarters have 12, and one that moves its fiscal year reports other spans.
+func (s edgarSpan) yearToDate() bool { return s.days() >= 80 && s.days() <= 290 }
 
 // first is the value as first reported and the date of that filing.
 func (s edgarSpan) first() (float64, string) { return s.versions[0].val, s.versions[0].filed }

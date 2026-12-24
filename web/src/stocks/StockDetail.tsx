@@ -464,7 +464,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   const warning = eventWarning(inWatchlist ? events?.events ?? [] : [], symbol, today);
   const figure = (field: FundamentalField) => {
     const { text } = cell(field);
-    return /\d/.test(text) ? text : null;
+    return /\d/.test(text) || text === '적자' ? text : null;
   };
   const flowData = flows?.kind === 'done' ? flows.data : null;
   const foreign5 = flowData?.investors[0]?.foreign;

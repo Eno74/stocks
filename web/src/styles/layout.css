@@ -182,7 +182,7 @@
   color: var(--note);
 }
 
-/* The menu and the strip hide their scrollbars, so an edge with more to scroll to fades out. Where
+/* The menu, the strip and a stock's figures on phones hide their scrollbars, so an edge with more to scroll to fades out. Where
    scroll timelines are missing the edges stay sharp. */
 @property --fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -197,6 +197,13 @@
     mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
     animation: edge-fade linear both;
     animation-timeline: scroll(self inline);
+  }
+  @media (max-width: 640px) {
+    .stocks-head-stats {
+      mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+      animation: edge-fade linear both;
+      animation-timeline: scroll(self inline);
+    }
   }
 }
 

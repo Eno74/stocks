@@ -1,6 +1,6 @@
 // Multiple valuation band card (#35): labels, cell text and the drawing ranges.
 import { formatMultiple, MISSING } from '../lib/format.ts';
-import { fundamentalsBasis } from './fundamentals.ts';
+import { fundamentalsBasis, missingReason } from './fundamentals.ts';
 import type { FundamentalsSnapshot, StockValuation, ValuationBand, ValuationMetric, ValuationMetricId, ValuationPoint } from './model.ts';
 
 export const METRIC_LABELS: Readonly<Record<ValuationMetricId, string>> = {
@@ -66,8 +66,21 @@ export function multipleRows(data: StockValuation | null, waiting: boolean, late
       };
     }
     if (waiting) return { ...row, basis: BAND_BASIS[id], current: '받는 중', position: MISSING };
-    return { ...row, basis: yearly?.[id] ?? '', current: formatMultiple(latest?.[id] ?? null), position: MISSING };
+    const value = latest?.[id] ?? null;
+    const why = latest === null ? null : missingReason(latest, id);
+    return { ...row, basis: yearly?.[id] ?? '', current: value === null ? why ?? MISSING : formatMultiple(value), position: MISSING };
   });
+}
+
+/**
+ * Whether the summary's PER row and the header's say different things: two figures that read differently, or
+ * a loss against a figure. A side without either says nothing, so it is no difference.
+ */
+export function perDiffers(row: MultipleRow | undefined, latest: FundamentalsSnapshot | null): boolean {
+  if (row === undefined || latest === null) return false;
+  const head = latest.per === null ? missingReason(latest, 'per') ?? '' : multipleText(latest.per);
+  const says = (text: string) => /\d/.test(text) || text === '적자';
+  return says(head) && says(row.current) && head !== row.current;
 }
 
 /** Where the current value lies among the band's days: "하위 23%" up to the middle, "상위 8%" above it. */

@@ -426,6 +426,10 @@ CREATE TABLE IF NOT EXISTS stock_grade_archive (
 -- statement_source: 'dart' (KR) or 'kis' (US) for eps, bps and dps. statements_at: Unix seconds of that
 -- fetch (NULL: not fetched). missing: JSON object of field -> reason for every NULL figure. The grades read
 -- the newest row before each graded day; rows older than 213 days and rows of untracked symbols are pruned.
+-- eps of a US stock is the KIS amount, negative when the net income of the four quarters to income_end in
+-- the company's SEC filings is a loss. income_at: Unix seconds SEC answered for this amount (NULL: not yet);
+-- with income_end NULL SEC has no such quarters, and a loss may stand as a profit. Both were added later
+-- (store.go addedColumns).
 CREATE TABLE IF NOT EXISTS stock_fundamentals (
   symbol           TEXT NOT NULL,
   date             TEXT NOT NULL,
@@ -441,6 +445,8 @@ CREATE TABLE IF NOT EXISTS stock_fundamentals (
   statement_source TEXT,
   statements_at    INTEGER,
   missing          TEXT NOT NULL,
+  income_end       TEXT,
+  income_at        INTEGER,
   PRIMARY KEY (symbol, date)
 ) STRICT, WITHOUT ROWID;
 

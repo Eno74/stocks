@@ -124,6 +124,7 @@ func New(db *sql.DB, brokers Brokers) *Server {
 	if s.stocks != nil && s.stocks.kis != nil {
 		s.fundamentals = newFundamentalsCollector(s)
 		s.fundamentals.edgar = newEdgarSource(s.stocks.owner)
+		s.fundamentals.income = &incomeSource{edgar: newEdgarSource(s.stocks.owner)}
 		s.flows = newFlowCollector(s)
 		s.news = newNewsCollector(s)
 	}

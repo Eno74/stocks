@@ -393,10 +393,17 @@ func (a *API) bar() OwnerBar {
 
 // summaryText is the lines of book B's daily summary: rates only, no won amount or symbol.
 func (c *Comparison) summaryText() string {
+	// yearly is a figure made yearly; left out of a sample too short to judge, as on the screen.
+	yearly := func(format string, v float64) string {
+		if !c.Enough {
+			return ""
+		}
+		return fmt.Sprintf(format, v)
+	}
 	line := func(r BookRecord) string {
-		return fmt.Sprintf("장부 %s: 누적 %s, 연수익 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f, 칼마 %.2f, 회전율 %.2f, 상태 %s",
-			r.Book, percentText(r.Return*100), percentText(r.CAGR*100), math.Abs(r.MaxDrawdown)*100, r.Volatility*100, r.Sharpe, r.Sortino,
-			r.Calmar, r.Turnover, haltText[r.Halt])
+		return fmt.Sprintf("장부 %s: 누적 %s%s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f%s, 회전율 %.2f, 상태 %s",
+			r.Book, percentText(r.Return*100), yearly(", 연수익 %+.2f%%", r.CAGR*100), math.Abs(r.MaxDrawdown)*100, r.Volatility*100,
+			r.Sharpe, r.Sortino, yearly(", 칼마 %.2f", r.Calmar), r.Turnover, haltText[r.Halt])
 	}
 	short := ""
 	if !c.Enough {
@@ -404,22 +411,27 @@ func (c *Comparison) summaryText() string {
 	}
 	held, versus := "", ""
 	if h := c.Held; h != nil {
-		held = fmt.Sprintf("\nS&P 500 ETF 보유: 누적 %s, 연수익 %s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f, 칼마 %.2f",
-			percentText(h.Return*100), percentText(h.CAGR*100), h.MaxDrawdown*100, h.Volatility*100, h.Sharpe, h.Sortino, h.Calmar)
-		versus = "\n장부 B를 S&P 500 ETF 보유와 견주면(참고): " + h.VersusB.Text()
+		held = fmt.Sprintf("\nS&P 500 ETF 보유: 누적 %s%s, 최대 낙폭 %.2f%%, 변동성 %.2f%%, 샤프 %.2f, 소르티노 %.2f%s",
+			percentText(h.Return*100), yearly(", 연수익 %+.2f%%", h.CAGR*100), h.MaxDrawdown*100, h.Volatility*100, h.Sharpe, h.Sortino,
+			yearly(", 칼마 %.2f", h.Calmar))
+		versus = "\n장부 B를 S&P 500 ETF 보유와 견주면(참고): " + h.VersusB.Text(c.Enough)
 	}
 	return fmt.Sprintf("%s ~ %s (%d거래일)\n%s\n%s%s\n판정(%s): %s · %s%s%s", c.From, c.To, c.Days, line(c.A), line(c.B), held,
-		OwnerBar{MinDays: c.MinDays, DrawdownRise: c.Verdict.DrawdownLimit}.Text(), decisionText[c.Decision], c.Verdict.Text(), short, versus)
+		OwnerBar{MinDays: c.MinDays, DrawdownRise: c.Verdict.DrawdownLimit}.Text(), decisionText[c.Decision], c.Verdict.Text(c.Enough), short, versus)
 }
 
 // Text is the verdict's figures in the owner's words: "연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.00%p(허용 +5%p) → 통과".
-func (v BarVerdict) Text() string {
+// A sample too short to judge (enough false) says neither the yearly return nor whether it passes.
+func (v BarVerdict) Text(enough bool) string {
+	rest := fmt.Sprintf("샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p)", v.SharpeGain, v.DrawdownRise*100, v.DrawdownLimit*100)
+	if !enough {
+		return rest
+	}
 	pass := "미통과"
 	if v.Pass {
 		pass = "통과"
 	}
-	return fmt.Sprintf("연수익 %+.2f%%p · 샤프 %+.2f · 최대 낙폭 %+.2f%%p(허용 +%.3g%%p) → %s", v.ReturnGain*100, v.SharpeGain,
-		v.DrawdownRise*100, v.DrawdownLimit*100, pass)
+	return fmt.Sprintf("연수익 %+.2f%%p · %s → %s", v.ReturnGain*100, rest, pass)
 }
 
 // trialSummary is what book B's engine calls once its trading day is snapshot: the one alert of book
