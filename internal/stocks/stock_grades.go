@@ -20,7 +20,7 @@ import (
 // account and symbol for each of the symbol's trading days in stock_grades.
 //
 // Five factors are measured: momentum from stock_daily_candles, earnings revision from
-// stock_consensus, value from the consensus forward EPS or else the trailing EPS of stock_fundamentals,
+// stock_consensus, value from the consensus forward EPS or else (or for a trailing loss) the trailing EPS of stock_fundamentals,
 // quality (ROE) from stock_fundamentals, investor flows from stock_flows (FINRA short volume share for
 // US stocks). Each factor becomes a percentile (1 = most favorable) among the account's other tracked
 // symbols on that day, or, when fewer than gradeMinPeers of them have it, against the symbol's own past
@@ -400,19 +400,26 @@ func (se *gradeSeries) metrics(f, i int) (factorMetrics, bool) {
 		return m, true
 	case factorValue:
 		// Earnings yield on the consensus 12-month forward EPS, or else on the trailing EPS of the
-		// fundamentals (US stocks and domestic ones outside KIS research).
+		// fundamentals (US stocks and domestic ones outside KIS research). A stock with a trailing loss
+		// is ranked by the loss: a forecast of profits does not make it one of the cheap ones.
 		if se.close[i] <= 0 {
 			return m, false
 		}
-		if at := se.consAt[i]; at >= 0 && se.cons[at].eps != nil {
-			eps := *se.cons[at].eps
-			m.names, m.values = [2]string{"earningsYield", "eps12m"}, [2]float64{eps / se.close[i], eps}
-		} else if at := se.fundAt[i]; at >= 0 && se.fund[at].eps != nil {
-			eps := *se.fund[at].eps
-			m.names, m.values = [2]string{"earningsYield", "epsTrailing"}, [2]float64{eps / se.close[i], eps}
-		} else {
+		var forward, trailing *float64
+		if at := se.consAt[i]; at >= 0 {
+			forward = se.cons[at].eps
+		}
+		if at := se.fundAt[i]; at >= 0 {
+			trailing = se.fund[at].eps
+		}
+		name, eps := "eps12m", forward
+		if forward == nil || trailing != nil && *trailing < 0 {
+			name, eps = "epsTrailing", trailing
+		}
+		if eps == nil {
 			return m, false
 		}
+		m.names, m.values = [2]string{"earningsYield", name}, [2]float64{*eps / se.close[i], *eps}
 		m.raw = m.values[0]
 		return m, true
 	case factorQuality:
