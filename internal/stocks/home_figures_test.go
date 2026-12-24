@@ -68,6 +68,7 @@ func TestRecentFilingsRoute(t *testing.T) {
 	for symbol, items := range map[string][]StockDisclosure{
 		"005930": {
 			{ID: "new", Date: "2026-12-18", Kind: disclosurePeriodic, Title: "분기보고서", Source: "dart"},
+			{ID: "eighth", Date: "2026-12-14", Kind: disclosureCurrent, Title: "여드레째 공시", Source: "dart"},
 			{ID: "old", Date: "2026-12-01", Kind: disclosureCurrent, Title: "지난 공시", Source: "dart"},
 			{ID: "dart:2027-01-15", Date: "2027-01-15", Kind: disclosureEarnings, Title: "실적 발표 예상", Source: "dart", Estimated: true},
 		},
@@ -118,12 +119,12 @@ func TestRecentFilingsRoute(t *testing.T) {
 	// A busy week is listed whole: the page counts it and shows the symbols the busiest one would push out.
 	busy := []StockDisclosure{}
 	for i := range 20 {
-		busy = append(busy, StockDisclosure{ID: fmt.Sprint(i), Date: "2026-12-21", Kind: disclosureOther, Title: "공시", Source: "dart"})
+		busy = append(busy, StockDisclosure{ID: fmt.Sprint(i), Date: "2026-12-15", Kind: disclosureOther, Title: "공시", Source: "dart"})
 	}
 	if err := s.disclosures.save(t.Context(), "005930", true, busy, now); err != nil {
 		t.Fatal(err)
 	}
-	if got = read(); len(got.Items) != 22 || got.Items[21].Symbol != "AAPL" {
+	if got = read(); len(got.Items) != 22 || got.Items[1].Symbol != "AAPL" || got.Items[21].Date != "2026-12-15" {
 		t.Errorf("busy week: %d items", len(got.Items))
 	}
 
