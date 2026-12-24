@@ -56,12 +56,15 @@ describe('the value summary', () => {
     expect(cells(data({ quarters: 0, date: null }), false, loss)[0]).toBe('PER 2025년 실적: 적자 —');
   });
 
-  it('tells the header’s PER from the table’s only when they read differently', () => {
+  it('tells the header’s PER from the table’s only when they are on other earnings', () => {
     const differs = (per: number | null, missing: FundamentalsSnapshot['missing'], current: string) =>
       perDiffers({ id: 'per', label: 'PER', basis: '', current, position: '—' }, { ...latest, per, missing });
     expect(differs(27.4, {}, '5.6배')).toBe(true);
     expect(differs(15.13, {}, '15.1배')).toBe(false);
     expect(differs(142.6, {}, '143배')).toBe(false);
+    // The same earnings at the morning's price and at the last close.
+    expect(differs(15.03, {}, '15.1배')).toBe(false);
+    expect(differs(14, {}, '15.1배')).toBe(true);
     expect(differs(16.4, {}, '재무 자료 없음')).toBe(false);
     expect(differs(16.4, {}, '적자')).toBe(true);
     expect(differs(null, { per: 'deficit' }, '적자')).toBe(false);

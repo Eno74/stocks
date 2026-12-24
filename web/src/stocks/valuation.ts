@@ -72,15 +72,21 @@ export function multipleRows(data: StockValuation | null, waiting: boolean, late
   });
 }
 
+/** Two PERs on the same earnings may lie this far apart: the header's price is the morning's quote, the bands' the last close. */
+const SAME_PER = 0.05;
+
 /**
- * Whether the summary's PER row and the header's say different things: two figures that read differently, or
- * a loss against a figure. A side without either says nothing, so it is no difference.
+ * Whether the header's PER is on other earnings than the summary's PER row: the two lie further apart than
+ * their prices explain, or one is a loss. A side with neither a figure nor a loss says nothing, so it is no
+ * difference.
  */
 export function perDiffers(row: MultipleRow | undefined, latest: FundamentalsSnapshot | null): boolean {
   if (row === undefined || latest === null) return false;
-  const head = latest.per === null ? missingReason(latest, 'per') ?? '' : multipleText(latest.per);
-  const says = (text: string) => /\d/.test(text) || text === '적자';
-  return says(head) && says(row.current) && head !== row.current;
+  const loss = latest.missing.per === 'deficit';
+  const table = Number.parseFloat(row.current);
+  if (row.current === '적자') return latest.per !== null;
+  if (Number.isNaN(table)) return false;
+  return latest.per === null ? loss : Math.abs(latest.per / table - 1) > SAME_PER;
 }
 
 /** Where the current value lies among the band's days: "하위 23%" up to the middle, "상위 8%" above it. */

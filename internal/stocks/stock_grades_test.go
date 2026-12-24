@@ -92,6 +92,7 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	eps := func(v float64) *float64 { return &v }
 	// build makes n series; the first withEPS have a consensus EPS, the first withFund a fundamentals
 	// snapshot fundAge days old with trailing EPS 8 and ROE k%.
+	losing := -1 // the stock with a trailing loss
 	build := func(n, withEPS, withFund, fundAge int) []*gradeSeries {
 		var all []*gradeSeries
 		for k := range n {
@@ -103,6 +104,9 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 			var fund []gradeFundamentals
 			if k < withFund {
 				fund = []gradeFundamentals{{day: day - fundAge, eps: eps(8), roe: eps(float64(k))}}
+				if k == losing {
+					fund[0].eps = eps(-8)
+				}
 			}
 			se, err := newGradeSeries(fmt.Sprintf("%06d", 100000+k), trendCandles(dates, 0.0004*float64(k-n/2), float64(k)), cons, fund, nil)
 			if err != nil {
@@ -142,6 +146,29 @@ func TestScoreDayPeersAndOwnHistory(t *testing.T) {
 	if v := factorOf(t, scoreDay(all, day)[all[11]], "value"); v.Status != "ok" || v.Metrics["epsTrailing"] != 8 || v.Metrics["eps12m"] != 0 {
 		t.Fatalf("trailing value %+v", v)
 	}
+	// The cheapest stock on its forecast ranks last once its last results are a loss; no grade moves.
+	cheap := scoreDay(build(12, 12, 12, 2), day)
+	losing = 0
+	lossy := build(12, 12, 12, 2)
+	for se, r := range scoreDay(lossy, day) {
+		if se == lossy[0] {
+			if v := factorOf(t, r, "value"); *v.Percentile != 0 || v.Metrics["epsTrailing"] != -8 || v.Metrics["earningsYield"] >= 0 {
+				t.Errorf("value of a loss %+v", v)
+			}
+		}
+		for old, was := range cheap {
+			if old.symbol != se.symbol {
+				continue
+			}
+			if v := factorOf(t, was, "value"); se == lossy[0] && *v.Percentile != 1 {
+				t.Errorf("value on the forecast %+v", v)
+			}
+			if r.score != was.score {
+				t.Errorf("%s scores %v with a loss among the peers, %v without", se.symbol, r.score, was.score)
+			}
+		}
+	}
+	losing = -1
 	// A snapshot older than fundamentalsFreshDays is not used (the consensus keeps a second factor).
 	all = build(12, 12, 12, fundamentalsFreshDays+1)
 	if q := factorOf(t, scoreDay(all, day)[all[11]], "quality"); q.Status != "no-data" {
