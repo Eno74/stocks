@@ -51,8 +51,9 @@ const (
 	digestNameMax    = 60
 	digestLines      = 3
 	digestLineMax    = 150
-	// digestMaxOutput is the max_tokens of one answer: three short Korean lines.
-	digestMaxOutput = 400
+	// digestMaxOutput is the max_tokens of one answer: three short Korean lines, and the hidden
+	// thinking some servers of the model bill as answer (400 left whole answers empty or cut).
+	digestMaxOutput = 2000
 	// digestFetchBudget bounds the refresh of stale copies, digestRunBudget the calls of one run.
 	digestFetchBudget = 3 * time.Minute
 	digestRunBudget   = 5 * time.Minute
@@ -267,9 +268,9 @@ func (g *filingDigester) pending(ctx context.Context, now time.Time) ([]digestPe
 }
 
 // digestedFilings are the filing IDs the summaries of symbol cover, as far back as an uncovered
-// filing can reach.
+// filing can reach. A summary that was cut off covers nothing: its filings are summarized again.
 func (s *Server) digestedFilings(ctx context.Context, symbol string, now time.Time) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT filings FROM filing_digests WHERE symbol = ? AND created_at >= ?`,
+	rows, err := s.db.QueryContext(ctx, `SELECT created_at, lines, filings FROM filing_digests WHERE symbol = ? AND created_at >= ?`,
 		symbol, now.AddDate(0, 0, -digestLookbackDays-2).UnixMilli())
 	if err != nil {
 		return nil, err
@@ -277,9 +278,13 @@ func (s *Server) digestedFilings(ctx context.Context, symbol string, now time.Ti
 	defer rows.Close()
 	out := map[string]bool{}
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var created int64
+		var lines, data string
+		if err := rows.Scan(&created, &lines, &data); err != nil {
 			return nil, err
+		}
+		if _, cut := digestWhole(strings.Split(lines, "\n"), time.UnixMilli(created)); cut {
+			continue
 		}
 		var filings []DigestFiling
 		if err := json.Unmarshal([]byte(data), &filings); err != nil {
@@ -315,6 +320,22 @@ func (g *filingDigester) prune(ctx context.Context, now time.Time) error {
 	}
 	_, err := g.s.db.ExecContext(ctx, `DELETE FROM filing_digest_runs WHERE date < ?`, cut.In(shared.Seoul).Format(shared.DateLayout))
 	return err
+}
+
+// digestCheckedFrom (2026-12-25 in Seoul) is since when an answer cut off at max_tokens is refused.
+// The summaries stored before it may end in the middle of a sentence; they go with digestKeep.
+var digestCheckedFrom = time.Date(2026, 12, 25, 0, 0, 0, 0, shared.Seoul)
+
+// digestEndRe is the end of a sentence as the summaries write it.
+var digestEndRe = regexp.MustCompile(`[.!?…다]$`)
+
+// digestWhole are the lines of a summary stored at created without a last one that was cut off; cut
+// reports whether there was one.
+func digestWhole(lines []string, created time.Time) (whole []string, cut bool) {
+	if last := len(lines) - 1; created.Before(digestCheckedFrom) && !digestEndRe.MatchString(lines[last]) {
+		return lines[:last], true
+	}
+	return lines, false
 }
 
 // ---- the prompt and the answer ----
@@ -453,7 +474,9 @@ func (s *Server) filingDigests(ctx context.Context, uid int64, symbol string) (S
 		at := time.UnixMilli(created)
 		it.Date = at.In(shared.Seoul).Format(shared.DateLayout)
 		it.CreatedAt = at.UTC().Format(time.RFC3339)
-		it.Lines = strings.Split(lines, "\n")
+		if it.Lines, _ = digestWhole(strings.Split(lines, "\n"), at); len(it.Lines) == 0 {
+			continue
+		}
 		if err := json.Unmarshal([]byte(filings), &it.Filings); err != nil {
 			return out, err
 		}

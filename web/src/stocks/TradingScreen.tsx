@@ -318,10 +318,16 @@ function RealAccountHoldings({ account }: { account: TradingAccount }) {
       <dl className="stocks-stats trading-stats">
         <div><dt>평가금액</dt><dd>{won(total.value)}</dd></div>
         <div><dt>투자 원금</dt><dd>{won(total.cost)}</dd></div>
-        <div><dt>평가 손익</dt><dd><Won value={total.pnl} /> <Rate value={account.pnlRate} /></dd></div>
-        <div><dt>오늘 손익</dt><dd><Won value={total.dayPnl} /> <Rate value={account.dayRate} /></dd></div>
+        <div><dt>평가 손익</dt><dd><Won value={total.pnl} /> <Rate value={total.rate} /></dd></div>
+        <div><dt>오늘 손익</dt><dd><Won value={total.dayPnl} /> <Rate value={total.dayRate} /></dd></div>
         {dollars && (
-          <div><dt>기준 환율</dt><dd>{account.usdkrw === null ? MISSING : `${formatFixed(account.usdkrw, 2)}원/달러`}</dd></div>
+          <>
+            <div><dt>기준 환율</dt><dd>{account.usdkrw === null ? MISSING : `${formatFixed(account.usdkrw, 2)}원/달러`}</dd></div>
+            <div title="토스가 살 때의 환율까지 넣어 계산한 전체 수익률과 오늘 수익률">
+              <dt>토스 수익률(환차손익 포함)</dt>
+              <dd><Rate value={account.pnlRate} /> <small className="stocks-sub">오늘 <Rate value={account.dayRate} /></small></dd>
+            </div>
+          </>
         )}
       </dl>
       {groups.length === 0 ? (
@@ -361,16 +367,16 @@ function RealAccountHoldings({ account }: { account: TradingAccount }) {
                 <td colSpan={3} />
                 <td>{won(total.value)}</td>
                 <td><Won value={total.pnl} /></td>
-                <td><Rate value={account.pnlRate} /></td>
+                <td><Rate value={total.rate} /></td>
               </tr>
             </tfoot>
           </table>
         </div>
       )}
       <p className="stocks-sub trading-foot">
-        토스증권 계좌를 조회만 해서 토스가 준 값 그대로 보여 줍니다. 아래 자동투자 장부(페이퍼)와는 따로이고, 이 화면은 주문을 내지
-        않습니다. 손익은 매도 수수료·세금 전입니다. 해외 주식의 원화 금액은 지금의 매매기준율로 환산한 값이라 환차손익을 따로 나누지
-        않으며, 합계 수익률은 토스가 계산한 전체 원화 환산 수익률입니다. 1분마다 다시 읽습니다.
+        토스증권 계좌를 조회만 해서 토스가 준 값으로 보여 줍니다. 아래 자동투자 장부(페이퍼)와는 따로이고, 이 화면은 주문을 내지
+        않습니다. 손익은 매도 수수료·세금 전입니다. 원금·손익·수익률의 원화 값은 모두 지금의 매매기준율로 환산해 환차손익이
+        없고, 살 때의 환율까지 넣은 수익률은 토스가 계산한 값으로 따로 적습니다. 1분마다 다시 읽습니다.
       </p>
     </>
   );
@@ -519,6 +525,9 @@ function BooksCard({ comparison, plan }: { comparison: TradingComparison | null;
   );
 }
 
+/** In place of the year's return, and the Calmar ratio made of it, over too few days (comparison.enough). */
+const SHORT_SAMPLE = <span className="stocks-sub" title="거래일이 모자라 1년으로 늘린 값을 보이지 않습니다">표본 부족</span>;
+
 function BooksResult({ comparison, held }: { comparison: TradingComparison; held: ReactNode }) {
   const verdict = comparisonVerdict(comparison);
   return (
@@ -546,12 +555,12 @@ function BooksResult({ comparison, held }: { comparison: TradingComparison; held
               <tr key={r.book}>
                 <th scope="row"><span className={`trading-key is-book-${r.book.toLowerCase()}`} aria-hidden="true" />{BOOK_LABEL[r.book]}</th>
                 <td><Rate value={r.return} /></td>
-                <td><Rate value={r.cagr} /></td>
+                <td>{comparison.enough ? <Rate value={r.cagr} /> : SHORT_SAMPLE}</td>
                 <td>{formatFixed(r.maxDrawdown * 100, 2)}%</td>
                 <td>{formatFixed(r.volatility * 100, 2)}%</td>
                 <td>{formatFixed(r.sharpe, 2)}</td>
                 <td>{formatFixed(r.sortino, 2)}</td>
-                <td>{formatFixed(r.calmar, 2)}</td>
+                <td>{comparison.enough ? formatFixed(r.calmar, 2) : SHORT_SAMPLE}</td>
                 <td>{formatFixed(r.turnover, 2)}</td>
                 <td>{r.orders}건</td>
                 <td><span className={`trading-halt is-${r.halt}`}>{HALT_LABEL[r.halt]}</span></td>
@@ -561,12 +570,12 @@ function BooksResult({ comparison, held }: { comparison: TradingComparison; held
               <tr>
                 <th scope="row"><span className="trading-key is-benchmark" aria-hidden="true" />{held}</th>
                 <td><Rate value={comparison.held.return} /></td>
-                <td><Rate value={comparison.held.cagr} /></td>
+                <td>{comparison.enough ? <Rate value={comparison.held.cagr} /> : SHORT_SAMPLE}</td>
                 <td>{formatFixed(comparison.held.maxDrawdown * 100, 2)}%</td>
                 <td>{formatFixed(comparison.held.volatility * 100, 2)}%</td>
                 <td>{formatFixed(comparison.held.sharpe, 2)}</td>
                 <td>{formatFixed(comparison.held.sortino, 2)}</td>
-                <td>{formatFixed(comparison.held.calmar, 2)}</td>
+                <td>{comparison.enough ? formatFixed(comparison.held.calmar, 2) : SHORT_SAMPLE}</td>
                 <td>{MISSING}</td>
                 <td>{MISSING}</td>
                 <td>{MISSING}</td>
@@ -583,8 +592,8 @@ function BooksResult({ comparison, held }: { comparison: TradingComparison; held
         </p>
         {comparison.held !== null && (
           <>
-            <p>장부 B 대 S&amp;P 500 보유: {verdictText(comparison.held.versusB)}(표시만)</p>
-            <p>장부 A 대 S&amp;P 500 보유: {verdictText(comparison.held.versusA)}(표시만)</p>
+            <p>장부 B 대 S&amp;P 500 보유: {verdictText(comparison.held.versusB, comparison.enough)}(표시만)</p>
+            <p>장부 A 대 S&amp;P 500 보유: {verdictText(comparison.held.versusA, comparison.enough)}(표시만)</p>
           </>
         )}
         <p className="stocks-sub">

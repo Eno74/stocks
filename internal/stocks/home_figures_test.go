@@ -2,6 +2,7 @@ package stocks
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -112,6 +113,18 @@ func TestRecentFilingsRoute(t *testing.T) {
 	}
 	if kr.Symbol != "005930" || kr.Filing == nil || kr.Filing.ID != "new" {
 		t.Errorf("third = %+v", kr)
+	}
+
+	// A busy week is listed whole: the page counts it and shows the symbols the busiest one would push out.
+	busy := []StockDisclosure{}
+	for i := range 20 {
+		busy = append(busy, StockDisclosure{ID: fmt.Sprint(i), Date: "2026-12-21", Kind: disclosureOther, Title: "공시", Source: "dart"})
+	}
+	if err := s.disclosures.save(t.Context(), "005930", true, busy, now); err != nil {
+		t.Fatal(err)
+	}
+	if got = read(); len(got.Items) != 22 || got.Items[21].Symbol != "AAPL" {
+		t.Errorf("busy week: %d items", len(got.Items))
 	}
 
 	t.Setenv("DART_API_KEY", "")

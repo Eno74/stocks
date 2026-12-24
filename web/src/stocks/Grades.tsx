@@ -144,6 +144,16 @@ export function GradeCard({ symbol, state }: { symbol: string; state: SymbolGrad
   );
 }
 
+/** A factor's key input over what it is measured on. */
+function FactorValue({ row }: { row: FactorRow }) {
+  return (
+    <span className="stocks-grade-factor-value">
+      {row.value}
+      {row.basis !== '' && <small className="stocks-basis">{row.basis}</small>}
+    </span>
+  );
+}
+
 /** One factor as a row: name, standing bar with its rank, key input and verdict; opens to the inputs in words. */
 function FactorItem({ row }: { row: FactorRow }) {
   return (
@@ -154,7 +164,7 @@ function FactorItem({ row }: { row: FactorRow }) {
           {row.percentile === null ? (
             <>
               <span className="stocks-grade-factor-missing">{row.label}</span>
-              <span className="stocks-grade-factor-value">{row.value}</span>
+              <FactorValue row={row} />
             </>
           ) : (
             <>
@@ -164,7 +174,7 @@ function FactorItem({ row }: { row: FactorRow }) {
                 </span>
                 <span className="stocks-grade-factor-rank">{row.rank}</span>
               </span>
-              <span className="stocks-grade-factor-value">{row.value}</span>
+              <FactorValue row={row} />
               <span className="stocks-grade-factor-label">{row.label}</span>
             </>
           )}

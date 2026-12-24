@@ -1,5 +1,7 @@
 // Multiple valuation band card (#35): labels, cell text and the drawing ranges.
-import type { StockValuation, ValuationBand, ValuationMetric, ValuationMetricId, ValuationPoint } from './model.ts';
+import { formatMultiple, MISSING } from '../lib/format.ts';
+import { fundamentalsBasis } from './fundamentals.ts';
+import type { FundamentalsSnapshot, StockValuation, ValuationBand, ValuationMetric, ValuationMetricId, ValuationPoint } from './model.ts';
 
 export const METRIC_LABELS: Readonly<Record<ValuationMetricId, string>> = {
   per: 'PER',
@@ -26,6 +28,46 @@ export function missingText(m: ValuationMetric): string {
     default:
       return '재무 자료 없음';
   }
+}
+
+/** Whether the answer has multiples: the bands' own, on the last four quarters; false without filed quarters or closes. */
+export function hasMultiples(data: StockValuation | null): data is StockValuation {
+  return data?.tracked === true && data.quarters > 0 && data.date !== null;
+}
+
+/** A row of the value summary: a multiple now, what it is measured on and where it stands in its five years. */
+export interface MultipleRow {
+  id: 'per' | 'pbr';
+  label: string;
+  /** "최근 4분기", "2025년 실적"; "" while nothing is known. */
+  basis: string;
+  current: string;
+  position: string;
+}
+
+const BAND_BASIS = { per: '최근 4분기', pbr: '최근 분기 말' } as const;
+
+/**
+ * PER and PBR of the value summary. The bands' own multiples when there are any; while their statements are
+ * still being fetched (`waiting`) none, so the yearly figure never stands where the four quarters' will;
+ * for a stock without filed quarters the daily fundamentals', named by what they are measured on.
+ */
+export function multipleRows(data: StockValuation | null, waiting: boolean, latest: FundamentalsSnapshot | null): MultipleRow[] {
+  const yearly = latest === null ? null : fundamentalsBasis(latest);
+  return (['per', 'pbr'] as const).map((id) => {
+    const row = { id, label: METRIC_LABELS[id] };
+    if (hasMultiples(data)) {
+      const metric = data.metrics.find((m) => m.id === id);
+      return {
+        ...row,
+        basis: BAND_BASIS[id],
+        current: metric === undefined ? MISSING : metric.current === null ? missingText(metric) : multipleText(metric.current),
+        position: rankText(metric === undefined || metric.current === null ? null : bandOf(metric, 5)?.rank ?? null),
+      };
+    }
+    if (waiting) return { ...row, basis: BAND_BASIS[id], current: '받는 중', position: MISSING };
+    return { ...row, basis: yearly?.[id] ?? '', current: formatMultiple(latest?.[id] ?? null), position: MISSING };
+  });
 }
 
 /** Where the current value lies among the band's days: "하위 23%" up to the middle, "상위 8%" above it. */

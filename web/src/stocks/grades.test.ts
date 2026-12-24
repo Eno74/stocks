@@ -55,8 +55,8 @@ describe('grade factors', () => {
     expect(summary.rows.map((r) => [r.name, r.tone, r.label, r.rank, r.value, r.detail])).toEqual([
       ['모멘텀', 'plus', '좋음', '상위 9%', '+34.2%', '12개월 수익률(최근 1개월 제외) +34.2% · 관심 종목 중 상위 9%'],
       ['어닝 리비전', 'missing', '자료 없음', '', '', `45일 안의 컨센서스가 없습니다 · ${UNTESTED}`],
-      ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 선행 PER 20.0배 · 관심 종목 중 하위 20%'],
-      ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% · 관심 종목 중 상위 25%'],
+      ['밸류', 'minus', '나쁨', '하위 20%', 'PER 20.0배', '12개월 예상 PER 20.0배 · 관심 종목 중 하위 20%'],
+      ['퀄리티', 'plus', '좋음', '상위 25%', 'ROE +12.3%', 'ROE +12.3% (지난 사업연도) · 관심 종목 중 상위 25%'],
       ['수급', 'missing', '출처 없음', '', '', `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`],
     ]);
     // The grade averages three factors; revision and flows are reference rows.
@@ -91,7 +91,7 @@ describe('grade factors', () => {
     const summary = factorSummary({ ...grade, factors });
     expect(summary.rows.filter((r) => r.tone === 'missing').map((r) => [r.name, r.label, r.value, r.detail])).toEqual([
       ['어닝 리비전', '쌓이는 중 (30일 더)', '', `컨센서스를 30일 전 것과 비교합니다 · ${UNTESTED}`],
-      ['퀄리티', '쌓이는 중 (59거래일 더)', 'ROE +10.0%', 'ROE +10.0% · 자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
+      ['퀄리티', '쌓이는 중 (59거래일 더)', 'ROE +10.0%', 'ROE +10.0% (지난 사업연도) · 자기 지난 값 60거래일 치가 모여야 순위를 매깁니다'],
       ['수급', '출처 없음', '', `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`],
     ]);
     expect(summary.used).toBe(2);
@@ -106,7 +106,7 @@ describe('grade factors', () => {
     expect([rows[1], rows[3]].map((r) => [r?.label, r?.value, r?.detail])).toEqual([
       ['비교 기록 없음', '', `추적하지 않는 종목이라 30일 전 컨센서스가 없습니다 · ${UNTESTED}`],
       ['비교 기록 없음', 'ROE +10.0%',
-        'ROE +10.0% · 이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
+        'ROE +10.0% (지난 사업연도) · 이 요인 값이 있는 비교 종목이 10개보다 적어 자기 지난 값과 비교하는데, 추적하지 않는 종목이라 지난 값이 없습니다'],
     ]);
   });
 
@@ -128,8 +128,8 @@ describe('grade factors', () => {
     expect([kr.used, kr.total]).toEqual([1, 1]);
     expect(kr.rows.slice(1).map((r) => r.detail)).toEqual([
       `45일 안의 컨센서스가 없습니다 · ${UNTESTED}`,
-      `12개월 선행 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`,
-      `ROE +12.3% · 관심 종목 중 상위 25% · ${NO_SIGNAL}`,
+      `12개월 예상 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`,
+      `ROE +12.3% (지난 사업연도) · 관심 종목 중 상위 25% · ${NO_SIGNAL}`,
       `이 요인을 넣기 전에 매긴 등급입니다. 다음 등급 갱신 때 다시 계산합니다 · ${UNTESTED}`,
     ]);
   });
@@ -145,14 +145,14 @@ describe('grade factors', () => {
     expect([us.used, us.total]).toEqual([1, 1]);
     expect(us.rows[1]?.detail).toBe(
       `미국 종목은 Alpha Vantage EPS 추정치를 아직 받지 않았습니다(무료 한도로 하루 15종목씩, 관심 종목 먼저) · ${UNTESTED}`);
-    expect(us.rows[2]?.detail).toBe(`12개월 선행 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`);
+    expect(us.rows[2]?.detail).toBe(`12개월 예상 PER 20.0배 · 관심 종목 중 하위 20% · ${NO_SIGNAL}`);
     expect([us.rows[4]?.name, us.rows[4]?.value, us.rows[4]?.label]).toEqual(['공매도 비중', '공매도 28.3%', '좋음']);
     expect(us.rows[4]?.detail).toBe(
       `FINRA 장외 거래 중 공매도 20일 28.3%, 5일 25.0%, 낮을수록 좋게 봄(미국은 투자자별 매매 자료가 없어 수급 대신) · 관심 종목 중 상위 30% · ${NO_SIGNAL}`);
     const none = factorSummary({ ...grade, symbol: 'AAPL', factors: factors.map((f) => (f.id === 'flow' ? { ...f, status: 'no-data' as const, percentile: null, basis: null, metrics: {} } : f)) });
     expect([none.rows[4]?.label, none.rows[4]?.detail])
       .toEqual(['자료 없음', `전 20거래일 FINRA 공매도 자료가 없습니다(관심 종목과 비교군만 모읍니다) · ${NO_SIGNAL}`]);
-    expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 })))
+    expect(factorDetail(factor('flow', 0.8, { netBuy20d: 0.031, netBuy5d: -0.012 }), '005930'))
       .toBe('외국인·기관 20일 순매수 거래대금의 +3.1%, 5일 −1.2%');
   });
 
@@ -164,14 +164,15 @@ describe('grade factors', () => {
       .toBe('미국 대형주·관심 종목 104개 중 4위');
     const factors = grade.factors.map((f) => (f.basis === 'peers' ? { ...f, basis: 'universe' as const } : f));
     expect(factorSummary({ ...grade, basis: 'universe', factors }).rows.slice(2, 4).map((r) => [r.rank, r.detail])).toEqual([
-      ['하위 20%', '12개월 선행 PER 20.0배 · 국내 대형주·관심 종목 중 하위 20%'],
-      ['상위 25%', 'ROE +12.3% · 국내 대형주·관심 종목 중 상위 25%'],
+      ['하위 20%', '12개월 예상 PER 20.0배 · 국내 대형주·관심 종목 중 하위 20%'],
+      ['상위 25%', 'ROE +12.3% (지난 사업연도) · 국내 대형주·관심 종목 중 상위 25%'],
     ]);
   });
 
   it('words a value factor on trailing EPS apart from the forward estimate', () => {
-    expect(factorDetail(factor('value', 0.5, { earningsYield: 0.1, epsTrailing: 8 }))).toBe('PER 10.0배 (최근 실적)');
-    expect(factorDetail(factor('value', 0.5, { earningsYield: -0.02, epsTrailing: -2 }))).toBe('최근 실적 적자');
+    expect(factorDetail(factor('value', 0.5, { earningsYield: 0.1, epsTrailing: 8 }), 'AAPL')).toBe('PER 10.0배 (최근 실적)');
+    expect(factorDetail(factor('value', 0.5, { earningsYield: 0.1, epsTrailing: 8 }), '005930')).toBe('PER 10.0배 (지난 사업연도)');
+    expect(factorDetail(factor('value', 0.5, { earningsYield: -0.02, epsTrailing: -2 }), 'AAPL')).toBe('최근 실적 적자');
   });
 
   it('words the grade, its standing, direction and hysteresis bounds', () => {

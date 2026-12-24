@@ -20,9 +20,10 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
   { id: 'mine', label: '내 종목' },
   { id: 'economy', label: '경제' },
   { id: 'flow', label: '수급' },
+  { id: 'closure', label: '휴장' },
 ];
 
-const CATEGORY_LABEL: Record<MarketEventCategory, string> = { economy: '경제', flow: '수급', mine: '내 종목' };
+const CATEGORY_LABEL: Record<MarketEventCategory, string> = { economy: '경제', flow: '수급', closure: '휴장', mine: '내 종목' };
 const WEEKDAY = new Intl.DateTimeFormat('ko-KR', { weekday: 'short', timeZone: 'UTC' });
 
 /** "11/28 (토)" from YYYY-MM-DD: short enough for the narrow date column. */
@@ -69,6 +70,7 @@ const UPCOMING_LIMIT = 8;
  */
 export function UpcomingSchedule() {
   const stockEvents = useCached(caches.stocksEvents);
+  useCached(caches.stocksCalendar);
   const today = kstToday(new Date());
   const until = addDays(today, UPCOMING_DAYS);
   const all = [...marketEvents(today, until), ...stockScheduleEvents(stockEvents.data?.events ?? [], today, until)]
@@ -94,6 +96,7 @@ export function UpcomingSchedule() {
 
 /**
  * Upcoming FOMC, CPI, option expiries, KOSPI 200 and MSCI index reviews, Korean export statistics, the
+ * exchanges' closures and special hours, the
  * watchlist's earnings, dividend and lock-up dates and the auto-trading ETFs' distribution ex-dates, with
  * category filters.
  * `days` bounds the window from today; `limit` caps the rows (home card).
@@ -101,6 +104,8 @@ export function UpcomingSchedule() {
 export function MarketSchedule({ days, limit, label }: { days: number; limit?: number; label: string }) {
   const [filter, setFilter] = useState<Filter>('all');
   const stockEvents = useCached(caches.stocksEvents);
+  // marketEvents reads the exchanges' days from it.
+  useCached(caches.stocksCalendar);
   const today = kstToday(new Date());
   const until = addDays(today, days);
   const all = [...marketEvents(today, until), ...stockScheduleEvents(stockEvents.data?.events ?? [], today, until)]
@@ -137,7 +142,7 @@ export function MarketSchedule({ days, limit, label }: { days: number; limit?: n
         </ul>
       )}
       <p className="stocks-sub">
-        시간은 한국 시간 · 미국 옵션 만기·MSCI 발표와 미국 종목 일정은 현지 날짜 · 분배락은 지난 1년 분배 달로 추정 ·
+        시간은 한국 시간 · 미국 휴장·옵션 만기, MSCI 발표와 미국 종목 일정은 현지 날짜 · 분배락은 지난 1년 분배 달로 추정 ·
         경제·수급 일정은 {SCHEDULE_COVERAGE_END.slice(0, 4)}년까지 수록
         {attribution !== null && ` · ${attribution}`}
       </p>

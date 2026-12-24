@@ -135,8 +135,19 @@ export function standingText(percentile: number, basis: GradeBasis, symbol: stri
   return `${scope} ${rankText(percentile)}`;
 }
 
+/**
+ * What the value and quality inputs are measured on: the analysts' next twelve months, or the figures of
+ * the daily fundamentals (a domestic stock's last business report, KIS's latest results of a US one).
+ */
+export function factorBasis(factor: GradeFactor, symbol: string): string {
+  const m = factor.metrics;
+  if (factor.id === 'value' && m.earningsYield !== undefined && m.eps12m !== undefined) return '12개월 예상';
+  if ((factor.id !== 'value' || m.earningsYield === undefined) && (factor.id !== 'quality' || m.roe === undefined)) return '';
+  return marketOf(symbol) === 'US' ? '최근 실적' : '지난 사업연도';
+}
+
 /** The inputs of an available factor in words. */
-export function factorDetail(factor: GradeFactor): string {
+export function factorDetail(factor: GradeFactor, symbol: string): string {
   const m = factor.metrics;
   switch (factor.id) {
     case 'momentum':
@@ -144,11 +155,13 @@ export function factorDetail(factor: GradeFactor): string {
     case 'value':
       if (m.earningsYield === undefined) return '';
       if (m.eps12m !== undefined) {
-        return m.earningsYield > 0 ? `12개월 선행 PER ${(1 / m.earningsYield).toFixed(1)}배` : '12개월 선행 EPS 적자 추정';
+        return m.earningsYield > 0 ? `12개월 예상 PER ${(1 / m.earningsYield).toFixed(1)}배` : '12개월 예상 EPS 적자';
       }
-      return m.earningsYield > 0 ? `PER ${(1 / m.earningsYield).toFixed(1)}배 (최근 실적)` : '최근 실적 적자';
+      return m.earningsYield > 0
+        ? `PER ${(1 / m.earningsYield).toFixed(1)}배 (${factorBasis(factor, symbol)})`
+        : `${factorBasis(factor, symbol)} 적자`;
     case 'quality':
-      return m.roe === undefined ? '' : `ROE ${signedPercent(m.roe)}`;
+      return m.roe === undefined ? '' : `ROE ${signedPercent(m.roe)} (${factorBasis(factor, symbol)})`;
     case 'revision': {
       const parts = [
         m.epsRevision === undefined ? null : `EPS 추정 ${signedPercent(m.epsRevision)}`,
@@ -214,6 +227,8 @@ export interface FactorRow {
   rank: string;
   /** factorValue; also on a missing factor whose value waits for its own history, else empty. */
   value: string;
+  /** factorBasis: "12개월 예상", "지난 사업연도"; empty for the other factors. */
+  basis: string;
   /**
    * The expanded text: the inputs in words and the full standing, or why the factor is missing; a
    * reference factor ends with why the grade leaves it out.
@@ -238,11 +253,12 @@ export function factorSummary(grade: StockGrade): FactorSummary {
       : factor.id === 'value' || factor.id === 'quality' || (factor.id === 'flow' && marketOf(grade.symbol) === 'US')
         ? REFERENCE_NO_SIGNAL
         : REFERENCE_UNTESTED;
-    const detailOf = (standing: string) => [factorDetail(factor), standing, reference].filter((part) => part !== '').join(' · ');
+    const detailOf = (standing: string) => [factorDetail(factor, grade.symbol), standing, reference].filter((part) => part !== '').join(' · ');
     if (factor.status !== 'ok' || factor.percentile === null || factor.basis === null) {
       return {
         factor: factor.id, name, graded: factor.graded, tone: 'missing', percentile: null,
-        label: missingLabel(factor, grade.preview), rank: '', value: factorValue(factor), detail: detailOf(missingWhy(factor, grade)),
+        label: missingLabel(factor, grade.preview), rank: '', value: factorValue(factor),
+        basis: factorBasis(factor, grade.symbol), detail: detailOf(missingWhy(factor, grade)),
       };
     }
     const p = factor.percentile;
@@ -250,7 +266,7 @@ export function factorSummary(grade: StockGrade): FactorSummary {
     return {
       factor: factor.id, name, graded: factor.graded, tone, percentile: p, label: TONE_LABELS[tone],
       rank: factor.basis === 'history' ? `${rankText(p)} · 1년` : rankText(p), value: factorValue(factor),
-      detail: detailOf(standingText(p, factor.basis, grade.symbol)),
+      basis: factorBasis(factor, grade.symbol), detail: detailOf(standingText(p, factor.basis, grade.symbol)),
     };
   });
   const graded = rows.filter((r) => r.graded);

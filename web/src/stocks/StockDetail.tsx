@@ -12,7 +12,7 @@ import type {
   StockQuote,
 } from './model.ts';
 import { chartMarks, DEFAULT_DISCLOSURE_KINDS, periodReaching } from './disclosures.ts';
-import { type FundamentalCell, fundamentalCell, fundamentalsNote } from './fundamentals.ts';
+import { type FundamentalCell, fundamentalCell, fundamentalsBasis, fundamentalsNote } from './fundamentals.ts';
 import { loadStockCandles } from './stockCandles.ts';
 import { atr, cloudPosition, ichimoku, isMaAligned, lastValue } from './stockIndicators.ts';
 import { expectedRange, RANGE_HORIZON } from './expectedRange.ts';
@@ -397,6 +397,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
   const range = daily === null ? null : expectedRange(daily, market, earningsDates.length === 0 ? null : nextEarnings !== null);
   const name = quote?.name ?? symbol;
   const statsLatest = fundamentals?.data?.latest ?? null;
+  const statsBasis = statsLatest === null ? null : fundamentalsBasis(statsLatest);
   const cell = (field: FundamentalField): FundamentalCell =>
     fundamentals?.error ? { text: 'N/A', reason: '불러오기 실패' } : fundamentalCell(fundamentals?.data ?? null, field);
 
@@ -498,8 +499,11 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
     ),
     value: (
       <TabNote
-        text={[figure('per') === null ? null : `PER ${figure('per')}`, figure('pbr') === null ? null : `PBR ${figure('pbr')}`]
-          .filter(Boolean).join(', ') || (fundamentals === null ? '' : '멀티플 없음')}
+        title={statsBasis === null ? undefined : `PER ${statsBasis.per}, PBR ${statsBasis.pbr} 기준`}
+        text={[
+          figure('per') === null ? null : `PER ${figure('per')}(${statsBasis?.per})`,
+          figure('pbr') === null ? null : `PBR ${figure('pbr')}`,
+        ].filter(Boolean).join(', ') || (fundamentals === null ? '' : '멀티플 없음')}
       />
     ),
     flows: (
@@ -568,6 +572,7 @@ export function StockDetail({ accountId, symbol, sub, rail, chartAt, onChartAtTa
           daily={daily}
           cell={cell}
           statsNote={statsLatest === null ? undefined : fundamentalsNote(statsLatest)}
+          basis={statsBasis}
           grade={grade}
           earnings={upcomingEarnings === null || earningsDays === null ? null : { event: upcomingEarnings, days: earningsDays }}
           actions={

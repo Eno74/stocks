@@ -45,6 +45,14 @@ describe('marketEvents', () => {
     expect(find('fomc-2027-10-27')?.title).toBe('FOMC 회의 (금리 결정 없음)');
   });
 
+  it('lists the days an exchange is closed, both on one date as one event', () => {
+    const closures = marketEvents('2026-12-24', '2027-01-20').filter((e) => e.category === 'closure');
+    expect(closures.map((e) => `${e.date} ${e.title} · ${e.detail}`)).toEqual([
+      '2026-12-25 국내·미국 증시 휴장 · 거래소 휴장 (현지 날짜)', '2026-12-31 국내 증시 휴장 · 거래소 휴장',
+      '2027-01-01 국내·미국 증시 휴장 · 거래소 휴장 (현지 날짜)', '2027-01-18 미국 증시 휴장 · 거래소 휴장 (현지 날짜)',
+    ]);
+  });
+
   it('stays within the window, sorted, and stops at the coverage end', () => {
     const events = marketEvents('2026-11-20', '2026-12-31');
     expect(events.every((e) => e.date >= '2026-11-20' && e.date <= '2026-12-31')).toBe(true);
@@ -148,6 +156,16 @@ describe('the server market calendar', () => {
     expect(marketEvents('2027-11-20', '2027-11-30').find((e) => e.kind === 'distribution')).toMatchObject({
       date: '2027-11-29', category: 'mine', symbol: '0DTF03', title: '가람 코리아대형주 분배락', estimated: true,
     });
+  });
+
+  it('names the holidays and lists the days of special hours', () => {
+    load();
+    const closures = marketEvents('2027-11-15', '2027-12-31').filter((e) => e.category === 'closure');
+    expect(closures.map((e) => `${e.date} ${e.title} · ${e.detail}`)).toEqual([
+      '2027-11-17 국내 증시 휴장 · 거래소 휴장', '2027-11-18 국내 증시 10:00~16:30 정규장 · 정규장 10:00~16:30',
+      '2027-11-25 미국 증시 휴장 · 추수감사절 (현지 날짜)', '2027-11-26 미국 증시 13:00 조기 폐장(현지) · 한국 시간 11/27 03:00 마감 (현지 날짜)',
+      '2027-12-24 미국 증시 휴장 · 성탄절 대체 (현지 날짜)', '2027-12-27 국내 증시 휴장 · 성탄절 대체', '2027-12-31 국내 증시 휴장 · 연말 휴장',
+    ]);
   });
 
   it('closes the days it lists, and the tables answer outside its dates', () => {

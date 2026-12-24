@@ -23,12 +23,13 @@ type fakeDeepSeek struct {
 	auth     []string
 	failing  map[string]bool
 	answer   string
+	finish   string // finish_reason of the answers
 	tokens   int
 }
 
 func newFakeDeepSeek(t *testing.T) (*fakeDeepSeek, *httptest.Server) {
 	t.Helper()
-	f := &fakeDeepSeek{failing: map[string]bool{}, answer: "- 첫 줄\n2. 둘째 줄\n\n**셋째** 줄\n넷째 줄", tokens: 321}
+	f := &fakeDeepSeek{failing: map[string]bool{}, answer: "- 첫 줄\n2. 둘째 줄\n\n**셋째** 줄.\n넷째 줄", finish: "stop", tokens: 321}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" {
 			http.NotFound(w, r)
@@ -47,14 +48,14 @@ func newFakeDeepSeek(t *testing.T) (*fakeDeepSeek, *httptest.Server) {
 		for symbol := range f.failing {
 			fail = fail || strings.Contains(req.Messages[1].Content, symbol)
 		}
-		answer, tokens := f.answer, f.tokens
+		answer, finish, tokens := f.answer, f.finish, f.tokens
 		f.mu.Unlock()
 		if fail {
 			http.Error(w, "overloaded", http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": answer}, "finish_reason": "stop"}},
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": answer}, "finish_reason": finish}},
 			"usage":   map[string]any{"prompt_tokens": tokens - 50, "completion_tokens": 50, "total_tokens": tokens},
 		})
 	}))
@@ -154,7 +155,7 @@ func TestFilingDigestDailyRun(t *testing.T) {
 	}
 	got := storedDigests(t, s)
 	if len(got) != 1 || got[0].symbol != "005930" || got[0].model != digestDefaultModel ||
-		strings.Join(got[0].lines, "|") != "첫 줄|둘째 줄|셋째 줄" || len(got[0].filings) != 2 ||
+		strings.Join(got[0].lines, "|") != "첫 줄|둘째 줄|셋째 줄." || len(got[0].filings) != 2 ||
 		got[0].filings[0].ID != "k1" || got[0].filings[0].URL == nil || *got[0].filings[0].URL != "https://dart.test/k1" {
 		t.Fatalf("stored = %+v", got)
 	}
@@ -242,6 +243,48 @@ func TestFilingDigesterSettings(t *testing.T) {
 	}
 }
 
+// An answer cut off at max_tokens is not stored, and a summary stored before that was checked shows its
+// whole sentences only and covers nothing, so its filings are summarized again.
+func TestFilingDigestCutOff(t *testing.T) {
+	s, owner, f := digestTestServer(t)
+	setWatchlist(t, s.db, owner, "005930")
+	ctx := context.Background()
+	old := seoulAt(t, "2026-12-19 08:00")
+	k1 := StockDisclosure{ID: "k1", Date: "2026-12-18", Kind: disclosureOwnership, Title: "주식등의대량보유상황보고서(일반)", Source: "dart"}
+	addDisclosures(t, s.db, "005930", old, k1)
+	for _, lines := range [][]string{{"가상전자가 지분 공시로 주식등"}, {"지분 공시가 여러 건 나왔다.", "대량보유상황보고서와 임원·주요주"}} {
+		if err := s.saveDigest(ctx, "005930", old, "m", lines, []StockDisclosure{k1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shown := func() []StockFilingDigest {
+		t.Helper()
+		got, err := s.filingDigests(ctx, owner, "005930")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Items
+	}
+	if got := shown(); len(got) != 1 || strings.Join(got[0].Lines, "|") != "지분 공시가 여러 건 나왔다." {
+		t.Fatalf("cut summaries = %+v", got)
+	}
+
+	f.finish = "length"
+	s.digests.daily(ctx, seoulAt(t, "2026-12-24 08:00"))
+	if f.count() != 1 || len(storedDigests(t, s)) != 2 {
+		t.Fatalf("%d calls, stored %+v", f.count(), storedDigests(t, s))
+	}
+	f.finish, f.answer = "stop", "대량보유 보고서 한 건이 제출됐다"
+	s.digests.daily(ctx, seoulAt(t, "2026-12-25 08:00"))
+	if got := shown(); f.count() != 2 || len(got) != 2 || strings.Join(got[0].Lines, "|") != "대량보유 보고서 한 건이 제출됐다" {
+		t.Fatalf("%d calls, summaries %+v", f.count(), got)
+	}
+	s.digests.daily(ctx, seoulAt(t, "2026-12-25 08:01"))
+	if f.count() != 2 {
+		t.Fatalf("%d calls after a whole summary", f.count())
+	}
+}
+
 func TestDigestLinesOf(t *testing.T) {
 	long := strings.Repeat("가", digestLineMax+20)
 	for _, tc := range []struct {
@@ -286,12 +329,12 @@ func TestFilingDigestsAPI(t *testing.T) {
 		[]StockDisclosure{{ID: "a1", Date: "2026-12-02", Form: "8-K", Title: "실적 발표", URL: new("https://www.sec.gov/x")}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.saveDigest(context.Background(), "AAPL", at.AddDate(0, 0, 1), "deepseek-flash", []string{"하나", "둘"},
+	if err := s.saveDigest(context.Background(), "AAPL", at.AddDate(0, 0, 1), "deepseek-flash", []string{"하나", "둘."},
 		[]StockDisclosure{{ID: "a2", Date: "2026-12-03", Title: "보고서"}}); err != nil {
 		t.Fatal(err)
 	}
 	want := `{"symbol":"AAPL","status":"unconfigured","covered":true,"items":[` +
-		`{"date":"2026-12-04","createdAt":"2026-12-03T23:00:00Z","model":"deepseek-flash","lines":["하나","둘"],` +
+		`{"date":"2026-12-04","createdAt":"2026-12-03T23:00:00Z","model":"deepseek-flash","lines":["하나","둘."],` +
 		`"filings":[{"id":"a2","date":"2026-12-03","title":"보고서","form":"","url":null}]},` +
 		`{"date":"2026-12-03","createdAt":"2026-12-02T23:00:00Z","model":"deepseek-flash","lines":["실적을 발표했습니다."],` +
 		`"filings":[{"id":"a1","date":"2026-12-02","title":"실적 발표","form":"8-K","url":"https://www.sec.gov/x"}]}]}`
@@ -329,7 +372,7 @@ func TestMorningSummaryRunsAndListsDigests(t *testing.T) {
 		t.Fatalf("%d calls, summary = %+v", f.count(), p.sent)
 	}
 	e := p.sent[0].Embeds[2]
-	if p.sent[0].Embeds[1].Title != "새 공시 1건" || e.Title != "AI 공시 요약 1건" || e.Description != "**005930** 첫 줄 · 둘째 줄 · 셋째 줄" ||
+	if p.sent[0].Embeds[1].Title != "새 공시 1건" || e.Title != "AI 공시 요약 1건" || e.Description != "**005930** 첫 줄 · 둘째 줄 · 셋째 줄." ||
 		e.Footer == nil || !strings.Contains(e.Footer.Text, "틀릴 수 있습니다") {
 		t.Fatalf("digest embed = %+v", e)
 	}

@@ -3,8 +3,8 @@
 import { formatChangeRate, formatFixed } from '../lib/format.ts';
 import { OPINION_LABELS } from './consensus.ts';
 import { alertConditionText } from './alerts.ts';
-import { type MarketEvent, marketEvents } from './marketSchedule.ts';
-import type { MarketIndex, MarketWeather, PriceAlert, RecentFiling, RecentFilings, StockEvent, StockQuote, StockThesis } from './model.ts';
+import { type MarketEvent, marketEvents, marketSession } from './marketSchedule.ts';
+import type { MarketIndex, MarketWeather, PriceAlert, RecentFiling, RecentFilings, StockEvent, StockQuote, StockReturns, StockThesis } from './model.ts';
 import { stockEventTitle } from './stockEvents.ts';
 import { currencyOf, formatPrice, marketOf } from './stocks.ts';
 
@@ -51,6 +51,8 @@ export interface BriefingInput {
   indices: readonly MarketIndex[] | null;
   /** Quotes of the watchlist. */
   quotes: readonly StockQuote[] | null;
+  /** Returns of the watchlist on its stored closes. */
+  returns: readonly StockReturns[] | null;
   events: readonly StockEvent[] | null;
   near: readonly NearThesis[] | null;
   alerts: readonly PriceAlert[] | null;
@@ -111,6 +113,13 @@ export function recentFilingText(item: RecentFiling): string {
   return `${item.name} 목표주가 ${formatPrice(r.from, currency)}에서 ${formatPrice(r.to, currency)}`;
 }
 
+/** How many filings and broker report changes the items hold: "공시 21건, 리포트 3건"; "" for none. */
+export function recentCounts(items: readonly RecentFiling[]): string {
+  const filings = items.filter((i) => i.filing !== null).length;
+  const reports = items.reduce((sum, i) => sum + i.changes, 0);
+  return [filings > 0 ? `공시 ${filings}건` : null, reports > 0 ? `리포트 ${reports}건` : null].filter((part) => part !== null).join(', ');
+}
+
 /** Where a recent item came from: "공시", the broker's "두레투자 리포트", or "두레투자 외 2건". */
 export function recentFilingSource(item: RecentFiling): string {
   if (item.filing !== null) return '공시';
@@ -119,21 +128,49 @@ export function recentFilingSource(item: RecentFiling): string {
 }
 
 /**
- * The lines under the headline: the US session (Nasdaq, S&P 500 and how many US watchlist symbols rose),
+ * How the US watchlist moved in the session the US indices show: the prices now while the regular session
+ * is open, else each symbol's close of that session against the one before, never the prices after it.
+ * `date` is the closed session's (null while open). Null when no symbol has a close of it, or the index
+ * moved on from its own stored close.
+ */
+function usMoves(now: Date, indices: readonly MarketIndex[], quotes: readonly StockQuote[] | null, returns: readonly StockReturns[] | null):
+  { date: string | null; changes: number[] } | null {
+  if (marketSession('US', now).open) {
+    return { date: null, changes: (quotes ?? []).flatMap((q) => (marketOf(q.symbol) === 'US' && q.changeRate !== null ? [q.changeRate] : [])) };
+  }
+  const us = (returns ?? []).filter((r) => marketOf(r.symbol) === 'US' && r.date !== null);
+  const index = indices[0];
+  const last = index?.history.at(-1);
+  if (index !== undefined && (last === undefined || index.value === null || Math.abs(index.value - last.close) > 0.01)) return null;
+  const date = last?.date ?? us.reduce<string | null>((newest, r) => (newest === null || (r.date ?? '') > newest ? r.date : newest), null);
+  const changes = us.flatMap((r) => (r.date === date && r.returns['1d'] !== null ? [r.returns['1d'].change] : []));
+  return date === null || changes.length === 0 ? null : { date, changes };
+}
+
+/** Up to `limit` recent items for a short list: every symbol's newest first, then the next ones, newest first as given. */
+export function pickRecent(items: readonly RecentFiling[], limit: number): RecentFiling[] {
+  const seen = new Set<string>();
+  const newest = items.filter((item) => !seen.has(item.symbol) && seen.add(item.symbol));
+  const picked = new Set([...new Set([...newest, ...items])].slice(0, limit));
+  return items.filter((item) => picked.has(item));
+}
+
+/**
+ * The lines under the headline: the US session (Nasdaq, S&P 500 and how many US watchlist symbols rose in it),
  * today's market and watchlist events, the week's new filings and reports, and the price alerts with the
  * theses near target. A part still unknown leaves its line out; today's events are always known.
  */
-export function briefingLines({ now, today, indices, quotes, events, near, alerts, recent }: BriefingInput): BriefingLine[] {
+export function briefingLines({ now, today, indices, quotes, returns, events, near, alerts, recent }: BriefingInput): BriefingLine[] {
   const lines: BriefingLine[] = [];
-  const index = (code: MarketIndex['code'], label: string) => {
-    const found = indices?.find((i) => i.code === code);
-    return found?.changeRate == null ? null : `${label} ${formatChangeRate(found.changeRate)}`;
-  };
-  const moves = [index('COMP', '나스닥'), index('SPX', 'S&P 500')].filter((part) => part !== null);
-  const us = (quotes ?? []).filter((q) => marketOf(q.symbol) === 'US' && q.changeRate !== null);
+  const usIndices = (['COMP', 'SPX'] as const).flatMap((code) => indices?.filter((i) => i.code === code && i.changeRate !== null) ?? []);
+  const moves = usIndices.map((i) => `${i.code === 'COMP' ? '나스닥' : 'S&P 500'} ${formatChangeRate(i.changeRate)}`);
+  const us = usMoves(now, usIndices, quotes, returns);
+  const session = us === null || us.date === null ? '' : `${Number(us.date.slice(5, 7))}/${Number(us.date.slice(8, 10))} 정규장 `;
   const usText = [
-    moves.length > 0 ? `${moves.join(', ')}.` : null,
-    us.length > 0 ? `미국 관심 종목 ${us.length}개 중 ${us.filter((q) => (q.changeRate ?? 0) > 0).length}개가 올랐습니다.` : null,
+    moves.length > 0 ? `${session}${moves.join(', ')}.` : null,
+    us !== null && us.changes.length > 0
+      ? `${moves.length > 0 ? '' : session}미국 관심 종목 ${us.changes.length}개 중 ${us.changes.filter((c) => c > 0).length}개가 올랐습니다.`
+      : null,
   ].filter((part) => part !== null);
   if (usText.length > 0) lines.push({ label: '미국 장', text: usText.join(' ') });
 
@@ -146,10 +183,7 @@ export function briefingLines({ now, today, indices, quotes, events, near, alert
   if (recent !== null) {
     const latest = recent.items[0];
     if (latest !== undefined) {
-      const filings = recent.items.filter((i) => i.filing !== null).length;
-      const reports = recent.items.reduce((sum, i) => sum + i.changes, 0);
-      const counts = [filings > 0 ? `공시 ${filings}건` : null, reports > 0 ? `리포트 ${reports}건` : null].filter((part) => part !== null).join(', ');
-      lines.push({ label: '새 자료', text: `지난 7일 동안 ${counts}이 들어왔고, 가장 최근은 ${recentFilingText(latest)}입니다.` });
+      lines.push({ label: '새 자료', text: `지난 7일 동안 ${recentCounts(recent.items)}이 들어왔고, 가장 최근은 ${recentFilingText(latest)}입니다.` });
     } else if (recent.dart || recent.consensus) {
       lines.push({ label: '새 자료', text: '지난 7일 동안 들어온 공시·리포트가 없습니다.' });
     }

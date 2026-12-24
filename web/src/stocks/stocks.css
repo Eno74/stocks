@@ -125,6 +125,7 @@
 }
 .stocks-schedule-item.is-flow { border-left-color: var(--note); }
 .stocks-schedule-item.is-mine { border-left-color: var(--ink); }
+.stocks-schedule-item.is-closure { border-left-color: var(--ink3); }
 .stocks-schedule-notes { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .stocks-schedule-when {
   display: flex;
@@ -621,6 +622,8 @@
 .stocks-stats dt { font-size: 12px; color: var(--ink2); }
 .stocks-stats dd { margin: 0; font-size: 15px; font-weight: 500; }
 .stocks-stat-why { display: block; font-size: 11px; font-weight: 400; color: var(--ink2); }
+/* What a figure is measured on ("2025년 실적", "최근 4분기"), under its name or its value. */
+.stocks-basis { display: block; font-size: 11px; font-weight: 400; line-height: 1.2; color: var(--ink2); }
 .stocks-stats-note { margin: 8px 0 0; font-size: 12px; }
 
 /* Segments: one ruled box split by hairlines; the chosen part is filled with ink. */
@@ -1805,8 +1808,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 /* The ? beside a strategy's name (TradingScreen.tsx StrategyHelpButton): its panel is a popover placed
    under the button from script, wrapping its text unlike the table's cells. */
 .strategy-help-button {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   margin-inline-start: var(--space-6);
   padding: 0;
   border: 1px solid var(--rule);
@@ -1814,8 +1817,8 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
   background: var(--paper);
   color: var(--ink2);
   font: inherit;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--size-aux);
+  line-height: 22px;
   cursor: help;
 }
 .strategy-help-button[aria-expanded="true"] { border-color: var(--ink2); color: var(--ink); }

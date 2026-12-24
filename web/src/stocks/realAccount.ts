@@ -57,26 +57,30 @@ export function accountGroups(account: TradingAccount): AccountGroup[] {
   });
 }
 
-/** The whole account in won: its market value, cost, profit and today's profit; null without the rate its dollar stocks need. */
+/**
+ * The whole account in won: its market value, cost, profit and today's profit, and the profits over the cost
+ * and over yesterday's value, all at the rate now; null without the rate its dollar stocks need. Toss's own
+ * `pnlRate` and `dayRate` differ with dollar stocks: they take the won paid for the dollars.
+ */
 export interface AccountTotal {
   value: number | null;
   cost: number | null;
   pnl: number | null;
   dayPnl: number | null;
+  rate: number | null;
+  dayRate: number | null;
 }
 
 export function accountTotal(account: TradingAccount): AccountTotal {
   if (account.usdkrw === null && account.positions.some((p) => p.currency === 'USD')) {
-    return { value: null, cost: null, pnl: null, dayPnl: null };
+    return { value: null, cost: null, pnl: null, dayPnl: null, rate: null, dayRate: null };
   }
   // Without dollar stocks the dollar sums are 0.
   const r = account.usdkrw ?? 0;
-  return {
-    value: account.value.krw + account.value.usd * r,
-    cost: account.cost.krw + account.cost.usd * r,
-    pnl: account.pnl.krw + account.pnl.usd * r,
-    dayPnl: account.dayPnl.krw + account.dayPnl.usd * r,
-  };
+  const inWon = (amount: { krw: number; usd: number }) => amount.krw + amount.usd * r;
+  const [value, cost, pnl, dayPnl] = [inWon(account.value), inWon(account.cost), inWon(account.pnl), inWon(account.dayPnl)];
+  const before = value - dayPnl;
+  return { value, cost, pnl, dayPnl, rate: cost > 0 ? pnl / cost : null, dayRate: before > 0 ? dayPnl / before : null };
 }
 
 /** Shares as Toss counts them: whole, or a fraction of up to six decimals. */

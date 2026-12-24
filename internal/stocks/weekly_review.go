@@ -51,8 +51,9 @@ const (
 	weeklyInputUSD  = 0.30
 	weeklyOutputUSD = 1.20
 	weeklyUSDKRW    = 1400
-	// weeklyMaxOutput is the max_tokens of the answer, a few short sentences.
-	weeklyMaxOutput = 400
+	// weeklyMaxOutput is the max_tokens of the answer: a few short sentences, and the hidden thinking
+	// some servers of the model bill as answer (400 left the first review without any).
+	weeklyMaxOutput = 4000
 	weeklyLines     = 4
 	weeklyLineMax   = 150
 	weeklyAITimeout = 90 * time.Second

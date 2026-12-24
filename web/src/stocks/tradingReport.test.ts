@@ -71,10 +71,11 @@ describe('comparisonVerdict', () => {
   it('says what the bar decides of book B, in points, and warns of a short sample', () => {
     const short = comparisonVerdict({ days: 10, minDays: 60, enough: false, verdict, decision: 'early' });
     expect(short.decision).toBe('판단 이르다');
-    expect(short.line).toBe('연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과');
+    expect(short.line).toBe('샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p)');
     expect(short.warning).toBe('표본 부족: 거래일 10일 / 최소 60일. 지금 수치는 참고만 하고 판정으로 쓰지 않습니다.');
     const enough = comparisonVerdict({ days: 60, minDays: 60, enough: true, verdict, decision: 'adopt' });
     expect(enough.decision).toBe('B 채택');
+    expect(enough.line).toBe('연수익 +1.20%p · 샤프 +0.15 · 최대 낙폭 +2.10%p(허용 +5%p) → 통과');
     expect(enough.warning).toBeNull();
   });
 

@@ -221,12 +221,12 @@ function BooksWeek({ ab }: { ab: WeeklyAB }) {
               <tr key={label}>
                 <th scope="row">{label}</th>
                 <td><Rate value={book.return} /></td>
-                <td><Rate value={book.cagr} /></td>
+                <td>{ab.enough ? <Rate value={book.cagr} /> : <span className="stocks-sub">표본 부족</span>}</td>
                 <td>{weeklyShare(book.maxDrawdown, 2)}</td>
                 <td>{weeklyShare(book.volatility, 2)}</td>
                 <td>{ratio(book.sharpe)}</td>
                 <td>{ratio(book.sortino)}</td>
-                <td>{ratio(book.calmar)}</td>
+                <td>{ab.enough ? ratio(book.calmar) : <span className="stocks-sub">표본 부족</span>}</td>
                 <td>{book.turnover.toFixed(2)}</td>
               </tr>
             ))}
