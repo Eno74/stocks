@@ -1,6 +1,6 @@
 # stocks
 
-소유자 한 사람만 쓰는 개인용 주식 리서치 서비스(시세를 공개·재배포하지 않는다). Go 서버(`cmd/server`, `internal/`)와 Vite + React + TypeScript 화면(`web/`). 요구사항과 구조는 `README.md`, 분리 설계와 tailnet 접근은 `docs/design.md`, 모듈·수집기·API·환경변수는 `docs/architecture.md`, 테이블과 타입은 `docs/data-model.md`, 배포·이전 계획은 `docs/migration-plan.md`(설치·배포 스크립트는 `docs/deploy.md`, 컨테이너 배포와 옮기기는 `docs/container-cutover.md`, 소유자 단계는 `docs/owner-checklist.md`, 대시보드 정리는 `docs/dashboard-cleanup.md`), 디스코드 아침 요약은 `docs/discord-summary.md`, 계좌 세금 비교 계산기는 `docs/account-tax.md`, 자동투자 방침과 설계는 `docs/trading.md`가 기준이다. 필요한 절만 읽는다.
+소유자 한 사람만 쓰는 개인용 주식 리서치 서비스(시세를 공개·재배포하지 않는다). Go 서버(`cmd/server`, `internal/`)와 Vite + React + TypeScript 화면(`web/`). 소개는 `README.md`, 기능·데이터 출처·한계는 `docs/features.md`, 화면 구성과 캡처는 `docs/screens.md`, 분리 설계와 tailnet 접근은 `docs/design.md`, 모듈·수집기·API·환경변수는 `docs/architecture.md`, 테이블과 타입은 `docs/data-model.md`, 배포·이전 계획은 `docs/migration-plan.md`(설치·배포 스크립트는 `docs/deploy.md`, 컨테이너 배포와 옮기기는 `docs/container-cutover.md`, 소유자 단계는 `docs/owner-checklist.md`, 대시보드 정리는 `docs/dashboard-cleanup.md`), 디스코드 아침 요약은 `docs/discord-summary.md`, 계좌 세금 비교 계산기는 `docs/account-tax.md`, 자동투자 방침과 설계는 `docs/trading.md`가 기준이다. 필요한 절만 읽는다.
 
 ## 필수 규칙
 
@@ -31,6 +31,6 @@ ser8에서는 운영 서비스와 기계를 같이 쓴다. 빌드·테스트는 
 - Go를 바꾸면: `gofmt -l .`(빈 출력), `go vet ./...`, `go vet -tags dev ./...`, `scripts/go-test.sh -timeout 10m ./...`, `scripts/go-test.sh -timeout 10m -tags dev ./cmd/... ./internal/auth/... ./internal/stocks/...`.
 - 웹을 바꾸면: `npm --prefix web run compile`, `npm --prefix web test`, `npm --prefix web run lint`, `npm --prefix web run build`.
 - 의존성(`go.mod`, `web/package-lock.json`)을 바꾸면 `node scripts/third-party-notices.mjs`로 `THIRD_PARTY_NOTICES.txt`를 다시 만든다.
-- 화면을 바꾸면 예시 데이터로 띄워 브라우저에서 본다(README '로컬에서 돌리기'). dev 빌드는 같은 기계의 브라우저에 tailnet 로그인을 붙여 준다.
+- 화면을 바꾸면 예시 데이터로 띄워 브라우저에서 본다(`docs/features.md` '예시 데이터로 돌리기'). dev 빌드는 같은 기계의 브라우저에 tailnet 로그인을 붙여 준다.
 - 서버는 dev 빌드로만 로컬에서 띄운다. 배포 빌드는 `STOCKS_TAILNET_LOGIN`과 `STOCKS_TAILNET_SOCKET` 없이는 시작하지 않는다.
 - 핸들러 테스트는 코드 옆 `*_test.go`에서 `httptest`로 한다. 상위 API는 `httptest.NewServer`와 base-URL 환경변수 재정의로 대신한다. 네트워크를 쓰는 테스트는 두지 않는다.
