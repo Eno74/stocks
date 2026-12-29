@@ -22,7 +22,7 @@
 - 웹 import 방향: `stocks` → `ui`·`layout` → `lib`. `lib`은 캐시 등록 지점(`lib/cache.ts`)에서만 `stocks`를 import한다. 자료를 가져오는 방법은 `bootstrap.ts`만 안다.
 - 카드 배치(순서·폭)는 화면마다 `Grid`(`web/src/layout/Grid.tsx`)에 넘기는 행에 쓴다. 사용자가 바꾸는 배치는 두지 않는다.
 - 데이터 모델을 바꾸면 `docs/data-model.md`, `internal/store/schema.sql`, `web/src/stocks/model.ts`를 같이 고친다. 응답 모양을 바꾸면 dev 빌드의 예시 데이터(`internal/stocks/demo_dev.go`)도 맞춘다.
-- 식별자와 코드 주석은 영어, README와 문서는 한국어. README는 중국어(`README.zh.md`)와 일본어(`README.ja.md`)도 있으니 사실을 바꾸면 셋을 같이 고친다.
+- 식별자와 코드 주석은 영어, README와 문서는 한국어. README는 영어(`README.en.md`), 중국어(`README.zh.md`), 일본어(`README.ja.md`)도 있으니 사실을 바꾸면 넷을 같이 고친다.
 
 ## 검증
 
