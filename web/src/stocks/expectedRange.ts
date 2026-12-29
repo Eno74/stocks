@@ -30,7 +30,7 @@ const NORMAL: RangeShape = {
 /**
  * Fitted shapes of the blended sigma per market: 'quiet' without an expected earnings date in the
  * window, 'earnings' with one, 'all' when the symbol's schedule is unknown. Earnings windows are wider
- * and drift up (KR median +0.07 vs -0.04, US +0.23 vs +0.11).
+ * and drift up in both markets.
  */
 const SHAPES: Record<'KR' | 'US', Record<'all' | 'quiet' | 'earnings', RangeShape>> = {
   KR: {
