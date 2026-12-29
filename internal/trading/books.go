@@ -183,6 +183,31 @@ func (f *tickFeed) share(cfg Config) Config {
 			return once(f, "dividends "+from+" "+list(symbols), func() ([]Dividend, error) { return read(ctx, symbols, from) })
 		}
 	}
+	if read := cfg.Splits; read != nil {
+		cfg.Splits = func(ctx context.Context, symbols []string, from string) ([]Split, error) {
+			return once(f, "splits "+from+" "+list(symbols), func() ([]Split, error) { return read(ctx, symbols, from) })
+		}
+	}
+	if read := cfg.Adjusted; read != nil {
+		cfg.Adjusted = func(ctx context.Context, symbol, from string) ([]Close, []Close, error) {
+			got, err := once(f, "adjusted "+from+" "+symbol, func() ([2][]Close, error) {
+				toss, yahoo, err := read(ctx, symbol, from)
+				return [2][]Close{toss, yahoo}, err
+			})
+			return got[0], got[1], err
+		}
+	}
+	if ask := cfg.Recollect; ask != nil {
+		cfg.Recollect = func(symbols []string) {
+			var unasked []string
+			for _, s := range symbols {
+				_, _ = once(f, "recollect "+s, func() (bool, error) { unasked = append(unasked, s); return true, nil })
+			}
+			if len(unasked) > 0 {
+				ask(unasked)
+			}
+		}
+	}
 	return cfg
 }
 

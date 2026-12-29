@@ -113,13 +113,20 @@ func (p *PaperBroker) Submit(ctx context.Context, o Order, clientOrderID string)
 		return "", err
 	}
 	if o.Side == SideSell {
-		var sellable float64
-		if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(CASE side WHEN 'buy' THEN quantity ELSE -quantity END), 0)
-			FROM paper_orders WHERE book = ? AND symbol = ? AND created_at >= ?
-				AND (state = 'filled' OR side = 'sell' AND state = 'open')`, p.book, o.Symbol, p.since.Load()).Scan(&sellable); err != nil {
+		held, err := p.holdings(ctx, tx, allDays, `AND symbol = ?`, o.Symbol)
+		if err != nil {
 			return "", err
 		}
-		if o.Quantity > sellable {
+		sellable, offered := 0.0, 0.0
+		if len(held) > 0 {
+			sellable = held[0].Quantity
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(quantity), 0) FROM paper_orders
+			WHERE book = ? AND symbol = ? AND created_at >= ? AND side = 'sell' AND state = 'open'`, p.book, o.Symbol, p.since.Load()).
+			Scan(&offered); err != nil {
+			return "", err
+		}
+		if o.Quantity > sellable-offered {
 			return "", &Rejection{Code: "paper-insufficient-holding"}
 		}
 	}
@@ -193,13 +200,21 @@ func (p *PaperBroker) OpenOrders(ctx context.Context) ([]OrderStatus, error) {
 	return out, nil
 }
 
-// Holdings are the filled paper orders replayed in fill order, by symbol.
-func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) { return p.holdings(ctx, "") }
+// Holdings are the filled paper orders replayed in fill order, by symbol, with the booked splits: the
+// paper account's shares split as a broker's do.
+func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) {
+	return p.holdings(ctx, p.db, allDays, "")
+}
 
 // holdings are the filled paper orders that also meet the SQL condition and (an empty one or one
-// starting with AND, its arguments in args) replayed in fill order, by symbol.
-func (p *PaperBroker) holdings(ctx context.Context, and string, args ...any) ([]Holding, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT symbol, currency, side, quantity, avg_price, filled_at
+// starting with AND, its arguments in args) replayed in fill order, by symbol, with the splits in effect
+// by the trading day to.
+func (p *PaperBroker) holdings(ctx context.Context, q queryer, to, and string, args ...any) ([]Holding, error) {
+	splits, err := readSplits(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT symbol, currency, side, quantity, avg_price, filled_at, created_at
 		FROM paper_orders WHERE book = ? AND created_at >= ? AND state = 'filled' `+and+` ORDER BY filled_at, id`,
 		append([]any{p.book, p.since.Load()}, args...)...)
 	if err != nil {
@@ -209,18 +224,18 @@ func (p *PaperBroker) holdings(ctx context.Context, and string, args ...any) ([]
 	var fills []fill
 	for rows.Next() {
 		var f fill
-		var at int64
-		if err := rows.Scan(&f.symbol, &f.currency, &f.side, &f.quantity, &f.price, &at); err != nil {
+		var at, created int64
+		if err := rows.Scan(&f.symbol, &f.currency, &f.side, &f.quantity, &f.price, &at, &created); err != nil {
 			return nil, err
 		}
-		f.at, f.fx = time.UnixMilli(at), 1
+		f.at, f.day, f.fx = time.UnixMilli(at), tradingDay(time.UnixMilli(created)), 1
 		fills = append(fills, f)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	var out []Holding
-	if p := replay(fills, nil)[""]; p != nil {
+	if p := replay(fills, nil, splitsBySymbol(splits, to))[""]; p != nil {
 		for symbol, l := range p.lots {
 			if l.qty > 0 {
 				out = append(out, Holding{Symbol: symbol, Currency: l.currency, Quantity: l.qty, AvgPrice: l.avg()})

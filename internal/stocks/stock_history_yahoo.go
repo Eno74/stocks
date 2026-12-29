@@ -176,8 +176,10 @@ func (c *yahooCollector) syncAll(ctx context.Context, market string, symbols []s
 }
 
 // sync appends the settled bars newer than the stored ones and the events around them. A symbol with
-// no rows, or whose newest stored bar no longer matches Yahoo (a split or dividend re-adjusted the
-// series, a vanished bar), is fetched again whole and replaced. It returns the bars written.
+// no rows, whose newest stored bar no longer matches Yahoo (a split or dividend re-adjusted the
+// series, a vanished bar), or whose recent splits are not the stored ones (a split that came after the
+// bars of its day, one corrected or withdrawn), is fetched again whole and replaced. It returns the bars
+// written.
 func (c *yahooCollector) sync(ctx context.Context, symbol, ysym string, now time.Time) (int, error) {
 	loc := stockLocation(symbol)
 	settled := settledDate(loc, now)
@@ -192,11 +194,17 @@ func (c *yahooCollector) sync(ctx context.Context, symbol, ysym string, now time
 		if err != nil {
 			return 0, err
 		}
-		h, err := c.fetch(ctx, ysym, day.AddDate(0, 0, -yahooOverlapDays), now, loc)
+		from := day.AddDate(0, 0, -yahooOverlapDays)
+		h, err := c.fetch(ctx, ysym, from, now, loc)
 		if err != nil {
 			return 0, err
 		}
-		if fresh, ok := h.after(last, settled); ok {
+		stored, err := loadSplits(ctx, c.s.db, symbol)
+		if err != nil {
+			return 0, err
+		}
+		recent := slices.DeleteFunc(stored, func(sp stockSplit) bool { return sp.date < from.Format(shared.DateLayout) })
+		if fresh, ok := h.after(last, settled); ok && slices.Equal(recent, h.splits) {
 			return len(fresh), c.store(ctx, symbol, yahooHistory{fresh, h.splits, h.dividends}, false)
 		}
 	}
@@ -252,10 +260,12 @@ func YahooChart(ctx context.Context, ysym, interval string, from, to time.Time, 
 	return out, nil
 }
 
-// fetch asks Yahoo for ysym's daily chart from from to to, spaced by the collector's gap. A 404 is
+// fetch asks Yahoo for ysym's daily chart from from to the end of the market's day of now, spaced by the
+// collector's gap: Yahoo dates a split at the open of its first day, which may be ahead. A 404 is
 // errYahooNotListed; errors carry no URL or body.
-func (c *yahooCollector) fetch(ctx context.Context, ysym string, from, to time.Time, loc *time.Location) (yahooHistory, error) {
-	return c.chart(ctx, ysym, "1d", from, to, loc)
+func (c *yahooCollector) fetch(ctx context.Context, ysym string, from, now time.Time, loc *time.Location) (yahooHistory, error) {
+	y, m, d := now.In(loc).Date()
+	return c.chart(ctx, ysym, "1d", from, time.Date(y, m, d+1, 0, 0, 0, 0, loc), loc)
 }
 
 // chart is fetch at interval.
@@ -357,6 +367,7 @@ func parseYahooChart(data []byte, loc *time.Location) (yahooHistory, error) {
 		}
 	}
 	slices.SortFunc(h.splits, func(a, b stockSplit) int { return strings.Compare(a.date, b.date) })
+	h.splits = slices.CompactFunc(h.splits, func(a, b stockSplit) bool { return a.date == b.date })
 	for _, d := range r.Events.Dividends {
 		if finitePositive(d.Amount) {
 			h.dividends = append(h.dividends, stockDividend{date(d.Date), d.Amount})

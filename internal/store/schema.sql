@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS stock_yahoo_candles (
 
 -- Splits and reverse splits Yahoo reports for the symbols of stock_yahoo_candles: date is the market-local
 -- ex-date, the first trading day on the new shares, when denominator shares became numerator shares. The
--- theses read them to keep a first judgement on the start price's basis (stock_theses.go).
+-- theses read them to keep a first judgement on the start price's basis (stock_theses.go) and the trading
+-- ledger to count its shares (trade_splits).
 CREATE TABLE IF NOT EXISTS stock_splits (
   symbol      TEXT NOT NULL,
   date        TEXT NOT NULL,
@@ -991,6 +992,41 @@ CREATE TRIGGER IF NOT EXISTS trade_dividends_no_delete
 BEFORE DELETE ON trade_dividends
 BEGIN
   SELECT RAISE(ABORT, 'booked distributions are append-only');
+END;
+
+-- The splits and reverse splits the trading ledger counts (internal/trading/splits.go, docs/trading.md 8
+-- '액면분할과 병합'), in order (id), for every book: a stored split (stock_splits) of a symbol a book held,
+-- booked once the prices agreed with it. From the trading day effective on, denominator shares of symbol
+-- are numerator shares. ex_date: the market-local date the data gives it; effective is a later day when
+-- the prices changed only then. price: a trade after the split in the symbol's currency and fx the won
+-- per unit then (1 for KRW), read at priced_at (Unix ms): what a part of a share left over is paid at.
+-- at: Unix ms when it was booked. The newest row of a symbol and ex_date counts: a ratio corrected later
+-- is a new row. The orders and fills stay as they were. Append-only.
+CREATE TABLE IF NOT EXISTS trade_splits (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol      TEXT    NOT NULL CHECK (symbol <> ''),
+  ex_date     TEXT    NOT NULL,
+  effective   TEXT    NOT NULL CHECK (effective >= ex_date),
+  numerator   REAL    NOT NULL CHECK (numerator > 0),
+  denominator REAL    NOT NULL CHECK (denominator > 0),
+  price       REAL    NOT NULL CHECK (price > 0),
+  fx          REAL    NOT NULL CHECK (fx > 0),
+  priced_at   INTEGER NOT NULL,
+  at          INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS trade_splits_symbol ON trade_splits (symbol, ex_date, id);
+
+CREATE TRIGGER IF NOT EXISTS trade_splits_no_update
+BEFORE UPDATE ON trade_splits
+BEGIN
+  SELECT RAISE(ABORT, 'booked splits are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trade_splits_no_delete
+BEFORE DELETE ON trade_splits
+BEGIN
+  SELECT RAISE(ABORT, 'booked splits are append-only');
 END;
 
 -- The rounds of a paper book (internal/trading/rounds.go, docs/trading.md 14 '회차'), from its second on:

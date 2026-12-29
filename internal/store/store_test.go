@@ -255,6 +255,8 @@ func TestOpenRenamesTheJudgmentSleeve(t *testing.T) {
 		`INSERT INTO trading_audit (at, actor, action, detail) VALUES (5, 'auto', 'limit', '{"sleeve":"judgment"}')`,
 		`INSERT INTO trade_dividends (book, broker, sleeve, symbol, market, currency, ex_date, pay_date, shares, amount, rate, fx, net, at)
 			VALUES ('A', 'paper', 'judgment', 'A000001', 'KR', 'KRW', '2026-12-01', '2026-12-05', 3, 100, 0.154, 1, 253.8, 4)`,
+		`INSERT INTO trade_splits (symbol, ex_date, effective, numerator, denominator, price, fx, priced_at, at)
+			VALUES ('A000001', '2026-12-01', '2026-12-01', 2, 1, 100, 1, 4, 4)`,
 		`INSERT INTO trade_decision_configs VALUES ('h', '{"sleeves":[{"id":"judgment","strategy":"judgment"},{"id":"dca"}]}', 'e', 1, 1)`,
 		`INSERT INTO trade_decision_inputs VALUES ('i', '{}', 2, 1)`,
 		`INSERT INTO trade_decisions (at, now, broker, mode, sleeve, strategy, version, config, inputs, multiplier, adjust_source,
@@ -298,6 +300,7 @@ func TestOpenRenamesTheJudgmentSleeve(t *testing.T) {
 			`UPDATE trade_signals SET sleeve = 'dca'`, `UPDATE trade_intents SET sleeve = 'dca'`,
 			`UPDATE trade_order_events SET sleeve = 'dca'`, `UPDATE trade_decisions SET sleeve = 'dca'`,
 			`UPDATE trading_audit SET detail = '{}'`, `UPDATE trade_dividends SET sleeve = 'dca'`,
+			`UPDATE trade_splits SET numerator = 3`, `DELETE FROM trade_splits`,
 		} {
 			if _, err := db.Exec(q); err == nil {
 				t.Errorf("start %d: %s: no error", start, q)

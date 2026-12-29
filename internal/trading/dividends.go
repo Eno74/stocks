@@ -131,6 +131,10 @@ func (e *Engine) entitlements(ctx context.Context, now time.Time) ([]entitlement
 	if err != nil || len(fills) == 0 {
 		return nil, err
 	}
+	splits, err := readSplits(ctx, e.ledger.db)
+	if err != nil {
+		return nil, err
+	}
 	currency := map[string]string{}
 	first := fills[0].at
 	for _, f := range fills {
@@ -162,20 +166,22 @@ func (e *Engine) entitlements(ctx context.Context, now time.Time) ([]entitlement
 		if pay == "" || err != nil || pay > today {
 			continue
 		}
-		shares := map[string]float64{}
+		var before []fill
 		for _, f := range fills {
-			if f.symbol != d.Symbol || !f.at.Before(cutoff) {
-				continue
-			}
-			if f.side == SideBuy {
-				shares[f.sleeve] += f.quantity
-			} else {
-				shares[f.sleeve] -= f.quantity
+			if f.symbol == d.Symbol && f.at.Before(cutoff) {
+				before = append(before, f)
 			}
 		}
-		for sleeve, q := range shares {
-			if q <= 0 {
-				delete(shares, sleeve)
+		shares := map[string]float64{}
+		for sleeve, p := range replay(before, nil, splitsBySymbol(splits, dayBefore(d.Date))) {
+			if q := p.held(d.Symbol); q > 0 {
+				shares[sleeve] = q
+			}
+		}
+		// The stored amount is per share of today; the shares are those of the ex-date.
+		for _, s := range splits {
+			if s.Symbol == d.Symbol && s.Effective > d.Date {
+				d.Amount *= s.ratio()
 			}
 		}
 		if len(shares) > 0 {
@@ -353,8 +359,13 @@ func (l *Ledger) dividendsBetween(ctx context.Context, broker Broker, from, to t
 }
 
 // books are each sleeve's holdings and profit at broker, replayed from the ledger's fills with the
-// distributions it booked, by sleeve, and the fills.
+// distributions and splits it booked, by sleeve, and the fills.
 func (l *Ledger) books(ctx context.Context, broker Broker) (map[string]*positions, []fill, error) {
+	return l.booksTo(ctx, broker, allDays)
+}
+
+// booksTo is books with the shares as they were on the trading day to: without the splits after it.
+func (l *Ledger) booksTo(ctx context.Context, broker Broker, to string) (map[string]*positions, []fill, error) {
 	fills, err := l.fills(ctx, broker)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fills: %w", err)
@@ -363,13 +374,17 @@ func (l *Ledger) books(ctx context.Context, broker Broker) (map[string]*position
 	if err != nil {
 		return nil, nil, fmt.Errorf("distributions: %w", err)
 	}
-	return replay(fills, ds), fills, nil
+	splits, err := readSplits(ctx, l.db)
+	if err != nil {
+		return nil, nil, fmt.Errorf("splits: %w", err)
+	}
+	return replay(fills, ds, splitsBySymbol(splits, to)), fills, nil
 }
 
 // HoldingsAt are the paper orders filled before at replayed in fill order, by symbol: what the paper
 // account held then.
 func (p *PaperBroker) HoldingsAt(ctx context.Context, at time.Time) ([]Holding, error) {
-	return p.holdings(ctx, `AND filled_at < ?`, at.UnixMilli())
+	return p.holdings(ctx, p.db, tradingDay(at.Add(-time.Millisecond)), `AND filled_at < ?`, at.UnixMilli())
 }
 
 var _ pastHoldings = (*PaperBroker)(nil)

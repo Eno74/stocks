@@ -141,6 +141,13 @@ type Config struct {
 	// Dividends reads the stored distributions the ledger books on the shares its sleeves held before
 	// their ex-dates (dividends.go; nil: none are booked).
 	Dividends DividendFunc
+	// Splits reads the stored splits the ledger counts its shares by (splits.go; nil: none are known), and
+	// Adjusted the stored closes that tell a split from a trade when the prices alone do not (nil: they
+	// are not asked). Recollect asks the daily collections to fetch the symbols' data anew, now and in
+	// the background (nil: it waits for the next collection). It must not block.
+	Splits    SplitFunc
+	Adjusted  AdjustedFunc
+	Recollect func(symbols []string)
 	// Pool reads the rule's pick in effect and the owner's overrides (universe.go), which a stocks
 	// sleeve whose candidates a rule picks composes its candidates from (nil: such a sleeve's
 	// candidates are what it holds).
@@ -257,6 +264,8 @@ type Engine struct {
 	pinned         map[string]bool            // sleeves whose pins were read from the ledger since the start
 	fallbacks      map[string]string          // each sleeve's latest logged fallback of its adjustment
 
+	splits splitWatch // the splits of the symbols held (splits.go)
+
 	// The broker stops (stops.go).
 	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
@@ -314,7 +323,8 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
 		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{},
-		cashShort: map[sleeveSymbol]string{}}
+		cashShort: map[sleeveSymbol]string{},
+		splits:    splitWatch{settled: map[string]string{}, asked: map[string]time.Time{}, rounds: map[string]string{}}}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -324,13 +334,16 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 func (e *Engine) Sleeves() []Sleeve { return *e.sleeves.Load() }
 
 // Symbols are the symbols the sleeves of e and of its book B read now (SleeveSymbols), a rule-picked
-// stocks sleeve's candidates among them: what the daily collections must cover. Safe between ticks.
+// stocks sleeve's candidates among them, and the ones their ledgers hold whatever the sleeves read
+// (followed): what the daily collections must cover. Safe between ticks.
 func (e *Engine) Symbols() []string {
-	sleeves := slices.Clone(e.Sleeves())
+	sleeves, held := slices.Clone(e.Sleeves()), slices.Clone(e.followed())
 	if e.trial != nil {
-		sleeves = append(sleeves, e.trial.Sleeves()...)
+		sleeves, held = append(sleeves, e.trial.Sleeves()...), append(held, e.trial.followed()...)
 	}
-	return SleeveSymbols(sleeves)
+	out := append(SleeveSymbols(sleeves), held...)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // compose sets the candidates of each stocks sleeve whose candidates a rule picks (docs/trading.md 9
@@ -588,8 +601,8 @@ func (e *Engine) tick(ctx context.Context) error {
 	return errors.Join(e.work(ctx, e.now()), e.cancelHalted(ctx))
 }
 
-// work is a check up to the cancels of a halt: quotes and the data checks on them, the paper fills, the
-// intents in flight (reconciled with the broker first after a start), the distributions due, the day's
+// work is a check up to the cancels of a halt: quotes, the data checks on them and the splits of the
+// symbols held (watchSplits), the paper fills, the intents in flight (reconciled with the broker first after a start), the distributions due, the day's
 // snapshot and comparison of the holdings, then either the check that lifts a daily_stale halt or the
 // market checks and the sleeves' strategies.
 func (e *Engine) work(ctx context.Context, now time.Time) error {
@@ -638,6 +651,9 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 	anomaly := false
 	if mkt.quotes != nil {
 		if stalled, anomaly, err = e.watchQuotes(ctx, now, mkt.quotes); err != nil {
+			return err
+		}
+		if err := e.watchSplits(ctx, now, mkt); err != nil {
 			return err
 		}
 	}
@@ -1091,8 +1107,9 @@ func (e *Engine) stopsAgree(ctx context.Context, now time.Time, usdkrw float64) 
 }
 
 // compare reports whether the broker holds at least the shares the ledger's fills give all sleeves
-// together, has no open order other than the ledger's intents in flight, and held at least the shares
-// of each distribution due by now that the ledger's sleeves held before its ex-date (dividendsAgree).
+// together (a difference a split explains holds that symbol's orders instead, splitApart), has no open
+// order other than the ledger's intents in flight, and held at least the shares of each distribution due
+// by now that the ledger's sleeves held before its ex-date (dividendsAgree).
 func (e *Engine) compare(ctx context.Context, now time.Time) (bool, error) {
 	open, err := e.openIntents(ctx)
 	if err != nil {
@@ -1119,8 +1136,12 @@ func (e *Engine) compare(ctx context.Context, now time.Time) (bool, error) {
 	for _, h := range holdings {
 		need[h.Symbol] -= h.Quantity
 	}
-	for _, short := range need {
-		if short > 0 {
+	apart, err := e.splitApart(ctx, now, holdings)
+	if err != nil {
+		return false, err
+	}
+	for symbol, short := range need {
+		if short > 0 && !apart[symbol] {
 			return false, nil
 		}
 	}
@@ -1395,6 +1416,9 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 		e.closed[day] = true
 		return nil
 	}
+	if books, mkt, err = e.booksOn(ctx, day, books, mkt); err != nil {
+		return err
+	}
 	weights := map[string]float64{}
 	sleeves := allSleeves(books)
 	var ended map[string]float64
@@ -1585,7 +1609,11 @@ func (e *Engine) loadPins(ctx context.Context, runs []ran) error {
 		if !r.adjust.cuts() || e.pinned[id] {
 			continue
 		}
-		a, err := e.ledger.lastAdjust(ctx, e.name, id)
+		a, at, err := e.ledger.lastAdjust(ctx, e.name, id)
+		if err != nil {
+			return err
+		}
+		splits, err := readSplits(ctx, e.ledger.db)
 		if err != nil {
 			return err
 		}
@@ -1594,6 +1622,11 @@ func (e *Engine) loadPins(ctx context.Context, runs []ran) error {
 			continue
 		}
 		for symbol, base := range a.Pins {
+			for _, s := range splits {
+				if s.Symbol == symbol && s.PricedAt.After(at) {
+					base = math.Floor(base*s.ratio() + 1e-9)
+				}
+			}
 			if key := (sleeveSymbol{id, symbol}); e.pins[key] == (adjustPin{}) {
 				e.pins[key] = adjustPin{key: a.Key, multiplier: a.Multiplier, base: base}
 			}
@@ -1879,6 +1912,10 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		sleeveBook, accountBook, ok := e.riskBooks(now, halt, c, open, books, mkt, rows, counts, last)
 		if !ok {
 			tr.Skip = skipUnmeasured
+			continue
+		}
+		if e.lossUntold(now, halt, c, open, books, mkt, account, rows, counts, last) {
+			tr.Skip, tr.Stopped = skipStopped, true
 			continue
 		}
 		tr.Check = &CheckRecord{Sleeve: sleeveBook, Account: accountBook}

@@ -562,22 +562,23 @@ func (l *Ledger) pruneDecisions(ctx context.Context, cutoff time.Time, maxBytes 
 }
 
 // lastAdjust is the adjustment of the newest decision record of broker's sleeve that has one; nil for
-// none.
-func (l *Ledger) lastAdjust(ctx context.Context, broker Broker, sleeve string) (*AdjustRecord, error) {
+// none. at is when the record was written.
+func (l *Ledger) lastAdjust(ctx context.Context, broker Broker, sleeve string) (a *AdjustRecord, at time.Time, err error) {
 	var output []byte
-	err := l.db.QueryRowContext(ctx, `SELECT output FROM trade_decisions WHERE book = ? AND broker = ? AND sleeve = ?
-		AND adjust_source <> '' AND at >= ? ORDER BY id DESC LIMIT 1`, l.book, broker, sleeve, l.since.Load()).Scan(&output)
+	var written int64
+	err = l.db.QueryRowContext(ctx, `SELECT output, at FROM trade_decisions WHERE book = ? AND broker = ? AND sleeve = ?
+		AND adjust_source <> '' AND at >= ? ORDER BY id DESC LIMIT 1`, l.book, broker, sleeve, l.since.Load()).Scan(&output, &written)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	var out DecisionOutput
 	if err := json.Unmarshal(output, &out); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return out.Adjust, nil
+	return out.Adjust, time.UnixMilli(written), nil
 }
 
 const decisionColumns = `id, at, broker, mode, sleeve, strategy, version, config, inputs, snapshot, output`

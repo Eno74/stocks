@@ -36,8 +36,8 @@ type fakeChart struct {
 }
 
 type fakeYahooCall struct {
-	symbol  string
-	period1 time.Time
+	symbol           string
+	period1, period2 time.Time
 }
 
 func newFakeYahoo(t *testing.T) *fakeYahoo {
@@ -54,11 +54,12 @@ func (f *fakeYahoo) serve(w http.ResponseWriter, r *http.Request) {
 	sym, ok := strings.CutPrefix(r.URL.Path, "/v8/finance/chart/")
 	q := r.URL.Query()
 	p1, err := strconv.ParseInt(q.Get("period1"), 10, 64)
-	if !ok || err != nil || q.Get("interval") != "1d" || q.Get("events") != "div|splits" || r.Header.Get("User-Agent") != yahooUserAgent {
+	p2, err2 := strconv.ParseInt(q.Get("period2"), 10, 64)
+	if !ok || err != nil || err2 != nil || q.Get("interval") != "1d" || q.Get("events") != "div|splits" || r.Header.Get("User-Agent") != yahooUserAgent {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	f.calls = append(f.calls, fakeYahooCall{sym, time.Unix(p1, 0)})
+	f.calls = append(f.calls, fakeYahooCall{sym, time.Unix(p1, 0), time.Unix(p2, 0)})
 	if f.status != 0 {
 		http.Error(w, "refused", f.status)
 		return
@@ -339,6 +340,51 @@ func TestBackfillOfNewTradingSymbols(t *testing.T) {
 	s.yahoo.collect(ctx, "US", now.Add(2*time.Hour))
 	if countRows(t, s, "stock_yahoo_candles", "Z9NP") != 0 || countRows(t, s, "stock_yahoo_candles", "Z9KP") != 1 {
 		t.Fatal("a symbol no longer read was kept, or a tracked one pruned")
+	}
+}
+
+// A split that Yahoo reports only after the bars of its day, one it corrects and one it withdraws replace
+// the stored series, so no split is stored twice and no bar stays on the old shares. The trading engine's
+// Recollect fetches at once however recently a symbol was taken, up to the end of the market's day.
+func TestSplitsThatChangeReplaceTheSeries(t *testing.T) {
+	s, _, f, uid := yahooTestServer(t)
+	ctx := context.Background()
+	replaceWatchlist(t, s, uid, "Z9ZT")
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, newYork)
+	recollect := func(at time.Time, bars []yahooBar, splits ...stockSplit) []StoredSplit {
+		t.Helper()
+		f.set("Z9ZT", fakeChart{bars: bars, splits: splits})
+		s.Recollect([]string{"Z9ZT"})
+		s.backfill(ctx, at)
+		got, err := s.TradingSplits(ctx, []string{"Z9ZT"}, "2026-11-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	old := []yahooBar{bar("2026-11-16", 110, 110), bar("2026-11-17", 56, 56)}
+	if got := recollect(now, old); len(got) != 0 {
+		t.Fatalf("splits = %+v", got)
+	}
+	adjusted := []yahooBar{bar("2026-11-16", 55, 55), bar("2026-11-17", 56, 56)}
+	if got := recollect(now.Add(time.Minute), adjusted, stockSplit{"2026-11-17", 2, 1}); len(got) != 1 ||
+		got[0] != (StoredSplit{"Z9ZT", "2026-11-17", 2, 1}) {
+		t.Fatalf("splits = %+v", got)
+	}
+	_, yahoo, err := s.SplitAdjustedCloses(ctx, "Z9ZT", "2026-11-16")
+	if err != nil || len(yahoo) != 2 || yahoo[0] != (DailyClose{"2026-11-16", 55}) {
+		t.Fatalf("closes = %+v (%v)", yahoo, err)
+	}
+	if got := recollect(now.Add(2*time.Minute), adjusted, stockSplit{"2026-11-18", 2, 1}); len(got) != 1 || got[0].Date != "2026-11-18" {
+		t.Fatalf("moved: splits = %+v", got)
+	}
+	if got := recollect(now.Add(3*time.Minute), adjusted); len(got) != 0 {
+		t.Fatalf("withdrawn: splits = %+v", got)
+	}
+	f.takeCalls()
+	recollect(now.Add(4*time.Minute), adjusted)
+	if calls := f.takeCalls(); len(calls) != 1 || !calls[0].period2.Equal(time.Date(2026, 11, 19, 0, 0, 0, 0, newYork)) {
+		t.Fatalf("calls = %+v", calls)
 	}
 }
 

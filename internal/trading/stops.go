@@ -220,7 +220,7 @@ func (l *Ledger) bookStopOrder(ctx context.Context, s Stop, in Intent, at time.T
 		VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
 		in.ClientOrderID, in.Sleeve, in.Broker, in.Mode, in.Symbol, in.Market, in.Currency, in.Side, in.OrderType, in.Quantity,
 		sql.NullFloat64{Float64: in.LimitPrice, Valid: in.LimitPrice != 0}, in.ExpectedAmount, string(in.Risk), StateAccepted,
-		s.OrderID, at.UnixMilli(), at.UnixMilli(), l.book)
+		s.OrderID, in.CreatedAt.UnixMilli(), at.UnixMilli(), l.book)
 	if err != nil {
 		return 0, err
 	}
@@ -608,6 +608,16 @@ func (e *Engine) bookStop(ctx context.Context, now time.Time, row *Stop, usdkrw 
 	if row.LimitPrice > 0 {
 		in.OrderType, in.LimitPrice = OrderLimit, row.LimitPrice
 	}
+	if row.CreatedAt.Before(e.splits.cut[row.Symbol]) {
+		// The symbol split since the stop was placed: the day its order went out tells which shares it sold.
+		st, err := e.broker.Order(ctx, row.OrderID)
+		if err != nil && !errors.Is(err, ErrNoOrder) {
+			return err
+		}
+		if err == nil && !st.OrderedAt.IsZero() && st.OrderedAt.Before(now) {
+			in.CreatedAt = st.OrderedAt
+		}
+	}
 	in.ID, err = e.ledger.bookStopOrder(ctx, *row, in, now)
 	if errors.Is(err, ErrInFlight) {
 		open, err := e.openIntents(ctx)
@@ -822,7 +832,7 @@ func (e *Engine) stopHeld(ctx context.Context, now time.Time, halt Halt, key sle
 // its average price (stopTerms), unless the sleeve has a sale of the symbol in flight. A standing stop
 // of other terms, or near its expiry, is canceled and placed anew, but only once its successor can be
 // placed at this check (stopHeld); a stop of more shares than the holding, of a holding that is sold,
-// or of a broker stop that is off, is canceled at once. A stop is written to the ledger before it is
+// of a broker stop that is off, or placed before a split of its symbol, is canceled at once. A stop is written to the ledger before it is
 // sent. Nothing is placed while the engine is halted.
 func (e *Engine) keepStops(ctx context.Context, now time.Time, books map[string]*positions, mkt market, account Limits) error {
 	sp := e.stopper()
@@ -889,6 +899,16 @@ func (e *Engine) keepStops(ctx context.Context, now time.Time, books map[string]
 		row, l := standing[key], held[key]
 		if row != nil && row.Stage != StageWatching {
 			continue
+		}
+		if row != nil && row.CreatedAt.Before(e.splits.cut[key.symbol]) {
+			// Placed for the shares and price before a split: standing, it could sell at the open.
+			if gone, err := e.cancelStop(ctx, now, sp, row, mkt.usdkrw); err != nil || !gone {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			row = nil
 		}
 		if l == nil {
 			if row != nil {

@@ -85,6 +85,19 @@ func (s *Server) Backfill(symbols []string) {
 	}
 }
 
+// Recollect fetches symbols as Backfill does, whenever they were last taken: the trading engine asks
+// for the splits of its holdings around their market's open and while it doubts one, at a pace of its
+// own.
+func (s *Server) Recollect(symbols []string) {
+	b := &s.backfills
+	b.mu.Lock()
+	for _, sym := range symbols {
+		delete(b.taken, sym)
+	}
+	b.mu.Unlock()
+	s.Backfill(symbols)
+}
+
 // runBackfill fetches what Backfill asked for each time it is woken, until ctx ends.
 func (s *Server) runBackfill(ctx context.Context) {
 	for {
@@ -618,6 +631,63 @@ func (s *Server) TradingDividends(ctx context.Context, symbols []string, from, t
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// StoredSplit is one stored split or reverse split of a symbol: from its market-local ex-date on,
+// Denominator shares are Numerator shares.
+type StoredSplit struct {
+	Symbol                 string
+	Date                   string
+	Numerator, Denominator float64
+}
+
+// TradingSplits reads the stored splits of symbols with an ex-date from from on, oldest first: what the
+// trading ledger counts its shares by.
+func (s *Server) TradingSplits(ctx context.Context, symbols []string, from string) ([]StoredSplit, error) {
+	list, err := json.Marshal(symbols)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT symbol, date, numerator, denominator FROM stock_splits
+		WHERE symbol IN (SELECT value FROM json_each(?)) AND date >= ? ORDER BY date, symbol`, string(list), from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredSplit
+	for rows.Next() {
+		var sp StoredSplit
+		if err := rows.Scan(&sp.Symbol, &sp.Date, &sp.Numerator, &sp.Denominator); err != nil {
+			return nil, err
+		}
+		out = append(out, sp)
+	}
+	return out, rows.Err()
+}
+
+// SplitAdjustedCloses reads the stored daily closes of symbol from from on, oldest first, of the two
+// sources that adjust them for splits: Toss's candles and Yahoo's history.
+func (s *Server) SplitAdjustedCloses(ctx context.Context, symbol, from string) (toss, yahoo []DailyClose, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT 'toss', date, close FROM stock_daily_candles
+			WHERE kind = 'stock' AND symbol = ?1 AND date >= ?2
+		UNION ALL SELECT 'yahoo', date, close FROM stock_yahoo_candles WHERE symbol = ?1 AND date >= ?2 ORDER BY 1, 2`, symbol, from)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var source string
+		var c DailyClose
+		if err := rows.Scan(&source, &c.Date, &c.Close); err != nil {
+			return nil, nil, err
+		}
+		if source == "toss" {
+			toss = append(toss, c)
+		} else {
+			yahoo = append(yahoo, c)
+		}
+	}
+	return toss, yahoo, rows.Err()
 }
 
 // TradingIndexBars reads, for a backtest's market checks, every stored daily index series (KOSPI and

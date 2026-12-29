@@ -41,12 +41,15 @@ type fill struct {
 	quantity, price  float64
 	fx               float64
 	at               time.Time
+	day              string // the trading day its order went out: what its shares count as (splits.go)
 }
 
-// lot is the holding of one symbol: shares, their cost in won and in the symbol's currency.
+// lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, and how many
+// of the symbol's booked splits its shares count.
 type lot struct {
 	currency         string
 	qty, cost, local float64
+	splits           int
 }
 
 // avg is the average price in the symbol's currency.
@@ -65,21 +68,30 @@ type positions struct {
 	realized  map[string]float64 // trading day → realized profit in won, distributions included
 	filled    map[int64]float64  // intent → shares filled
 	dividends float64            // the won of the distributions booked, net of their tax
+	splits    map[string][]BookedSplit
+	oversold  map[string]bool // symbols sold beyond the shares held: the fills and splits contradict each other
 }
 
-// replay is the positions of each sleeve of fills, with the distributions ds booked to them, by sleeve.
-func replay(fills []fill, ds []BookedDividend) map[string]*positions {
+// replay is the positions of each sleeve of fills, with the distributions ds booked to them, by sleeve:
+// their shares as they are after splits, by symbol and oldest first (splitsBySymbol).
+func replay(fills []fill, ds []BookedDividend, splits map[string][]BookedSplit) map[string]*positions {
 	out := map[string]*positions{}
 	of := func(sleeve string) *positions {
 		p := out[sleeve]
 		if p == nil {
 			p = newPositions()
+			p.splits = splits
 			out[sleeve] = p
 		}
 		return p
 	}
 	for _, f := range fills {
 		of(f.sleeve).apply(f)
+	}
+	for _, p := range out {
+		for symbol, l := range p.lots {
+			p.split(symbol, l, allDays)
+		}
 	}
 	for _, d := range ds {
 		p := of(d.Sleeve)
@@ -100,6 +112,7 @@ func (p *positions) apply(f fill) {
 		l = &lot{currency: f.currency}
 		p.lots[f.symbol] = l
 	}
+	p.split(f.symbol, l, f.day)
 	p.filled[f.intentID] += f.quantity
 	if f.side == SideBuy {
 		l.qty += f.quantity
@@ -107,11 +120,22 @@ func (p *positions) apply(f fill) {
 		l.local += f.quantity * f.price
 		return
 	}
+	p.sell(f.symbol, l, f.quantity, f.price*f.fx, tradingDay(f.at))
+}
+
+// sell takes quantity shares out of l, the lot of symbol, at price won each, their profit realized on day.
+func (p *positions) sell(symbol string, l *lot, quantity, price float64, day string) {
+	if quantity > l.qty {
+		if p.oversold == nil {
+			p.oversold = map[string]bool{}
+		}
+		p.oversold[symbol] = true
+	}
 	share, local := l.cost/l.qty, l.avg()
-	p.realized[tradingDay(f.at)] += (f.price*f.fx - share) * f.quantity
-	l.qty -= f.quantity
-	l.cost -= share * f.quantity
-	l.local -= local * f.quantity
+	p.realized[day] += (price - share) * quantity
+	l.qty -= quantity
+	l.cost -= share * quantity
+	l.local -= local * quantity
 	if l.qty == 0 {
 		l.cost, l.local = 0, 0
 	}
