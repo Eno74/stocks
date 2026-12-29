@@ -125,10 +125,9 @@ var gradeBounds = [...]float64{0.20, 0.40, 0.60, 0.80}
 
 // strongBound is the score from which a US grade is marked strong (StockGrade.Strong): the top 5%,
 // where the +3 of models up to 5 started. In the ten-year US backtest that tier was the only part of
-// the momentum score clearly ahead of holding (+1.05/+2.50/+3.98%p over one to three months), which
-// the top fifth of five steps dilutes (+0.18/+0.50/+0.99%p). The marker has no hysteresis: it is the
-// newest day's score alone, so a stored row and a preview mark it alike. Domestic grades are not
-// marked: their top 5% was not tested apart.
+// the momentum score clearly ahead of holding, which the top fifth of five steps dilutes. The marker
+// has no hysteresis: it is the newest day's score alone, so a stored row and a preview mark it
+// alike. Domestic grades are not marked: their top 5% was not tested apart.
 const strongBound = 0.95
 
 // gradeStrong reports whether a grade of symbol with score is marked strong.
