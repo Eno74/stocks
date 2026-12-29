@@ -309,7 +309,7 @@ const (
 	skipStopped     = "stopped"      // the market checks stop its side of the symbol
 	skipBusy        = "busy"         // another intent of the symbol is in flight or ahead in line
 	skipUnmeasured  = "unmeasured"   // a book's profit cannot be measured
-	skipHalted      = "halted"       // an earlier order's check halted the engine
+	skipHalted      = "halted"       // a halt came during the check: an earlier order's, or the owner's
 	skipCash        = "cash"         // the account's dollars do not cover the buy, or did not read (live)
 )
 

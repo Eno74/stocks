@@ -196,10 +196,10 @@ func (a *Alerts) bookSkipped(in Intent, failed string, now time.Time) {
 		colorReject, now, false)
 }
 
-// stuck alerts an intent whose sending did not settle within the resend window.
+// stuck alerts an intent whose sending did not settle within the resend window or before a halt.
 func (a *Alerts) stuck(in Intent, now time.Time) {
-	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n다시 보낼 수 있는 시간 안에 결과를 확정하지 못해 이 종목의 주문을 막았습니다. 주문 내역을 확인하세요.",
-		colorHalt, now, false)
+	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n증권사의 답을 받지 못했고, 정지 중이거나 다시 보낼 수 있는 시간이 지나 더 보내지 않습니다. "+
+		"이 종목의 주문을 막았습니다. 증권사 앱에서 주문 내역을 확인하고, 주문이 서 있으면 직접 취소하세요.", colorHalt, now, false)
 }
 
 // haltChanged alerts a change of the halt state to st by actor through action. A halt the server lifts

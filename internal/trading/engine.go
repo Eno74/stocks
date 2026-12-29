@@ -32,6 +32,11 @@ const (
 	// inputsEvery is how often the engine reads the strategies' daily closes, earnings, grades and
 	// notices again; they change after each market's daily collection and with each read of the filings.
 	inputsEvery = 10 * time.Minute
+	// compareAfter is how long both markets must have been closed before the day's comparison of the
+	// holdings (compareDaily): the closing auction is over and the last fills are in the account.
+	compareAfter = 30 * time.Minute
+	// compareRetry is how long a comparison whose broker reads failed waits before it is tried again.
+	compareRetry = 10 * time.Minute
 )
 
 // Sleeve is one part of the trading capital (docs/trading.md 5): Weight of the capital (0..1) run by
@@ -181,8 +186,10 @@ type Engine struct {
 	newID    func() string
 
 	// busy is held through a tick and through a halt state change of the API, so once a halt returns
-	// no tick that read the state before it is still deciding.
-	busy chan struct{}
+	// no tick that read the state before it is still deciding. halting counts the halts waiting for it:
+	// the tick in progress sends nothing more (haltNow).
+	busy    chan struct{}
+	halting atomic.Int32
 	// sleeves is cfg.Sleeves for the API, which reads it between ticks: a rule-picked stocks sleeve's
 	// candidates change at a tick (compose).
 	sleeves atomic.Pointer[[]Sleeve]
@@ -201,6 +208,10 @@ type Engine struct {
 	next atomic.Pointer[Outlook]
 
 	reconciled atomic.Bool
+	matched    bool                       // a reconciliation has passed since the start: a halt cancels from then on
+	compared   string                     // the trading day the holdings were last compared on (compare)
+	compareAt  time.Time                  // when the day's comparison last failed to read the broker
+	doubted    bool                       // the check before found the broker short in the day's comparison
 	mismatch   bool                       // the latest reconciliation failed, logged and alerted once
 	rejected   map[sleeveSymbol]string    // the failed checks of the latest alerted risk rejection
 	closed     map[string]bool            // trading days whose snapshot is written
@@ -506,14 +517,23 @@ func (e *Engine) AllowLive(ctx context.Context, r LiveRequest, at time.Time) (St
 
 // ApplyHalt changes the saved halt state as Ledger.ApplyHalt does, with the engine's reconciliation as
 // the gate of a resume: nothing resumes before the broker reconciled with the ledger since the start.
-// It waits for a tick in progress, so no order follows a halt it applied, and alerts a change.
+// It waits for a tick in progress, which sends no more orders once a halt waits for it, so no order
+// follows a halt it applied, and alerts a change.
 func (e *Engine) ApplyHalt(ctx context.Context, r HaltRequest, at time.Time) (State, bool, error) {
 	st, action, err := e.applyHalt(ctx, r, at, eitherWay)
 	return st, action != "", err
 }
 
 func (e *Engine) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
-	if err := e.hold(ctx); err != nil {
+	if r.To == HaltHalted {
+		e.halting.Add(1)
+	}
+	err := e.hold(ctx)
+	if r.To == HaltHalted {
+		// With busy held no tick runs before the halt is saved.
+		e.halting.Add(-1)
+	}
+	if err != nil {
 		return State{}, "", err
 	}
 	defer func() { <-e.busy }()
@@ -563,12 +583,16 @@ type market struct {
 	at     time.Time
 }
 
-// tick is one check at e.now(): quotes and the data checks on them, the paper fills, the intents in
-// flight (reconciled with the broker first after a start), the distributions due, the day's snapshot,
-// then either the cancels of a halt (and the check that lifts a daily_stale one) or the market checks
-// and the sleeves' strategies.
+// tick is one check at e.now(): work, then the cancels of a halt (cancelHalted), whatever came of work.
 func (e *Engine) tick(ctx context.Context) error {
-	now := e.now()
+	return errors.Join(e.work(ctx, e.now()), e.cancelHalted(ctx))
+}
+
+// work is a check up to the cancels of a halt: quotes and the data checks on them, the paper fills, the
+// intents in flight (reconciled with the broker first after a start), the distributions due, the day's
+// snapshot and comparison of the holdings, then either the check that lifts a daily_stale halt or the
+// market checks and the sleeves' strategies.
+func (e *Engine) work(ctx context.Context, now time.Time) error {
 	e.prune(ctx, now)
 	st, err := e.state(ctx, now)
 	if err != nil {
@@ -634,7 +658,8 @@ func (e *Engine) tick(ctx context.Context) error {
 		return err
 	}
 	if !quoted {
-		return nil
+		_, err := e.compareDaily(ctx, now)
+		return err
 	}
 	if agree, err := e.payDividends(ctx, now, mkt.usdkrw); err != nil || !agree {
 		return err
@@ -656,6 +681,9 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err := e.snapshot(ctx, now, books, mkt, account, saved); err != nil {
 		return err
 	}
+	if agree, err := e.compareDaily(ctx, now); err != nil || !agree {
+		return err
+	}
 	if e.pending.Load() {
 		return e.nextRound(ctx, now, mkt.usdkrw, account)
 	}
@@ -663,9 +691,6 @@ func (e *Engine) tick(ctx context.Context) error {
 		return err
 	}
 	if st.Halt == HaltHalted {
-		if err := e.cancelOpen(ctx, open); err != nil {
-			return err
-		}
 		// A halt leaves the stops standing at the broker: only one that guards nothing is taken down.
 		if err := e.keepStops(ctx, now, books, mkt, account); err != nil {
 			return e.stopsDisagree(ctx, now, err)
@@ -676,11 +701,8 @@ func (e *Engine) tick(ctx context.Context) error {
 	if err == nil && !halted {
 		halted, err = e.watchDaily(ctx, now, mkt, books)
 	}
-	if err != nil {
+	if err != nil || halted {
 		return err
-	}
-	if halted {
-		return e.cancelOpen(ctx, open)
 	}
 	if err := e.inputs(ctx, now); err != nil {
 		return err
@@ -999,9 +1021,62 @@ func (e *Engine) reconcile(ctx context.Context, now time.Time, open []Intent, us
 		e.mismatched(now)
 		return false, e.autoHalt(ctx, now, TriggerMismatch)
 	}
-	e.mismatch = false
+	e.mismatch, e.matched, e.compared = false, true, tradingDay(now)
 	e.reconciled.Store(true)
 	log.Printf("trading: reconciled with the %s broker", e.name)
+	return true, nil
+}
+
+// compareDaily compares the broker's holdings and open orders with the ledger (compare) once a trading
+// day while the engine runs (docs/trading.md 8 '하루 한 번 대조'): shares sold in the app are found
+// without a restart. It waits until both markets have been closed for compareAfter and no order is in
+// flight whose fills the ledger may not have yet, the engine's or a broker stop's; one that is stuck, or
+// waits behind a stuck one to be booked, stays so and does not hold it up. A reconciliation compares too,
+// so its day is done, after a restart as well. A mismatch that the next check finds again halts as any
+// does, and compareDaily then reports false: a stop that sold between this check's reads (a US one
+// triggers outside the session too) is in the ledger by then. A broker that does not answer is no
+// mismatch: the comparison is tried again after compareRetry.
+func (e *Engine) compareDaily(ctx context.Context, now time.Time) (bool, error) {
+	day := tradingDay(now)
+	doubted := e.doubted
+	e.doubted = false
+	if e.compared == day || sessionOpen(now) || sessionOpen(now.Add(-compareAfter)) ||
+		!e.compareAt.IsZero() && now.Sub(e.compareAt) < compareRetry && !now.Before(e.compareAt) {
+		return true, nil
+	}
+	open, err := e.openIntents(ctx)
+	if err != nil {
+		return false, err
+	}
+	stuck := map[string]bool{}
+	for _, in := range open {
+		if in.State != StateStuck {
+			return true, nil
+		}
+		stuck[in.Symbol] = true
+	}
+	for symbol := range e.firing {
+		if !stuck[symbol] {
+			return true, nil
+		}
+	}
+	agree, err := e.compare(ctx, now)
+	if err != nil {
+		e.compareAt = now
+		log.Printf("trading: comparing the holdings with the %s broker, to be tried again: %v", e.name, err)
+		return true, nil
+	}
+	if !agree {
+		if !doubted {
+			e.doubted = true
+			return true, nil
+		}
+		e.reconciled.Store(false)
+		e.mismatched(now)
+		return false, e.autoHalt(ctx, now, TriggerMismatch)
+	}
+	e.compared, e.compareAt = day, time.Time{}
+	log.Printf("trading: the holdings match the %s broker", e.name)
 	return true, nil
 }
 
@@ -1068,54 +1143,91 @@ func (e *Engine) compare(ctx context.Context, now time.Time) (bool, error) {
 	return e.dividendsAgree(ctx, ents)
 }
 
-// follow settles each intent in flight with the broker (docs/trading.md 7): one whose sending did not
-// settle is sent again with its client order id within resubmitWindow and is stuck after it (which
-// halts: unknown_order); an accepted one gets what the broker reports since, its fills booked at the
-// won rate of usdkrw (a dollar fill waits for a rate). It reports false when the broker does not know an
-// order the ledger has or reports one the ledger cannot follow. With checked (after a start) an intent
-// the broker confirms unchanged gets a reconciled event.
+// follow settles each intent in flight with the broker (docs/trading.md 7, Engine.followOne) and
+// reports whether they all agree with the ledger. The first failure ends it, except under a halt: the
+// intents after it are still settled, so the ledger learns which orders the halt canceled, and the
+// failures come back together.
 func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkrw float64, checked bool) (bool, error) {
+	if len(open) == 0 {
+		return true, nil
+	}
+	st, err := e.ledger.State(ctx)
+	if err != nil {
+		return false, err
+	}
 	agree := true
+	var failed []error
 	for _, in := range open {
-		switch in.State {
-		case StateSubmitting, StateUnknown:
-			if now.Sub(in.CreatedAt) <= resubmitWindow {
-				if err := e.send(ctx, now, in); err != nil {
-					return false, err
-				}
-				continue
-			}
-			if err := e.event(ctx, in, OrderEvent{Kind: EventStuck}, now); err != nil {
+		ok, err := e.followOne(ctx, now, in, usdkrw, checked)
+		if err != nil {
+			if st.Halt != HaltHalted {
 				return false, err
 			}
-			if err := e.autoHalt(ctx, now, TriggerUnknownOrder); err != nil {
-				return false, err
-			}
-		case StateAccepted, StatePartiallyFilled:
-			st, err := e.broker.Order(ctx, in.BrokerOrderID)
-			if errors.Is(err, ErrNoOrder) {
-				log.Printf("trading: intent %d: the broker has no such order", in.ID)
-				agree = false
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
-			changed, ok, err := e.settle(ctx, now, in, st, wonPer(in.Currency, usdkrw))
-			if err != nil {
-				return false, err
-			}
-			if !ok {
-				log.Printf("trading: intent %d: the broker reports an order the ledger cannot follow", in.ID)
-				agree = false
-			} else if !changed && checked {
-				if err := e.event(ctx, in, OrderEvent{Kind: EventReconciled}, now); err != nil {
-					return false, err
-				}
-			}
+			failed = append(failed, fmt.Errorf("intent %d: %w", in.ID, err))
+		}
+		agree = agree && ok
+	}
+	return agree && len(failed) == 0, errors.Join(failed...)
+}
+
+// followOne settles in with the broker: one whose sending did not settle is sent again with its client
+// order id within resubmitWindow and is stuck after it (which halts: unknown_order); an accepted one
+// gets what the broker reports since, its fills booked at the won rate of usdkrw (a dollar fill waits
+// for a rate). It reports false when the broker does not know the order or reports one the ledger
+// cannot follow. With checked (after a start) an intent the broker confirms unchanged gets a reconciled
+// event.
+func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw float64, checked bool) (bool, error) {
+	switch in.State {
+	case StateSubmitting, StateUnknown:
+		if now.Sub(in.CreatedAt) <= resubmitWindow {
+			return true, e.send(ctx, now, in)
+		}
+		return true, e.stick(ctx, now, in)
+	case StateAccepted, StatePartiallyFilled:
+		st, err := e.broker.Order(ctx, in.BrokerOrderID)
+		if errors.Is(err, ErrNoOrder) {
+			log.Printf("trading: intent %d: the broker has no such order", in.ID)
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		changed, ok, err := e.settle(ctx, now, in, st, wonPer(in.Currency, usdkrw))
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			log.Printf("trading: intent %d: the broker reports an order the ledger cannot follow", in.ID)
+			return false, nil
+		}
+		if !changed && checked {
+			return true, e.event(ctx, in, OrderEvent{Kind: EventReconciled}, now)
 		}
 	}
-	return agree, nil
+	return true, nil
+}
+
+// stick leaves in stuck: its outcome cannot be settled and it is never sent again, whatever the halt
+// state becomes. The owner looks for its order at the broker (Alerts.stuck).
+func (e *Engine) stick(ctx context.Context, now time.Time, in Intent) error {
+	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck}, now); err != nil {
+		return err
+	}
+	return e.autoHalt(ctx, now, TriggerUnknownOrder)
+}
+
+// haltNow reports whether no order may go out right now: the engine is halted, by this very check too,
+// or the owner's halt is asked and waits for the check to end (applyHalt; book A takes it for both).
+func (e *Engine) haltNow(ctx context.Context) (halted, asked bool, err error) {
+	owner := e
+	if e.lead != nil {
+		owner = e.lead
+	}
+	if owner.halting.Load() > 0 {
+		return false, true, nil
+	}
+	st, err := e.ledger.State(ctx)
+	return st.Halt == HaltHalted, false, err
 }
 
 // settle appends the event that takes in to the broker's status st, its fills booked at fx won per
@@ -1179,8 +1291,25 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 }
 
 // send sends in's order with its client order id and appends the answer: accepted with the broker's
-// order id, rejected with its code, or unknown (once).
+// order id, rejected with its code, or unknown (once). Every order goes out here, and none while the
+// engine is halted (haltNow): one sent before without an answer is stuck at once, as another sending could
+// place it now, and one that never went out is canceled. While a halt is only asked for the intent is left
+// to the next check, which runs under it.
 func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
+	halted, asked, err := e.haltNow(ctx)
+	if err != nil || asked {
+		return err
+	}
+	if halted {
+		events, err := e.ledger.Events(ctx, in.ID)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return e.event(ctx, in, OrderEvent{Kind: EventCanceled}, now)
+		}
+		return e.stick(ctx, now, in)
+	}
 	if err := e.event(ctx, in, OrderEvent{Kind: EventSent}, now); err != nil {
 		return err
 	}
@@ -1200,9 +1329,28 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 	return e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now)
 }
 
-// cancelOpen asks the broker to cancel every accepted order in flight: a halt stops all orders
-// (docs/trading.md 6). The next tick records what the broker did. The order a broker stop placed is
-// left alone: it is the sale the stop stands for, whatever the halt state (docs/trading.md 15).
+// cancelHalted asks the broker to cancel the accepted orders while the saved state is halted
+// (docs/trading.md 6). It needs nothing but the ledger, so quotes, a rate, a read or an order that
+// disagrees do not keep the orders standing. Before the first reconciliation since the start passes
+// nothing is canceled.
+func (e *Engine) cancelHalted(ctx context.Context) error {
+	if !e.matched {
+		return nil
+	}
+	st, err := e.ledger.State(ctx)
+	if err != nil || st.Halt != HaltHalted || st.Mode.rank() < e.mode.rank() {
+		return err
+	}
+	open, err := e.openIntents(ctx)
+	if err != nil {
+		return err
+	}
+	return e.cancelOpen(ctx, open)
+}
+
+// cancelOpen asks the broker to cancel every accepted order of open, each whatever came of the others,
+// and returns the failures together. The next tick records what the broker did. The order a broker stop
+// placed is left alone: it is the sale the stop stands for, whatever the halt state (docs/trading.md 15).
 func (e *Engine) cancelOpen(ctx context.Context, open []Intent) error {
 	var born map[int64]bool
 	if e.stopper() != nil {
@@ -1211,16 +1359,17 @@ func (e *Engine) cancelOpen(ctx context.Context, open []Intent) error {
 			return err
 		}
 	}
+	var failed []error
 	for _, in := range open {
 		if in.State != StateAccepted && in.State != StatePartiallyFilled || born[in.ID] {
 			continue
 		}
 		var rejection *Rejection
 		if err := e.broker.Cancel(ctx, in.BrokerOrderID); err != nil && !errors.As(err, &rejection) && !errors.Is(err, ErrNoOrder) {
-			return err
+			failed = append(failed, fmt.Errorf("canceling intent %d: %w", in.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // snapshot writes, once the trading day before now has ended and when either market had a session in
@@ -1764,6 +1913,18 @@ func (e *Engine) order(ctx context.Context, now time.Time, halt Halt, queue []ca
 		}
 		if v.Outcome == RiskPass && e.cfg.Orderbook != nil {
 			v = e.book(ctx, now, c, v, tr.Check)
+		}
+		if v.Outcome == RiskPass {
+			// A halt that came during this check holds what it has not sent yet.
+			if halted, asked, err := e.haltNow(ctx); err != nil {
+				return err
+			} else if halted || asked {
+				tr.Check = nil
+				for _, rest := range queue[qi:] {
+					runs[rest.run].targets[rest.slot].Skip = skipHalted
+				}
+				return nil
+			}
 		}
 		if v.Outcome == RiskPass && c.order.Side == SideSell {
 			// The sleeve's stop of the symbol comes down before its own sale goes out: the two together
