@@ -602,6 +602,15 @@
 /* The trading panel (stocks/TradingPanel.tsx) comes in from the end edge. */
 .drawer-end { inset: 0 0 0 auto; width: min(360px, calc(100vw - 56px)); }
 .drawer-end[open] { animation-name: drawer-in-end; }
+/* What it holds scrolls under the title row, the scrollbar at the drawer's edge. */
+.drawer-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-inline: calc(-1 * var(--space-16));
+  padding-inline: var(--space-16);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .drawer-close { position: absolute; z-index: 1; top: var(--card-pad-y); right: var(--space-12); color: var(--card-control-hover); }
 /* The page behind does not scroll while the drawer is open. */
 html:has(.drawer[open]) { overflow: hidden; }

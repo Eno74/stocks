@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
 import { stockLabel } from '../lib/format.ts';
 import type {
@@ -73,25 +73,32 @@ export function TradingPanel() {
   );
 }
 
+/** Shows what a press just added, which may lie below what the panel has room for; a ref of it. */
+const intoView = (element: HTMLElement | null) => element?.scrollIntoView({ block: 'nearest' });
+
 type Step = { kind: 'form' } | { kind: 'confirm' } | { kind: 'sending' } | { kind: 'failed'; failure: TradingFailure };
 
 function TradingPanelBody({ focus }: { focus: PanelFocus }) {
   const { status, error } = useTradingStatus();
   // The answer of the last change: its form is gone once the state moved (a halt shows the resume).
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string } | null>(null);
+  const tell = useCallback((text: string) => setNotice({ text }), []);
+  const told = useRef<HTMLParagraphElement>(null);
+  // Above the forms, which may be scrolled past it. An answer equal to the last one shows itself again.
+  useEffect(() => { if (notice !== null) intoView(told.current); }, [notice]);
   return (
-    <Card title="자동투자" meta={status === null ? undefined : `거래일 ${status.tradingDay}`} className="trading-panel">
+    <Card title="자동투자" meta={status === null ? undefined : `거래일 ${status.tradingDay}`} className="trading-panel" bodyClassName="drawer-scroll">
       {status === null ? (
         <p className="trading-note">{error ?? '상태를 읽는 중입니다.'}</p>
       ) : (
         <>
           <TradingFacts status={status} />
           {error !== null && <p className="trading-note">마지막 읽기 실패: {error}</p>}
-          {notice !== null && <p className="trading-done" role="status">{notice}</p>}
-          {status.halt !== 'halted' && <ChangeForm action="halt" confirming={focus === 'halt' && notice === null} onDone={setNotice} />}
-          {status.stuckIntents.length > 0 && <StuckOrders status={status} onDone={setNotice} />}
-          {status.running && <HandSales key={status.reconciled ? 'agreed' : 'apart'} status={status} onDone={setNotice} />}
-          {status.halt !== 'active' && <ChangeForm action="resume" blocked={resumeBlocked(status)} onDone={setNotice} />}
+          {notice !== null && <p className="trading-done" role="status" ref={told}>{notice.text}</p>}
+          {status.halt !== 'halted' && <ChangeForm action="halt" confirming={focus === 'halt' && notice === null} onDone={tell} />}
+          {status.stuckIntents.length > 0 && <StuckOrders status={status} onDone={tell} />}
+          {status.running && <HandSales key={status.reconciled ? 'agreed' : 'apart'} status={status} onDone={tell} />}
+          {status.halt !== 'active' && <ChangeForm action="resume" blocked={resumeBlocked(status)} onDone={tell} />}
         </>
       )}
     </Card>
@@ -164,7 +171,7 @@ const CHANGES = {
 
 function Failure({ failure }: { failure: TradingFailure }) {
   return (
-    <div className="trading-failure" role="alert">
+    <div className="trading-failure" role="alert" ref={intoView}>
       <p>{failure.message}</p>
       {failure.reason !== null && <p className="trading-reason">서버: <code>{failure.reason}</code></p>}
     </div>
@@ -220,7 +227,7 @@ function ChangeForm({ action, confirming = false, blocked = null, onDone }: {
         )}
       </form>
       {asking && (
-        <fieldset className="trading-confirm">
+        <fieldset className="trading-confirm" ref={intoView}>
           <legend>{change.question}</legend>
           {change.reasonRequired && <p className="trading-note">사유: {reason.trim()}</p>}
           <div className="actions">
@@ -355,7 +362,7 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
         )}
       </form>
       {asking && (
-        <fieldset className="trading-confirm">
+        <fieldset className="trading-confirm" ref={intoView}>
           <legend>이 결과로 주문을 끝낼까요? 한 번 적으면 고칠 수 없습니다.</legend>
           <p className="trading-note">
             {result === 'filled'
@@ -535,7 +542,7 @@ function HandSaleForm({ short: s, label, usdKrw, onDone }: {
         </form>
       )}
       {asking && order !== undefined && (
-        <fieldset className="trading-confirm">
+        <fieldset className="trading-confirm" ref={intoView}>
           <legend>직접 판 것으로 원장에 적을까요? 한 번 적으면 고칠 수 없습니다.</legend>
           <p className="trading-note">{orderText(order, s.currency)}{dollars ? ` · 환율 ${asWritten(rate)}원` : ''}</p>
           <p className="trading-note">뺄 묶음: {partsText(order.sleeves)}</p>
