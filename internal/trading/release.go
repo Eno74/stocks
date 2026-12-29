@@ -399,7 +399,7 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 	if more > 0 {
 		_, usdkrw, _ := e.Seen()
 		filled = append(filled, fill{sleeve: in.Sleeve, symbol: in.Symbol, currency: in.Currency, side: in.Side, quantity: more,
-			price: amount / more, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: releasedAt(in.CreatedAt),
+			price: amount / more, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: afterRead(in.CreatedAt),
 			order: m.id, ordered: in.CreatedAt})
 	}
 	b, err := e.shareBook(ctx, now, in.Symbol, in.Market, in.Currency, tradingDay(in.CreatedAt), filled, s.orders)
@@ -581,9 +581,9 @@ func (l *Ledger) changedOrders(ctx context.Context, broker Broker) ([]releaseDet
 	return out, rows.Err()
 }
 
-// releasedAt is when the fills of a released order written at ordered take their place among the ledger's:
+// afterRead is when the fills of a released order written at ordered take their place among the ledger's:
 // right after the fills the check that wrote it had read, which are of the same millisecond.
-func releasedAt(ordered time.Time) time.Time { return ordered.Add(time.Millisecond) }
+func afterRead(ordered time.Time) time.Time { return ordered.Add(time.Millisecond) }
 
 // release books ev, the outcome of a stuck intent, with its audit row in one transaction. An intent that
 // is not stuck is ErrTransition.

@@ -867,7 +867,7 @@ func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill,
 		switch f.placed = f.at; {
 		case stuck:
 			// Booked when the owner released it, long after it filled.
-			f.placed = releasedAt(f.ordered)
+			f.placed = afterRead(f.ordered)
 		case placed.Valid:
 			f.placed = time.UnixMilli(placed.Int64)
 		}

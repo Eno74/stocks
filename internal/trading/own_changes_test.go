@@ -2,6 +2,7 @@ package trading
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -144,9 +145,38 @@ func TestABotsSaleOfMoreThanItsSleeveHolds(t *testing.T) {
 	if a.realized[day] != 12*10-18*10 || b.realized[day] != -12*10 {
 		t.Fatalf("realized %v and %v", a.realized, b.realized)
 	}
+	// Also when the sleeve bought between the two.
+	if books = replay([]fill{buy(30), other, hand, buy(5), func() fill { f := stop; f.quantity = 35; return f }()}, nil, nil); books["a"].held("X") != 0 ||
+		books["b"].held("X") != 8 || len(books["a"].oversold) != 0 {
+		t.Fatalf("after a buy: %+v and %+v", books["a"], books["b"])
+	}
 	// Without such a sale the shares contradict the ledger.
 	if books = replay([]fill{buy(20), other, stop}, nil, nil); !books["a"].oversold["X"] || books["b"].held("X") != 20 {
 		t.Fatalf("a stop that sold more than there was: %+v", books["a"])
+	}
+}
+
+// A split is refused when only it makes the bot sell more than its sleeve held, also where the owner had sold
+// shares in the app.
+func TestASplitIsNotExcusedByAHandSale(t *testing.T) {
+	r := newHandRig(t, "A000001")
+	r.bookShown(r.ownTrade(SideSell, 10, 10_000), 0)
+	r.want.targets[0].Value = 0
+	r.next(24 * time.Hour)
+	_ = r.resumes()
+	for r.last().BrokerOrderID == "" || r.last().Side != SideSell || handSold(r.last()) {
+		if r.next(5 * time.Minute); r.clock.In(shared.Seoul).Hour() > 13 {
+			t.Fatalf("the bot does not sell: %+v, state %+v", r.last(), r.state())
+		}
+	}
+	r.fake.Fill(r.last().BrokerOrderID, 10, 10_000)
+	r.next(time.Minute)
+	if r.held() != 0 {
+		t.Fatalf("held %v", r.held())
+	}
+	reverse := BookedSplit{Split: Split{"A000001", "2026-12-22", 1, 2}, Effective: "2026-12-22", Price: 20_000, FX: 1, PricedAt: r.clock}
+	if err := r.ledger.bookSplits(r.ctx, []BookedSplit{reverse}, false, r.clock); !errors.Is(err, errOversold) || r.count(`trade_splits`) != 0 {
+		t.Fatalf("a split that leaves 5 of the 10 shares sold after it: %v", err)
 	}
 }
 

@@ -49,7 +49,8 @@ type fill struct {
 }
 
 // lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, how many
-// of the symbol's booked splits its shares count, and how many the owner sold in the app since the last buy.
+// of the symbol's booked splits its shares count, and how many the owner sold in the app that no sale of the bot's
+// sold again yet (spill).
 type lot struct {
 	currency         string
 	qty, cost, local float64
@@ -128,6 +129,7 @@ func spill(books map[string]*positions, f fill) float64 {
 		return 0
 	}
 	own.filled[f.intentID] += over
+	l.hand -= over
 	var others []HandPart
 	for sleeve, p := range books {
 		if x := p.lots[f.symbol]; sleeve != f.sleeve && x != nil {
@@ -162,7 +164,6 @@ func (p *positions) apply(f fill) {
 	p.split(f.symbol, l, f.day)
 	p.filled[f.intentID] += f.quantity
 	if f.side == SideBuy {
-		l.hand = 0
 		l.qty += f.quantity
 		l.cost += f.quantity * f.price * f.fx
 		l.local += f.quantity * f.price
