@@ -266,7 +266,7 @@ const isBrokerOrder = (v: unknown) => isRecord(v) && typeof v.id === 'string' &&
 export async function getReleaseOrders(intentId: number): Promise<TradingReleaseOrder[]> {
   const body = await readJson(await request(`/api/trading/release?intentId=${intentId}`, { headers: JSON_HEADERS }, true));
   if (!isRecord(body) || !Array.isArray(body.orders) ||
-    !body.orders.every((o) => isBrokerOrder(o) && typeof o.maybe === 'boolean' && ['', 'quantity', 'price'].includes(o.why))) {
+    !body.orders.every((o) => isBrokerOrder(o) && typeof o.maybe === 'boolean' && ['', 'quantity', 'price', 'bot'].includes(o.why))) {
     throw new Error(BAD_SHAPE);
   }
   return body.orders as TradingReleaseOrder[];

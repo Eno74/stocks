@@ -343,7 +343,7 @@ func TestLiveEngineReconcilesAfterARestart(t *testing.T) {
 func TestLiveEngineHaltsOnAnOrderItCannotFollow(t *testing.T) {
 	l := newLiveRig(t, core)
 	in := l.start()
-	l.fake.SetStatus(in.BrokerOrderID, toss.StatusReplaced, false)
+	l.fake.SetStatus(in.BrokerOrderID, "MADE_UP", false)
 	l.at("2026-12-21 10:01:00")
 	l.quote("A000001", 10_000, time.Second)
 	l.step()

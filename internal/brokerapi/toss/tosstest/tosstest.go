@@ -344,10 +344,9 @@ func (s *Server) operate(w http.ResponseWriter, id, action string, req Request, 
 		fail(w, http.StatusConflict, "already-canceled", requestID)
 		return
 	}
-	o.open = false
 	operation := s.nextID("op")
 	if action == "cancel" {
-		o.status = "CANCELED"
+		o.status, o.open = "CANCELED", false
 		s.emit("CANCELED", o)
 		result(w, map[string]any{"orderId": operation})
 		return
@@ -357,18 +356,24 @@ func (s *Server) operate(w http.ResponseWriter, id, action string, req Request, 
 		Price    *string `json:"price"`
 	}
 	_ = json.Unmarshal([]byte(req.Body), &in)
-	o.status = "REPLACED"
-	next := &order{id: operation, symbol: o.symbol, side: o.side, typ: o.typ, status: "PENDING", quantity: o.quantity, price: o.price,
+	s.replace(o, operation, in.Quantity, in.Price)
+	result(w, map[string]any{"orderId": operation})
+}
+
+// replace ends the open order o as REPLACED: it goes on as the order id, of quantity and price where given.
+// The caller holds the lock.
+func (s *Server) replace(o *order, id, quantity string, price *string) {
+	o.status, o.open = "REPLACED", false
+	next := &order{id: id, symbol: o.symbol, side: o.side, typ: o.typ, status: "PENDING", quantity: o.quantity, price: o.price,
 		open: true, at: s.now()}
-	if in.Quantity != "" {
-		next.quantity = in.Quantity
+	if quantity != "" {
+		next.quantity = quantity
 	}
-	if in.Price != nil {
-		next.price = *in.Price
+	if price != nil {
+		next.price = *price
 	}
 	s.orders = append(s.orders, next)
 	s.emit("REPLACED", o)
-	result(w, map[string]any{"orderId": operation})
 }
 
 func (o *order) json() map[string]any {
@@ -395,6 +400,27 @@ func (s *Server) OrderIDs() []string {
 	out := make([]string, len(s.orders))
 	for i, o := range s.orders {
 		out[i] = o.id
+	}
+	return out
+}
+
+// Order is one order as a test sees it: Key is the clientOrderId of one the API client placed, "" for the
+// owner's and a stop's.
+type Order struct {
+	ID, Key, Symbol, Side, Status string
+	Quantity, Price               string
+	Filled, Amount                float64
+	Open                          bool
+}
+
+// Orders are the orders the server holds, in the order they were placed.
+func (s *Server) Orders() []Order {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Order, len(s.orders))
+	for i, o := range s.orders {
+		out[i] = Order{ID: o.id, Key: o.key, Symbol: o.symbol, Side: o.side, Status: o.status, Quantity: o.quantity, Price: o.price,
+			Filled: o.filled, Amount: o.amount, Open: o.open}
 	}
 	return out
 }
@@ -457,6 +483,20 @@ func (s *Server) PlaceInTheApp(symbol, side, quantity, price string) string {
 		open: true, at: s.now()}
 	s.orders = append(s.orders, o)
 	return o.id
+}
+
+// ChangeInTheApp changes the open order id as the owner does in the app, to quantity shares at price, and
+// returns the order it goes on as.
+func (s *Server) ChangeInTheApp(id, quantity, price string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.find(id)
+	if o == nil || !o.open {
+		s.t.Fatalf("tosstest: no open order %s to change", id)
+	}
+	next := s.nextID("app")
+	s.replace(o, next, quantity, &price)
+	return next
 }
 
 // Hold makes the account hold quantity more shares of symbol than its orders filled (negative: fewer).

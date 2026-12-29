@@ -527,7 +527,8 @@ func TestHandSaleComesOffTheLargestHolding(t *testing.T) {
 
 	at := func(h int) time.Time { return time.Date(2026, 12, 21, h, 0, 0, 0, time.UTC) }
 	trade := func(sleeve, side string, q float64, h int) fill {
-		return fill{sleeve: sleeve, symbol: "A", currency: "KRW", side: side, quantity: q, price: 100, fx: 1, at: at(h), placed: at(h), day: "2026-12-21"}
+		return fill{sleeve: sleeve, symbol: "A", currency: "KRW", side: side, quantity: q, price: 100, fx: 1, at: at(h), placed: at(h), ordered: at(h),
+			day: "2026-12-21"}
 	}
 	b := shareBook{symbol: "A", currency: "KRW", fills: []fill{trade("a", SideBuy, 20, 1), trade("b", SideBuy, 12, 2), trade("a", SideSell, 18, 4),
 		trade("a", SideBuy, 30, 5)}}
@@ -544,7 +545,7 @@ func TestHandSaleComesOffTheLargestHolding(t *testing.T) {
 		{40, 0, []HandPart{{"a", 2}, {"b", 12}}},
 	} {
 		o := OrderStatus{ID: "x", FilledQuantity: tc.filled, AvgPrice: 90, FilledAt: at(3)}
-		if got := b.take(o, tc.held); !slices.Equal(got, tc.want) {
+		if got, _ := b.take(o, tc.held); !slices.Equal(got, tc.want) {
 			t.Errorf("%v sold, %v held: %v, want %v", tc.filled, tc.held, got, tc.want)
 		}
 	}

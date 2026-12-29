@@ -329,7 +329,7 @@ func (e *Engine) settleDays(ctx context.Context, symbol, through string, now tim
 // the ledger counts them now at the close read that day, and each sleeve's profit with them. A split whose
 // data dates it late counts from the day its price was first read (sharesFrom), whatever from is. The closes of
 // the days, the other symbols and the days before stay as they are, and a fill the owner released counts from
-// the day it was booked on. symbol's days in doubt up to told count their close, the others the price they are
+// the day it was booked on, or from its own when he sold its shares in the app before. symbol's days in doubt up to told count their close, the others the price they are
 // held at; "" tells none (a sale booked late, hands.go). It may run again.
 func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) error {
 	days, err := e.measured(ctx, symbol, from, told)
@@ -402,7 +402,9 @@ func (e *Engine) measured(ctx context.Context, symbol, from, told string) (out [
 			return nil, err
 		}
 		since := slices.DeleteFunc(slices.Clone(fills), func(f fill) bool {
-			return f.day > day || released[f.intentID] && tradingDay(f.at) > day
+			return f.day > day || released[f.intentID] && tradingDay(f.at) > day && !slices.ContainsFunc(fills, func(h fill) bool {
+				return h.hand && h.sleeve == f.sleeve && h.symbol == f.symbol && h.day <= day && !h.placed.Before(f.placed)
+			})
 		})
 		books := replay(since, ds, splitsBySymbol(splits, day))
 		for _, r := range byDay[day] {
