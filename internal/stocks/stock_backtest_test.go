@@ -177,7 +177,7 @@ func TestBacktestVerdict(t *testing.T) {
 		want       string
 	}{
 		{stats(2.9, 2.8, 1.2), stats(0.5, 0.4, 0.3), "ranked"},
-		{stats(0.9, 1.0, 0.8), stats(1.7, 2.4, 2.6), "ends"}, // the domestic momentum grade of the analysis
+		{stats(0.9, 1.0, 0.8), stats(1.7, 2.4, 2.6), "ends"}, // only the ends tell apart
 		{stats(0.6, 0.8, 0.8), stats(0.4, 0.7, 2.1), "none"},
 		{stats(-2.9, -2.8, -2.7), stats(-3, -3, -3), "none"}, // grades that rank backwards are no signal
 		{stats(), stats(0.5, 2.5, 2.5), "ends"},              // too few names a date for an IC
