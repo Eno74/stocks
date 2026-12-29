@@ -226,6 +226,7 @@ func buildEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL s
 	cfg.Collected, cfg.HighYield = tradingCollected(market), tradingHighYield(market)
 	cfg.Backfill = market.Backfill
 	cfg.Dividends = tradingDividends(market)
+	cfg.Splits, cfg.Adjusted, cfg.Recollect = tradingSplits(market), tradingAdjusted(market), market.Recollect
 	cfg.Alerts = tradingAlerts(publicURL)
 	var selector *trading.Selector
 	var trialSleeves []trading.Sleeve
@@ -361,6 +362,40 @@ func tradingDividends(market *stocks.Server) trading.DividendFunc {
 			out[i] = trading.Dividend{Symbol: d.Symbol, Date: d.Date, Amount: d.Amount}
 		}
 		return out, nil
+	}
+}
+
+// tradingSplits reads the splits stored with market's Yahoo history, which the ledger counts its shares by
+// (docs/trading.md 8 '액면분할과 병합').
+func tradingSplits(market *stocks.Server) trading.SplitFunc {
+	return func(ctx context.Context, symbols []string, from string) ([]trading.Split, error) {
+		got, err := market.TradingSplits(ctx, symbols, from)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]trading.Split, len(got))
+		for i, s := range got {
+			out[i] = trading.Split(s)
+		}
+		return out, nil
+	}
+}
+
+// tradingAdjusted reads a symbol's stored split-adjusted closes at Toss and at Yahoo.
+func tradingAdjusted(market *stocks.Server) trading.AdjustedFunc {
+	return func(ctx context.Context, symbol, from string) ([]trading.Close, []trading.Close, error) {
+		toss, yahoo, err := market.SplitAdjustedCloses(ctx, symbol, from)
+		if err != nil {
+			return nil, nil, err
+		}
+		closes := func(list []stocks.DailyClose) []trading.Close {
+			out := make([]trading.Close, len(list))
+			for i, c := range list {
+				out[i] = trading.Close{Date: c.Date, Close: c.Close}
+			}
+			return out
+		}
+		return closes(toss), closes(yahoo), nil
 	}
 }
 

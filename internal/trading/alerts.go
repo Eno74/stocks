@@ -288,6 +288,36 @@ func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
 	a.send(title, "**"+stockMark(symbol)+"**: "+flagsText(flags)+". 풀리면 저절로 다시 주문합니다.", colorReject, now, false)
 }
 
+// splitHeldText is why a symbol's orders wait for a split, for the alert.
+var splitHeldText = map[string]string{
+	splitMissing:  "가격이 분할·병합 비율만큼 뛰었는데 분할 자료가 없습니다. 자료가 들어오거나 실제 가격 변동으로 확인될 때까지 평가에는 뛰기 전 가격을 씁니다.",
+	splitMismatch: "들어온 분할·병합 자료가 가격이나 원장과 맞지 않습니다.",
+	splitBroker:   "분할·병합으로 보이는 만큼 증권사의 보유 수량이 원장과 다릅니다. 수량이 맞으면 풀립니다.",
+}
+
+// splitHeld alerts that symbol's orders are blocked until its split is told: why is the reason
+// (Engine.watchSplits).
+func (a *Alerts) splitHeld(symbol, why string, now time.Time) {
+	a.send("종목 주문 금지(액면분할·병합 의심)", "**"+stockMark(symbol)+"**: "+splitHeldText[why]+"\n풀리면 저절로 다시 주문합니다. 증권사 앱에서 보유 수량을 확인하세요.",
+		colorReject, now, false)
+}
+
+// splitCleared alerts that symbol's orders no longer wait for a split.
+func (a *Alerts) splitCleared(symbol string, now time.Time) {
+	a.send("종목 주문 금지 해제(액면분할·병합)", "**"+stockMark(symbol)+"**: 확인이 끝나 다시 주문할 수 있습니다.", colorResume, now, false)
+}
+
+// splitBooked alerts that the ledger counts s: its holding of before shares is after shares.
+func (a *Alerts) splitBooked(s BookedSplit, before, after float64, now time.Time) {
+	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	name := "액면분할"
+	if s.ratio() < 1 {
+		name = "액면병합"
+	}
+	a.send(name+" 반영", fmt.Sprintf("**%s**: %s일부터 %s주가 %s주입니다. 원장의 보유를 %s주에서 %s주로 셉니다(1주 미만은 현금).", stockMark(s.Symbol),
+		s.Effective, number(s.Denominator), number(s.Numerator), number(before), number(after)), colorResume, now, false)
+}
+
 // buysHeld alerts that market's buys are held for reason ("sidecar", "unknown"), or no longer ("").
 func (a *Alerts) buysHeld(market, reason string, now time.Time) {
 	switch reason {

@@ -458,7 +458,7 @@ func TestBacktestCosts(t *testing.T) {
 	if err != nil || len(fills) != 2 {
 		t.Fatalf("fills %+v (%v)", fills, err)
 	}
-	if held := replay(fills, nil)["s"].held("9C0001"); held != 0 {
+	if held := replay(fills, nil, nil)["s"].held("9C0001"); held != 0 {
 		t.Errorf("the ledger's fills leave %v shares", held)
 	}
 	positions, err := l.Positions(context.Background(), "2023-03-07", BrokerPaper)
@@ -693,7 +693,7 @@ func TestBacktestRebalance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		books := replay(fills, nil)
+		books := replay(fills, nil, nil)
 		return res, map[string]float64{"up": books["up"].held("9R0001"), "flat": books["flat"].held("9R0002")}
 	}
 	// Each buys 50 shares at 10,010 on 2023-01-02. On 2023-02-01 the equity at the open is

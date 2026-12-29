@@ -309,6 +309,10 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 type rowQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
@@ -815,10 +819,15 @@ func (l *Ledger) filledOf(ctx context.Context, intentID int64) (float64, error) 
 
 // fills reads the fills of broker's intents in the order their events were recorded: an event that
 // raised its intent's cumulative fills adds the shares it raised them by, at the price that moves the
-// average to the event's and the event's exchange rate.
+// average to the event's and the event's exchange rate. Every order is a day order, so its shares are
+// those of the trading day it went out, even when the fill was booked after that day.
 func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
-			i.currency, i.side
+	return l.fillsOf(ctx, l.db, broker)
+}
+
+func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill, error) {
+	rows, err := q.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
+			i.currency, i.side, i.created_at
 		FROM trade_order_events e JOIN trade_intents i ON i.id = e.intent_id
 		WHERE i.book = ? AND i.broker = ? AND i.created_at >= ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker, l.since.Load())
 	if err != nil {
@@ -830,9 +839,9 @@ func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 	var out []fill
 	for rows.Next() {
 		var f fill
-		var at int64
+		var at, created int64
 		var now cumulative
-		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side); err != nil {
+		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side, &created); err != nil {
 			return nil, err
 		}
 		before := prev[f.intentID]
@@ -841,7 +850,7 @@ func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 		}
 		f.quantity = now.qty - before.qty
 		f.price = (now.qty*now.avg - before.qty*before.avg) / f.quantity
-		f.at = time.UnixMilli(at)
+		f.at, f.day = time.UnixMilli(at), tradingDay(time.UnixMilli(created))
 		prev[f.intentID] = now
 		out = append(out, f)
 	}

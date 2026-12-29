@@ -706,9 +706,9 @@ func (e *Engine) flag(market string, flags map[string][]string, now time.Time) {
 // stops reports whether the market checks block an order of symbol in market on side: a buy of a
 // market whose buys are held, of a symbol with any flag, of one waiting for its first stored daily
 // bars or of one a broker stop sold within the re-entry time; a sell of a symbol with a flag of
-// flagStopsAll.
+// flagStopsAll, and either side of a symbol whose split is not told yet (Engine.watchSplits).
 func (e *Engine) stops(symbol, market, side string) bool {
-	if side == SideBuy && (e.held[market] != "" || e.awaiting[symbol] || e.cooling[symbol]) {
+	if side == SideBuy && (e.held[market] != "" || e.awaiting[symbol] || e.cooling[symbol]) || e.waitsOnSplit(symbol) {
 		return true
 	}
 	for _, f := range e.flagged[symbol].flags {
@@ -736,7 +736,7 @@ var flagText = map[string]string{
 	FlagVI: "VI 발동", FlagInvestmentWarning: "투자경고", FlagInvestmentRisk: "투자위험", FlagManaged: "관리종목",
 	FlagTradingHalt: "임시 정지", FlagStall: "체결 멈춤(정지 추정)", FlagLiquidation: "정리매매", FlagOverheated: "단기과열",
 	FlagWarrants: "신주인수권", FlagUnknown: "상태를 읽지 못함", FlagNoDaily: "일봉 수집 전",
-	FlagStopLoss: "증권사 손절 뒤 재진입 대기",
+	FlagStopLoss: "증권사 손절 뒤 재진입 대기", FlagSplit: "액면분할·병합 확인 중",
 }
 
 // watchState is what the data and market checks hold after a tick: since when each input behind a
@@ -760,6 +760,9 @@ func (e *Engine) publishWatch() {
 	}
 	for s := range e.cooling {
 		w.flagged[s] = append(w.flagged[s], FlagStopLoss)
+	}
+	for s := range e.splits.holds {
+		w.flagged[s] = append(w.flagged[s], FlagSplit)
 	}
 	e.watch.Store(w)
 }
