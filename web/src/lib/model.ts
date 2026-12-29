@@ -232,6 +232,8 @@ export interface TradingRiskVerdict {
   book?: TradingBookCheck;
   /** The premium read right before a KRX ETF order was sent; it decides nothing. */
   premium?: TradingPremium;
+  /** A sale the owner made in the broker's app, no order of the bot's: the broker's order and what all of it sold. */
+  hand?: { orderId: string; filled: number };
 }
 
 /**
@@ -367,6 +369,50 @@ export interface TradingRelease {
   filledQuantity: number;
   avgPrice?: number;
   fx?: number;
+  /** The broker's ids of orders the owner says to have placed in the app, not looked at for the stuck one. */
+  ownOrders?: string[];
+}
+
+/** An ended order at the broker the ledger does not know; `at` is when it filled, or was ordered. */
+export interface TradingBrokerOrder {
+  id: string;
+  at: string | null;
+  quantity: number;
+  filledQuantity: number;
+  avgPrice: number;
+}
+
+/**
+ * GET /api/trading/release?intentId=: an order of a stuck one's symbol and side. `maybe`: it may be the stuck one;
+ * otherwise `why` it cannot be, its share count or a price the limit rules out.
+ */
+export interface TradingReleaseOrder extends TradingBrokerOrder {
+  maybe: boolean;
+  why: '' | 'quantity' | 'price';
+}
+
+/** What a sale takes from one sleeve, or a sleeve holds. */
+export interface TradingHandPart {
+  sleeve: string;
+  quantity: number;
+}
+
+/**
+ * GET /api/trading/hand-sales: a symbol the broker holds fewer shares of than the ledger. `orders` are the sales the
+ * ledger does not know, each with what booking it now takes from the `sleeves`; `unexplained` is what is short even
+ * with all of them booked. `blocked` is why none can be booked now, in words, '' when one can.
+ */
+export interface TradingHandSymbol {
+  symbol: string;
+  market: 'KR' | 'US';
+  currency: 'KRW' | 'USD';
+  ledger: number;
+  broker: number;
+  short: number;
+  unexplained: number;
+  sleeves: TradingHandPart[];
+  orders: (TradingBrokerOrder & { sleeves: TradingHandPart[] })[];
+  blocked: string;
 }
 
 /** GET /api/trading/intents?date= */
@@ -472,7 +518,8 @@ export interface TradingAuditEntry {
   action: 'mode' | 'limit' | 'halt' | 'reduce' | 'resume' | 'release';
   /**
    * mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }; release: { intent, sleeve, symbol, side,
-   * currency, quantity, filled, avgPrice?, fx?, brokerOrderId?, reason }.
+   * currency, quantity, filled, avgPrice?, fx?, brokerOrderId?, ownOrders?, reason }, or of a sale the owner made in the
+   * app { handSale: true, symbol, currency, brokerOrderId, soldAt, filled, avgPrice, fx, sleeves, reason }.
    */
   detail: unknown;
 }

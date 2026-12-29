@@ -213,6 +213,16 @@ func (a *Alerts) released(in Intent, ev OrderEvent, now time.Time) {
 		colorResume, now, false)
 }
 
+// handSold alerts that the owner booked the sale o made in the app, as parts.
+func (a *Alerts) handSold(parts []Intent, o OrderStatus, now time.Time) {
+	lines := make([]string, len(parts))
+	for i, in := range parts {
+		lines[i] = orderLine(in, in.Quantity)
+	}
+	a.send("앱에서 판 주식 반영", strings.Join(lines, "\n")+"\n"+priceText(o.AvgPrice, parts[0].Currency)+"에 직접 판 것으로 원장에 적었습니다. "+
+		"증권사와 다시 맞춰 본 뒤 재개할 수 있습니다.", colorResume, now, false)
+}
+
 // haltChanged alerts a change of the halt state to st by actor through action. A halt the server lifts
 // by itself says so.
 func (a *Alerts) haltChanged(st State, actor ActorKind, action AuditAction, now time.Time) {
@@ -376,7 +386,8 @@ func (a *Alerts) stopBelow(sleeve, symbol string, now time.Time) {
 
 // mismatch alerts a reconciliation with broker that failed: the engine halts until it passes.
 func (a *Alerts) mismatch(broker Broker, now time.Time) {
-	a.send("대사 불일치", fmt.Sprintf("%s 브로커의 주문·보유가 원장과 맞지 않아 정지했습니다. 원인을 확인한 뒤 웹에서 재개하세요.", broker),
+	a.send("대사 불일치", fmt.Sprintf("%s 브로커의 주문·보유가 원장과 맞지 않아 정지했습니다. 원인을 확인한 뒤 웹에서 재개하세요. "+
+		"증권사 앱에서 직접 판 주식이 있으면 거래 패널의 '앱에서 판 주식'에 적어야 맞습니다.", broker),
 		colorHalt, now, false)
 }
 

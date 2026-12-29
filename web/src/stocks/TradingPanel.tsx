@@ -1,15 +1,26 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Drawer } from '../layout/Drawer.tsx';
 import { stockLabel } from '../lib/format.ts';
-import type { TradingIntent, TradingRelease, TradingStatus } from '../lib/model.ts';
+import type {
+  TradingBrokerOrder,
+  TradingHandPart,
+  TradingHandSymbol,
+  TradingIntent,
+  TradingRelease,
+  TradingReleaseOrder,
+  TradingStatus,
+} from '../lib/model.ts';
 import { HOME_HASH, TRADING_HASH } from '../lib/route.ts';
 import { useStockNames } from './stockNames.ts';
 import { priceText } from './tradingReport.ts';
 import {
   ACTOR_LABEL,
   applyTradingState,
+  bookHandSale,
   closeTradingPanel,
   dropStuckIntent,
+  getHandSales,
+  getReleaseOrders,
   HALT_LABEL,
   haltTrading,
   modeLabel,
@@ -39,8 +50,8 @@ function whenLabel(at: string | null): string {
  * The trading panel, a drawer at the end edge while it is asked for (lib/trading.ts openTradingPanel):
  * the state the server saved and why, and the owner's halt and resume, each behind a reason and a
  * confirmation (a resume's reason is required: the server takes a resume only with both), and between
- * them the orders whose outcome is not known, which the owner releases the same way. A refused change
- * shows the server's reason. The address TRADING_HASH (the Discord /상태 reply links it) opens it.
+ * them the orders whose outcome is not known and the shares sold in the broker's app, which the owner
+ * writes down the same way. A refused change shows the server's reason. The address TRADING_HASH (the Discord /상태 reply links it) opens it.
  */
 export function TradingPanel() {
   const panel = useTradingPanel();
@@ -79,6 +90,7 @@ function TradingPanelBody({ focus }: { focus: PanelFocus }) {
           {notice !== null && <p className="trading-done" role="status">{notice}</p>}
           {status.halt !== 'halted' && <ChangeForm action="halt" confirming={focus === 'halt' && notice === null} onDone={setNotice} />}
           {status.stuckIntents.length > 0 && <StuckOrders status={status} onDone={setNotice} />}
+          {status.running && <HandSales key={status.reconciled ? 'agreed' : 'apart'} status={status} onDone={setNotice} />}
           {status.halt !== 'active' && <ChangeForm action="resume" blocked={resumeBlocked(status)} onDone={setNotice} />}
         </>
       )}
@@ -269,12 +281,14 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
   const [price, setPrice] = useState('');
   const [rate, setRate] = useState(usdKrw === null ? '' : usdKrw.toFixed(2));
   const [reason, setReason] = useState('');
+  const [own, setOwn] = useState<readonly string[]>([]);
   const dollars = intent.currency === 'USD';
   const asking = step.kind === 'confirm' || step.kind === 'sending';
   const order = `${label} ${intent.side === 'buy' ? '매수' : '매도'} ${intent.quantity}주`;
   const outcome: TradingRelease = result === 'filled'
     ? { filledQuantity: Number(shares), avgPrice: Number(price), ...(dollars ? { fx: Number(rate) } : {}) }
     : { filledQuantity: 0 };
+  if (own.length > 0) outcome.ownOrders = [...own];
   const confirm = (event: FormEvent) => {
     event.preventDefault();
     setStep({ kind: 'confirm' });
@@ -282,8 +296,10 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
   const send = async () => {
     setStep({ kind: 'sending' });
     try {
-      await releaseOrder(intent.id, outcome, reason.trim());
-      onDone(`${order}: 결과를 적고 풀었습니다. 정지 상태는 그대로입니다.`);
+      const { short } = await releaseOrder(intent.id, outcome, reason.trim());
+      onDone(`${order}: 결과를 적고 풀었습니다. ${short
+        ? '앱에서 직접 판 주식이 있어 보유가 아직 맞지 않습니다. 아래 \'앱에서 판 주식\'에 적어야 재개할 수 있습니다.'
+        : '정지 상태는 그대로입니다.'}`);
       dropStuckIntent(intent.id);
     } catch (err) {
       setStep({ kind: 'failed', failure: tradingFailure(err, 'release') });
@@ -329,6 +345,7 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
             )}
           </>
         )}
+        {blocked === null && <OwnOrders intent={intent} own={own} disabled={asking} onChange={setOwn} />}
         <label>
           <span>사유</span>
           <input type="text" value={reason} maxLength={200} required disabled={asking} onChange={(event) => setReason(event.target.value)} />
@@ -346,6 +363,7 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
                 ? `$${asWritten(price)} · 환율 ${asWritten(rate)}원` : `${asWritten(price)}원`}`
               : `${intent.quantity}주 중 체결 없음`}
           </p>
+          {own.length > 0 && <p className="trading-note">직접 낸 주문이라고 고른 것: {own.length}건</p>}
           <p className="trading-note">사유: {reason.trim()}</p>
           <div className="actions">
             <button type="button" className="pill pill-primary" disabled={step.kind === 'sending'} onClick={() => void send()}>풀기 확정</button>
@@ -358,9 +376,185 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
   );
 }
 
+/** An order at the broker in one line: when, the shares and the average price. */
+function orderText(order: TradingBrokerOrder, currency: 'KRW' | 'USD'): string {
+  const filled = order.filledQuantity === order.quantity ? `${order.quantity}주 체결` : `${order.quantity}주 중 ${order.filledQuantity}주 체결`;
+  return `${whenLabel(order.at)} · ${filled}${order.filledQuantity > 0 ? ` · 평균 ${priceText(order.avgPrice, currency)}` : ''}`;
+}
+
+/**
+ * The broker's orders of a stuck one's symbol and side the ledger does not know: the owner checks the ones he
+ * placed in the app himself. Nothing is shown when there are none.
+ */
+function OwnOrders({ intent, own, disabled, onChange }: {
+  intent: TradingIntent;
+  own: readonly string[];
+  disabled: boolean;
+  onChange(own: readonly string[]): void;
+}) {
+  const [orders, setOrders] = useState<TradingReleaseOrder[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setError(null);
+    getReleaseOrders(intent.id).then(setOrders, (err: unknown) => setError(tradingFailure(err, 'release').message));
+  }, [intent.id]);
+  useEffect(load, [load]);
+  if (error !== null) {
+    return (
+      <div className="trading-orders">
+        <p className="trading-note">{error}</p>
+        <button type="button" className="pill" disabled={disabled} onClick={load}>주문 내역 다시 읽기</button>
+      </div>
+    );
+  }
+  if (orders === null) return <p className="trading-note">증권사 주문 내역을 읽는 중입니다.</p>;
+  if (orders.length === 0) return null;
+  return (
+    <fieldset className="trading-orders" disabled={disabled}>
+      <legend>증권사에 있는 같은 방향의 주문입니다. 이 가운데 내가 앱에서 따로 낸 주문을 고르세요.</legend>
+      <ul>
+        {orders.map((order) => (
+          <li key={order.id}>
+            {order.maybe ? (
+              <label className="trading-check">
+                <input type="checkbox" checked={own.includes(order.id)}
+                  onChange={(event) => onChange(event.target.checked ? [...own, order.id] : own.filter((id) => id !== order.id))} />
+                <span>{orderText(order, intent.currency)}</span>
+              </label>
+            ) : (
+              <span className="trading-note">
+                {orderText(order, intent.currency)} · 봇의 주문이 아님({order.why === 'price' ? '지정가로는 체결될 수 없는 가격' : '수량이 다름'})
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </fieldset>
+  );
+}
+
+const partsText = (parts: readonly TradingHandPart[]) => parts.map((p) => `${p.sleeve} ${p.quantity}주`).join(' · ');
+
+/**
+ * The shares the owner sold in the broker's app: what the broker is short of against the ledger, read when asked
+ * for, or at once while the engine has not reconciled.
+ */
+function HandSales({ status, onDone }: { status: TradingStatus; onDone(text: string): void }) {
+  const [symbols, setSymbols] = useState<TradingHandSymbol[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const names = useStockNames((symbols ?? []).map((s) => s.symbol));
+  const load = useCallback(() => {
+    setReading(true);
+    setError(null);
+    getHandSales().then(setSymbols, (err: unknown) => setError(tradingFailure(err, 'hand').message)).finally(() => setReading(false));
+  }, []);
+  const apart = !status.reconciled;
+  useEffect(() => { if (apart) load(); }, [apart, load]);
+  return (
+    <section className="trading-action" aria-label="앱에서 판 주식">
+      <h3>앱에서 판 주식</h3>
+      <p className="trading-note">
+        봇이 산 주식을 증권사 앱에서 직접 팔았으면 여기에 적어 원장을 맞춥니다. 증권사 주문 내역에 있는 매도만, 모자란 수량까지만 적습니다.
+      </p>
+      {error !== null && <p className="trading-failure" role="alert">{error}</p>}
+      {symbols !== null && error === null && symbols.length === 0 && <p className="trading-note">모자란 주식이 없습니다.</p>}
+      {(symbols ?? []).map((s) => (
+        <HandSaleForm key={`${s.symbol}/${s.ledger}/${s.orders.length}`} short={s} label={stockLabel(s.symbol, names.get(s.symbol))}
+          usdKrw={status.usdKrw} onDone={(text) => { onDone(text); load(); void refreshTradingStatus(); }} />
+      ))}
+      <button type="button" className="pill" disabled={reading} onClick={load}>
+        {reading ? '비교하는 중' : symbols === null ? '증권사 보유와 비교' : '다시 비교'}
+      </button>
+    </section>
+  );
+}
+
+/** One symbol the broker is short of: the sale the owner picks, what it takes from which sleeve, a reason and a confirmation. */
+function HandSaleForm({ short: s, label, usdKrw, onDone }: {
+  short: TradingHandSymbol;
+  label: string;
+  usdKrw: number | null;
+  onDone(text: string): void;
+}) {
+  const bookable = s.orders.filter((o) => o.sleeves.length > 0);
+  const [step, setStep] = useState<Step>({ kind: 'form' });
+  const [picked, setPicked] = useState('');
+  const [rate, setRate] = useState(usdKrw === null ? '' : usdKrw.toFixed(2));
+  const [reason, setReason] = useState('');
+  const asking = step.kind === 'confirm' || step.kind === 'sending';
+  const order = bookable.find((o) => o.id === picked);
+  const dollars = s.currency === 'USD';
+  const send = async () => {
+    if (order === undefined) return;
+    setStep({ kind: 'sending' });
+    try {
+      const { reconciled } = await bookHandSale(
+        { symbol: s.symbol, orderId: order.id, sleeves: order.sleeves, ...(dollars ? { fx: Number(rate) } : {}) }, reason.trim());
+      onDone(`${label}: 앱에서 판 주식을 원장에 적었습니다. ${reconciled
+        ? '증권사와 맞습니다.' : '다음 확인(1분 안)에서 증권사와 다시 맞춰 보고, 맞으면 재개할 수 있습니다.'}`);
+    } catch (err) {
+      setStep({ kind: 'failed', failure: tradingFailure(err, 'hand') });
+    }
+  };
+  return (
+    <div className="trading-stuck">
+      <p>
+        <strong>{label} {s.short}주 모자람</strong>
+        <span className="trading-note">원장 {s.ledger}주 · 증권사 {s.broker}주</span>
+      </p>
+      {s.blocked !== '' && <p className="trading-note">{s.blocked}</p>}
+      {s.blocked === '' && s.unexplained > 0 && (
+        <p className="trading-note">{s.unexplained}주는 최근 90일의 주문 내역으로 설명되지 않습니다. 증권사 앱에서 확인하세요.</p>
+      )}
+      {s.blocked === '' && bookable.length > 0 && (
+        <form onSubmit={(event) => { event.preventDefault(); setStep({ kind: 'confirm' }); }}>
+          <label>
+            <span>증권사 앱에서 직접 판 주문</span>
+            <select value={picked} required disabled={asking} onChange={(event) => setPicked(event.target.value)}>
+              <option value="">고르세요</option>
+              {bookable.map((o) => <option key={o.id} value={o.id}>{orderText(o, s.currency)}</option>)}
+            </select>
+          </label>
+          {order !== undefined && (
+            <p className="trading-note">
+              뺄 묶음: {partsText(order.sleeves)}. 많이 든 묶음부터 뺍니다(같으면 이름 순서). 지금 보유는 {partsText(s.sleeves)}입니다.
+            </p>
+          )}
+          {dollars && (
+            <label>
+              <span>적용할 환율(원/달러)</span>
+              <input type="number" value={rate} min={0} step="any" required disabled={asking} onChange={(event) => setRate(event.target.value)} />
+            </label>
+          )}
+          <label>
+            <span>사유</span>
+            <input type="text" value={reason} maxLength={200} required disabled={asking} onChange={(event) => setReason(event.target.value)} />
+          </label>
+          {!asking && <button type="submit" className="pill" disabled={order === undefined || reason.trim() === ''}>적기…</button>}
+        </form>
+      )}
+      {asking && order !== undefined && (
+        <fieldset className="trading-confirm">
+          <legend>직접 판 것으로 원장에 적을까요? 한 번 적으면 고칠 수 없습니다.</legend>
+          <p className="trading-note">{orderText(order, s.currency)}{dollars ? ` · 환율 ${asWritten(rate)}원` : ''}</p>
+          <p className="trading-note">뺄 묶음: {partsText(order.sleeves)}</p>
+          <p className="trading-note">손익은 판 날에 들어갑니다. 재개하면 전략이 이 종목을 다시 살 수 있습니다.</p>
+          <p className="trading-note">사유: {reason.trim()}</p>
+          <div className="actions">
+            <button type="button" className="pill pill-primary" disabled={step.kind === 'sending'} onClick={() => void send()}>적기 확정</button>
+            <button type="button" className="pill" disabled={step.kind === 'sending'} onClick={() => setStep({ kind: 'form' })}>취소</button>
+          </div>
+        </fieldset>
+      )}
+      {step.kind === 'failed' && <Failure failure={step.failure} />}
+    </div>
+  );
+}
+
 /** Why a resume cannot be sent now; null when it can. */
 function resumeBlocked(status: TradingStatus): string | null {
   if (!status.running) return '이 서버에서 자동투자가 꺼져 있어 재개할 수 없습니다.';
-  if (!status.reconciled) return '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 서버가 뜬 뒤 1분쯤 걸립니다.';
+  if (!status.reconciled) return '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 보통 1분쯤 걸립니다. 그 뒤에도 그대로면 앱에서 직접 판 주식이 있는지 위에서 확인하세요.';
   return null;
 }

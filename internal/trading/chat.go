@@ -334,9 +334,15 @@ func (c *Chat) today(ctx context.Context) (string, error) {
 	}
 	b.WriteString("\n")
 
-	var fills, rejected, pending, canceled []string
+	var fills, hands, rejected, pending, canceled []string
 	byState := map[string]int{}
 	for _, in := range intents {
+		if handSold(in) {
+			if line, ok := c.fillLine(ctx, in); ok {
+				hands = append(hands, line)
+			}
+			continue
+		}
 		byState[stateText[in.State]]++
 		switch in.State {
 		case StateRejected:
@@ -351,12 +357,13 @@ func (c *Chat) today(ctx context.Context) (string, error) {
 			fills = append(fills, line)
 		}
 	}
-	fmt.Fprintf(&b, "주문 의도: %d건", len(intents))
+	fmt.Fprintf(&b, "주문 의도: %d건", len(intents)-len(hands))
 	if len(byState) > 0 {
 		b.WriteString(" — " + countsText(byState))
 	}
 	b.WriteString("\n")
 	listLines(&b, "체결", fills)
+	listLines(&b, "앱에서 직접 판매", hands)
 	listLines(&b, "거절", rejected)
 	listLines(&b, "취소", canceled)
 	listLines(&b, "진행 중", pending)

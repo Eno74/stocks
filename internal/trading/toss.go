@@ -110,7 +110,7 @@ func (b *TossBroker) Cancel(ctx context.Context, id string) error {
 // follow such an order and halts.
 func tossStatus(o toss.Order) OrderStatus {
 	st := OrderStatus{ID: o.ID, Symbol: o.Symbol, Quantity: o.Quantity, FilledQuantity: o.Filled, AvgPrice: o.AvgPrice,
-		OrderedAt: o.OrderedAt}
+		OrderedAt: o.OrderedAt, FilledAt: o.FilledAt}
 	switch o.Side {
 	case "BUY":
 		st.Side = SideBuy

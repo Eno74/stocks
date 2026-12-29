@@ -100,7 +100,7 @@ const (
 	AuditHalt    AuditAction = "halt"
 	AuditReduce  AuditAction = "reduce"
 	AuditResume  AuditAction = "resume"
-	AuditRelease AuditAction = "release" // a stuck symbol cleared by the owner
+	AuditRelease AuditAction = "release" // a stuck symbol cleared, or a sale made in the app booked, by the owner
 )
 
 // TargetKind is the unit of a signal's target.
@@ -824,14 +824,16 @@ func (l *Ledger) filledOf(ctx context.Context, intentID int64) (float64, error) 
 // fills reads the fills of broker's intents in the order their events were recorded: an event that
 // raised its intent's cumulative fills adds the shares it raised them by, at the price that moves the
 // average to the event's and the event's exchange rate. Every order is a day order, so its shares are
-// those of the trading day it went out, even when the fill was booked after that day.
+// those of the trading day it went out, even when the fill was booked after that day. A sale the owner made
+// in the app takes its place at the time of the sale (inOrder).
 func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 	return l.fillsOf(ctx, l.db, broker)
 }
 
 func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
-			i.currency, i.side, i.created_at
+			i.currency, i.side, i.created_at, json_extract(i.risk, '$.hand') IS NOT NULL,
+			EXISTS (SELECT 1 FROM trade_order_events s WHERE s.intent_id = i.id AND s.kind = 'stuck')
 		FROM trade_order_events e JOIN trade_intents i ON i.id = e.intent_id
 		WHERE i.book = ? AND i.broker = ? AND i.created_at >= ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker, l.since.Load())
 	if err != nil {
@@ -844,8 +846,9 @@ func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill,
 	for rows.Next() {
 		var f fill
 		var at, created int64
+		var stuck bool
 		var now cumulative
-		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side, &created); err != nil {
+		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side, &created, &f.hand, &stuck); err != nil {
 			return nil, err
 		}
 		before := prev[f.intentID]
@@ -855,14 +858,18 @@ func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill,
 		f.quantity = now.qty - before.qty
 		f.price = (now.qty*now.avg - before.qty*before.avg) / f.quantity
 		f.at, f.day = time.UnixMilli(at), tradingDay(time.UnixMilli(created))
+		if f.placed = f.at; stuck {
+			// Booked when the owner released it, long after it filled.
+			f.placed = time.UnixMilli(created)
+		}
 		prev[f.intentID] = now
 		out = append(out, f)
 	}
-	return out, rows.Err()
+	return inOrder(out), rows.Err()
 }
 
 // lastIntent is when the latest intent of a sleeve and symbol that passed the risk check, and its
-// latest one that the check rejected, were decided (zero for none).
+// latest one that the check rejected, were decided (zero for none), the owner's own sales aside.
 type lastIntent struct{ passed, rejected time.Time }
 
 // sleeveSymbol keys what is kept per sleeve and symbol.
@@ -871,7 +878,8 @@ type sleeveSymbol struct{ sleeve, symbol string }
 func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymbol]lastIntent, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, symbol, max(CASE WHEN risk_passed = 1 THEN created_at END),
 			max(CASE WHEN risk_passed = 0 THEN created_at END)
-		FROM trade_intents WHERE book = ? AND broker = ? AND created_at >= ? GROUP BY sleeve, symbol`, l.book, broker, l.since.Load())
+		FROM trade_intents WHERE book = ? AND broker = ? AND created_at >= ? AND json_extract(risk, '$.hand') IS NULL
+		GROUP BY sleeve, symbol`, l.book, broker, l.since.Load())
 	if err != nil {
 		return nil, err
 	}
@@ -895,10 +903,12 @@ func (l *Ledger) lastIntents(ctx context.Context, broker Broker) (map[sleeveSymb
 	return out, rows.Err()
 }
 
-// passedSince counts broker's intents that passed the risk check from since on, by sleeve.
+// passedSince counts broker's intents that passed the risk check from since on, by sleeve: the orders the
+// bot decided and the ones its stops placed, not the owner's own sales.
 func (l *Ledger) passedSince(ctx context.Context, broker Broker, since time.Time) (map[string]int, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT sleeve, count(*) FROM trade_intents
-		WHERE book = ? AND broker = ? AND risk_passed = 1 AND created_at >= ? GROUP BY sleeve`, l.book, broker,
+		WHERE book = ? AND broker = ? AND risk_passed = 1 AND created_at >= ? AND json_extract(risk, '$.hand') IS NULL
+		GROUP BY sleeve`, l.book, broker,
 		max(since.UnixMilli(), l.since.Load()))
 	if err != nil {
 		return nil, err

@@ -1,4 +1,4 @@
-// The auto-trading state and the owner's halt, resume and release of a stuck order (/api/trading/*,
+// The auto-trading state and the owner's halt, resume, release of a stuck order and sales made in the app (/api/trading/*,
 // docs/trading.md 6, 7, 8): the requests, what the panel says about them, and one in-memory copy of the
 // status that the top bar's 긴급 정지 button, the market strip and the panel share. The status is not
 // stored in the browser.
@@ -14,11 +14,14 @@ import type {
   TradingFills,
   TradingHalt,
   TradingHaltResult,
+  TradingHandPart,
+  TradingHandSymbol,
   TradingLog,
   TradingMode,
   TradingPerformance,
   TradingPoolWhy,
   TradingRelease,
+  TradingReleaseOrder,
   TradingState,
   TradingStatus,
   TradingUniverse,
@@ -249,19 +252,59 @@ export function resumeTrading(reason: string): Promise<TradingHaltResult> {
  * from the owner's confirmation, with the reason written there. The server compares it with the broker
  * first and refuses, in words for the owner, what does not match.
  */
-export async function releaseOrder(intentId: number, outcome: TradingRelease, reason: string): Promise<void> {
+export async function releaseOrder(intentId: number, outcome: TradingRelease, reason: string): Promise<{ short: boolean }> {
   const body = await readJson(await request('/api/trading/release',
     { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify({ intentId, ...outcome, reason, confirm: true }) }, true));
-  if (!isRecord(body) || !isRecord(body.intent) || body.intent.id !== intentId) throw new Error(BAD_SHAPE);
+  if (!isRecord(body) || !isRecord(body.intent) || body.intent.id !== intentId || typeof body.short !== 'boolean') throw new Error(BAD_SHAPE);
+  return { short: body.short };
 }
 
-/** Why a halt, a resume or a release failed: the page's words and the server's own reason. */
+const isBrokerOrder = (v: unknown) => isRecord(v) && typeof v.id === 'string' && isStrOrNull(v.at) && isNum(v.quantity) &&
+  isNum(v.filledQuantity) && isNum(v.avgPrice);
+
+/** GET /api/trading/release: the broker's orders the stuck order may be, or is not, for the owner to name his own. */
+export async function getReleaseOrders(intentId: number): Promise<TradingReleaseOrder[]> {
+  const body = await readJson(await request(`/api/trading/release?intentId=${intentId}`, { headers: JSON_HEADERS }, true));
+  if (!isRecord(body) || !Array.isArray(body.orders) ||
+    !body.orders.every((o) => isBrokerOrder(o) && typeof o.maybe === 'boolean' && ['', 'quantity', 'price'].includes(o.why))) {
+    throw new Error(BAD_SHAPE);
+  }
+  return body.orders as TradingReleaseOrder[];
+}
+
+const isParts = (v: unknown) => Array.isArray(v) && v.every((p) => isRecord(p) && typeof p.sleeve === 'string' && isNum(p.quantity));
+
+/** GET /api/trading/hand-sales: the symbols the broker holds fewer shares of than the ledger, read from the broker now. */
+export async function getHandSales(): Promise<TradingHandSymbol[]> {
+  const body = await readJson(await request('/api/trading/hand-sales', { headers: JSON_HEADERS }, true));
+  if (!isRecord(body) || !Array.isArray(body.symbols) || !body.symbols.every((s) => isRecord(s) && typeof s.symbol === 'string' &&
+    (s.currency === 'KRW' || s.currency === 'USD') && isNum(s.ledger) && isNum(s.broker) && isNum(s.short) && isNum(s.unexplained) &&
+    isParts(s.sleeves) && typeof s.blocked === 'string' && Array.isArray(s.orders) &&
+    s.orders.every((o) => isBrokerOrder(o) && isParts(o.sleeves)))) {
+    throw new Error(BAD_SHAPE);
+  }
+  return body.symbols as TradingHandSymbol[];
+}
+
+/**
+ * POST /api/trading/hand-sales: books a sale the owner made in the broker's app, as the list showed it. Sent only
+ * from the owner's confirmation. The answer tells whether the engine counts as reconciled already.
+ */
+export async function bookHandSale(sale: { symbol: string; orderId: string; sleeves: TradingHandPart[]; fx?: number },
+  reason: string): Promise<{ reconciled: boolean }> {
+  const body = await readJson(await request('/api/trading/hand-sales',
+    { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify({ ...sale, reason, confirm: true }) }, true));
+  if (!isRecord(body) || typeof body.reconciled !== 'boolean') throw new Error(BAD_SHAPE);
+  return { reconciled: body.reconciled };
+}
+
+/** Why a halt, a resume or a comparison with the broker (a release, a sale made in the app) failed: the page's words and the server's own reason. */
 export interface TradingFailure {
   message: string;
   reason: string | null;
 }
 
-export function tradingFailure(error: unknown, action: 'halt' | 'resume' | 'release'): TradingFailure {
+export function tradingFailure(error: unknown, action: 'halt' | 'resume' | 'release' | 'hand'): TradingFailure {
   if (!(error instanceof ServerError)) {
     return { message: error instanceof Error ? error.message : '요청하지 못했습니다.', reason: null };
   }
@@ -273,7 +316,7 @@ export function tradingFailure(error: unknown, action: 'halt' | 'resume' | 'rele
   }
   if (status === 503) return { message: '이 서버에서 자동투자가 꺼져 있습니다.', reason };
   // The server's words are for the owner here, and say what the broker shows.
-  if (action === 'release' && reason !== null && [400, 404, 409, 502].includes(status)) return { message: reason, reason: null };
+  if ((action === 'release' || action === 'hand') && reason !== null && [400, 404, 409, 502].includes(status)) return { message: reason, reason: null };
   return { message: error.message, reason };
 }
 

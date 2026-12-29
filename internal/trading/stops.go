@@ -214,17 +214,7 @@ func (l *Ledger) bookStopOrder(ctx context.Context, s Stop, in Intent, at time.T
 	if n > 0 {
 		return 0, ErrInFlight
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO trade_intents (client_order_id, sleeve, signal_id, broker, mode, symbol, market,
-			currency, side, order_type, quantity, limit_price, expected_amount, risk_passed, risk, state, broker_order_id, created_at,
-			updated_at, book)
-		VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-		in.ClientOrderID, in.Sleeve, in.Broker, in.Mode, in.Symbol, in.Market, in.Currency, in.Side, in.OrderType, in.Quantity,
-		sql.NullFloat64{Float64: in.LimitPrice, Valid: in.LimitPrice != 0}, in.ExpectedAmount, string(in.Risk), StateAccepted,
-		s.OrderID, in.CreatedAt.UnixMilli(), at.UnixMilli(), l.book)
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
+	id, err := insertPlaced(ctx, tx, l.book, in, at)
 	if err != nil {
 		return 0, err
 	}
@@ -237,6 +227,22 @@ func (l *Ledger) bookStopOrder(ctx context.Context, s Stop, in Intent, at time.T
 		return 0, err
 	}
 	return id, tx.Commit()
+}
+
+// insertPlaced writes in, an order the engine did not send itself, accepted under its broker order id, and
+// returns its id.
+func insertPlaced(ctx context.Context, tx *sql.Tx, book BookID, in Intent, at time.Time) (int64, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO trade_intents (client_order_id, sleeve, signal_id, broker, mode, symbol, market,
+			currency, side, order_type, quantity, limit_price, expected_amount, risk_passed, risk, state, broker_order_id, created_at,
+			updated_at, book)
+		VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+		in.ClientOrderID, in.Sleeve, in.Broker, in.Mode, in.Symbol, in.Market, in.Currency, in.Side, in.OrderType, in.Quantity,
+		sql.NullFloat64{Float64: in.LimitPrice, Valid: in.LimitPrice != 0}, in.ExpectedAmount, string(in.Risk), StateAccepted,
+		in.BrokerOrderID, in.CreatedAt.UnixMilli(), at.UnixMilli(), book)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 // stopsFired are the symbols a stop of broker sold since since, and when the latest of each triggered.
@@ -323,8 +329,8 @@ func (l *Ledger) stopsKnown(ctx context.Context, broker Broker, ids []string) (m
 	return out, rows.Err()
 }
 
-// ordersKnown reports which of the broker order ids the ledger knows: an intent's order or the order
-// of a triggered stop.
+// ordersKnown reports which of the broker order ids the ledger knows: an intent's order, the order of a
+// triggered stop, or one that a released order went on as after a change in the app (releaseDetail.Parts).
 func (l *Ledger) ordersKnown(ctx context.Context, broker Broker, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(ids) == 0 {
@@ -337,7 +343,10 @@ func (l *Ledger) ordersKnown(ctx context.Context, broker Broker, ids []string) (
 	rows, err := l.db.QueryContext(ctx, `SELECT broker_order_id FROM trade_intents
 			WHERE book = ?1 AND broker = ?2 AND broker_order_id IN (SELECT value FROM json_each(?3))
 		UNION SELECT order_id FROM trade_stops
-			WHERE book = ?1 AND broker = ?2 AND order_id IN (SELECT value FROM json_each(?3))`, l.book, broker, string(list))
+			WHERE book = ?1 AND broker = ?2 AND order_id IN (SELECT value FROM json_each(?3))
+		UNION SELECT part.value FROM trading_audit a, json_each(a.detail, '$.parts') part
+			WHERE a.book = ?1 AND a.action = 'release' AND ?2 = json_extract(a.detail, '$.broker')
+				AND part.value IN (SELECT value FROM json_each(?3))`, l.book, broker, string(list))
 	if err != nil {
 		return nil, err
 	}

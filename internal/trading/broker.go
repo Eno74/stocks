@@ -45,7 +45,8 @@ const (
 )
 
 // OrderStatus is one order as the broker reports it. FilledQuantity and AvgPrice are its cumulative
-// fills, 0 for none; OrderedAt is when it was ordered, zero when the broker does not say.
+// fills, 0 for none; OrderedAt is when it was ordered and FilledAt when its last share filled, zero when
+// the broker does not say.
 type OrderStatus struct {
 	ID             string
 	Symbol         string
@@ -55,6 +56,7 @@ type OrderStatus struct {
 	FilledQuantity float64
 	AvgPrice       float64
 	OrderedAt      time.Time
+	FilledAt       time.Time
 }
 
 // Holding is one symbol an account holds: shares and their average cost.

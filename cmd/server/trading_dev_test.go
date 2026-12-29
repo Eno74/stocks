@@ -124,6 +124,36 @@ func TestDemoTrading(t *testing.T) {
 		return fmt.Sprintf(`{"intentId":%d,%s,"reason":"demo","confirm":true}`, st.StuckIntents[0].ID, outcome)
 	}
 	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":0`), token, csrf), http.StatusConflict)
+	rec = do(h, "GET", fmt.Sprintf("/api/trading/release?intentId=%d", st.StuckIntents[0].ID), "", token, "")
+	expect(t, rec, http.StatusOK)
+	var near struct{ Orders []struct{ Maybe bool } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &near); err != nil || len(near.Orders) != 3 || !near.Orders[0].Maybe || !near.Orders[1].Maybe || near.Orders[2].Maybe {
+		t.Fatalf("demo orders beside the stuck one = %s, %v", rec.Body.String(), err)
+	}
 	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":4,"avgPrice":36850`), token, csrf), http.StatusOK)
 	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":4,"avgPrice":36850`), token, csrf), http.StatusConflict)
+	// The shares sold in the app come off two sleeves, and the demo still resumes.
+	rec = do(h, "GET", "/api/trading/hand-sales", "", token, "")
+	expect(t, rec, http.StatusOK)
+	var hands struct {
+		Symbols []struct {
+			Symbol             string
+			Short, Unexplained float64
+			Orders             []struct {
+				ID      string
+				Sleeves json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &hands); err != nil || len(hands.Symbols) != 1 || hands.Symbols[0].Short != 8 ||
+		hands.Symbols[0].Unexplained != 0 || len(hands.Symbols[0].Orders) != 1 ||
+		string(hands.Symbols[0].Orders[0].Sleeves) != `[{"sleeve":"cash","quantity":6},{"sleeve":"momentum","quantity":2}]` {
+		t.Fatalf("demo sales in the app = %s, %v", rec.Body.String(), err)
+	}
+	sale := fmt.Sprintf(`{"symbol":%q,"orderId":%q,"sleeves":%s,"reason":"demo","confirm":true}`, hands.Symbols[0].Symbol, hands.Symbols[0].Orders[0].ID,
+		hands.Symbols[0].Orders[0].Sleeves)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", sale, token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", sale, token, csrf), http.StatusConflict)
+	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/resume", `{"reason":"demo","confirm":true}`, token, csrf), http.StatusOK)
 }

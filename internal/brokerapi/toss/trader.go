@@ -179,6 +179,7 @@ type Order struct {
 	Commission float64
 	Tax        float64
 	OrderedAt  time.Time
+	FilledAt   time.Time // of the last fill, zero without one or when it does not read
 }
 
 type orderJSON struct {
@@ -196,6 +197,7 @@ type orderJSON struct {
 		AverageFilledPrice *string `json:"averageFilledPrice"`
 		Commission         *string `json:"commission"`
 		Tax                *string `json:"tax"`
+		FilledAt           *string `json:"filledAt"`
 	} `json:"execution"`
 }
 
@@ -241,6 +243,12 @@ func (j orderJSON) order() (Order, error) {
 	if j.OrderedAt != "" {
 		if o.OrderedAt, err = time.Parse(time.RFC3339, j.OrderedAt); err != nil {
 			return Order{}, errMalformed
+		}
+	}
+	if at := j.Execution.FilledAt; at != nil {
+		// Only the day of a sale made in the app is told by it: an order is followed without it.
+		if t, err := time.Parse(time.RFC3339, *at); err == nil {
+			o.FilledAt = t
 		}
 	}
 	return o, nil

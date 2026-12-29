@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +166,17 @@ func TestTradingHaltAndResumeCarryTheLogin(t *testing.T) {
 	expect(t, do(h, "POST", "/api/trading/release", `{"intentId":1,"filledQuantity":0,"reason":"checked the books"}`, testLogin, csrf), http.StatusBadRequest)
 	expect(t, do(h, "POST", "/api/trading/release", `{"intentId":1,"filledQuantity":0,"confirm":true}`, testLogin, csrf), http.StatusBadRequest)
 	expect(t, do(h, "POST", "/api/trading/release", release, testLogin, csrf), http.StatusServiceUnavailable)
+	expect(t, do(h, "GET", "/api/trading/release?intentId=x", "", testLogin, ""), http.StatusBadRequest)
+	expect(t, do(h, "GET", "/api/trading/release?intentId=1", "", testLogin, ""), http.StatusServiceUnavailable)
+	// So does the booking of a sale made in the app.
+	sale := `{"symbol":"A000001","orderId":"x-1","sleeves":[{"sleeve":"core","quantity":1}],"reason":"checked the books","confirm":true}`
+	expect(t, do(h, "GET", "/api/trading/hand-sales", "", "b@example.com", ""), http.StatusForbidden)
+	expect(t, do(h, "GET", "/api/trading/hand-sales", "", testLogin, ""), http.StatusServiceUnavailable)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", sale, testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", sale, "b@example.com", csrf), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", strings.Replace(sale, "true", "false", 1), testLogin, csrf), http.StatusBadRequest)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", strings.Replace(sale, "checked the books", " ", 1), testLogin, csrf), http.StatusBadRequest)
+	expect(t, do(h, "POST", "/api/trading/hand-sales", sale, testLogin, csrf), http.StatusServiceUnavailable)
 	if st, err := trading.NewLedger(db).State(context.Background()); err != nil || st.Mode != trading.ModePaper || st.Halt != trading.HaltHalted {
 		t.Fatalf("saved state = %+v, %v", st, err)
 	}

@@ -41,7 +41,9 @@ type fill struct {
 	quantity, price  float64
 	fx               float64
 	at               time.Time
-	day              string // the trading day its order went out: what its shares count as (splits.go)
+	day              string    // the trading day its order went out: what its shares count as (splits.go)
+	placed           time.Time // when it takes its place among the fills booked before it (inOrder)
+	hand             bool      // a sale the owner made in the app, booked later than it happened (hands.go)
 }
 
 // lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, and how many

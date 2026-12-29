@@ -126,7 +126,7 @@ var tailnetRoutes = []struct{ method, path string }{
 	{"DELETE", "/api/stocks/alerts/1"}, {"GET", "/api/stocks/morning-summary"}, {"GET", "/api/stocks/weekly-reviews"},
 	{"GET", "/api/economy/indicators"}, {"GET", "/api/economy/usdkrw"},
 	{"GET", "/api/trading/status"}, {"POST", "/api/trading/halt"}, {"POST", "/api/trading/resume"}, {"POST", "/api/trading/live"},
-	{"POST", "/api/trading/release"},
+	{"GET", "/api/trading/release"}, {"POST", "/api/trading/release"}, {"GET", "/api/trading/hand-sales"}, {"POST", "/api/trading/hand-sales"},
 	{"GET", "/api/trading/intents"}, {"GET", "/api/trading/signals"}, {"GET", "/api/trading/pnl"},
 	{"GET", "/api/trading/audit"}, {"GET", "/api/trading/performance"}, {"GET", "/api/trading/log"},
 	{"GET", "/api/trading/fills?symbol=A"},

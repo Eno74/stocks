@@ -110,6 +110,7 @@ const signedPercent = (fraction: number) => `${formatSigned(fraction * 100, 1)}%
 /** The rule and the values of a fill's signal, by its strategy. */
 function ruleOf(fill: TradingFill): { rule: string; facts: string[] } {
   const signal = fill.intent.signal;
+  if (fill.intent.risk?.hand !== undefined) return { rule: '증권사 앱에서 직접 판매(봇의 주문 아님)', facts: [] };
   if (signal === undefined) return { rule: '판단 기록 없음', facts: [] };
   const ev = signal.evidence ?? {};
   const buy = fill.intent.side === 'buy';

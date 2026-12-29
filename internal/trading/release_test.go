@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +102,11 @@ func (r *releaseRig) lost() string {
 
 // send posts body to the release route as the owner.
 func (r *releaseRig) send(body string) (int, string) {
+	return r.ask("POST", "/api/trading/release", body)
+}
+
+// ask sends one request to the API as the owner.
+func (r *releaseRig) ask(method, target, body string) (int, string) {
 	mux := http.NewServeMux()
 	api := NewAPI(r.db, r.e, r.alerts, func(*http.Request) []byte { return IdentityRef("a@example.com") })
 	api.now = func() time.Time { return r.clock }
@@ -108,7 +114,7 @@ func (r *releaseRig) send(body string) (int, string) {
 		return func(w http.ResponseWriter, req *http.Request) { h(w, req, 7) }
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/trading/release", strings.NewReader(body)))
+	mux.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return rec.Code, rec.Body.String()
 }
 
@@ -228,9 +234,9 @@ func TestReleaseEndsAStuckOrderWithItsOutcome(t *testing.T) {
 							t.Fatalf("audit = %+v", audit)
 						}
 						var detail releaseDetail
-						if err := json.Unmarshal(audit[0].Detail, &detail); err != nil || detail != (releaseDetail{Intent: in.ID, Sleeve: "core",
+						if err := json.Unmarshal(audit[0].Detail, &detail); err != nil || !reflect.DeepEqual(detail, releaseDetail{Intent: in.ID, Sleeve: "core",
 							Symbol: symbol, Side: side, Currency: in.Currency, Quantity: 20, Filled: tc.filled, AvgPrice: price, FX: booked,
-							BrokerOrderID: orderID, Reason: "made-up check"}) {
+							Broker: BrokerToss, BrokerOrderID: orderID, Reason: "made-up check"}) {
 							t.Fatalf("audit detail = %+v, %v", detail, err)
 						}
 						if st := r.state(); st != state || st.Halt != HaltHalted || !r.e.Reconciled() {
@@ -287,7 +293,7 @@ func TestReleaseRefusesAnOutcomeTheOrderCannotHave(t *testing.T) {
 		words             string
 	}{
 		{-1, 10_000, 0, "정수"}, {1.5, 10_000, 0, "정수"}, {21, 10_000, 0, "주문 수량(20주)보다"},
-		{8, 0, 0, "0보다 커야"}, {8, -1, 0, "0보다 커야"}, {8, 10_001, 0, "지정가(10,000원)보다 높습니다"},
+		{8, 0, 0, "0보다 커야"}, {8, -1, 0, "0보다 커야"},
 		{8, 10_000, 1, "환율을 적지 않습니다"}, {0, 10_000, 0, "체결이 없으면"}, {0, 0, 1_400, "체결이 없으면"},
 	} {
 		r.refused(r.outcome(tc.filled, tc.price, tc.fx), http.StatusBadRequest, tc.words)
@@ -298,7 +304,7 @@ func TestReleaseRefusesAnOutcomeTheOrderCannotHave(t *testing.T) {
 		{Actor: Actor{Kind: ActorAuto}, IntentID: id, Confirmed: true},
 		{Actor: Actor{Kind: ActorDiscord}, IntentID: id, Confirmed: true},
 	} {
-		if _, err := r.e.Release(r.ctx, req, r.clock); err == nil || r.intent(id).State != StateStuck {
+		if _, _, err := r.e.Release(r.ctx, req, r.clock); err == nil || r.intent(id).State != StateStuck {
 			t.Fatalf("release by %+v: %v", req, err)
 		}
 	}
@@ -309,13 +315,16 @@ func TestReleaseRefusesAnOutcomeTheOrderCannotHave(t *testing.T) {
 		price, fx float64
 		words     string
 	}{
-		{10, 0, "환율을 0보다"}, {10, -1_400, "환율을 0보다"}, {10, 140, "10% 넘게"}, {10, 1_600, "10% 넘게"}, {9.99, 1_400, "지정가($10.00)보다 낮습니다"},
+		{10, 0, "환율을 0보다"}, {10, -1_400, "환율을 0보다"}, {10, 140, "10% 넘게"}, {10, 1_600, "10% 넘게"},
 	} {
 		d.refused(d.outcome(20, tc.price, tc.fx), http.StatusBadRequest, tc.words)
 	}
 	if n := len(r.fake.Requests()); n != asked {
 		t.Fatalf("%d requests to the broker", n-asked)
 	}
+	// Whether the order was changed in the app is the broker's to say: this one was not.
+	r.refused(r.outcome(8, 10_001, 0), http.StatusBadRequest, "지정가(10,000원)보다 높습니다")
+	d.refused(d.outcome(20, 9.99, 1_400), http.StatusBadRequest, "지정가($10.00)보다 낮습니다")
 }
 
 // Only a stuck order is released: one the engine follows or that ended stays as it is.
@@ -462,7 +471,7 @@ func TestReleaseCountsTheSaleOfAWaitingStop(t *testing.T) {
 	if row := s.rows()[0]; stuck.State != StateStuck || row.Stage != StageTriggered || row.IntentID != 0 {
 		t.Fatalf("the stop behind the stuck order: %+v, %+v", stuck, row)
 	}
-	if _, err := s.e.Release(s.ctx, ReleaseRequest{Actor: webActor, IntentID: stuck.ID, Reason: "made-up", Confirmed: true}, s.clock); err != nil {
+	if _, _, err := s.e.Release(s.ctx, ReleaseRequest{Actor: webActor, IntentID: stuck.ID, Reason: "made-up", Confirmed: true}, s.clock); err != nil {
 		t.Fatal(err)
 	}
 	s.next("2026-12-21 10:43:00", 9_490)
@@ -485,11 +494,11 @@ func TestReleaseOnThePaperBroker(t *testing.T) {
 		t.Fatalf("status = %+v, %v", st.Stuck, err)
 	}
 	req := ReleaseRequest{Actor: webActor, IntentID: st.Stuck[0].ID, Filled: 5, AvgPrice: 10_000, Reason: "made-up", Confirmed: true}
-	if _, err := r.e.Release(context.Background(), req, r.clock); err == nil {
+	if _, _, err := r.e.Release(context.Background(), req, r.clock); err == nil {
 		t.Fatal("a fill the paper broker does not have was booked")
 	}
 	req.Filled, req.AvgPrice = 0, 0
-	if in, err := r.e.Release(context.Background(), req, r.clock); err != nil || in.State != StateCanceled {
+	if in, _, err := r.e.Release(context.Background(), req, r.clock); err != nil || in.State != StateCanceled {
 		t.Fatalf("release = %+v, %v", in, err)
 	}
 	if st, _, err = api.status(context.Background()); err != nil || len(st.Stuck) != 0 || st.Halt != HaltHalted {
@@ -648,7 +657,7 @@ func TestReleaseBesideBookB(t *testing.T) {
 	if err := r.ledger.SetState(context.Background(), State{Mode: ModePaper, Halt: HaltHalted}, webActor, AuditMode, r.clock); err != nil {
 		t.Fatal(err)
 	}
-	in, err := e.Release(context.Background(), ReleaseRequest{Actor: webActor, IntentID: id, Reason: "made-up", Confirmed: true}, r.clock)
+	in, _, err := e.Release(context.Background(), ReleaseRequest{Actor: webActor, IntentID: id, Reason: "made-up", Confirmed: true}, r.clock)
 	if err != nil || in.State != StateCanceled || !in.UpdatedAt.Equal(r.clock) {
 		t.Fatalf("release = %+v, %v", in, err)
 	}

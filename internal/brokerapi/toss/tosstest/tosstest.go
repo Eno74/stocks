@@ -35,14 +35,14 @@ type Request struct {
 
 // order is one order of the account: key and body are the clientOrderId and request it was placed
 // with, filled and amount its cumulative fills, open whether the open list has it, at when it was
-// ordered (the server's clock then).
+// ordered and filledAt when it last filled (the server's clock then).
 type order struct {
 	id, key, body             string
 	symbol, side, typ, status string
 	quantity, price           string
 	filled, amount            float64
 	open                      bool
-	at                        string
+	at, filledAt              string
 }
 
 // orderedAt is when an order was ordered unless a test set the clock (At).
@@ -372,18 +372,18 @@ func (s *Server) operate(w http.ResponseWriter, id, action string, req Request, 
 }
 
 func (o *order) json() map[string]any {
-	var price, avg any
+	var price, avg, filledAt any
 	if o.price != "" {
 		price = o.price
 	}
 	if o.filled > 0 {
-		avg = num(o.amount / o.filled)
+		avg, filledAt = num(o.amount/o.filled), o.filledAt
 	}
 	return map[string]any{"orderId": o.id, "symbol": o.symbol, "side": o.side, "orderType": o.typ, "timeInForce": "DAY",
 		"status": o.status, "price": price, "quantity": o.quantity, "orderAmount": nil, "currency": currency(o.symbol),
 		"orderedAt": o.at, "canceledAt": nil,
 		"execution": map[string]any{"filledQuantity": num(o.filled), "averageFilledPrice": avg, "filledAmount": num(o.amount),
-			"commission": "0", "tax": "0", "filledAt": nil, "settlementDate": nil}}
+			"commission": "0", "tax": "0", "filledAt": filledAt, "settlementDate": nil}}
 }
 
 // ---- what the made-up exchange and the owner do ----
@@ -408,6 +408,7 @@ func (s *Server) Fill(id string, quantity, price float64) {
 		s.t.Fatalf("tosstest: no open order %s to fill", id)
 	}
 	o.filled += quantity
+	o.filledAt = s.now()
 	o.amount += quantity * price
 	total, _ := strconv.ParseFloat(o.quantity, 64)
 	if o.filled >= total {
