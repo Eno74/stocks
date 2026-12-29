@@ -411,6 +411,8 @@ flowchart LR
 
 ## 6. 기술 선택과 이유
 
+기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome, 글꼴 IBM Plex Sans KR(SIL OFL 1.1). 의존성은 이것뿐이다.
+
 - **Go 표준 `net/http`, 프레임워크 없음.** Go 1.22부터 표준 라우터가 메서드와 경로 값을 받는다. 직접 의존하는 모듈은 SQLite 드라이버와 웹소켓 클라이언트 둘이다.
 - **SQLite, cgo 없는 드라이버.** 쓰는 사람이 한 명이고 쓰기는 대부분 수집기가 한다. `CGO_ENABLED=0`으로 정적 실행 파일 하나가 나오고, 배포는 실행 파일과 화면 디렉터리를 바꾸는 일이며, 백업은 `VACUUM INTO` 한 줄이다. 서버를 여러 대로 늘릴 수 없다는 것이 대가다.
 - **로그인이 없다.** 필요한 것은 "소유자의 기기인가" 하나이고, 그것은 `tailscale serve`가 요청마다 붙이는 tailnet 로그인이 답한다. 서버는 그 헤더를 tailscale serve만 닿는 Unix 소켓에서만 믿는다. 신원 확인, 출처 검사와 CSRF 토큰이 `internal/auth` 한 패키지에 모여 있어 전부 읽고 테스트할 수 있다(`design.md` 4절에 선택마다 이유).
