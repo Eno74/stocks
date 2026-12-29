@@ -165,7 +165,7 @@ deploy/podman/deploy.sh --rollback       # 직전 이미지(:previous)로 되돌
 |---|---|
 | 주소 | `https://ser8.<tailnet>.ts.net:10000`(`server.env`의 `STOCKS_PUBLIC_URL`). 443은 대시보드, 8443은 vaultwarden |
 | tailscale serve | `sudo tailscale serve --bg --https=10000 unix:/home/apps/stocks/run/stocks.sock`(root 또는 tailscale operator, 한 번. 설정은 tailscaled가 기억한다). `tailscale serve status`에 `https://ser8.<tailnet>.ts.net:10000 (tailnet only)`와 `|-- / proxy unix:/home/apps/stocks/run/stocks.sock`가 보인다 |
-| 소켓 | 호스트 `/home/apps/stocks/run/stocks.sock`(디렉터리 700 apps, 소켓 600) = 컨테이너 `/run/stocks/stocks.sock`(`STOCKS_TAILNET_SOCKET`). 서버가 뜰 때 만들고 남은 것은 지운다 |
+| 소켓 | 호스트 `/home/apps/stocks/run/stocks.sock`(디렉터리 700 apps, 소켓 600) = 컨테이너 `/run/stocks/stocks.sock`(`STOCKS_TAILNET_SOCKET`). 같은 디렉터리의 `split.sock`(`STOCKS_SPLIT_SOCKET`)은 `split` 명령만 쓴다(`tailscale serve`에 걸지 않는다). 서버가 뜰 때 만들고 남은 것은 지운다 |
 | 허용 로그인 | `server.env`의 `STOCKS_TAILNET_LOGIN`(소유자 tailnet 계정 하나). 값은 커밋하지 않는다. 비면 서버가 뜨지 않는다 |
 | 루프백 포트 | `127.0.0.1:8092`는 `GET /api/summary`(대시보드 요약 카드, 토큰)만 답한다. 다른 경로는 404이고 `Tailscale-User-Login`을 보내도 화면이 열리지 않는다. 요약 경로는 tailnet 주소에서도 토큰으로 답한다 |
 | 대시보드 | 대시보드의 링크와 요약 카드는 `DASHBOARD_STOCKS_URL`(비우면 `https://stocks.eno74.party`) 하나를 쓴다. 공개 주소에서는 요약과 화면이 더 답하지 않으므로 대시보드 `server.env`의 그 값을 `https://ser8.<tailnet>.ts.net:10000`으로 바꾸고 대시보드를 재시작한다(대시보드 쪽 작업, 소유자). 요약 경로는 tailnet 주소에서 토큰으로 답한다 |

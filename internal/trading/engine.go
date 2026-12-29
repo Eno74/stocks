@@ -148,6 +148,8 @@ type Config struct {
 	Splits    SplitFunc
 	Adjusted  AdjustedFunc
 	Recollect func(symbols []string)
+	// SplitHook is told when a doubt whether a symbol split begins or ends (doubts.go; nil: nobody is).
+	SplitHook *SplitHook
 	// Pool reads the rule's pick in effect and the owner's overrides (universe.go), which a stocks
 	// sleeve whose candidates a rule picks composes its candidates from (nil: such a sleeve's
 	// candidates are what it holds).
@@ -482,6 +484,7 @@ func (e *Engine) step(ctx context.Context) error {
 	}
 	defer func() { <-e.busy }()
 	defer e.publishWatch()
+	defer e.trackDoubts(ctx)
 	if e.trial == nil {
 		return e.tick(ctx)
 	}

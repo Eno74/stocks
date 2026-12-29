@@ -127,10 +127,14 @@ func (l *Ledger) readMarks(ctx context.Context, query string, args ...any) ([]sp
 
 // setMark writes a known price of symbol, traded or collected at at. It ends the doubt of the others.
 func (l *Ledger) setMark(ctx context.Context, symbol string, m splitMark, at time.Time) error {
-	if _, err := l.db.ExecContext(ctx, `UPDATE trade_marks SET jump = NULL WHERE symbol = ? AND jump IS NOT NULL`, symbol); err != nil {
+	return setMark(ctx, l.db, symbol, m, at)
+}
+
+func setMark(ctx context.Context, db execer, symbol string, m splitMark, at time.Time) error {
+	if _, err := db.ExecContext(ctx, `UPDATE trade_marks SET jump = NULL WHERE symbol = ? AND jump IS NOT NULL`, symbol); err != nil {
 		return err
 	}
-	_, err := l.db.ExecContext(ctx, `INSERT INTO trade_marks (symbol, day, price, at) VALUES (?, ?, ?, ?)
+	_, err := db.ExecContext(ctx, `INSERT INTO trade_marks (symbol, day, price, at) VALUES (?, ?, ?, ?)
 		ON CONFLICT (symbol, day) DO UPDATE SET price = excluded.price, at = excluded.at`, symbol, m.day, m.price, at.UnixMilli())
 	return err
 }
@@ -159,15 +163,9 @@ func (e *Engine) collected(ctx context.Context, c *splitCheck, ref splitMark) ([
 	if err != nil {
 		return nil, err
 	}
-	on := func(closes []Close, day string) float64 {
-		if i, found := slices.BinarySearchFunc(closes, day, func(k Close, day string) int { return strings.Compare(k.Date, day) }); found {
-			return closes[i].Close
-		}
-		return 0
-	}
 	unadjusted := func(closes []Close) bool {
 		return slices.ContainsFunc(known, func(k splitMark) bool {
-			v := on(closes, k.day)
+			v := closeOn(closes, k.day)
 			return v > 0 && off(v, 1, k.price) <= splitNear
 		})
 	}
@@ -176,7 +174,7 @@ func (e *Engine) collected(ctx context.Context, c *splitCheck, ref splitMark) ([
 	}
 	var out []splitMark
 	for _, k := range toss {
-		if other := on(yahoo, k.Date); k.Date > ref.day && k.Close > 0 && other > 0 && off(k.Close, 1, other) <= splitNear {
+		if other := closeOn(yahoo, k.Date); k.Date > ref.day && k.Close > 0 && other > 0 && off(k.Close, 1, other) <= splitNear {
 			out = append(out, splitMark{day: k.Date, price: k.Close})
 		}
 	}
@@ -199,11 +197,13 @@ type priceVerdict struct {
 // to that of the split. A symbol that is not held is judged only while its price is in doubt already: a stop may have sold it since.
 // It writes nothing (keepPrice does).
 func (e *Engine) weighPrice(ctx context.Context, c *splitCheck) (v priceVerdict, err error) {
-	if !c.quoted || c.quote.At.IsZero() {
-		return v, nil
-	}
 	ref, ok, err := e.mark(ctx, c, allDays, c.booked)
 	v.ref = ref
+	if !c.quoted || c.quote.At.IsZero() {
+		// Without a price nothing ends a doubt.
+		v.doubt = ok && ref.jump != 0
+		return v, err
+	}
 	if err != nil || !ok || c.held <= 0 && ref.jump == 0 {
 		return v, err
 	}
@@ -327,36 +327,61 @@ func (e *Engine) settleDays(ctx context.Context, symbol, through string, now tim
 
 // measureDays writes the snapshots of the trading days from from on anew for symbol: its shares and cost as
 // the ledger counts them now at the close read that day, and each sleeve's profit with them. A split whose
-// data dates it late counts from the day its price was first read (sharesFrom), whatever from is. The closes of the days, the other symbols and the days before stay as they are, and a fill the owner
-// released counts from the day it was booked on. symbol's days in doubt up to told count their close, the
-// others the price they are held at; "" tells none (a sale booked late, hands.go). It may run again.
+// data dates it late counts from the day its price was first read (sharesFrom), whatever from is. The closes of
+// the days, the other symbols and the days before stay as they are, and a fill the owner released counts from
+// the day it was booked on. symbol's days in doubt up to told count their close, the others the price they are
+// held at; "" tells none (a sale booked late, hands.go). It may run again.
 func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) error {
+	days, err := e.measured(ctx, symbol, from, told)
+	if err != nil || len(days) == 0 {
+		return err
+	}
+	for _, d := range days {
+		if err := e.ledger.RecordPositions(ctx, d.row.Date, e.name, d.row.Sleeve, d.ps); err != nil {
+			return err
+		}
+		if err := e.ledger.RecordPnL(ctx, d.row); err != nil {
+			return err
+		}
+	}
+	log.Printf("trading: book %s: the days from %s on are measured anew: a price in doubt is told", e.ledger.book, from)
+	return nil
+}
+
+// measuredDay is a sleeve's rows of one trading day.
+type measuredDay struct {
+	row DailyPnL
+	ps  []Position
+}
+
+// measured are the rows measureDays writes, oldest first.
+func (e *Engine) measured(ctx context.Context, symbol, from, told string) (out []measuredDay, err error) {
 	l := e.ledger
 	rows, err := l.PnL(ctx, e.name, from, allDays)
 	if err != nil || len(rows) == 0 {
-		return err
+		return nil, err
 	}
 	fills, err := l.fills(ctx, e.name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	released, err := l.wereStuck(ctx, e.name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ds, err := l.dividends(ctx, e.name, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	splits, err := readSplits(ctx, l.db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	effective := make([]string, len(splits))
 	for i, s := range splits {
 		if effective[i] = s.Effective; s.Symbol == symbol && s.Effective > from {
 			if effective[i], err = l.sharesFrom(ctx, s, splits); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -365,7 +390,7 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 	}
 	doubts, err := l.dayDoubts(ctx, e.name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byDay := map[string][]DailyPnL{}
 	for _, r := range rows {
@@ -374,7 +399,7 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 	for _, day := range slices.Sorted(maps.Keys(byDay)) {
 		positions, err := l.Positions(ctx, day, e.name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		since := slices.DeleteFunc(slices.Clone(fills), func(f fill) bool {
 			return f.day > day || released[f.intentID] && tradingDay(f.at) > day
@@ -390,7 +415,7 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 			if p := books[r.Sleeve]; p != nil {
 				r.Realized = p.realized[day]
 				if ps, err = e.countAnew(ctx, ps, r, symbol, p.lots[symbol], splits); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			r.Unrealized = 0
@@ -401,16 +426,10 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 				}
 				r.Unrealized += p.Quantity*price*p.FX - p.Cost
 			}
-			if err := l.RecordPositions(ctx, day, e.name, r.Sleeve, ps); err != nil {
-				return err
-			}
-			if err := l.RecordPnL(ctx, r); err != nil {
-				return err
-			}
+			out = append(out, measuredDay{r, ps})
 		}
 	}
-	log.Printf("trading: book %s: the days from %s on are measured anew: a price in doubt is told", l.book, from)
-	return nil
+	return out, nil
 }
 
 // sharesFrom is the trading day whose price was the first one of s's new shares: s.Effective, unless the

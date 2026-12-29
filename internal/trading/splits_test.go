@@ -2,6 +2,7 @@ package trading
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -388,6 +389,22 @@ func TestReverseSplitPaysThePart(t *testing.T) {
 	}
 }
 
+// An order that a book B switched off since left in flight keeps no split from book A.
+func TestSplitIsBookedBesideAnOrderOfABookThatIsOff(t *testing.T) {
+	r := newSplitRig(t)
+	r.startAndFill()
+	r.check("2026-12-21 15:10:00", 10_000)
+	if _, err := NewBookLedger(r.db, BookB).RecordIntent(context.Background(), Intent{ClientOrderID: "made-up", Sleeve: "core", Broker: BrokerPaper,
+		Mode: ModePaper, Symbol: "A000001", Market: "KR", Currency: "KRW", Side: SideBuy, OrderType: OrderLimit, Quantity: 5, LimitPrice: 10_000,
+		ExpectedAmount: 50_000, RiskPassed: true, Risk: json.RawMessage(`{}`), CreatedAt: r.clock}); err != nil {
+		t.Fatal(err)
+	}
+	r.morning("2026-12-22")
+	r.store.splits = []Split{{"A000001", "2026-12-22", 2, 1}}
+	r.check("2026-12-22 10:00:00", 5_000)
+	r.want("booked", 40, 5_000, 200_000)
+}
+
 // The same split under two dates counts once, from the day the price changed; its data withdrawn, moved or
 // coming twice changes nothing after. A second real split counts again.
 func TestSplitDataThatComesTwiceCountsOnce(t *testing.T) {
@@ -456,7 +473,8 @@ func TestSplitDataThatDisagreesHoldsTheSymbol(t *testing.T) {
 	r.check("2026-12-22 10:00:00", 9_500)
 	r.lot("10%", 22, 200_000.0/22, 200_000)
 	r.store.splits = []Split{{"A000001", "2026-12-22", 1.05, 1}}
-	r.check("2026-12-22 10:01:00", 9_500)
+	r.check("2026-12-22 10:01:00", 9_500) // the order of more shares is taken back first
+	r.check("2026-12-22 10:02:00", 9_500)
 	r.lot("5%", 21, 200_000.0/21, 200_000)
 }
 
@@ -854,7 +872,7 @@ func TestSplitThatLeavesTooFewSharesIsRefused(t *testing.T) {
 		t.Fatal("not sold")
 	}
 	err := r.ledger.bookSplits(context.Background(), []BookedSplit{{Split: Split{"A000001", "2026-12-22", 1, 2}, Effective: "2026-12-22",
-		Price: 10_000, FX: 1, PricedAt: r.clock}}, r.clock)
+		Price: 10_000, FX: 1, PricedAt: r.clock}}, false, r.clock)
 	if err != errOversold && (err == nil || !strings.Contains(err.Error(), errOversold.Error())) || r.count(`trade_splits`) != 0 {
 		t.Fatalf("err = %v, %d splits", err, r.count(`trade_splits`))
 	}

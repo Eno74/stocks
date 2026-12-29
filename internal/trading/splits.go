@@ -156,8 +156,9 @@ func (p *positions) split(symbol string, l *lot, day string) {
 var errOversold = errors.New("trading: the ledger sold more shares than the split leaves")
 
 // bookSplits appends rows, booked at at, in one transaction. A split the fills of a book contradict is
-// errOversold, and nothing is written.
-func (l *Ledger) bookSplits(ctx context.Context, rows []BookedSplit, at time.Time) error {
+// errOversold, and nothing is written; but for one the bot had told to be none (released): its orders since
+// were decided on the count without it, and a sale of more than there were counts as one of all.
+func (l *Ledger) bookSplits(ctx context.Context, rows []BookedSplit, released bool, at time.Time) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -183,7 +184,7 @@ func (l *Ledger) bookSplits(ctx context.Context, rows []BookedSplit, at time.Tim
 			}
 			for _, p := range replay(fills, nil, splits) {
 				for _, s := range rows {
-					if p.oversold[s.Symbol] {
+					if p.oversold[s.Symbol] && !released {
 						return errors.Join(errOversold, tx.Rollback())
 					}
 				}
@@ -378,6 +379,54 @@ func (e *Engine) judge(ctx context.Context, c *splitCheck) (hold string, err err
 	if !ok || !(c.fx > 0) {
 		return splitWaits, nil
 	}
+	taken, err := e.taken(ctx, c, list, ratios, ref)
+	if err != nil {
+		return "", err
+	}
+	if taken == 0 {
+		// The bot may have told that the jump was no split, and the price known since is one after it.
+		before, day, ok, err := e.releasedAt(ctx, c, list[0].Date)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			if taken, err = e.taken(ctx, c, list, ratios, before); err != nil {
+				return "", err
+			}
+		}
+		if taken > 0 {
+			ref = before
+			if taken == 1 && day < list[0].Date {
+				// The data dates it later than its price came.
+				list[0].Date = day
+			}
+		}
+	}
+	price := c.quote.Price
+	if !c.quoted {
+		price = ref.price / ratios[taken]
+	}
+	for i, s := range list[:taken] {
+		b := BookedSplit{Split: s, Effective: s.Date, FX: c.fx, PricedAt: c.now, Price: price * ratios[taken] / ratios[i+1]}
+		if taken == 1 {
+			if b.Effective, err = e.effective(ctx, c, s, ref); err != nil {
+				return "", err
+			}
+		}
+		c.accepts = append(c.accepts, b)
+	}
+	switch {
+	case taken == len(list):
+		return hold, nil
+	case !c.traded(list[taken].Date):
+		return splitWaits, nil
+	}
+	return splitMismatch, nil
+}
+
+// taken is how many of the splits list, whose first n have the ratio ratios[n] together, the prices since
+// the known price ref agree with.
+func (e *Engine) taken(ctx context.Context, c *splitCheck, list []Split, ratios []float64, ref splitMark) (int, error) {
 	// told reports whether the price is that of a symbol after the first n splits. One of a small ratio
 	// moves it less than a day may: it has to have traded since.
 	told := func(n int) bool {
@@ -401,32 +450,13 @@ func (e *Engine) judge(ctx context.Context, c *splitCheck) (hold string, err err
 		}
 		agree, err := e.candlesAgree(ctx, c.symbol, ref, ratios[n])
 		if err != nil {
-			return "", err
+			return 0, err
 		}
 		if agree {
 			taken = n
 		}
 	}
-	price := c.quote.Price
-	if !c.quoted {
-		price = ref.price / ratios[taken]
-	}
-	for i, s := range list[:taken] {
-		b := BookedSplit{Split: s, Effective: s.Date, FX: c.fx, PricedAt: c.now, Price: price * ratios[taken] / ratios[i+1]}
-		if taken == 1 {
-			if b.Effective, err = e.effective(ctx, c, s, ref); err != nil {
-				return "", err
-			}
-		}
-		c.accepts = append(c.accepts, b)
-	}
-	switch {
-	case taken == len(list):
-		return hold, nil
-	case !c.traded(list[taken].Date):
-		return splitWaits, nil
-	}
-	return splitMismatch, nil
+	return taken, nil
 }
 
 // effective is the trading day s counts from: its ex-date, or a later one the prices read since tell
@@ -522,7 +552,20 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 			return err
 		}
 		if len(c.accepts) > 0 {
-			switch err := e.ledger.bookSplits(ctx, c.accepts, now); {
+			standing, err := e.clearOrders(ctx, symbol)
+			if err != nil {
+				return err
+			}
+			if standing {
+				hold, c.accepts = splitWaits, nil
+			}
+		}
+		if len(c.accepts) > 0 {
+			_, _, released, err := e.releasedAt(ctx, c, c.accepts[0].Date)
+			if err != nil {
+				return err
+			}
+			switch err := e.ledger.bookSplits(ctx, c.accepts, released, now); {
 			case errors.Is(err, errOversold):
 				hold = splitMismatch
 			case err != nil:
@@ -560,7 +603,7 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 				// The broker's shares may show the split the price does.
 				c.awaits = v.ref.jump
 			}
-			if c.held <= 0 || c.heldBefore(dayAfter(v.ref.day)) > 0 {
+			if c.quoted && (c.held <= 0 || c.heldBefore(dayAfter(v.ref.day)) > 0) {
 				if w.raw == nil {
 					w.raw = map[string]Quote{}
 				}
@@ -609,6 +652,30 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 	return nil
 }
 
+// clearOrders reports whether an order of symbol is in flight in e's book or the one checked with it, one of the shares before a
+// split about to be booked, which must end first: its fill would count as the new shares of the same day. It
+// asks to cancel e's own. A stuck order is the owner's to end and counts as the shares of its day.
+func (e *Engine) clearOrders(ctx context.Context, symbol string) (standing bool, err error) {
+	for _, x := range []*Engine{e, e.trial, e.lead} {
+		if x == nil {
+			continue
+		}
+		all, err := x.ledger.OpenIntents(ctx)
+		if err != nil {
+			return false, err
+		}
+		open := slices.DeleteFunc(all, func(in Intent) bool { return in.Symbol != symbol || in.Broker != x.name || in.State == StateStuck })
+		standing = standing || len(open) > 0
+		if x != e || len(open) == 0 {
+			continue
+		}
+		if err := e.cancelOpen(ctx, open); err != nil {
+			return true, err
+		}
+	}
+	return standing, nil
+}
+
 // countSplits takes the booked splits this engine has not counted yet into what it keeps in shares (the
 // pins of adjust.go) and in prices (the strategies' inputs are read again), alerts them, and compares the
 // broker's shares of split symbols: at once after a new split and every inputsEvery while they differ.
@@ -647,7 +714,11 @@ func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []Booked
 		after := heldBy(replay(fills, nil, splitsBySymbol(booked, allDays)), s.Symbol)
 		log.Printf("trading: book %s: a split of a symbol is counted from %s on", e.ledger.book, s.Effective)
 		if before != 0 || after != 0 {
-			e.cfg.Alerts.splitBooked(s, before, after, now)
+			_, _, told, err := e.releasedAt(ctx, &splitCheck{symbol: s.Symbol, booked: withoutSplit(booked, s)}, s.Date)
+			if err != nil {
+				return err
+			}
+			e.cfg.Alerts.splitBooked(s, before, after, told, now)
 			if w.broker == nil {
 				w.broker = map[string]bool{}
 			}

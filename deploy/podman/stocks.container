@@ -26,6 +26,9 @@ Pull=never
 # directory is apps' alone), so the server takes the Tailscale-User-Login header from it and from
 # nothing else.
 Volume=%h/stocks/run:/run/stocks
+# The same directory has split.sock (STOCKS_SPLIT_SOCKET), over which `podman exec stocks /app/stocks split`
+# asks the running server about the symbols that may have split (docs/trading.md 8). The server closes a
+# connection of any account but its own, and tailscale serve is not pointed at it.
 # The local port serves the dashboard's summary card (GET /api/summary with its token) and nothing
 # else: no login is taken from a TCP connection. Loopback only. pasta leaves the host's loopback out of
 # reach; the LAN and the tailnet are closed by the apps-egress rule of the harness repository.
@@ -41,7 +44,7 @@ EnvironmentFile=%h/stocks/server.env
 # Set after server.env and taking precedence over it: the settings the system unit had in
 # Environment=, with the container's own paths. TZ: the system unit ran in the host's zone
 # (Asia/Seoul); the names of the daily backups and the log times are in local time.
-Environment=STOCKS_TAILNET_SOCKET=/run/stocks/stocks.sock STOCKS_ADDR=0.0.0.0:8092 STOCKS_DB=/data/stocks.db STOCKS_BACKUP_DIR=/data/backups STOCKS_WEB_DIR=/app/web/dist TZ=Asia/Seoul
+Environment=STOCKS_TAILNET_SOCKET=/run/stocks/stocks.sock STOCKS_SPLIT_SOCKET=/run/stocks/split.sock STOCKS_ADDR=0.0.0.0:8092 STOCKS_DB=/data/stocks.db STOCKS_BACKUP_DIR=/data/backups STOCKS_WEB_DIR=/app/web/dist TZ=Asia/Seoul
 
 ReadOnly=true
 DropCapability=ALL

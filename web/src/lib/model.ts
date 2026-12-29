@@ -519,7 +519,9 @@ export interface TradingAuditEntry {
   /**
    * mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }; release: { intent, sleeve, symbol, side,
    * currency, quantity, filled, avgPrice?, fx?, brokerOrderId?, ownOrders?, reason }, or of a sale the owner made in the
-   * app { handSale: true, symbol, currency, brokerOrderId, soldAt, filled, avgPrice, fx, sleeves, reason }.
+   * app { handSale: true, symbol, currency, brokerOrderId, soldAt, filled, avgPrice, fx, sleeves, reason }, or
+   * of a doubt whether a symbol split that the bot ended { by: 'bot', notSplit: true, doubt, symbol, currency, knownDay, known, price,
+   * reason, evidence } (actor auto).
    */
   detail: unknown;
 }

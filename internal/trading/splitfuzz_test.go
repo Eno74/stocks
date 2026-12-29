@@ -41,6 +41,8 @@ type course struct {
 	// appLate later or once no split is in doubt (0: none).
 	app     int
 	appLate time.Duration
+	// bot is how many checks after a doubt the bot tells that it is no split, right or wrong (0: never).
+	bot int
 }
 
 func (c course) base() float64 {
@@ -68,7 +70,9 @@ type coursesRun struct {
 	phase    [2][]int // of each book's symbol: 0 to buy, 1 bought, 2 to sell, 3 done
 	goal     [2][]float64
 	sold     [2][]bool // the sale in the app is booked
-	round    int       // book B's configured round
+	doubted  []int     // how many checks each symbol has been in doubt for
+	verdicts int
+	round    int // book B's configured round
 	roundAt  time.Time
 }
 
@@ -78,6 +82,7 @@ func newCoursesRun(t *testing.T, courses []course) *coursesRun {
 		r.want[b] = &fixedTargets{}
 		r.phase[b], r.goal[b], r.sold[b] = make([]int, len(courses)), make([]float64, len(courses)), make([]bool, len(courses))
 	}
+	r.doubted = make([]int, len(courses))
 	r.booksRig = newBooksRig(t, r.sleeves(0), r.sleeves(1), nil)
 	for i, c := range courses {
 		symbol := "ZZZZ"
@@ -281,24 +286,29 @@ func (r *coursesRun) sellInTheApp() {
 			}
 			quantity := math.Floor(shares / 4)
 			paid := r.count(fmt.Sprintf(`trade_dividends WHERE book = '%s' AND symbol = '%s'`, e.Book(), r.symbols[i])) > 0
-			if books, err := e.books(ctx); err != nil || quantity == 0 || books["core"].held(r.symbols[i]) < quantity || paid && c.app < c.dividend {
-				continue // the bot sold them since, or a distribution was booked, once, on the shares known then
+			if quantity == 0 || paid && c.app < c.dividend {
+				continue // a distribution is booked once, on the shares known then
+			}
+			splits, err := readSplits(ctx, r.db)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			sale := fill{sleeve: "core", symbol: r.symbols[i], side: SideSell, quantity: quantity, price: 1, fx: 1, at: at, day: tradingDay(at), placed: at, hand: true}
+			if replay(inOrder(append(fills, sale)), nil, splitsBySymbol(splits, allDays))["core"].oversold[r.symbols[i]] {
+				continue // the bot has sold them since
 			}
 			currency := map[string]string{"KR": "KRW", "US": "USD"}[c.market]
-			sale := Intent{ClientOrderID: fmt.Sprintf("hand:%s:%d", e.Book(), i), Sleeve: "core", Broker: BrokerPaper, Mode: ModePaper, Symbol: r.symbols[i],
+			in := Intent{ClientOrderID: fmt.Sprintf("hand:%s:%d", e.Book(), i), Sleeve: "core", Broker: BrokerPaper, Mode: ModePaper, Symbol: r.symbols[i],
 				Market: c.market, Currency: currency, Side: SideSell, OrderType: OrderMarket, Quantity: quantity, ExpectedAmount: 1, RiskPassed: true,
 				Risk: json.RawMessage(`{"hand":{"orderId":"made-up","filled":1}}`), BrokerOrderID: fmt.Sprintf("made-up-%s-%d", e.Book(), i), CreatedAt: at}
-			if err := e.ledger.bookHandSale(ctx, []Intent{sale}, c.prices[c.app][1]*c.base(), c.fx(),
+			if err := e.ledger.bookHandSale(ctx, []Intent{in}, c.prices[c.app][1]*c.base(), c.fx(),
 				AuditEntry{At: r.clock, Actor: webActor, Action: AuditRelease, Detail: json.RawMessage(`{}`)}); err != nil {
 				r.t.Fatal(err)
 			}
 			if _, err := r.db.Exec(`INSERT INTO paper_orders (client_order_id, symbol, market, currency, side, order_type, quantity, state,
-					avg_price, filled_at, created_at, book) VALUES (?, ?, ?, ?, 'sell', 'market', ?, 'filled', ?, ?, ?, ?)`, sale.ClientOrderID,
-				sale.Symbol, c.market, currency, quantity, c.prices[c.app][1]*c.base(), at.UnixMilli(), at.UnixMilli(), e.Book()); err != nil {
+					avg_price, filled_at, created_at, book) VALUES (?, ?, ?, ?, 'sell', 'market', ?, 'filled', ?, ?, ?, ?)`, in.ClientOrderID,
+				in.Symbol, c.market, currency, quantity, c.prices[c.app][1]*c.base(), at.UnixMilli(), at.UnixMilli(), e.Book()); err != nil {
 				r.t.Fatal(err)
-			}
-			if books, err := e.books(ctx); err != nil || books["core"].oversold[r.symbols[i]] {
-				r.t.Fatalf("book %s: %g of %g shares sold in the app are too many (%v)", e.Book(), quantity, shares, err)
 			}
 			e.unmeasured = append(e.unmeasured, handDay{r.symbols[i], tradingDay(at)})
 			if err := e.measureHands(ctx, r.clock); err != nil {
@@ -320,6 +330,39 @@ func (r *coursesRun) check(now time.Time) {
 		r.t.Fatalf("%s: %v", now, err)
 	}
 	r.sellInTheApp()
+	r.askTheBot()
+}
+
+// askTheBot takes the bot's verdicts that are due.
+func (r *coursesRun) askTheBot() {
+	r.t.Helper()
+	if !slices.ContainsFunc(r.courses, func(c course) bool { return c.bot > 0 }) {
+		return
+	}
+	doubts, err := r.e.Doubts(context.Background())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for i, symbol := range r.symbols {
+		k := slices.IndexFunc(doubts, func(d DoubtView) bool { return d.Symbol == symbol && d.Releasable })
+		if k < 0 {
+			r.doubted[i] = 0
+			continue
+		}
+		if r.doubted[i]++; r.courses[i].bot == 0 || r.doubted[i] < r.courses[i].bot {
+			continue
+		}
+		if _, err := r.e.NotASplit(context.Background(), Verdict{Symbol: symbol, Doubt: doubts[k].Doubt, Reason: "made up",
+			Evidence: []string{"https://example.com/none"}}); err != nil {
+			r.t.Fatalf("%s: a verdict the list allows: %v", r.clock, err)
+		}
+		r.verdicts++
+		for _, e := range []*Engine{r.e, r.b} {
+			if e.waitsOnSplit(symbol) {
+				r.t.Fatalf("book %s still waits after the verdict", e.Book())
+			}
+		}
+	}
 }
 
 // moments are the times of day of the checks: around 07:00, KRX's open, middle and close, the bars of the
@@ -392,6 +435,9 @@ func (r *coursesRun) undone(i int, f courseFill) bool {
 		r.symbols[i], f.at.UnixMilli())) > 0 {
 		return false
 	}
+	if r.count(fmt.Sprintf(`trade_split_doubts WHERE symbol = '%s' AND outcome = 'released' AND closed_at <= %d`, r.symbols[i], f.at.UnixMilli())) > 0 {
+		return false // the bot was wrong, which the data mends
+	}
 	for _, p := range c.prices[:c.split] {
 		if math.Abs(math.Log(f.won/f.shares/c.fx()/(p[2]*c.base()))) < math.Log(1.45) {
 			return true
@@ -438,7 +484,7 @@ func (r *coursesRun) verify() (wrong []string) {
 		if len(bought) != len(r.courses) {
 			st, err := NewBookLedger(r.db, book).State(context.Background())
 			if refused := r.count(`trade_intents WHERE state = 'rejected' AND side = 'buy' AND book = '` + string(book) + `'`); err != nil ||
-				st.Halt == HaltActive && refused == 0 {
+				st.Halt == HaltActive && refused == 0 && (b == 0 || r.round == 0 || !r.roundAt.IsZero()) { // a round waits while book A is halted
 				fail("bought %v only: %+v, %v", bought, st, err)
 			}
 		}
@@ -491,16 +537,21 @@ func (r *coursesRun) verify() (wrong []string) {
 					if f.side == SideBuy {
 						shares, cost = shares+f.shares, cost+f.won
 					} else {
-						part := cost / shares * f.shares
-						if f.booked == row.Date {
-							realized += f.won - part
+						// Sold on the count before a split the bot had told to be none, it was no more than there were.
+						sold := min(f.shares, shares)
+						if sold <= 0 {
+							continue
 						}
-						shares, cost = shares-f.shares, cost-part
+						part := cost / shares * sold
+						if f.booked == row.Date {
+							realized += f.won*sold/f.shares - part
+						}
+						shares, cost = shares-sold, cost-part
 					}
 					if c.dividend > 0 && f.day < r.dates[i][c.dividend] {
 						before = shares
 						if c.split > 0 && c.split < c.dividend && !seen {
-							before *= c.ratio
+							before = math.Floor(before*c.ratio + 1e-9)
 						}
 					}
 				}
@@ -583,6 +634,10 @@ var namedCourses = []struct {
 	restarts int    // a restart before every nth check (0: none)
 	round    string // when book B's next round is configured ("": never)
 }{
+	{"the bot tells a fall", course{prices: [][3]float64{{1, 1, 1}, {0.6, 0.6, 0.6}, {0.6, 0.6, 0.6}, {0.6, 0.6, 0.6}},
+		toss: []int{0, 3, 2, 1}, yahoo: []int{0, 3, 2, 1}, bot: 3}, 4, ""},
+	{"the bot takes a 2:1 split for a fall, its data comes two days later", course{prices: [][3]float64{{1, 1, 1}, {0.5, 0.5, 0.51}, {0.5, 0.49, 0.5},
+		{0.5, 0.5, 0.5}}, toss: []int{0, 3, 3, 2}, yahoo: []int{0, 3, 3, 2}, split: 1, ratio: 2, data: 48 * time.Hour, bot: 2, dividend: 0}, 4, ""},
 	{"book B's round ends while a fall is in doubt", course{prices: [][3]float64{{1, 1, 1}, {0.6, 0.6, 0.6}, {0.6, 0.6, 0.6}, {0.6, 0.6, 0.6}},
 		toss: []int{0, 1, 0, 0}, yahoo: []int{0, 1, 0, 0}}, 0, "2026-12-23 07:01"},
 	{"a distribution paid while a split is in doubt", course{prices: [][3]float64{{1, 1, 1}, {1, 1, 1}, {0.6, 0.6, 0.6}, {0.2, 0.2, 0.2},
@@ -666,6 +721,9 @@ func randomCourse(r *rand.Rand, market string) course {
 	if r.IntN(3) == 0 {
 		c.app, c.appLate = 1+r.IntN(6), time.Duration(r.IntN(80))*time.Hour
 	}
+	if r.IntN(2) == 0 {
+		c.bot = 1 + r.IntN(12)
+	}
 	last := 1.0
 	late := func(of []int) int {
 		days := []int{0, 0, 0, 1, 2, 3}[r.IntN(6)]
@@ -713,12 +771,14 @@ func TestDaysOfRandomCourses(t *testing.T) {
 			t.Parallel()
 			r := rand.New(rand.NewPCG(uint64(seed), 1))
 			run := newCoursesRun(t, []course{randomCourse(r, "KR"), randomCourse(r, "US")})
+			t.Logf("%+v", run.courses)
 			round := ""
 			if r.IntN(4) == 0 {
 				round = fmt.Sprintf("2026-12-%d 07:01", 23+r.IntN(2))
 			}
 			every := r.IntN(8)
 			run.live(func() bool { return every > 0 && r.IntN(every) == 0 }, round)
+			t.Logf("%d verdicts", run.verdicts)
 			if wrong := run.verify(); len(wrong) > 0 {
 				t.Errorf("%s\n%+v\nround %q, restarts 1/%d", strings.Join(wrong, "\n"), run.courses, round, every)
 			}

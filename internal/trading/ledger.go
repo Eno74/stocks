@@ -95,12 +95,14 @@ const (
 type AuditAction string
 
 const (
-	AuditMode    AuditAction = "mode"
-	AuditLimit   AuditAction = "limit"
-	AuditHalt    AuditAction = "halt"
-	AuditReduce  AuditAction = "reduce"
-	AuditResume  AuditAction = "resume"
-	AuditRelease AuditAction = "release" // a stuck symbol cleared, or a sale made in the app booked, by the owner
+	AuditMode   AuditAction = "mode"
+	AuditLimit  AuditAction = "limit"
+	AuditHalt   AuditAction = "halt"
+	AuditReduce AuditAction = "reduce"
+	AuditResume AuditAction = "resume"
+	// AuditRelease is a stuck symbol cleared, or a sale made in the app booked, by the owner, or a doubt
+	// whether a symbol split ended by the bot (doubts.go: ActorAuto, by "bot" in the detail).
+	AuditRelease AuditAction = "release"
 )
 
 // TargetKind is the unit of a signal's target.

@@ -2,8 +2,9 @@
 // /api/trading/* with the trading engine (paper, or live behind its locks), and the built page.
 // `server backtest ...` runs the grade backtest over a database file instead (with -strategy, the
 // trading strategies' backtest), `server synthetic ...` writes that backtest's stand-in histories to a
-// file, `server replay ...` runs the trading engine's decision records of a database file again, and
-// `server import ...` copies the stock data of a dashboard backup into a stocks database.
+// file, `server replay ...` runs the trading engine's decision records of a database file again,
+// `server import ...` copies the stock data of a dashboard backup into a stocks database, and
+// `server split ...` asks the running server about the symbols that may have split (split.go).
 package main
 
 import (
@@ -175,6 +176,10 @@ func main() {
 		}
 		return
 	}
+	// `split` lists or ends the doubts of the running server and exits; it opens no database.
+	if len(os.Args) > 1 && os.Args[1] == "split" {
+		os.Exit(runSplit(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if err := run(); err != nil {
 		log.Fatalf("stocks: %v", err)
 	}
@@ -223,7 +228,9 @@ func run() error {
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
 	hook := reviewHook(os.Getenv("STOCKS_PUBLIC_URL"))
+	hookSplits := splitHook()
 	engine, alerts, selector, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"), hook)
+	engine.TellSplits(hookSplits)
 	holidays := marketCalendar(db, clients.toss, alerts)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -245,6 +252,7 @@ func run() error {
 		go alerts.Run(ctx)
 	}
 	if runEngine {
+		go hookSplits.Run(ctx)
 		go engine.Run(ctx)
 		if selector != nil {
 			go selector.Run(ctx)
@@ -276,6 +284,15 @@ func run() error {
 		servers = append(servers, newHTTPServer(s.routes()))
 		listeners = append(listeners, tailnet)
 		log.Print("listening on STOCKS_TAILNET_SOCKET for tailscale serve")
+	}
+	if path := os.Getenv(splitSocketEnv); path != "" && engine != nil {
+		// Without it the bot ends no doubt, and the daily bars or the splits' data do as ever.
+		if splits, err := listenSplits(path, socket); err != nil {
+			log.Printf("%s: %v: `split` does not answer", splitSocketEnv, err)
+		} else {
+			servers, listeners = append(servers, newHTTPServer(api.SplitRoutes())), append(listeners, splits)
+			log.Printf("listening on %s for `split`", splitSocketEnv)
+		}
 	}
 	served := make(chan error, len(servers))
 	for i, srv := range servers {

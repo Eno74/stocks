@@ -125,13 +125,17 @@ func (p *positions) apply(f fill) {
 	p.sell(f.symbol, l, f.quantity, f.price*f.fx, tradingDay(f.at))
 }
 
-// sell takes quantity shares out of l, the lot of symbol, at price won each, their profit realized on day.
+// sell takes quantity shares out of l, the lot of symbol, at price won each, their profit realized on day. A
+// sale of more than there are sold what there was.
 func (p *positions) sell(symbol string, l *lot, quantity, price float64, day string) {
 	if quantity > l.qty {
 		if p.oversold == nil {
 			p.oversold = map[string]bool{}
 		}
 		p.oversold[symbol] = true
+		if quantity = l.qty; quantity <= 0 {
+			return
+		}
 	}
 	share, local := l.cost/l.qty, l.avg()
 	p.realized[day] += (price - share) * quantity
