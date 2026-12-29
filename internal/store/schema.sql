@@ -1043,6 +1043,29 @@ CREATE TABLE IF NOT EXISTS trade_marks (
   PRIMARY KEY (symbol, day)
 ) STRICT, WITHOUT ROWID;
 
+-- The doubts whether a symbol split (internal/trading/doubts.go), for the bot that looks into them, over all
+-- books: one row from the check that holds the symbol's orders until the one that does not, or for another
+-- reason. why: the price jumped without data ('missing'), the data disagrees ('mismatch') or the broker counts
+-- other shares ('broker'). For 'missing', ref_day and ref_price are the known price (trade_marks) that price,
+-- the first one in doubt, is jump away from. outcome: a split was booked ('split'), the bot told it was none
+-- ('released'), another doubt took its place ('replaced') or anything else ended it ('cleared'). Times: Unix ms.
+CREATE TABLE IF NOT EXISTS trade_split_doubts (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol    TEXT    NOT NULL CHECK (symbol <> ''),
+  why       TEXT    NOT NULL CHECK (why IN ('missing', 'mismatch', 'broker')),
+  ref_day   TEXT,
+  ref_price REAL    CHECK (ref_price > 0),
+  jump      REAL    CHECK (jump > 0),
+  price     REAL    CHECK (price > 0),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  outcome   TEXT    CHECK (outcome IN ('split', 'released', 'replaced', 'cleared')),
+  CHECK ((closed_at IS NULL) = (outcome IS NULL)),
+  CHECK (why <> 'missing' OR ref_day IS NOT NULL AND ref_price IS NOT NULL AND jump IS NOT NULL AND price IS NOT NULL)
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS trade_split_doubts_open ON trade_split_doubts (symbol) WHERE closed_at IS NULL;
+
 -- The days that ended with a symbol's price in doubt (internal/trading/marks.go): the row of
 -- trade_positions_daily has read_price, the price read, as its close, and trade_pnl_daily counts held_price,
 -- the known price before the jump, in its place. A symbol a stop sold during the doubt has a row too.

@@ -307,6 +307,9 @@ it('reads the audit rows', () => {
   expect(auditText({ id: 7, at: '', actor: 'web', action: 'release', detail: { handSale: true, symbol: 'ACM1', currency: 'USD', avgPrice: 41.2,
     sleeves: [{ sleeve: 'core', quantity: 20 }, { sleeve: 'drift', quantity: 0.5 }], reason: '직접 팜' } }))
     .toEqual({ title: '앱에서 판 주식 적기', change: 'ACM1 core −20주 · drift −0.5주 @ $41.20', reason: '직접 팜' });
+  expect(auditText({ id: 8, at: '', actor: 'auto', action: 'release', detail: { by: 'bot', notSplit: true, doubt: 3, symbol: 'ACM1', currency: 'USD',
+    knownDay: '2026-12-21', known: 41.2, price: 20.5, reason: '공시에 분할이 없음', evidence: ['https://example.com/1'] } }))
+    .toEqual({ title: '분할 아님으로 풀기(봇)', change: 'ACM1 $41.20 → $20.50', reason: '공시에 분할이 없음 · https://example.com/1' });
 });
 
 it('spans the days up to today', () => {

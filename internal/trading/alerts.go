@@ -311,9 +311,9 @@ func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
 
 // splitHeldText is why a symbol's orders wait for a split, for the alert.
 var splitHeldText = map[string]string{
-	splitMissing:  "가격이 앞 장에서 분할·병합만큼 크게 뛰었는데 분할 자료가 없습니다. 자료가 들어오거나 실제 가격 변동으로 확인될 때까지 평가에는 뛰기 전 가격을 씁니다.",
-	splitMismatch: "들어온 분할·병합 자료가 가격이나 원장과 맞지 않습니다.",
-	splitBroker:   "분할·병합으로 보이는 만큼 증권사의 보유 수량이 원장과 다릅니다. 수량이 맞으면 풀립니다.",
+	splitMissing:  "가격이 앞 장에서 분할·병합만큼 크게 뛰었는데 분할 자료가 없습니다. 봇이 분할 여부를 조사해 분할이 아니면 풉니다. 그 전에 분할 자료나 일봉이 들어오면 저절로 풀립니다. 그때까지 평가에는 뛰기 전 가격을 씁니다.",
+	splitMismatch: "들어온 분할·병합 자료가 가격이나 원장과 맞지 않습니다. 봇은 풀 수 없고, 자료나 가격이 맞으면 풀립니다.",
+	splitBroker:   "분할·병합으로 보이는 만큼 증권사의 보유 수량이 원장과 다릅니다. 봇은 풀 수 없고, 수량이 맞으면 풀립니다.",
 }
 
 // splitHeld alerts that symbol's orders are blocked until its split is told: why is the reason
@@ -328,15 +328,28 @@ func (a *Alerts) splitCleared(symbol string, now time.Time) {
 	a.send("종목 주문 금지 해제(액면분할·병합)", "**"+stockMark(symbol)+"**: 확인이 끝나 다시 주문할 수 있습니다.", colorResume, now, false)
 }
 
-// splitBooked alerts that the ledger counts s: its holding of before shares is after shares.
-func (a *Alerts) splitBooked(s BookedSplit, before, after float64, now time.Time) {
+// splitReleased alerts that the bot told that the jump of symbol's price from ref to price is no split, and
+// why: its reason and the links it found.
+func (a *Alerts) splitReleased(symbol, currency string, ref, price float64, reason string, evidence []string, now time.Time) {
+	a.send("종목 주문 금지 해제(봇 조사: 분할 아님)", fmt.Sprintf("**%s**: %s에서 %s(으)로 뛴 것을 봇이 조사해 액면분할·병합이 아니라고 보고 풀었습니다. "+
+		"손익은 읽은 가격으로 셉니다. 정지 상태는 바꾸지 않았고 손실 한도는 다음 확인부터 규칙대로 봅니다. 나중에 분할 자료가 들어오면 자료대로 바로잡고 알립니다.\n사유: %s\n근거: %s",
+		stockMark(symbol), priceText(ref, currency), priceText(price, currency), reason, strings.Join(evidence, "\n")), colorResume, now, false)
+}
+
+// splitBooked alerts that the ledger counts s: its holding of before shares is after shares. released says
+// that the bot had told it was no split.
+func (a *Alerts) splitBooked(s BookedSplit, before, after float64, released bool, now time.Time) {
 	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	name := "액면분할"
 	if s.ratio() < 1 {
 		name = "액면병합"
 	}
-	a.send(name+" 반영", fmt.Sprintf("**%s**: %s일부터 %s주가 %s주입니다. 원장의 보유를 %s주에서 %s주로 셉니다(1주 미만은 현금).", stockMark(s.Symbol),
-		s.Effective, number(s.Denominator), number(s.Numerator), number(before), number(after)), colorResume, now, false)
+	text := fmt.Sprintf("**%s**: %s일부터 %s주가 %s주입니다. 원장의 보유를 %s주에서 %s주로 셉니다(1주 미만은 현금).", stockMark(s.Symbol),
+		s.Effective, number(s.Denominator), number(s.Numerator), number(before), number(after))
+	if released {
+		text += "\n봇이 분할이 아니라고 보고 풀었던 종목입니다. 분할 자료를 따라 수량과 그 뒤의 손익을 다시 계산했습니다."
+	}
+	a.send(name+" 반영", text, colorResume, now, false)
 }
 
 // buysHeld alerts that market's buys are held for reason ("sidecar", "unknown"), or no longer ("").

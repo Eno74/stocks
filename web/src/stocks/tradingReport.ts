@@ -555,6 +555,12 @@ export function auditText(e: TradingAuditEntry): { title: string; change: string
       : (s: Record<string, unknown>) => HALT_WORD[String(s.halt)] ?? String(s.halt);
     change = `${word(from)} → ${word(to)}`;
   }
+  if (e.action === 'release' && d.notSplit === true) {
+    const currency = d.currency === 'USD' ? 'USD' : 'KRW';
+    const links = Array.isArray(d.evidence) ? d.evidence.filter((x) => typeof x === 'string') : [];
+    return { title: '분할 아님으로 풀기(봇)', change: `${String(d.symbol)} ${priceText(Number(d.known), currency)} → ${priceText(Number(d.price), currency)}`,
+      reason: [typeof d.reason === 'string' ? d.reason : '', ...links].filter((x) => x !== '').join(' · ') };
+  }
   if (e.action === 'release' && d.handSale === true) {
     const parts = (Array.isArray(d.sleeves) ? d.sleeves : []) as { sleeve: string; quantity: number }[];
     return { title: '앱에서 판 주식 적기', reason: typeof d.reason === 'string' ? d.reason : '',
