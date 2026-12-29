@@ -942,7 +942,7 @@ function StrategyHelpButton({ strategy }: { strategy: string }) {
 // ---- 주문 내역·로그 ----
 
 const SPANS = [7, 30, 90] as const;
-const OUTCOMES: readonly Outcome[] = ['filled', 'open', 'canceled', 'risk', 'book', 'broker', 'unknown'];
+const OUTCOMES: readonly Outcome[] = ['filled', 'hand', 'open', 'canceled', 'risk', 'book', 'broker', 'unknown'];
 
 function OrdersView({ status }: { status: TradingStatus }) {
   const [days, setDays] = useEntryState<(typeof SPANS)[number]>('days', 7);
@@ -1060,7 +1060,7 @@ function IntentItem({ intent, names, open, onFold }: {
           </span>
           <span className="stocks-sub">{intent.sleeve}</span>
           <span className={`trading-outcome is-${outcome}`}>{OUTCOME_LABEL[outcome]}
-            {outcome === 'filled' || intent.filledQuantity === 0 ? '' : ` · ${formatFixed(intent.filledQuantity, 0)}주 체결`}</span>
+            {outcome === 'filled' || outcome === 'hand' || intent.filledQuantity === 0 ? '' : ` · ${formatFixed(intent.filledQuantity, 0)}주 체결`}</span>
         </summary>
         <ol className="trading-steps">
           {timeline(intent).map((step) => (

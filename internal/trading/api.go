@@ -37,7 +37,8 @@ var limitOrder = []string{LimitCapitalKRW, LimitOrderAmountKRW, LimitPositionWei
 // holdings and profit, the owner's halt, resume and release of a stuck order, the ledger's log and the
 // risk limits, which the owner may only tighten. It reads the ledger and the engine's latest quotes;
 // nothing it serves calls a broker but GET /api/trading/account, which reads the real account's holdings
-// (account.go), and POST /api/trading/release, which reads the engine's broker (release.go).
+// (account.go), and /api/trading/release and /api/trading/hand-sales, which read the engine's broker
+// (release.go, hands.go).
 type API struct {
 	ledger *Ledger
 	engine *Engine // nil while trading is off in this process
@@ -74,7 +75,10 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("POST /api/trading/halt", authed(a.postHalt))
 	mux.HandleFunc("POST /api/trading/resume", authed(a.postResume))
 	mux.HandleFunc("POST /api/trading/live", authed(a.postLive))
+	mux.HandleFunc("GET /api/trading/release", authed(a.getRelease))
 	mux.HandleFunc("POST /api/trading/release", authed(a.postRelease))
+	mux.HandleFunc("GET /api/trading/hand-sales", authed(a.getHandSales))
+	mux.HandleFunc("POST /api/trading/hand-sales", authed(a.postHandSale))
 	mux.HandleFunc("GET /api/trading/intents", authed(a.getIntents))
 	mux.HandleFunc("GET /api/trading/signals", authed(a.getSignals))
 	mux.HandleFunc("GET /api/trading/pnl", authed(a.getPnL))
@@ -654,15 +658,79 @@ func (a *API) postLive(w http.ResponseWriter, r *http.Request, uid int64) {
 	}
 }
 
+// writeRefusal answers err of a comparison with the broker: a refusal in the owner's language, as the panel
+// shows it, or an internal error of what.
+func writeRefusal(w http.ResponseWriter, what string, err error) {
+	var refused *releaseRefusal
+	if errors.As(err, &refused) {
+		http.Error(w, refused.text, refused.status)
+		return
+	}
+	shared.InternalError(w, what, err)
+}
+
+// engineOr503 is the engine; without one it answers so and is nil.
+func (a *API) engineOr503(w http.ResponseWriter) *Engine {
+	if a.engine == nil {
+		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
+	}
+	return a.engine
+}
+
+// brokerOrderJSON is an ended order at the broker the ledger does not know: at is when it filled, or was
+// ordered.
+type brokerOrderJSON struct {
+	ID             string  `json:"id"`
+	At             *string `json:"at"`
+	Quantity       float64 `json:"quantity"`
+	FilledQuantity float64 `json:"filledQuantity"`
+	AvgPrice       float64 `json:"avgPrice"`
+}
+
+func brokerOrderOut(o OrderStatus) brokerOrderJSON {
+	return brokerOrderJSON{ID: o.ID, At: stamp(soldAt(o)), Quantity: o.Quantity, FilledQuantity: o.FilledQuantity, AvgPrice: o.AvgPrice}
+}
+
+// getRelease is the broker's orders the stuck order intentId may be, or is not (Engine.ReleaseOrders).
+func (a *API) getRelease(w http.ResponseWriter, r *http.Request, _ int64) {
+	id, err := strconv.ParseInt(r.URL.Query().Get("intentId"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "bad intentId", http.StatusBadRequest)
+		return
+	}
+	e := a.engineOr503(w)
+	if e == nil {
+		return
+	}
+	orders, err := e.ReleaseOrders(r.Context(), id, a.now())
+	if err != nil {
+		writeRefusal(w, "read the orders of a stuck order", err)
+		return
+	}
+	type orderJSON struct {
+		brokerOrderJSON
+		Maybe bool   `json:"maybe"`
+		Why   string `json:"why"`
+	}
+	out := struct {
+		Orders []orderJSON `json:"orders"`
+	}{[]orderJSON{}}
+	for _, o := range orders {
+		out.Orders = append(out.Orders, orderJSON{brokerOrderOut(o.Order), o.Maybe, o.Why})
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
 // postRelease ends a stuck order with the outcome the owner read in the broker's app (Engine.Release),
-// under the confirmation a resume needs. A refusal is in the owner's language: the panel shows it as it
-// is. FilledQuantity has to be there: left out, it does not say that nothing filled.
+// under the confirmation a resume needs. FilledQuantity has to be there: left out, it does not say that
+// nothing filled.
 func (a *API) postRelease(w http.ResponseWriter, r *http.Request, uid int64) {
 	var in struct {
 		IntentID       int64    `json:"intentId"`
 		FilledQuantity *float64 `json:"filledQuantity"`
 		AvgPrice       float64  `json:"avgPrice"`
 		FX             float64  `json:"fx"`
+		OwnOrders      []string `json:"ownOrders"`
 		Reason         string   `json:"reason"`
 		Confirm        bool     `json:"confirm"`
 	}
@@ -674,23 +742,99 @@ func (a *API) postRelease(w http.ResponseWriter, r *http.Request, uid int64) {
 		http.Error(w, "releasing an order needs the owner's confirmation and a reason", http.StatusBadRequest)
 		return
 	}
-	if a.engine == nil {
-		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
+	e := a.engineOr503(w)
+	if e == nil {
 		return
 	}
-	out, err := a.engine.Release(r.Context(), ReleaseRequest{Actor: a.actor(r, uid), IntentID: in.IntentID, Filled: *in.FilledQuantity,
-		AvgPrice: in.AvgPrice, FX: in.FX, Reason: in.Reason, Confirmed: true}, a.now())
-	var refused *releaseRefusal
-	switch {
-	case errors.As(err, &refused):
-		http.Error(w, refused.text, refused.status)
-	case err != nil:
-		shared.InternalError(w, "release a stuck order", err)
-	default:
-		shared.WriteJSON(w, http.StatusOK, struct {
-			Intent intentJSON `json:"intent"`
-		}{intentOut(out, *in.FilledQuantity)})
+	out, short, err := e.Release(r.Context(), ReleaseRequest{Actor: a.actor(r, uid), IntentID: in.IntentID, Filled: *in.FilledQuantity,
+		AvgPrice: in.AvgPrice, FX: in.FX, Own: in.OwnOrders, Reason: in.Reason, Confirmed: true}, a.now())
+	if err != nil {
+		writeRefusal(w, "release a stuck order", err)
+		return
 	}
+	shared.WriteJSON(w, http.StatusOK, struct {
+		Intent intentJSON `json:"intent"`
+		// Short: shares the owner sold in the app are still to be booked (POST /api/trading/hand-sales).
+		Short bool `json:"short"`
+	}{intentOut(out, *in.FilledQuantity), short})
+}
+
+type handSaleJSON struct {
+	brokerOrderJSON
+	Sleeves []HandPart `json:"sleeves"`
+}
+
+type handSymbolJSON struct {
+	Symbol      string         `json:"symbol"`
+	Market      string         `json:"market"`
+	Currency    string         `json:"currency"`
+	Ledger      float64        `json:"ledger"`
+	Broker      float64        `json:"broker"`
+	Short       float64        `json:"short"`
+	Unexplained float64        `json:"unexplained"`
+	Sleeves     []HandPart     `json:"sleeves"`
+	Orders      []handSaleJSON `json:"orders"`
+	Blocked     string         `json:"blocked"`
+}
+
+// getHandSales is the symbols the broker holds fewer shares of than the ledger, with the sales it may be by
+// (Engine.HandSales).
+func (a *API) getHandSales(w http.ResponseWriter, r *http.Request, _ int64) {
+	e := a.engineOr503(w)
+	if e == nil {
+		return
+	}
+	list, err := e.HandSales(r.Context(), a.now())
+	if err != nil {
+		writeRefusal(w, "compare the holdings", err)
+		return
+	}
+	out := struct {
+		Symbols []handSymbolJSON `json:"symbols"`
+	}{[]handSymbolJSON{}}
+	parts := func(ps []HandPart) []HandPart { return append([]HandPart{}, ps...) }
+	for _, s := range list {
+		j := handSymbolJSON{Symbol: s.Symbol, Market: s.Market, Currency: s.Currency, Ledger: s.Ledger, Broker: s.Broker, Short: s.Short,
+			Unexplained: s.Unexplained, Sleeves: parts(s.Sleeves), Orders: []handSaleJSON{}, Blocked: s.Blocked}
+		for _, o := range s.Sales {
+			j.Orders = append(j.Orders, handSaleJSON{brokerOrderOut(o.Order), parts(o.Parts)})
+		}
+		out.Symbols = append(out.Symbols, j)
+	}
+	shared.WriteJSON(w, http.StatusOK, out)
+}
+
+// postHandSale books a sale the owner made in the broker's app (Engine.BookHandSale), under the
+// confirmation a resume needs. Sleeves is what the page showed it to take from each.
+func (a *API) postHandSale(w http.ResponseWriter, r *http.Request, uid int64) {
+	var in struct {
+		Symbol  string     `json:"symbol"`
+		OrderID string     `json:"orderId"`
+		Sleeves []HandPart `json:"sleeves"`
+		FX      float64    `json:"fx"`
+		Reason  string     `json:"reason"`
+		Confirm bool       `json:"confirm"`
+	}
+	if !decodeBody(w, r, &in) || in.Symbol == "" || in.OrderID == "" || len(in.Sleeves) == 0 || utf8.RuneCountInString(in.Reason) > maxReason {
+		http.Error(w, "bad hand sale request", http.StatusBadRequest)
+		return
+	}
+	if !(confirmBody{Reason: in.Reason, Confirm: in.Confirm}).confirmed() {
+		http.Error(w, "booking a sale needs the owner's confirmation and a reason", http.StatusBadRequest)
+		return
+	}
+	e := a.engineOr503(w)
+	if e == nil {
+		return
+	}
+	if err := e.BookHandSale(r.Context(), HandSaleRequest{Actor: a.actor(r, uid), Symbol: in.Symbol, OrderID: in.OrderID, Parts: in.Sleeves,
+		FX: in.FX, Reason: in.Reason, Confirmed: true}, a.now()); err != nil {
+		writeRefusal(w, "book a sale made in the app", err)
+		return
+	}
+	shared.WriteJSON(w, http.StatusOK, struct {
+		Reconciled bool `json:"reconciled"`
+	}{e.Reconciled()})
 }
 
 // ---- the log ----

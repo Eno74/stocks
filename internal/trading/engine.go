@@ -266,6 +266,10 @@ type Engine struct {
 
 	splits splitWatch // the splits of the symbols held (splits.go)
 
+	// The sales the owner made in the app (hands.go).
+	unmeasured []handDay // booked late, the days since them not measured anew yet
+	handsRead  bool      // the ones booked before the start are in unmeasured
+
 	// The broker stops (stops.go).
 	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
@@ -635,6 +639,9 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 	}
 	books, err := e.books(ctx)
 	if err != nil {
+		return err
+	}
+	if err := e.measureHands(ctx, now); err != nil {
 		return err
 	}
 	e.compose(ctx, now, books)
@@ -2359,6 +2366,8 @@ func (p plan) target(t Target) (TargetRecord, time.Time) {
 	if o.Quantity < 0 {
 		o.Side, o.Quantity = SideSell, -o.Quantity
 	}
+	// A part of a share the owner sold in the app leaves a part held.
+	o.Quantity = math.Floor(o.Quantity + 1e-9)
 	if most, ok := orderShares(p.limits, p.account, q.Price*fx); ok && most >= 1 && o.Quantity > most {
 		o.Quantity = most
 	}

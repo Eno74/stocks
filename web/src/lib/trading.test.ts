@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TradingStatus } from './model.ts';
 import {
+  bookHandSale,
+  getHandSales,
+  getReleaseOrders,
   getTradingAccount,
   getTradingLog,
   getTradingPerformance,
@@ -127,12 +130,32 @@ describe('trading requests', () => {
   });
 
   it('releases a stuck order with the outcome, the reason and the confirmation', async () => {
-    const calls = server(() => Response.json({ intent: { id: 3, state: 'canceled' } }));
-    await releaseOrder(3, { filledQuantity: 8, avgPrice: 10.25, fx: 1_390 }, '앱에서 확인');
+    const calls = server(() => Response.json({ intent: { id: 3, state: 'canceled' }, short: true }));
+    expect(await releaseOrder(3, { filledQuantity: 8, avgPrice: 10.25, fx: 1_390, ownOrders: ['x-1'] }, '앱에서 확인')).toEqual({ short: true });
     expect(calls[0]?.path).toBe('/api/trading/release');
     expect(calls[0]?.init?.method).toBe('POST');
     expect(JSON.parse(String(calls[0]?.init?.body)))
-      .toEqual({ intentId: 3, filledQuantity: 8, avgPrice: 10.25, fx: 1_390, reason: '앱에서 확인', confirm: true });
+      .toEqual({ intentId: 3, filledQuantity: 8, avgPrice: 10.25, fx: 1_390, ownOrders: ['x-1'], reason: '앱에서 확인', confirm: true });
+  });
+
+  it('reads the broker’s orders beside a stuck one and the sales made in the app', async () => {
+    const order = { id: 'x-1', at: '2026-12-21T02:00:00Z', quantity: 20, filledQuantity: 20, avgPrice: 9_000 };
+    const calls = server(() => Response.json({ orders: [{ ...order, maybe: false, why: 'price' }] }));
+    expect((await getReleaseOrders(3))[0]?.why).toBe('price');
+    expect(calls[0]?.path).toBe('/api/trading/release?intentId=3');
+    server(() => Response.json({ orders: [order] }));
+    await expect(getReleaseOrders(3)).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+    const sleeves = [{ sleeve: 'core', quantity: 20 }];
+    const symbol = { symbol: '0DTF04', market: 'KR', currency: 'KRW', ledger: 20, broker: 0, short: 20, unexplained: 0, sleeves,
+      orders: [{ ...order, sleeves }], blocked: '' };
+    server(() => Response.json({ symbols: [symbol] }));
+    expect((await getHandSales())[0]?.orders[0]?.sleeves).toEqual(sleeves);
+    server(() => Response.json({ symbols: [{ ...symbol, orders: [order] }] }));
+    await expect(getHandSales()).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
+    const sent = server(() => Response.json({ reconciled: false }));
+    expect(await bookHandSale({ symbol: '0DTF04', orderId: 'x-1', sleeves }, '직접 팜')).toEqual({ reconciled: false });
+    expect(sent[0]?.path).toBe('/api/trading/hand-sales');
+    expect(JSON.parse(String(sent[0]?.init?.body))).toEqual({ symbol: '0DTF04', orderId: 'x-1', sleeves, reason: '직접 팜', confirm: true });
   });
 
   it('shows the server’s own words for a release it refused', async () => {

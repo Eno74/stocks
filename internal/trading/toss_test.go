@@ -168,7 +168,7 @@ func TestTossBrokerReadsOrderStates(t *testing.T) {
 	fake.SetStatus(id, toss.StatusPending, true)
 	fake.Fill(id, 5, 9_990)
 	part := base
-	part.FilledQuantity, part.AvgPrice = 5, 9_990
+	part.FilledQuantity, part.AvgPrice, part.FilledAt = 5, 9_990, ordered.OrderedAt
 	expect("filled in part", part)
 	open, err := b.OpenOrders(ctx)
 	if err != nil || len(open) != 1 || open[0] != part {

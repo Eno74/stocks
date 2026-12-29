@@ -642,6 +642,12 @@ html:has(.drawer[open]) { overflow: hidden; }
 .trading-stuck { margin-top: var(--space-12); font-size: var(--size-table); }
 .trading-stuck > p { margin: 0; }
 .trading-stuck strong { display: block; font-weight: var(--weight-semibold); }
+/* The broker's orders beside it, the ones the owner may name his own with a checkbox. */
+.trading-orders { flex: 1 1 100%; min-width: 0; margin: var(--space-8) 0; padding: 0; border: 0; }
+.trading-orders legend { padding: 0; color: var(--ink2); font-size: var(--size-aux); }
+.trading-orders ul { margin: var(--space-6) 0 0; padding: 0; list-style: none; }
+.trading-orders li { padding-block: var(--space-6); border-top: 1px solid var(--hair); }
+.trading-action .trading-check { flex-direction: row; align-items: center; gap: var(--space-8); }
 .trading-done { margin: 0 0 var(--space-12); font-weight: var(--weight-medium); }
 .trading-confirm {
   min-width: 0;
@@ -680,6 +686,7 @@ html:has(.drawer[open]) { overflow: hidden; }
   font: inherit;
   font-size: var(--size-table);
 }
+.trading-action .trading-check input { flex: none; width: 18px; min-height: 18px; margin: 0; }
 .trading-reason { color: var(--ink2); font-size: var(--size-aux); }
 /* A candidate's review reason folds under its row; the chevron turns over while it is open. */
 .trading-reason-toggle {

@@ -358,6 +358,20 @@ func seedDemoLedger(ctx context.Context, l *Ledger, sleeves []Sleeve, now time.T
 			return err
 		}
 	}
+	// The owner's own orders in the app, which the ledger does not know: a sale of the bot's shares of two
+	// sleeves, and two buys like the stuck order, the second at a price its limit rules out.
+	for i, o := range []struct {
+		ago        time.Duration
+		symbol     string
+		side       string
+		qty, price float64
+	}{{26 * time.Hour, "0DTF02", SideSell, 8, 105_400}, {25 * time.Hour, "0DTF03", SideBuy, 4, 36_700}, {24 * time.Hour, "0DTF03", SideBuy, 4, 37_050}} {
+		id := strconv.Itoa(len(demoOrders) + i + 1)
+		if err := seedDemoPaper(ctx, l.db, Intent{ClientOrderID: "made-up-app-" + id, Symbol: o.symbol, Market: "KR", Currency: "KRW", Side: o.side,
+			OrderType: OrderLimit, Quantity: o.qty, LimitPrice: o.price, CreatedAt: now.Add(-o.ago)}, EventFilled, id); err != nil {
+			return err
+		}
+	}
 	// A made-up distribution of the cash sleeve's ETF on 7 shares, of the latest KRX ex-date whose
 	// estimated pay date has come, booked at the start of that day.
 	today := tradingDay(now)
@@ -480,7 +494,7 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 }
 
 // seedDemoPaper writes in's order, that ended as end, to the paper broker's account as its order id: a
-// release of the stuck one is compared with it.
+// release of the stuck one and the sales made in the app are compared with it.
 func seedDemoPaper(ctx context.Context, db *sql.DB, in Intent, end EventKind, id string) error {
 	state := map[EventKind]OrderState{EventFilled: OrderFilled, EventStuck: OrderFilled, EventCanceled: OrderCanceled, EventAccepted: OrderOpen}[end]
 	var avg, filledAt any

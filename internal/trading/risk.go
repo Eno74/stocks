@@ -254,6 +254,9 @@ type RiskVerdict struct {
 	// Stop marks the order a broker stop placed (stops.go): the broker sent it when the stop's trigger
 	// was touched, so the verdict passed it with no check.
 	Stop *StopRecord `json:"stop,omitempty"`
+	// Hand marks a sale the owner made in the broker's app (hands.go): the bot placed no order and no
+	// check ran.
+	Hand *HandRecord `json:"hand,omitempty"`
 }
 
 // waitsOnQuote reports whether the age of the quote is all that keeps v's order.

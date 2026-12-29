@@ -45,26 +45,31 @@ type paperOrder struct {
 	state   OrderState
 	avg     float64
 	created time.Time
+	filled  time.Time // zero until it fills
 }
 
 const paperColumns = `id, symbol, market, currency, side, order_type, quantity, coalesce(limit_price, 0), state,
-	coalesce(avg_price, 0), created_at`
+	coalesce(avg_price, 0), created_at, filled_at`
 
 func scanPaper(row scanner) (paperOrder, error) {
 	var po paperOrder
 	var created int64
+	var filled sql.NullInt64
 	o := &po.order
 	if err := row.Scan(&po.id, &o.Symbol, &o.Market, &o.Currency, &o.Side, &o.OrderType, &o.Quantity, &o.LimitPrice,
-		&po.state, &po.avg, &created); err != nil {
+		&po.state, &po.avg, &created, &filled); err != nil {
 		return paperOrder{}, err
 	}
 	po.created = time.UnixMilli(created)
+	if filled.Valid {
+		po.filled = time.UnixMilli(filled.Int64)
+	}
 	return po, nil
 }
 
 func (po paperOrder) status() OrderStatus {
 	st := OrderStatus{ID: strconv.FormatInt(po.id, 10), Symbol: po.order.Symbol, Side: po.order.Side,
-		Quantity: po.order.Quantity, State: po.state}
+		Quantity: po.order.Quantity, State: po.state, OrderedAt: po.created, FilledAt: po.filled}
 	if po.state == OrderFilled {
 		st.FilledQuantity, st.AvgPrice = po.order.Quantity, po.avg
 	}

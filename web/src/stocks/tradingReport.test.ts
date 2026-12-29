@@ -205,6 +205,13 @@ describe('the order log', () => {
       .map(intentOutcome)).toEqual(['filled', 'risk', 'book', 'broker', 'open', 'unknown']);
   });
 
+  it('tells a sale the owner made in the app from the bot’s orders', () => {
+    const hand = intent({ side: 'sell', filledQuantity: 5, quantity: 5, events: [], risk: { ...verdict(), hand: { orderId: 'x-1', filled: 8 } } });
+    expect(intentOutcome(hand)).toBe('hand');
+    expect(dayCounts([hand])).toEqual({ orders: 0, fills: 0 });
+    expect(timeline(hand).at(-1)).toMatchObject({ title: '증권사 앱에서 직접 판매', lines: ['봇이 낸 주문이 아님 · 앱의 매도 8주 중 이 묶음 몫 5주'] });
+  });
+
   it('counts a day’s orders past the risk check and those with a share filled', () => {
     expect(dayCounts([intent({ filledQuantity: 2 }), rejectedByRisk, intent({ state: 'partially_filled', filledQuantity: 1 }),
       intent({ state: 'accepted' })])).toEqual({ orders: 3, fills: 2 });
@@ -295,6 +302,11 @@ it('reads the audit rows', () => {
     .toEqual({ title: '결과 모르는 주문 풀기', change: 'ACM1 매수 3주 → 2주 체결 @ $41.20', reason: '앱에서 확인' });
   expect(auditText({ id: 5, at: '', actor: 'web', action: 'release', detail: { ...released, filled: 0 } }).change)
     .toBe('ACM1 매수 3주 → 체결 없음');
+  expect(auditText({ id: 6, at: '', actor: 'web', action: 'release', detail: { ...released, filled: 0, ownOrders: [{ id: 'x-1' }] } }).change)
+    .toBe('ACM1 매수 3주 → 체결 없음 (직접 낸 주문 1건 제외)');
+  expect(auditText({ id: 7, at: '', actor: 'web', action: 'release', detail: { handSale: true, symbol: 'ACM1', currency: 'USD', avgPrice: 41.2,
+    sleeves: [{ sleeve: 'core', quantity: 20 }, { sleeve: 'drift', quantity: 0.5 }], reason: '직접 팜' } }))
+    .toEqual({ title: '앱에서 판 주식 적기', change: 'ACM1 core −20주 · drift −0.5주 @ $41.20', reason: '직접 팜' });
 });
 
 it('spans the days up to today', () => {

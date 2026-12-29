@@ -325,7 +325,8 @@ func (e *Engine) settleDays(ctx context.Context, symbol, through string, now tim
 // booked since counts from from on when it was dated later: from is the first day its price was seen.
 // The closes of the days, the other symbols and the days before stay as they are, and a fill the owner
 // released counts from the day it was booked on. symbol's days in doubt up to told count their close, the
-// others the price they are held at. It may run again.
+// others the price they are held at; "" tells none of a price, and every split then counts from its own day
+// (a sale booked late, hands.go). It may run again.
 func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) error {
 	l := e.ledger
 	rows, err := l.PnL(ctx, e.name, from, allDays)
@@ -353,7 +354,7 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 		return err
 	}
 	for i, s := range splits {
-		if s.Symbol == symbol && s.Effective > from && !s.PricedAt.Before(seen) && s.Date <= addDays(from, splitTwin) {
+		if told != "" && s.Symbol == symbol && s.Effective > from && !s.PricedAt.Before(seen) && s.Date <= addDays(from, splitTwin) {
 			splits[i].Effective = from
 		}
 	}

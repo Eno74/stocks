@@ -45,8 +45,11 @@ type ReleaseRequest struct {
 	// AvgPrice is their average price in the intent's currency and FX the won per dollar to book a dollar
 	// fill at, 0 for a won one; both 0 without a fill.
 	AvgPrice, FX float64
-	Reason       string
-	Confirmed    bool // the owner confirmed it on the page, with a reason
+	// Own are the broker's ids of orders the owner says to have placed in the app: they are not looked at
+	// for the stuck one.
+	Own       []string
+	Reason    string
+	Confirmed bool // the owner confirmed it on the page, with a reason
 }
 
 // releaseRefusal is why a release was refused, in the owner's language as the page shows it: only the
@@ -69,15 +72,67 @@ func sharesText(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) +
 // state and the audit row are one transaction. The halt state stays, and nothing is sent. It waits for a
 // tick in progress, and an intent that is not stuck (any more) is refused, so one outcome is booked
 // whatever number of requests ask for it. A refusal is a *releaseRefusal. at is the time of the request.
-func (e *Engine) Release(ctx context.Context, r ReleaseRequest, at time.Time) (Intent, error) {
+//
+// short reports that the broker holds fewer shares than the ledger counts then, by sales the owner made in
+// the app: nothing resumes before those are booked too (BookHandSale).
+func (e *Engine) Release(ctx context.Context, r ReleaseRequest, at time.Time) (out Intent, short bool, err error) {
 	if r.Actor.Kind != ActorWeb || !r.Confirmed {
-		return Intent{}, refuse(http.StatusBadRequest, "소유자가 웹에서 사유를 적고 확인해야 풀 수 있습니다.")
+		return Intent{}, false, refuse(http.StatusBadRequest, "소유자가 웹에서 사유를 적고 확인해야 풀 수 있습니다.")
 	}
 	if err := e.hold(ctx); err != nil {
-		return Intent{}, err
+		return Intent{}, false, err
 	}
 	defer func() { <-e.busy }()
-	in, err := e.ledger.Intent(ctx, r.IntentID)
+	in, err := e.stuckIntent(ctx, r.IntentID)
+	if err != nil {
+		return Intent{}, false, err
+	}
+	if why := r.unfit(in); why != "" {
+		return Intent{}, false, refuse(http.StatusBadRequest, "%s", why)
+	}
+	if err := e.connected(ctx); err != nil {
+		return Intent{}, false, err
+	}
+	if r.FX != 0 {
+		if err := e.checkRate(ctx, r.FX); err != nil {
+			return Intent{}, false, err
+		}
+	}
+	found, err := e.checkRelease(ctx, in, r, at)
+	if err != nil {
+		return Intent{}, false, err
+	}
+	ev := OrderEvent{IntentID: in.ID, At: at, Kind: EventCanceled, FilledQuantity: r.Filled, AvgPrice: r.AvgPrice, FX: r.FX,
+		BrokerOrderID: found.id}
+	if r.Filled == in.Quantity {
+		ev.Kind = EventFilled
+	}
+	if r.Filled > 0 && in.Currency == "KRW" {
+		ev.FX = 1
+	}
+	detail, err := json.Marshal(releaseDetail{Intent: in.ID, Sleeve: in.Sleeve, Symbol: in.Symbol, Side: in.Side, Currency: in.Currency,
+		Quantity: in.Quantity, Filled: ev.FilledQuantity, AvgPrice: ev.AvgPrice, FX: ev.FX, Broker: e.name, BrokerOrderID: found.id, Parts: found.parts,
+		Own: found.own, Reason: r.Reason})
+	if err != nil {
+		return Intent{}, false, err
+	}
+	if err := e.ledger.release(ctx, ev, AuditEntry{At: at, Actor: r.Actor, Action: AuditRelease, Detail: detail}); err != nil {
+		return Intent{}, false, err
+	}
+	// The next check compares the shares of a split symbol with the broker's again.
+	e.splits.brokerAt = time.Time{}
+	if found.short {
+		e.reconciled.Store(false)
+	}
+	log.Printf("trading: intent %d released by the owner: %s", in.ID, ev.Kind)
+	e.cfg.Alerts.released(in, ev, at)
+	out, err = e.ledger.Intent(ctx, in.ID)
+	return out, found.short, err
+}
+
+// stuckIntent is the intent id, a refusal unless it is stuck.
+func (e *Engine) stuckIntent(ctx context.Context, id int64) (Intent, error) {
+	in, err := e.ledger.Intent(ctx, id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) || err == nil && in.Broker != e.name:
 		return Intent{}, refuse(http.StatusNotFound, "원장에 없는 주문입니다.")
@@ -86,44 +141,7 @@ func (e *Engine) Release(ctx context.Context, r ReleaseRequest, at time.Time) (I
 	case in.State != StateStuck:
 		return Intent{}, refuse(http.StatusConflict, "결과를 모르는 상태가 아닙니다. 이미 풀었거나 끝난 주문입니다.")
 	}
-	if why := r.unfit(in); why != "" {
-		return Intent{}, refuse(http.StatusBadRequest, "%s", why)
-	}
-	st, err := e.ledger.State(ctx)
-	if err != nil {
-		return Intent{}, err
-	}
-	if e.broker == nil || st.Mode.rank() < e.mode.rank() {
-		return Intent{}, refuse(http.StatusConflict, "아직 증권사에 연결하지 않아 확인할 수 없습니다. 서버의 첫 확인이 끝난 뒤 다시 하세요.")
-	}
-	if err := e.checkReleaseFX(ctx, in, r); err != nil {
-		return Intent{}, err
-	}
-	orderID, err := e.checkRelease(ctx, in, r, at)
-	if err != nil {
-		return Intent{}, err
-	}
-	ev := OrderEvent{IntentID: in.ID, At: at, Kind: EventCanceled, FilledQuantity: r.Filled, AvgPrice: r.AvgPrice, FX: r.FX,
-		BrokerOrderID: orderID}
-	if r.Filled == in.Quantity {
-		ev.Kind = EventFilled
-	}
-	if r.Filled > 0 && in.Currency == "KRW" {
-		ev.FX = 1
-	}
-	detail, err := json.Marshal(releaseDetail{Intent: in.ID, Sleeve: in.Sleeve, Symbol: in.Symbol, Side: in.Side, Currency: in.Currency,
-		Quantity: in.Quantity, Filled: ev.FilledQuantity, AvgPrice: ev.AvgPrice, FX: ev.FX, BrokerOrderID: orderID, Reason: r.Reason})
-	if err != nil {
-		return Intent{}, err
-	}
-	if err := e.ledger.release(ctx, ev, AuditEntry{At: at, Actor: r.Actor, Action: AuditRelease, Detail: detail}); err != nil {
-		return Intent{}, err
-	}
-	// The next check compares the shares of a split symbol with the broker's again.
-	e.splits.brokerAt = time.Time{}
-	log.Printf("trading: intent %d released by the owner: %s", in.ID, ev.Kind)
-	e.cfg.Alerts.released(in, ev, at)
-	return e.ledger.Intent(ctx, in.ID)
+	return in, nil
 }
 
 // releaseDetail is the detail of a release's audit row: the intent and the outcome the owner wrote down.
@@ -137,12 +155,27 @@ type releaseDetail struct {
 	Filled        float64 `json:"filled"`
 	AvgPrice      float64 `json:"avgPrice,omitempty"`
 	FX            float64 `json:"fx,omitempty"`
+	Broker        Broker  `json:"broker"`
 	BrokerOrderID string  `json:"brokerOrderId,omitempty"`
-	Reason        string  `json:"reason"`
+	// Parts are the orders the broker's went on as after a change in the app, as far as Filled counts them
+	// whole (Ledger.ordersKnown), Own the ones the owner said to be none of the bot's.
+	Parts  []string   `json:"parts,omitempty"`
+	Own    []OwnOrder `json:"ownOrders,omitempty"`
+	Reason string     `json:"reason"`
+}
+
+// OwnOrder is an order at the broker the owner placed in the app, as the broker showed it.
+type OwnOrder struct {
+	ID       string  `json:"id"`
+	At       int64   `json:"at"` // Unix ms
+	Quantity float64 `json:"quantity"`
+	Filled   float64 `json:"filled"`
+	AvgPrice float64 `json:"avgPrice"`
 }
 
 // unfit is why r cannot be the outcome of in by the order's own terms, "" when it can: whole shares up
-// to the order's, a price no worse than its limit, and a rate for dollars only.
+// to the order's and a rate for dollars only. Its price against the limit needs the broker's word on
+// whether the order was changed (checkRelease).
 func (r ReleaseRequest) unfit(in Intent) string {
 	switch {
 	case r.Filled < 0 || r.Filled != math.Trunc(r.Filled):
@@ -155,10 +188,6 @@ func (r ReleaseRequest) unfit(in Intent) string {
 		return ""
 	case !(r.AvgPrice > 0):
 		return "평균 체결가는 0보다 커야 합니다."
-	case in.LimitPrice > 0 && in.Side == SideBuy && r.AvgPrice > in.LimitPrice:
-		return fmt.Sprintf("매수 평균 체결가가 지정가(%s)보다 높습니다.", priceText(in.LimitPrice, in.Currency))
-	case in.LimitPrice > 0 && in.Side == SideSell && r.AvgPrice < in.LimitPrice:
-		return fmt.Sprintf("매도 평균 체결가가 지정가(%s)보다 낮습니다.", priceText(in.LimitPrice, in.Currency))
 	case in.Currency == "KRW" && r.FX != 0:
 		return "원화 종목에는 환율을 적지 않습니다."
 	case in.Currency == "USD" && !(r.FX > 0):
@@ -167,231 +196,225 @@ func (r ReleaseRequest) unfit(in Intent) string {
 	return ""
 }
 
-// checkReleaseFX refuses a rate far from the latest one (releaseFXBand).
-func (e *Engine) checkReleaseFX(ctx context.Context, in Intent, r ReleaseRequest) error {
-	if r.FX == 0 {
-		return nil
-	}
+// worse reports whether a fill of in at price is one its limit rules out: above it for a buy, below it for
+// a sell. No exchange fills an order so; only one changed in the app since.
+func worse(in Intent, price float64) bool {
+	near := in.LimitPrice * 1e-9
+	return in.LimitPrice > 0 && (in.Side == SideBuy && price > in.LimitPrice+near || in.Side == SideSell && price < in.LimitPrice-near)
+}
+
+// checkRate refuses a rate the owner wrote far from the latest one (releaseFXBand).
+func (e *Engine) checkRate(ctx context.Context, fx float64) error {
 	_, rate, _ := e.Seen()
 	if !(rate > 0) {
 		var err error
 		if rate, err = e.cfg.USDKRW(ctx); err != nil || !(rate > 0) {
-			log.Printf("trading: releasing intent %d: the USD/KRW rate: %v", in.ID, err)
-			return refuse(http.StatusBadGateway, "지금 환율을 읽지 못해 적은 환율을 확인할 수 없습니다. 풀지 않았습니다. 잠시 뒤 다시 하세요.")
+			log.Printf("trading: checking the owner's USD/KRW rate: %v", err)
+			return refuse(http.StatusBadGateway, "지금 환율을 읽지 못해 적은 환율을 확인할 수 없습니다. 아무것도 바꾸지 않았습니다. 잠시 뒤 다시 하세요.")
 		}
 	}
-	if math.Abs(r.FX/rate-1) > releaseFXBand {
+	if math.Abs(fx/rate-1) > releaseFXBand {
 		return refuse(http.StatusBadRequest, "적은 환율이 지금 환율(%s)과 10%% 넘게 다릅니다.", priceText(rate, "KRW"))
 	}
 	return nil
 }
 
-// checkRelease compares r with the broker: no order of in's symbol that the ledger does not know may
-// stand, the orders of in's side and shares since it was written must say the same (releaseOutcomes),
-// and the account must hold the shares the ledger will count with r booked (checkReleaseShares). It
-// returns the broker's id of in's order, "" when the broker shows none.
-//
-// It cannot tell an order the broker's lists leave out: a buy that filled then only makes the account
-// hold more than the ledger, as shares of the owner's own do.
-func (e *Engine) checkRelease(ctx context.Context, in Intent, r ReleaseRequest, now time.Time) (string, error) {
-	unread := func(what string, err error) error {
-		log.Printf("trading: releasing intent %d: %s: %v", in.ID, what, err)
-		return refuse(http.StatusBadGateway, "증권사에서 주문과 보유를 읽지 못해 적은 내용을 확인할 수 없습니다. 풀지 않았습니다. 잠시 뒤 다시 하세요.")
+// brokerSide is what the broker says around a stuck intent: strays, its ended orders of the intent's symbol
+// and side since it was written that the ledger does not know, and of the symbol the orders since the bot
+// first held it, the ones the ledger knows, and the shares held.
+type brokerSide struct {
+	strays, orders []OrderStatus
+	known          map[string]bool
+	held           Holding
+}
+
+// askBroker reads in's brokerSide. An order of the symbol the ledger does not know that still stands is a
+// refusal: it may be in's and fill later.
+func (e *Engine) askBroker(ctx context.Context, in Intent, now time.Time) (s brokerSide, err error) {
+	fills, err := e.ledger.fills(ctx, e.name)
+	if err != nil {
+		return s, err
+	}
+	written := in.CreatedAt.Add(-releaseSlack)
+	from, _ := handFrom(fills, in.Symbol, now)
+	if written.Before(from) {
+		from = written
 	}
 	open, err := e.broker.OpenOrders(ctx)
 	if err != nil {
-		return "", unread("open orders", err)
+		return s, unread("open orders", err)
 	}
-	since, err := e.broker.OrdersSince(ctx, in.Symbol, in.CreatedAt.Add(-releaseSlack))
-	if err != nil {
-		return "", unread("orders", err)
+	if s.orders, err = e.broker.OrdersSince(ctx, in.Symbol, from); err != nil {
+		return s, unread("orders", err)
 	}
 	holdings, err := e.broker.Holdings(ctx)
 	if err != nil {
-		return "", unread("holdings", err)
+		return s, unread("holdings", err)
 	}
-
-	var ids []string
-	for _, o := range open {
-		ids = append(ids, o.ID)
-	}
-	for _, o := range since {
-		ids = append(ids, o.ID)
-	}
-	known, err := e.ledger.ordersKnown(ctx, e.name, ids)
-	if err != nil {
-		return "", err
-	}
-	var strays []OrderStatus // of in's side
-	for _, o := range since {
-		if o.State == OrderOpen {
-			open = append(open, o)
-		}
-		if !known[o.ID] && o.Side == in.Side {
-			strays = append(strays, o)
-		}
-	}
-	for _, o := range open {
-		if o.Symbol == in.Symbol && !known[o.ID] {
-			return "", refuse(http.StatusConflict, "이 종목의 주문이 증권사에 아직 서 있습니다. 증권사 앱에서 취소한 뒤 다시 하세요.")
-		}
-	}
-	orderID, err := matchRelease(in, r, releaseOutcomes(in, strays))
-	if err != nil {
-		return "", err
-	}
-
-	var held Holding
 	for _, h := range holdings {
 		if h.Symbol == in.Symbol {
-			held = h
+			s.held = h
 		}
 	}
-	return orderID, e.checkReleaseShares(ctx, in, r, now, since, held)
+	if s.known, err = e.knownOrders(ctx, open, s.orders); err != nil {
+		return s, err
+	}
+	if standing(in.Symbol, open, s.orders, s.known) {
+		return s, refuse(http.StatusConflict, "이 종목의 주문이 증권사에 아직 서 있습니다. 증권사 앱에서 취소한 뒤 다시 하세요.")
+	}
+	for _, o := range s.orders {
+		if !s.known[o.ID] && o.Side == in.Side && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(written)) {
+			s.strays = append(s.strays, o)
+		}
+	}
+	return s, nil
 }
 
-// checkReleaseShares compares held, what the account holds of in's symbol, with the shares the ledger will
-// count once r is booked and the splits since are taken: at least as many, the rule of compare. since are
-// the broker's orders of the symbol. While a split of the symbol is in doubt, judged with r's fill as the
-// checks after the release would (watchSplits), or explains a difference between the two, the shares
-// tell nothing and r is refused. The one difference let through is a split the release itself brings in:
-// the ledger held none of the symbol before, so nothing would ever book it.
-func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseRequest, now time.Time, since []OrderStatus, held Holding) error {
-	all, err := e.ledger.fills(ctx, e.name)
-	if err != nil {
-		return err
-	}
-	var fills []fill
-	for _, f := range all {
-		if f.symbol == in.Symbol {
-			fills = append(fills, f)
-		}
-	}
-	quotes, usdkrw, seenAt := e.Seen()
-	add := func(sleeve, side string, quantity, price float64, day string) {
-		if quantity > 0 {
-			fills = append(fills, fill{sleeve: sleeve, symbol: in.Symbol, currency: in.Currency, side: side, quantity: quantity, price: price,
-				fx: wonPer(in.Currency, usdkrw), at: now, day: day})
-		}
-	}
-	ordered, today := tradingDay(in.CreatedAt), tradingDay(now)
-	add(in.Sleeve, in.Side, r.Filled, r.AvgPrice, ordered)
-	// The order of a triggered stop waits for the symbol to be released before it is booked: what it sold
-	// is gone from the account and not from the ledger yet.
-	stops, err := e.ledger.openStops(ctx, e.name)
-	if err != nil {
-		return err
-	}
-	for _, s := range stops {
-		for _, o := range since {
-			if s.OrderID == "" || s.OrderID != o.ID {
-				continue
-			}
-			day := today
-			if !o.OrderedAt.IsZero() {
-				day = tradingDay(o.OrderedAt)
-			}
-			add(s.Sleeve, SideSell, o.FilledQuantity, o.AvgPrice, day)
-		}
-	}
-	if len(fills) == 0 {
-		return nil
-	}
+// releaseMatch is what the broker says of a released intent's order: its id ("" when the broker shows
+// none), the other orders it went on as (releaseDetail.Parts), the orders the owner took out, and whether
+// the broker is short of shares the owner sold in the app.
+type releaseMatch struct {
+	id    string
+	parts []string
+	own   []OwnOrder
+	short bool
+}
 
-	booked, err := readSplits(ctx, e.ledger.db)
+// checkRelease compares r with the broker: no order of in's symbol that the ledger does not know may
+// stand, the orders that may be in's (releaseOutcomes), without the ones the owner says to be his own, must
+// say the same, and the account must hold the shares the ledger will count with r booked
+// (checkReleaseShares).
+//
+// It cannot tell an order the broker's lists leave out: a buy that filled then only makes the account
+// hold more than the ledger, as shares of the owner's own do.
+func (e *Engine) checkRelease(ctx context.Context, in Intent, r ReleaseRequest, now time.Time) (releaseMatch, error) {
+	var m releaseMatch
+	s, err := e.askBroker(ctx, in, now)
 	if err != nil {
-		return err
+		return m, err
 	}
-	booked = slices.DeleteFunc(booked, func(s BookedSplit) bool { return s.Symbol != in.Symbol })
-	count := func(splits []BookedSplit) map[string]*positions {
-		return replay(fills, nil, splitsBySymbol(splits, allDays))
-	}
-	c := &splitCheck{now: now, today: today, symbol: in.Symbol, market: in.Market, fx: wonPer(in.Currency, usdkrw), fills: fills,
-		booked: booked, held: heldBy(count(booked), in.Symbol)}
-	c.quote, c.quoted = quotes[in.Symbol]
-	if raw, doubted := e.splits.raw[in.Symbol]; doubted {
-		c.quote = raw
-	}
-	c.quoted = c.quoted && c.quote.Price > 0
-	if ordered < today && (!c.quoted || tradingDay(seenAt) != today) {
-		return refuse(http.StatusBadGateway, "오늘 시세를 읽지 못해 주문한 날 뒤로 액면분할·병합이 있었는지 알 수 없습니다. 풀지 않았습니다. 시세가 돌아온 뒤 다시 하세요.")
-	}
-	if e.cfg.Splits != nil {
-		if c.stored, err = e.cfg.Splits(ctx, []string{in.Symbol}, fills[0].day); err != nil {
-			log.Printf("trading: releasing intent %d: stored splits: %v", in.ID, err)
-			return refuse(http.StatusBadGateway, "액면분할·병합 자료를 읽지 못해 보유 수량을 확인할 수 없습니다. 풀지 않았습니다. 잠시 뒤 다시 하세요.")
+	strays := slices.Clone(s.strays)
+	for _, id := range r.Own {
+		i := slices.IndexFunc(strays, func(o OrderStatus) bool { return o.ID == id })
+		switch {
+		case i >= 0:
+			o := strays[i]
+			own := OwnOrder{ID: o.ID, Quantity: o.Quantity, Filled: o.FilledQuantity, AvgPrice: o.AvgPrice}
+			if at := soldAt(o); !at.IsZero() {
+				own.At = at.UnixMilli()
+			}
+			m.own = append(m.own, own)
+			strays = slices.Delete(strays, i, i+1)
+		case s.known[id]:
+			return m, refuse(http.StatusConflict, "직접 냈다고 고른 주문은 이미 원장의 다른 주문에 연결돼 있습니다.")
+		case !slices.ContainsFunc(m.own, func(o OwnOrder) bool { return o.ID == id }):
+			return m, refuse(http.StatusConflict, "직접 냈다고 고른 주문이 증권사의 이 종목 주문 내역에 없습니다. 목록을 다시 읽으세요.")
 		}
 	}
-	hold, err := e.judge(ctx, c)
-	if err != nil {
-		return err
-	}
-	if len(c.accepts) == 0 && hold == "" {
-		// Nothing of it is written: it holds with r's fill only.
-		v, err := e.weighPrice(ctx, c)
-		if err != nil {
-			return err
+	outcomes := releaseOutcomes(in, strays)
+	changed := len(outcomes) == 1 && outcomes[0].State == orderReplaced
+	if r.Filled > 0 && !changed && worse(in, r.AvgPrice) {
+		than := "높습니다"
+		if in.Side == SideSell {
+			than = "낮습니다"
 		}
-		if v.doubt {
-			hold = splitMissing
+		return m, refuse(http.StatusBadRequest, "평균 체결가가 지정가(%s)보다 %s. 봇의 주문이 그렇게 체결될 수는 없습니다. 직접 낸 다른 주문이면 '체결 없음'으로 푸세요.",
+			priceText(in.LimitPrice, in.Currency), than)
+	}
+	if m.id, err = matchRelease(in, r, outcomes); err != nil {
+		return m, err
+	}
+	if changed {
+		m.parts = chainParts(strays, m.id, r.Filled)
+	}
+	m.short, err = e.checkReleaseShares(ctx, in, r, now, s, m)
+	return m, err
+}
+
+// chainParts are the ids of the orders of a changed one, but its own id, that filled shares count whole: the
+// oldest first, until they are filled. What an order made larger in the app sold beyond the intent's
+// shares is left to be booked as the owner's own sale.
+func chainParts(chain []OrderStatus, id string, filled float64) []string {
+	var out []string
+	slices.SortStableFunc(chain, func(a, b OrderStatus) int { return a.OrderedAt.Compare(b.OrderedAt) })
+	for _, o := range chain {
+		if filled -= o.FilledQuantity; filled < 0 {
+			break
+		}
+		if o.ID != id {
+			out = append(out, o.ID)
 		}
 	}
-	counted := slices.DeleteFunc(slices.Clone(booked), func(b BookedSplit) bool {
-		return slices.ContainsFunc(c.accepts, func(a BookedSplit) bool { return a.Date == b.Date })
-	})
-	counted = append(counted, c.accepts...)
-	slices.SortStableFunc(counted, func(a, b BookedSplit) int { return strings.Compare(a.Effective, b.Effective) })
-	need, local := 0.0, 0.0
-	for _, p := range count(counted) {
-		need += p.held(in.Symbol)
-		if l := p.lots[in.Symbol]; l != nil {
-			local += l.local
-		}
-		if p.oversold[in.Symbol] {
-			hold = splitMismatch
+	return out
+}
+
+// checkReleaseShares compares what the account holds of in's symbol with the shares the ledger will count
+// once r is booked and the splits since are taken (shareBook): at least as many, the rule of compare, once
+// the sales the owner made in the app are booked too. short reports that some are: BookHandSale books
+// them after. A difference a split explains is refused. The one let through is a split the release itself
+// brings in: the ledger held none of the symbol before, so nothing would ever book it.
+func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseRequest, now time.Time, s brokerSide, m releaseMatch) (short bool, err error) {
+	var filled []fill
+	if r.Filled > 0 {
+		_, usdkrw, _ := e.Seen()
+		filled = append(filled, fill{sleeve: in.Sleeve, symbol: in.Symbol, currency: in.Currency, side: in.Side, quantity: r.Filled,
+			price: r.AvgPrice, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: in.CreatedAt})
+	}
+	b, err := e.shareBook(ctx, now, in.Symbol, in.Market, in.Currency, tradingDay(in.CreatedAt), filled, s.orders)
+	if err != nil || len(b.fills) == 0 {
+		return false, err
+	}
+	if len(b.splits) > len(b.booked) {
+		before := b
+		before.splits = b.booked
+		if shares, _ := before.count(); shares == s.held.Quantity {
+			return false, nil
 		}
 	}
-	if hold != "" {
-		return refuse(http.StatusConflict, "이 종목은 액면분할·병합이 있었는지 확인하는 중이라 보유 수량을 맞춰 볼 수 없습니다. 확인이 끝나면 다시 하세요.")
-	}
-	if len(c.accepts) > 0 && held.Quantity == heldBy(count(booked), in.Symbol) {
-		return nil
+	need, local := b.count()
+	if short = s.held.Quantity < need; short {
+		b = b.sold(slices.DeleteFunc(handSales(s.orders, s.known), func(o OrderStatus) bool {
+			return o.ID == m.id || slices.Contains(m.parts, o.ID)
+		}), s.held.Quantity)
+		need, local = b.count()
 	}
 	switch {
-	case splitExplains(now, in.Symbol, need, local, held, fills, counted, 0):
-		return refuse(http.StatusConflict, "적은 대로면 이 종목은 %s인데 증권사 보유는 %s로, 액면분할·병합만큼 다릅니다. 수량이 맞은 뒤 다시 하세요.",
-			sharesText(need), sharesText(held.Quantity))
-	case held.Quantity < need:
-		return refuse(http.StatusConflict, "적은 대로면 이 종목을 %s 이상 들고 있어야 하는데 증권사 보유는 %s입니다. 체결 수량을 다시 확인하세요.",
-			sharesText(need), sharesText(held.Quantity))
+	case splitExplains(now, in.Symbol, need, local, s.held, b.fills, b.splits, 0):
+		return false, refuse(http.StatusConflict, "적은 대로면 이 종목은 %s인데 증권사 보유는 %s로, 액면분할·병합만큼 다릅니다. 수량이 맞은 뒤 다시 하세요.",
+			sharesText(need), sharesText(s.held.Quantity))
+	case s.held.Quantity < need:
+		return false, refuse(http.StatusConflict, "적은 대로면 이 종목을 %s 이상 들고 있어야 하는데 증권사 보유는 %s입니다. 체결 수량을 다시 확인하세요.",
+			sharesText(need), sharesText(s.held.Quantity))
 	}
-	return nil
+	return short, nil
 }
 
 // releaseOutcomes are the ended orders of strays, the broker's orders of in's symbol and side the ledger
-// does not know, that may be in's: those of its shares. One of them that was replaced in the app went on
-// as another order, maybe of other shares, so the strays then count together as one.
+// does not know, that may be in's: those of its shares whose fills its limit allows (worse). One of its
+// shares that was replaced in the app went on as another order, maybe of other shares at another price, so
+// the strays then count together as one, in the state replaced and up to in's shares.
 func releaseOutcomes(in Intent, strays []OrderStatus) []OrderStatus {
 	var out []OrderStatus
-	var whole OrderStatus
-	amount, replaced := 0.0, false
+	whole := OrderStatus{Quantity: in.Quantity, State: orderReplaced}
+	amount := 0.0
 	for _, o := range strays {
 		whole.FilledQuantity += o.FilledQuantity
 		amount += o.FilledQuantity * o.AvgPrice
-		if o.Quantity != in.Quantity {
-			continue
+		switch {
+		case o.Quantity != in.Quantity:
+		case o.State == orderReplaced:
+			whole.ID = o.ID
+		case o.FilledQuantity == 0 || !worse(in, o.AvgPrice):
+			out = append(out, o)
 		}
-		if o.State == orderReplaced {
-			replaced, whole.ID = true, o.ID
-		}
-		out = append(out, o)
 	}
-	if !replaced {
+	if whole.ID == "" {
 		return out
 	}
 	if whole.FilledQuantity > 0 {
 		whole.AvgPrice = amount / whole.FilledQuantity
 	}
+	whole.FilledQuantity = min(whole.FilledQuantity, in.Quantity)
 	return []OrderStatus{whole}
 }
 
@@ -415,11 +438,57 @@ func matchRelease(in Intent, r ReleaseRequest, outcomes []OrderStatus) (string, 
 	}
 	switch {
 	case len(outcomes) > 0:
-		return "", refuse(http.StatusConflict, "적은 내용이 증권사 주문 내역과 다릅니다. 증권사에는 '%s'(으)로 나옵니다.", strings.Join(shown, "' 또는 '"))
+		return "", refuse(http.StatusConflict, "적은 내용이 증권사 주문 내역과 다릅니다. 증권사에는 '%s'(으)로 나옵니다. 직접 낸 다른 주문이면 목록에서 고르고 다시 하세요.",
+			strings.Join(shown, "' 또는 '"))
 	case r.Filled > 0:
 		return "", refuse(http.StatusConflict, "증권사 주문 내역에 이 주문이 없습니다. 접수되지 않았다면 '체결 없음'으로 푸세요.")
 	}
 	return "", nil
+}
+
+// ReleaseOrder is an order at the broker of a stuck intent's symbol and side that the ledger does not know.
+// Maybe reports that it may be the intent's; Why is why it cannot be otherwise.
+type ReleaseOrder struct {
+	Order OrderStatus
+	Maybe bool
+	Why   string
+}
+
+// ReleaseOrders are the orders the owner chooses his own from before he releases the stuck intent id, the
+// oldest first. It changes nothing.
+func (e *Engine) ReleaseOrders(ctx context.Context, id int64, at time.Time) ([]ReleaseOrder, error) {
+	if err := e.hold(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-e.busy }()
+	in, err := e.stuckIntent(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.connected(ctx); err != nil {
+		return nil, err
+	}
+	s, err := e.askBroker(ctx, in, at)
+	if err != nil {
+		return nil, err
+	}
+	outcomes := releaseOutcomes(in, s.strays)
+	changed := len(outcomes) == 1 && outcomes[0].State == orderReplaced
+	out := []ReleaseOrder{}
+	for _, o := range s.strays {
+		v := ReleaseOrder{Order: o}
+		switch {
+		case changed || slices.ContainsFunc(outcomes, func(x OrderStatus) bool { return x.ID == o.ID }):
+			v.Maybe = true
+		case o.Quantity != in.Quantity:
+			v.Why = "quantity"
+		default:
+			v.Why = "price"
+		}
+		out = append(out, v)
+	}
+	slices.SortStableFunc(out, func(a, b ReleaseOrder) int { return soldAt(a.Order).Compare(soldAt(b.Order)) })
+	return out, nil
 }
 
 // release books ev, the outcome of a stuck intent, with its audit row in one transaction. An intent that

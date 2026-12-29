@@ -329,14 +329,15 @@ export function sleeveWeights(status: TradingStatus): SleeveWeight[] {
 // ---- the order log ----
 
 /** How an intent ended, as the log filters it. */
-export type Outcome = 'filled' | 'open' | 'canceled' | 'risk' | 'book' | 'broker' | 'unknown';
+export type Outcome = 'hand' | 'filled' | 'open' | 'canceled' | 'risk' | 'book' | 'broker' | 'unknown';
 
 export const OUTCOME_LABEL: Record<Outcome, string> = {
-  filled: '체결', open: '진행 중', canceled: '취소', risk: '거절(위험 검사)', book: '건너뜀(호가)', broker: '거절(증권사)',
+  hand: '앱에서 직접 판매', filled: '체결', open: '진행 중', canceled: '취소', risk: '거절(위험 검사)', book: '건너뜀(호가)', broker: '거절(증권사)',
   unknown: '결과 모름',
 };
 
 export function intentOutcome(intent: TradingIntent): Outcome {
+  if (intent.risk?.hand !== undefined) return 'hand';
   switch (intent.state) {
     case 'filled':
       return 'filled';
@@ -354,8 +355,12 @@ export function intentOutcome(intent: TradingIntent): Outcome {
   }
 }
 
-/** A trading day's orders (intents that passed the risk check) and fills (intents with a share filled). */
-export function dayCounts(intents: readonly TradingIntent[]): { orders: number; fills: number } {
+/**
+ * A trading day's orders (intents that passed the risk check) and fills (intents with a share filled), without the
+ * sales the owner made in the app.
+ */
+export function dayCounts(all: readonly TradingIntent[]): { orders: number; fills: number } {
+  const intents = all.filter((i) => i.risk?.hand === undefined);
   return {
     orders: intents.filter((i) => i.riskPassed).length,
     fills: intents.filter((i) => i.filledQuantity > 0).length,
@@ -477,7 +482,10 @@ export function timeline(intent: TradingIntent): Step[] {
       lines: [target, ...Object.entries(s.evidence ?? {}).map(([k, v]) => evidenceText(k, v))] });
   }
   const risk = intent.risk;
-  if (risk !== null) {
+  if (risk?.hand !== undefined) {
+    steps.push({ kind: 'decide', at: null, title: '증권사 앱에서 직접 판매', tone: 'plain',
+      lines: [`봇이 낸 주문이 아님 · 앱의 매도 ${risk.hand.filled}주 중 이 묶음 몫 ${intent.quantity}주`] });
+  } else if (risk !== null) {
     const passed = risk.sleeve.outcome === 'pass' && risk.account.outcome === 'pass';
     steps.push({
       kind: 'risk', at: null, title: passed ? '위험 검사 통과' : '위험 검사 거절', tone: passed ? 'ok' : 'fail',
@@ -547,11 +555,19 @@ export function auditText(e: TradingAuditEntry): { title: string; change: string
       : (s: Record<string, unknown>) => HALT_WORD[String(s.halt)] ?? String(s.halt);
     change = `${word(from)} → ${word(to)}`;
   }
+  if (e.action === 'release' && d.handSale === true) {
+    const parts = (Array.isArray(d.sleeves) ? d.sleeves : []) as { sleeve: string; quantity: number }[];
+    return { title: '앱에서 판 주식 적기', reason: typeof d.reason === 'string' ? d.reason : '',
+      change: `${String(d.symbol)} ${parts.map((p) => `${p.sleeve} −${p.quantity}주`).join(' · ')} @ ${
+        priceText(Number(d.avgPrice), d.currency === 'USD' ? 'USD' : 'KRW')}` };
+  }
   if (e.action === 'release') {
     const filled = Number(d.filled);
     const outcome = filled > 0
       ? `${formatFixed(filled, 0)}주 체결 @ ${priceText(Number(d.avgPrice), d.currency === 'USD' ? 'USD' : 'KRW')}` : '체결 없음';
-    change = `${String(d.symbol)} ${d.side === 'sell' ? '매도' : '매수'} ${formatFixed(Number(d.quantity), 0)}주 → ${outcome}`;
+    const own = Array.isArray(d.ownOrders) ? d.ownOrders.length : 0;
+    change = `${String(d.symbol)} ${d.side === 'sell' ? '매도' : '매수'} ${formatFixed(Number(d.quantity), 0)}주 → ${outcome}${
+      own > 0 ? ` (직접 낸 주문 ${own}건 제외)` : ''}`;
     return { title: AUDIT_LABEL.release, change, reason: typeof d.reason === 'string' ? d.reason : '' };
   }
   const reason = typeof to === 'object' && typeof to.reason === 'string' ? to.reason : '';

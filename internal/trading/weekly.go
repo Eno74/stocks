@@ -272,6 +272,9 @@ func (a *API) weekCounts(ctx context.Context, w *Week, intents []Intent, broker 
 		if in.Broker != broker {
 			continue
 		}
+		if handSold(in) {
+			continue
+		}
 		if in.RiskPassed {
 			orders[stateText[in.State]]++
 			if in.State == StateRejected {
