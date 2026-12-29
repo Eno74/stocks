@@ -300,7 +300,7 @@ func TestStateLimitsAndAudit(t *testing.T) {
 		limits[1].Sleeve != "swing" || limits[1].Value != 10000 {
 		t.Fatalf("limits = %+v, %v", limits, err)
 	}
-	if _, err := l.AppendAudit(ctx, AuditEntry{At: t0, Actor: web, Action: AuditRelease, Detail: json.RawMessage(`{"symbol":"A000001"}`)}); err != nil {
+	if _, err := appendAudit(ctx, l.db, l.book, AuditEntry{At: t0, Actor: web, Action: AuditRelease, Detail: json.RawMessage(`{"symbol":"A000001"}`)}); err != nil {
 		t.Fatal(err)
 	}
 

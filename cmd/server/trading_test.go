@@ -158,6 +158,13 @@ func TestTradingHaltAndResumeCarryTheLogin(t *testing.T) {
 		// Confirmed: without an engine there is nothing to do either to.
 		expect(t, do(h, "POST", path, confirmed, testLogin, csrf), http.StatusServiceUnavailable)
 	}
+	// The release of a stuck order stands behind the same.
+	release := `{"intentId":1,"filledQuantity":0,"reason":"checked the books","confirm":true}`
+	expect(t, do(h, "POST", "/api/trading/release", release, testLogin, ""), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/trading/release", release, "b@example.com", csrf), http.StatusForbidden)
+	expect(t, do(h, "POST", "/api/trading/release", `{"intentId":1,"filledQuantity":0,"reason":"checked the books"}`, testLogin, csrf), http.StatusBadRequest)
+	expect(t, do(h, "POST", "/api/trading/release", `{"intentId":1,"filledQuantity":0,"confirm":true}`, testLogin, csrf), http.StatusBadRequest)
+	expect(t, do(h, "POST", "/api/trading/release", release, testLogin, csrf), http.StatusServiceUnavailable)
 	if st, err := trading.NewLedger(db).State(context.Background()); err != nil || st.Mode != trading.ModePaper || st.Halt != trading.HaltHalted {
 		t.Fatalf("saved state = %+v, %v", st, err)
 	}

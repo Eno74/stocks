@@ -1229,7 +1229,7 @@ func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw
 }
 
 // stick leaves in stuck: its outcome cannot be settled and it is never sent again, whatever the halt
-// state becomes. The owner looks for its order at the broker (Alerts.stuck).
+// state becomes. The owner looks for its order at the broker (Alerts.stuck) and releases it (Release).
 func (e *Engine) stick(ctx context.Context, now time.Time, in Intent) error {
 	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck}, now); err != nil {
 		return err

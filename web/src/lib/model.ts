@@ -285,6 +285,11 @@ export interface TradingStatus extends TradingState {
   sleeves: TradingSleeve[];
   /** The newest 20 intents, newest first. */
   recentIntents: TradingIntent[];
+  /**
+   * The orders whose outcome is not known, oldest first: each blocks its symbol until the owner writes
+   * down what became of it (POST /api/trading/release).
+   */
+  stuckIntents: TradingIntent[];
   /** on: alerts go to the Discord trading channel; haltFailures: halt alerts that failed in a row. */
   alerts: { on: boolean; haltFailures: number };
   /** The account's S&P 500 exposure, shown only: no risk check reads it. */
@@ -352,6 +357,16 @@ export interface TradingExposure {
 export interface TradingHaltResult {
   changed: boolean;
   state: TradingState;
+}
+
+/**
+ * What the owner read in the broker's app about a stuck order. Nothing filled: only `filledQuantity` 0.
+ * `avgPrice` is in the order's currency, `fx` the won per dollar to book a dollar fill at (a dollar order's only).
+ */
+export interface TradingRelease {
+  filledQuantity: number;
+  avgPrice?: number;
+  fx?: number;
 }
 
 /** GET /api/trading/intents?date= */
@@ -455,7 +470,10 @@ export interface TradingAuditEntry {
   at: string;
   actor: TradingActor;
   action: 'mode' | 'limit' | 'halt' | 'reduce' | 'resume' | 'release';
-  /** mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }. */
+  /**
+   * mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }; release: { intent, sleeve, symbol, side,
+   * currency, quantity, filled, avgPrice?, fx?, brokerOrderId?, reason }.
+   */
   detail: unknown;
 }
 

@@ -1,6 +1,7 @@
-// The auto-trading state and the owner's halt and resume (/api/trading/*, docs/trading.md 6, 8): the
-// requests, what the panel says about them, and one in-memory copy of the status that the top bar's
-// 긴급 정지 button, the market strip and the panel share. The status is not stored in the browser.
+// The auto-trading state and the owner's halt, resume and release of a stuck order (/api/trading/*,
+// docs/trading.md 6, 7, 8): the requests, what the panel says about them, and one in-memory copy of the
+// status that the top bar's 긴급 정지 button, the market strip and the panel share. The status is not
+// stored in the browser.
 import { useEffect, useSyncExternalStore } from 'react';
 import { BAD_SHAPE, JSON_BODY_HEADERS, JSON_HEADERS, readJson, request, ServerError } from './api.ts';
 import { stockLabel } from './format.ts';
@@ -17,6 +18,7 @@ import type {
   TradingMode,
   TradingPerformance,
   TradingPoolWhy,
+  TradingRelease,
   TradingState,
   TradingStatus,
   TradingUniverse,
@@ -39,11 +41,16 @@ const isOutlook = (v: unknown) => v === null || isRecord(v) && typeof v.at === '
     typeof s.rest === 'string' && typeof s.waits === 'boolean' && isNum(s.leftover) && isStrOrNull(s.due) &&
     Array.isArray(s.orders) && s.orders.every(isPendingOrder));
 
+const isStuckIntent = (v: unknown) => isRecord(v) && isNum(v.id) && typeof v.symbol === 'string' && typeof v.sleeve === 'string' &&
+  (v.side === 'buy' || v.side === 'sell') && (v.currency === 'KRW' || v.currency === 'USD') && isNum(v.quantity) &&
+  (v.limitPrice === null || isNum(v.limitPrice)) && typeof v.createdAt === 'string';
+
 /** The fields of GET /api/trading/status the page reads; the money is the server's to check. */
 export function isTradingStatus(v: unknown): v is TradingStatus {
   return isRecord(v) && isTradingState(v) && MODES.includes(v.engineMode as string) && typeof v.running === 'boolean' &&
     typeof v.reconciled === 'boolean' && typeof v.tradingDay === 'string' && isStrOrNull(v.quotesAt) &&
     isRecord(v.account) && typeof v.account.ordersToday === 'number' && isRecord(v.sp500) && Array.isArray(v.sp500.parts) &&
+    (v.usdKrw === null || isNum(v.usdKrw)) && Array.isArray(v.stuckIntents) && v.stuckIntents.every(isStuckIntent) &&
     isOutlook(v.outlook) && isOutlook(v.trialOutlook);
 }
 
@@ -237,13 +244,24 @@ export function resumeTrading(reason: string): Promise<TradingHaltResult> {
   return changeHalt('/api/trading/resume', { reason, confirm: true });
 }
 
-/** Why a halt or a resume failed: the page's words and the server's own reason. */
+/**
+ * POST /api/trading/release: ends a stuck order with what the owner read in the broker's app. Sent only
+ * from the owner's confirmation, with the reason written there. The server compares it with the broker
+ * first and refuses, in words for the owner, what does not match.
+ */
+export async function releaseOrder(intentId: number, outcome: TradingRelease, reason: string): Promise<void> {
+  const body = await readJson(await request('/api/trading/release',
+    { method: 'POST', headers: JSON_BODY_HEADERS, body: JSON.stringify({ intentId, ...outcome, reason, confirm: true }) }, true));
+  if (!isRecord(body) || !isRecord(body.intent) || body.intent.id !== intentId) throw new Error(BAD_SHAPE);
+}
+
+/** Why a halt, a resume or a release failed: the page's words and the server's own reason. */
 export interface TradingFailure {
   message: string;
   reason: string | null;
 }
 
-export function tradingFailure(error: unknown, action: 'halt' | 'resume'): TradingFailure {
+export function tradingFailure(error: unknown, action: 'halt' | 'resume' | 'release'): TradingFailure {
   if (!(error instanceof ServerError)) {
     return { message: error instanceof Error ? error.message : '요청하지 못했습니다.', reason: null };
   }
@@ -254,6 +272,8 @@ export function tradingFailure(error: unknown, action: 'halt' | 'resume'): Tradi
     return { message: '엔진이 증권사(페이퍼 브로커)와 대사를 마쳐야 재개할 수 있습니다. 1분쯤 뒤 다시 시도하세요.', reason };
   }
   if (status === 503) return { message: '이 서버에서 자동투자가 꺼져 있습니다.', reason };
+  // The server's words are for the owner here, and say what the broker shows.
+  if (action === 'release' && reason !== null && [400, 404, 409, 502].includes(status)) return { message: reason, reason: null };
   return { message: error.message, reason };
 }
 
@@ -352,6 +372,14 @@ export function refreshTradingStatus(): Promise<void> {
 /** Puts the state a halt or a resume answered with into the status at once; a read follows. */
 export function applyTradingState(state: TradingState): void {
   if (view.status !== null) setView({ ...view, status: { ...view.status, ...state } });
+  void refreshTradingStatus();
+}
+
+/** Takes a released order off the stuck ones at once; a read follows. */
+export function dropStuckIntent(id: number): void {
+  if (view.status !== null) {
+    setView({ ...view, status: { ...view.status, stuckIntents: view.status.stuckIntents.filter((i) => i.id !== id) } });
+  }
   void refreshTradingStatus();
 }
 

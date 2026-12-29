@@ -502,7 +502,7 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 			}
 			switch {
 			case errors.Is(err, ErrNoStop):
-				_, err = e.stopLeft(ctx, now, sp, row, usdkrw)
+				_, err = e.stopLeft(ctx, now, row, usdkrw)
 			case err == nil:
 				err = e.stopSeen(ctx, now, sp, row, st, usdkrw)
 			}
@@ -557,7 +557,7 @@ func (e *Engine) stopSeen(ctx context.Context, now time.Time, sp Stopper, row *S
 		return e.stopFired(ctx, now, row, st.OrderID, usdkrw)
 	case st.State == StopEnded:
 		// The broker ended it and names no order: it may still have placed one.
-		_, err := e.stopLeft(ctx, now, sp, row, usdkrw)
+		_, err := e.stopLeft(ctx, now, row, usdkrw)
 		return err
 	case st.State == StopWatching && row.Stage == StageCanceling:
 		_, err := e.cancelStop(ctx, now, sp, row, usdkrw)
@@ -656,7 +656,7 @@ func (e *Engine) bookStop(ctx context.Context, now time.Time, row *Stop, usdkrw 
 // stop triggered (false); none ends the stop as canceled or gone (true). Any other is errStopMismatch.
 // While an intent of the symbol is in flight without its order's id that order cannot be told from the
 // stop's: the stop waits (false).
-func (e *Engine) stopLeft(ctx context.Context, now time.Time, sp Stopper, row *Stop, usdkrw float64) (bool, error) {
+func (e *Engine) stopLeft(ctx context.Context, now time.Time, row *Stop, usdkrw float64) (bool, error) {
 	open, err := e.openIntents(ctx)
 	if err != nil {
 		return false, err
@@ -666,12 +666,12 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, sp Stopper, row *S
 			return false, nil
 		}
 	}
-	sells, err := sp.SellsSince(ctx, row.Symbol, row.CreatedAt)
+	orders, err := e.broker.OrdersSince(ctx, row.Symbol, row.CreatedAt)
 	if err != nil {
 		return false, err
 	}
-	ids := make([]string, len(sells))
-	for i, o := range sells {
+	ids := make([]string, len(orders))
+	for i, o := range orders {
 		ids[i] = o.ID
 	}
 	known, err := e.ledger.ordersKnown(ctx, e.name, ids)
@@ -679,8 +679,8 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, sp Stopper, row *S
 		return false, err
 	}
 	var stray []OrderStatus
-	for _, o := range sells {
-		if !known[o.ID] {
+	for _, o := range orders {
+		if o.Side == SideSell && !known[o.ID] {
 			stray = append(stray, o)
 		}
 	}
@@ -720,7 +720,7 @@ func (e *Engine) cancelStop(ctx context.Context, now time.Time, sp Stopper, row 
 	var rejection *Rejection
 	switch {
 	case err == nil, errors.Is(err, ErrNoStop):
-		return e.stopLeft(ctx, now, sp, row, usdkrw)
+		return e.stopLeft(ctx, now, row, usdkrw)
 	case errors.As(err, &rejection):
 		log.Printf("trading: stop %d: the broker refused its cancel (%s)", row.ID, rejection.Code)
 	default:
