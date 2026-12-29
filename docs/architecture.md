@@ -6,9 +6,36 @@
 
 ## 1. 모듈
 
+```mermaid
+flowchart LR
+  browser["브라우저<br/>React 화면 (같은 origin)"]
+  dash["대시보드 서버<br/>(요약 카드)"]
+  subgraph server["Go 서버: 실행 파일 하나, Unix 소켓과 루프백에서 대기"]
+    auth["internal/auth<br/>tailnet 로그인 확인, CSRF, 응답 보안 헤더"]
+    api["internal/stocks<br/>/api/stocks/*, 등급, 백테스트, 예상 범위"]
+    collect["수집기<br/>일봉, 컨센서스, 재무, 수급, 공시, 일정, 뉴스, 거시 지표"]
+    live["실시간 허브<br/>웹소켓 하나를 SSE로 중계"]
+  end
+  db[("SQLite<br/>stocks.db와 일일 백업")]
+  providers["토스증권, 한국투자증권, OpenDART, SEC EDGAR,<br/>공공데이터포털, Alpha Vantage, FRED, ECOS, FINRA, 야후(보조)"]
+  discordch["디스코드 채널<br/>(아침 요약, 알림)"]
+
+  browser -- "HTTPS (tailscale serve, tailnet 안)" --> auth
+  dash -- "GET /api/summary, Bearer 토큰 (루프백)" --> auth
+  auth --> api
+  api --> db
+  api --> live
+  collect --> db
+  api -- "조회만" --> providers
+  collect -- "조회만" --> providers
+  live -- "조회만" --> providers
+  api -- "보내기만, 봇 토큰" --> discordch
+  discordch -- "슬래시 명령 POST, Ed25519 서명 (공개 경로 하나, 터널)" --> auth
+```
+
 | 경로 | 맡은 일 |
 |---|---|
-| `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약과 알림 켜기, 거래 슬래시 명령의 정의와 등록(`discord.go`), 자동투자 결정 원장을 다시 돌리는 `replay` 하위 명령(`replay.go`, `trading.md` 13절). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
+| `cmd/server` | 실행 파일. 설정 읽기·DB 열기·라우트 조립·수집기 시작·종료 처리(`main.go`), 정적 파일 제공(`static.go`), 일일 백업(`backup.go`), 디스코드 아침 요약과 알림 켜기, 거래 슬래시 명령의 정의와 등록(`discord.go`), 자동투자 결정 원장을 다시 돌리는 `replay` 하위 명령(`replay.go`, `trading.md` 13절), 등급과 `-strategy` 전략의 백테스트(`backtest`), 그 백테스트가 이력 없는 때에 쓸 가상 가격 파일(`synthetic`), 대시보드 백업에서 주식 자료 가져오기(`import`). `prod.go`는 배포 빌드, `dev.go`는 `-tags dev` 빌드에만 들어간다 |
 | `internal/auth` | 누가 쓰는가: `tailscale serve`가 붙이는 tailnet 로그인(`Tailscale-User-Login`)을 `STOCKS_TAILNET_LOGIN`과 비교해 모든 경로를 막고(`Gate`), 소유자 계정으로 잇는 것(`Authed`, `GET /api/auth/me`), 다른 사이트의 쓰기와 API 읽기 차단·응답 보안 헤더(`Guard`), CSRF 토큰, 요약 토큰(`Summary`), 디스코드 인터랙션의 Ed25519 서명 검사(`Discord`, `discord.go`). `dev.go`는 `-tags dev` 빌드가 같은 기계의 브라우저에 로그인을 붙여 주는 것 |
 | `internal/stocks` | `/api/stocks/*`(`Register`), 시장 자료 수집기(`Start`), 디스코드 아침 요약의 내용·일정·전송 기록(`RunMorningSummary`, `morning_summary.go`), 가격·가설 알림의 설정·확인·전송 기록(`PriceAlerts`, `stock_alerts.go`)과 중요 공시 알림(`FilingAlerts`, `stock_filing_alerts.go`), 공시 AI 요약(`filing_digest.go`, DeepSeek 클라이언트 `filing_digest_deepseek.go`), KRX·NYSE 거래일과 정규장 판정(`market_calendar.go`, 휴장일 표는 `internal/shared/calendar.go`), `backtest` 하위 명령(`RunBacktestCommand`). `demo_dev.go`·`demo_upstream_dev.go`는 `-tags dev` 빌드의 예시 데이터 |
 | `internal/discord` | 디스코드 채널 하나로 메시지 보내기(REST, 봇 토큰, 429·5xx 짧은 재시도, `discord-summary.md`)와 소유자의 슬래시 명령 답하기·등록(`commands.go`: 지연 응답 뒤 인터랙션 웹훅으로 답, 서버 명령 덮어쓰기, `trading.md` 6절 '디스코드 명령') |
@@ -23,6 +50,7 @@
 | `web/src/layout`, `web/src/ui` | 페이지 틀·상단 메뉴·세 열 틀·서랍·격자·탭(`PageShell`, `PageMenu`, `Workspace`, `Drawer`, `Grid`, `PageTabs`)과 공용 카드·상태 표시·접속 확인 카드·테마 전환·긴급 정지와 시장 띠 끝의 자동투자 상태·기록 화면 링크(`ThemeButton`, `HaltButton`, `TradingStrip`). 둘이 여는 거래 패널은 `stocks/TradingPanel.tsx`, 링크가 여는 기록 화면(계좌·보유, 전략, 주문 내역·로그)은 `stocks/TradingScreen.tsx`와 그 계산 `stocks/tradingReport.ts`, 상태·성과·로그 읽기와 정지·재개 요청은 `lib/trading.ts`다. 카드는 틀 없는 구역이다(테두리·배경 없이 제목·여백·구분선으로 묶는다). 카드의 순서와 폭은 화면마다 코드에 정해져 있고 사용자가 옮기거나 숨기지 않는다. '분석'처럼 처음 접힌 구역의 카드는 장부의 한 행(제목, 핵심 수치, 펼치기 단추, 위아래 가는 선)이 되어 이웃한 접힌 카드와 한 목록처럼 이어지고, 행 아무 곳이나 누르면 그 자리에서 펼친다. 펼친 상태는 저장하지 않는다. 예전에 기기에 저장한 카드 배치(`localStorage`의 `stocks:cards:*`)는 시작할 때 지운다 |
 | `web/src/styles`, `web/src/style.css`, `web/src/assets/fonts` | 피그마 변수와 같은 이름·값의 토큰(`tokens.css`: 밝은·어두운 색, 간격, 둥글기, 글자 크기·굵기)과 글꼴(IBM Plex Sans KR을 줄여 이름을 바꾼 woff2, OFL), 바탕 글자·링크·입력·포커스·숫자 표기(`style.css`), 카드 구역·격자·레일·버튼(`layout.css`). 숫자와 단위, 부호와 색이 붙는 등락은 `ui/Figure.tsx`, 긴급 정지 단추는 `ui/HaltButton.tsx`다(엔진이 없으면 점선으로 비활성) |
 | `web/src/bootstrap.ts` | 캐시 갱신 함수 등록과 주기 갱신. 자료를 가져오는 방법을 아는 유일한 곳이다 |
+| `deploy/`, `scripts/deploy*.sh` | 운영 기계용 설치 스크립트(root, 한 번), 대시보드 자료 가져오기와 전환 스크립트(root), Podman Quadlet 유닛과 옛 systemd 유닛, 환경 파일 틀, 배포 스크립트 |
 
 의존 방향은 `cmd/server` → `internal/auth`·`internal/stocks`·`internal/economy`·`internal/discord` → `internal/store`·`internal/shared`다. `stocks`는 `economy`의 ECOS 기본 주소와 오류 값만 쓴다. `auth`와 `stocks`는 서로 import하지 않고 `cmd/server`가 `stocks.Server.Allowed`를 `auth.Config.Allowed`로 넘겨 잇는다. `stocks`와 `discord`도 서로 import하지 않고 `cmd/server`가 `discord.Client.Send`를 `stocks.Server.RunMorningSummary`, `stocks.Server.PriceAlerts`, `stocks.Server.FilingAlerts`에 넘겨 잇는다. 웹은 `stocks` → `ui`·`layout` → `lib` 방향이고 `lib`은 캐시 등록 지점(`lib/cache.ts`의 형식 검사와 타입)에서만 `stocks`를 import한다.
 
@@ -353,7 +381,7 @@
 | `DART_API_KEY`, `DATA_GO_KR_API_KEY`, `ALPHAVANTAGE_API_KEY` | 선택. 공시·종목 일정·국내 재무·지분 공시(OpenDART), 배당·보호예수·옵션·VKOSPI·신용융자·반대매매(공공데이터포털, 데이터셋마다 활용신청), 미국 실적일·EPS 추정치·분기 EPS 예상치·발표 전 컨센서스(Alpha Vantage) |
 | `FRED_API_KEY`, `ECOS_API_KEY` | 선택. 시장 날씨·Cboe 변동성 지수·광의 달러 지수(FRED), 경제 지표·원/달러·반도체 생산자물가(ECOS) |
 | `TOSS_BASE_URL`, `TOSS_WS_URL`, `KIS_BASE_URL`, `DART_BASE_URL`, `DATA_GO_KR_BASE_URL`, `ALPHAVANTAGE_BASE_URL`, `SEC_BASE_URL`, `SEC_DATA_BASE_URL`, `FINRA_SHORT_VOLUME_BASE_URL`, `YAHOO_BASE_URL`, `KRX_DATA_BASE_URL`, `FRED_BASE_URL`, `ECOS_BASE_URL`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`, `DISCORD_BASE_URL`, `DEEPSEEK_BASE_URL` | 테스트용 상위 주소 재정의. HTTPS 또는 루프백 HTTP만 받고 그 밖의 값은 무시한다(키가 다른 호스트로 가지 않게) |
-| `STOCKS_DEMO` | `-tags dev` 빌드 전용. 값이 있으면 예시 데이터로 뜬다(README '로컬에서 돌리기') |
+| `STOCKS_DEMO` | `-tags dev` 빌드 전용. 값이 있으면 예시 데이터로 뜬다(`features.md` '예시 데이터로 돌리기') |
 
 ## 5. 시세 약관과 남은 위험
 
@@ -380,3 +408,17 @@
 ### 정식 시세 출처로 바꾸려면
 
 시세를 여러 사람에게 보여 주려면 토스·한투 개인용 Open API를 정보이용 계약을 맺은 출처로 바꿔야 한다. 코스콤 오픈API플랫폼의 시세 API는 먼저 시세 라이센스 계약을 맺어야 쓸 수 있고, 이 플랫폼은 법인 기업만 이용할 수 있다(개인사업자·일반인은 불가, [코스콤 이용 대상 안내](https://koscom.gitbook.io/open-api/how-to-use/procedure/charge)). 코드에서 바꿀 곳은 두 클라이언트와 그 호출부다: 토스 클라이언트(`internal/brokerapi/toss`와 응답 해석 `internal/stocks/stocks_toss.go`, 현재가·봉·국내 지수·환율·종목 목록)와 실시간 체결(`stock_live.go`, `stock_live_toss.go`), 한투 클라이언트(`internal/brokerapi/kis`와 `stocks_kis.go`, 미국 지수·재무·수급·뉴스·내재변동성)와 컨센서스(`stock_consensus_kis.go`, `consensusProvider` 구현). 호출부는 `stocksService`의 `toss`·`kis`·`consensus` 필드를 쓰는 곳이다(`stocks.go`, `stock_history.go`의 일봉 수집, `stock_minute.go`, `stock_fx.go`, `stock_fundamentals*.go`, `stock_flows*.go`, `stock_news.go`, `market_sentiment.go` 등). 계정을 다시 여럿 열려면 허용 목록(`stocksService.allowed`, `internal/stocks/stocks.go`)과 위 수집 기록 문제도 같이 바꾼다.
+
+## 6. 기술 선택과 이유
+
+기술 스택: Go 1.27(표준 `net/http`), SQLite(`modernc.org/sqlite`, cgo 없음), 웹소켓 클라이언트 `github.com/coder/websocket`, React 19, TypeScript, Vite, Vitest, Biome, 글꼴 IBM Plex Sans KR(SIL OFL 1.1). 의존성은 이것뿐이다.
+
+- **Go 표준 `net/http`, 프레임워크 없음.** Go 1.22부터 표준 라우터가 메서드와 경로 값을 받는다. 직접 의존하는 모듈은 SQLite 드라이버와 웹소켓 클라이언트 둘이다.
+- **SQLite, cgo 없는 드라이버.** 쓰는 사람이 한 명이고 쓰기는 대부분 수집기가 한다. `CGO_ENABLED=0`으로 정적 실행 파일 하나가 나오고, 배포는 실행 파일과 화면 디렉터리를 바꾸는 일이며, 백업은 `VACUUM INTO` 한 줄이다. 서버를 여러 대로 늘릴 수 없다는 것이 대가다.
+- **로그인이 없다.** 필요한 것은 "소유자의 기기인가" 하나이고, 그것은 `tailscale serve`가 요청마다 붙이는 tailnet 로그인이 답한다. 서버는 그 헤더를 tailscale serve만 닿는 Unix 소켓에서만 믿는다. 신원 확인, 출처 검사와 CSRF 토큰이 `internal/auth` 한 패키지에 모여 있어 전부 읽고 테스트할 수 있다(`design.md` 4절에 선택마다 이유).
+- **실시간 시세는 서버가 중계한다.** 서버가 증권사 웹소켓 연결 하나를 유지하고 브라우저에는 SSE로 나눠 준다. 키와 토큰이 브라우저로 가지 않고, 탭을 몇 개 열어도 상위 연결은 하나다.
+- **개발용 코드는 빌드 태그로 뺀다.** 로컬 브라우저에 로그인을 붙여 주는 코드와 예시 데이터는 `-tags dev`에서만 컴파일된다. 설정으로 켜는 길이 없고, CI가 배포용 실행 파일에 그 코드의 흔적이 없는지 확인한다.
+- **화면은 React와 TypeScript뿐이다.** 차트(봉, 이동평균, 일목균형표, 예상 범위, 거래량, RSI)는 SVG로 직접 그린다. 차트·UI 라이브러리를 쓰지 않아 CSP를 `default-src 'self'`로 둘 수 있다.
+- **색·간격·글자 크기는 피그마 변수와 같은 토큰이다.** `web/src/styles/tokens.css`가 피그마 파일 'stocks D안'의 변수(밝은·어두운 색, 간격, 둥글기, 글자)를 같은 이름과 값으로 옮긴 것이고, 화면은 시스템의 밝은·어두운 설정을 따르고 상단 바에서 바꿀 수 있다. 색은 데이터에만 쓴다(상승 빨강, 하락 파랑, 주의 호박색). 글자 색은 밝은·어두운 테마 모두 바탕 대비 4.5:1(WCAG AA) 이상이다. 그래서 가장 옅은 글자색 `ink3`은 시안 값(밝게 `#878f99`, 어둡게 `#7f8792`)보다 진한 `#666e78`·`#8e96a1`을 쓴다.
+- **글꼴은 저장소에 들어 있다.** IBM Plex Sans KR을 화면에 쓰는 글자(한글 2,350자, 라틴, 기호)만 남긴 woff2 네 굵기로, 다른 서버에서 받지 않아 CSP가 그대로다. OFL의 예약 글꼴 이름("Plex") 조건에 따라 줄인 글꼴은 'Stocks Sans KR'로 이름을 바꿨고, `scripts/subset-fonts.py`가 원본에서 다시 만든다. 라이선스는 `web/src/assets/fonts/OFL.txt`와 `THIRD_PARTY_NOTICES.txt`에 있다.
+- **백테스트는 숫자보다 판정을 먼저 보여 준다.** 등급이 수익률을 가르는지를 순위 상관과 Newey-West t, 블록 부트스트랩으로 판정하고, 가르지 못하면 화면에 그렇게 적는다.

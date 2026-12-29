@@ -64,7 +64,7 @@ scripts/deploy.sh --rollback     # 직전 배포 이전 버전으로
 
 기본으로 `stocks@localhost`에 ssh로 들어간다(ser8에서 돌릴 때). 다른 기계에서는 `STOCKS_DEPLOY_HOST=stocks@ser8`. 경로·주소는 `STOCKS_DEPLOY_DIR`, `STOCKS_DEPLOY_ADDR`로 바꾼다.
 
-1. `npm --prefix web ci`, 그리고 검증 전부(README '검증'과 같음: gofmt, vet 두 번, `go test` 두 번, 웹 compile·test·lint, 고지 파일 `--check`). 빌드와 테스트는 `guard`가 있으면 그 안에서 돈다(ser8은 다른 운영 서비스와 같이 쓰는 기계다). `go test`는 `scripts/go-test.sh`로 돌아 시험의 임시 폴더가 `/dev/shm`에 있고(없으면 `/tmp`), 통과하든 실패하든 끊기든 지워진다.
+1. `npm --prefix web ci`, 그리고 검증 전부(`features.md` '검증'과 같음: gofmt, vet 두 번, `go test` 두 번, 웹 compile·test·lint, 고지 파일 `--check`). 빌드와 테스트는 `guard`가 있으면 그 안에서 돈다(ser8은 다른 운영 서비스와 같이 쓰는 기계다). `go test`는 `scripts/go-test.sh`로 돌아 시험의 임시 폴더가 `/dev/shm`에 있고(없으면 `/tmp`), 통과하든 실패하든 끊기든 지워진다.
 2. `npm --prefix web run build`, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath ./cmd/server`. **`-tags dev` 없이.** 실행 파일에 dev 전용 표식(CI와 같은 목록)이 있으면 올리지 않고 멈춘다.
 3. `stocks-linux-amd64.new`, `web/dist.new`로 올린다(실패해도 돌고 있는 버전은 그대로).
 4. ser8에서 `scripts/deploy-remote.sh swap`: 지금 버전을 `.prev`로 남기고 새 것으로 바꾼 뒤 `sudo -n systemctl restart stocks`.
