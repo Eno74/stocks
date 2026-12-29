@@ -489,11 +489,6 @@ func (l *Ledger) SetLimit(ctx context.Context, sleeve, key string, value float64
 	return tx.Commit()
 }
 
-// AppendAudit records a change SetState and SetLimit do not cover (AuditRelease) and returns its id.
-func (l *Ledger) AppendAudit(ctx context.Context, e AuditEntry) (int64, error) {
-	return appendAudit(ctx, l.db, l.book, e)
-}
-
 func appendAudit(ctx context.Context, db execer, book BookID, e AuditEntry) (int64, error) {
 	var uid sql.NullInt64
 	var session []byte
@@ -735,13 +730,22 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := appendEvent(ctx, tx, l.book, e)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// appendEvent is AppendEvent on an intent of book, inside tx.
+func appendEvent(ctx context.Context, tx *sql.Tx, book BookID, e OrderEvent) (int64, error) {
 	var state IntentState
 	var sleeve, currency string
 	var quantity, filled float64
 	var brokerOrderID sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT state, sleeve, currency, quantity, broker_order_id,
 			(SELECT coalesce(max(filled_quantity), 0) FROM trade_order_events WHERE intent_id = i.id)
-		FROM trade_intents i WHERE book = ? AND id = ?`, l.book, e.IntentID).
+		FROM trade_intents i WHERE book = ? AND id = ?`, book, e.IntentID).
 		Scan(&state, &sleeve, &currency, &quantity, &brokerOrderID, &filled); err != nil {
 		return 0, err
 	}
@@ -766,7 +770,7 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.IntentID, sleeve, e.At.UnixMilli(), e.Kind, sql.NullFloat64{Float64: e.FilledQuantity, Valid: e.FilledQuantity != 0},
 		sql.NullFloat64{Float64: e.AvgPrice, Valid: e.AvgPrice != 0}, sql.NullFloat64{Float64: e.FX, Valid: e.FX != 0},
-		nullString(e.BrokerOrderID), nullString(e.RequestID), nullString(e.ErrorCode), l.book)
+		nullString(e.BrokerOrderID), nullString(e.RequestID), nullString(e.ErrorCode), book)
 	if err != nil {
 		return 0, err
 	}
@@ -780,7 +784,7 @@ func (l *Ledger) AppendEvent(ctx context.Context, e OrderEvent) (int64, error) {
 			return 0, err
 		}
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 // Events reads the events of one intent in order.

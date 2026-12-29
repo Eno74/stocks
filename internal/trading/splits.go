@@ -769,30 +769,8 @@ func (e *Engine) splitApart(ctx context.Context, now time.Time, holdings []Holdi
 		at[h.Symbol] = h
 	}
 	for symbol, own := range shares {
-		h := at[symbol]
-		if h.Quantity == own {
-			continue
-		}
-		for _, s := range booked {
-			if s.Symbol != symbol || now.Sub(s.PricedAt) > splitCredit {
-				continue
-			}
-			before := heldBy(replay(fills, nil, splitsBySymbol(withoutSplit(booked, s), allDays)), symbol)
-			if before != own && (h.Quantity == before || before <= h.Quantity && h.Quantity < own) {
-				apart[symbol] = true
-			}
-		}
-		after := func(ratio float64) bool { return h.Quantity == math.Floor(own*ratio+1e-9) }
-		if r := e.splits.awaited[symbol]; r != 0 && after(r) {
+		if splitExplains(now, symbol, own, local[symbol], at[symbol], fills, booked, e.splits.awaited[symbol]) {
 			apart[symbol] = true
-		}
-		if own > 0 && h.AvgPrice > 0 {
-			f := local[symbol] / own / h.AvgPrice
-			for _, r := range splitRatios {
-				if after(r) && math.Abs(math.Log(f/r)) <= splitCost || after(1/r) && math.Abs(math.Log(f*r)) <= splitCost {
-					apart[symbol] = true
-				}
-			}
 		}
 	}
 	for symbol := range e.splits.broker {
@@ -802,6 +780,37 @@ func (e *Engine) splitApart(ctx context.Context, now time.Time, holdings []Holdi
 	}
 	e.splits.broker = apart
 	return apart, nil
+}
+
+// splitExplains reports whether a split explains that the broker holds h of symbol where the ledger, its
+// fills with the booked splits, counts own shares that cost local in the symbol's currency: splitApart's
+// rule. awaited is the ratio of the stored splits not booked yet, 0 for none.
+func splitExplains(now time.Time, symbol string, own, local float64, h Holding, fills []fill, booked []BookedSplit, awaited float64) bool {
+	if h.Quantity == own {
+		return false
+	}
+	for _, s := range booked {
+		if s.Symbol != symbol || now.Sub(s.PricedAt) > splitCredit {
+			continue
+		}
+		before := heldBy(replay(fills, nil, splitsBySymbol(withoutSplit(booked, s), allDays)), symbol)
+		if before != own && (h.Quantity == before || before <= h.Quantity && h.Quantity < own) {
+			return true
+		}
+	}
+	after := func(ratio float64) bool { return h.Quantity == math.Floor(own*ratio+1e-9) }
+	if awaited != 0 && after(awaited) {
+		return true
+	}
+	if own > 0 && h.AvgPrice > 0 {
+		f := local / own / h.AvgPrice
+		for _, r := range splitRatios {
+			if after(r) && math.Abs(math.Log(f/r)) <= splitCost || after(1/r) && math.Abs(math.Log(f*r)) <= splitCost {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // holdSplits makes holds the symbols whose orders wait for a split, logging and alerting what changed. A

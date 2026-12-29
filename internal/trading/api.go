@@ -34,9 +34,10 @@ var limitOrder = []string{LimitCapitalKRW, LimitOrderAmountKRW, LimitPositionWei
 	LimitWindowCloseMin}
 
 // API is /api/trading/* (docs/architecture.md 3): the trading state with each sleeve's capital,
-// holdings and profit, the owner's halt and resume, the ledger's log and the risk limits, which the
-// owner may only tighten. It reads the ledger and the engine's latest quotes; nothing it serves calls a
-// broker but GET /api/trading/account, which reads the real account's holdings (account.go).
+// holdings and profit, the owner's halt, resume and release of a stuck order, the ledger's log and the
+// risk limits, which the owner may only tighten. It reads the ledger and the engine's latest quotes;
+// nothing it serves calls a broker but GET /api/trading/account, which reads the real account's holdings
+// (account.go), and POST /api/trading/release, which reads the engine's broker (release.go).
 type API struct {
 	ledger *Ledger
 	engine *Engine // nil while trading is off in this process
@@ -73,6 +74,7 @@ func (a *API) Register(mux *http.ServeMux, authed func(func(http.ResponseWriter,
 	mux.HandleFunc("POST /api/trading/halt", authed(a.postHalt))
 	mux.HandleFunc("POST /api/trading/resume", authed(a.postResume))
 	mux.HandleFunc("POST /api/trading/live", authed(a.postLive))
+	mux.HandleFunc("POST /api/trading/release", authed(a.postRelease))
 	mux.HandleFunc("GET /api/trading/intents", authed(a.getIntents))
 	mux.HandleFunc("GET /api/trading/signals", authed(a.getSignals))
 	mux.HandleFunc("GET /api/trading/pnl", authed(a.getPnL))
@@ -267,7 +269,10 @@ type statusJSON struct {
 	Account    bookJSON     `json:"account"`
 	Sleeves    []sleeveJSON `json:"sleeves"`
 	Recent     []intentJSON `json:"recentIntents"`
-	Alerts     struct {
+	// Stuck are the orders whose outcome is not known, oldest first: each blocks its symbol until the
+	// owner releases it (POST /api/trading/release).
+	Stuck  []intentJSON `json:"stuckIntents"`
+	Alerts struct {
 		On           bool `json:"on"`
 		HaltFailures int  `json:"haltFailures"`
 	} `json:"alerts"`
@@ -434,7 +439,7 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 
 	out := statusJSON{stateJSON: stateOut(st), EngineMode: ModeOff, Running: a.engine != nil,
 		Reconciled: a.engine != nil && a.engine.Reconciled(),
-		TradingDay: tradingDay(now), QuotesAt: stamp(seenAt), Sleeves: []sleeveJSON{}, Recent: []intentJSON{}}
+		TradingDay: tradingDay(now), QuotesAt: stamp(seenAt), Sleeves: []sleeveJSON{}, Recent: []intentJSON{}, Stuck: []intentJSON{}}
 	if a.engine != nil {
 		out.EngineMode = a.engine.mode
 	}
@@ -506,6 +511,11 @@ func (a *API) status(ctx context.Context) (statusJSON, []Intent, error) {
 	out.SP500 = exposure(sleevesOf(books, ids...), index, quotes, usdkrw, out.Account)
 	for _, in := range recent {
 		out.Recent = append(out.Recent, intentOut(in, books[in.Sleeve].filledShares(in.ID)))
+	}
+	for _, in := range open {
+		if in.State == StateStuck {
+			out.Stuck = append(out.Stuck, intentOut(in, books[in.Sleeve].filledShares(in.ID)))
+		}
 	}
 	return out, open, nil
 }
@@ -641,6 +651,45 @@ func (a *API) postLive(w http.ResponseWriter, r *http.Request, uid int64) {
 		shared.InternalError(w, "allow live orders", err)
 	default:
 		shared.WriteJSON(w, http.StatusOK, changeJSON{changed, stateOut(st)})
+	}
+}
+
+// postRelease ends a stuck order with the outcome the owner read in the broker's app (Engine.Release),
+// under the confirmation a resume needs. A refusal is in the owner's language: the panel shows it as it
+// is. FilledQuantity has to be there: left out, it does not say that nothing filled.
+func (a *API) postRelease(w http.ResponseWriter, r *http.Request, uid int64) {
+	var in struct {
+		IntentID       int64    `json:"intentId"`
+		FilledQuantity *float64 `json:"filledQuantity"`
+		AvgPrice       float64  `json:"avgPrice"`
+		FX             float64  `json:"fx"`
+		Reason         string   `json:"reason"`
+		Confirm        bool     `json:"confirm"`
+	}
+	if !decodeBody(w, r, &in) || in.IntentID <= 0 || in.FilledQuantity == nil || utf8.RuneCountInString(in.Reason) > maxReason {
+		http.Error(w, "bad release request", http.StatusBadRequest)
+		return
+	}
+	if !(confirmBody{Reason: in.Reason, Confirm: in.Confirm}).confirmed() {
+		http.Error(w, "releasing an order needs the owner's confirmation and a reason", http.StatusBadRequest)
+		return
+	}
+	if a.engine == nil {
+		http.Error(w, "auto-trading is off", http.StatusServiceUnavailable)
+		return
+	}
+	out, err := a.engine.Release(r.Context(), ReleaseRequest{Actor: a.actor(r, uid), IntentID: in.IntentID, Filled: *in.FilledQuantity,
+		AvgPrice: in.AvgPrice, FX: in.FX, Reason: in.Reason, Confirmed: true}, a.now())
+	var refused *releaseRefusal
+	switch {
+	case errors.As(err, &refused):
+		http.Error(w, refused.text, refused.status)
+	case err != nil:
+		shared.InternalError(w, "release a stuck order", err)
+	default:
+		shared.WriteJSON(w, http.StatusOK, struct {
+			Intent intentJSON `json:"intent"`
+		}{intentOut(out, *in.FilledQuantity)})
 	}
 }
 

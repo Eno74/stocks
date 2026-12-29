@@ -290,6 +290,11 @@ it('reads the audit rows', () => {
     .toEqual({ title: '모드', change: '꺼짐 · 정지 → 페이퍼 · 정지', reason: 'STOCKS_TRADING_MODE' });
   expect(auditText({ id: 3, at: '', actor: 'web', action: 'limit', detail: { key: 'daily_orders', from: null, to: 10 } }))
     .toEqual({ title: '한도', change: 'daily_orders 없음 → 10', reason: '' });
+  const released = { intent: 3, sleeve: 'drift', symbol: 'ACM1', side: 'buy', currency: 'USD', quantity: 3, reason: '앱에서 확인' };
+  expect(auditText({ id: 4, at: '', actor: 'web', action: 'release', detail: { ...released, filled: 2, avgPrice: 41.2, fx: 1_385 } }))
+    .toEqual({ title: '결과 모르는 주문 풀기', change: 'ACM1 매수 3주 → 2주 체결 @ $41.20', reason: '앱에서 확인' });
+  expect(auditText({ id: 5, at: '', actor: 'web', action: 'release', detail: { ...released, filled: 0 } }).change)
+    .toBe('ACM1 매수 3주 → 체결 없음');
 });
 
 it('spans the days up to today', () => {

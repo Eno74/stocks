@@ -323,14 +323,34 @@ func (b *TossBroker) OpenStops(ctx context.Context) ([]StopStatus, error) {
 	return nil, errors.New("trading: the open conditional orders do not end")
 }
 
-// SellsSince reads the account's sell orders of symbol ordered since since: the open ones and the
-// closed ones Toss lists from that Seoul date on.
-func (b *TossBroker) SellsSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error) {
+// OrdersSince reads the account's orders of symbol ordered since since: the open ones and the closed
+// ones Toss lists from that Seoul date on. A closed one still PARTIAL_FILLED ended with a part filled.
+// One that closes between the two reads is in both lists and counts as closed.
+func (b *TossBroker) OrdersSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error) {
+	var out []OrderStatus
+	add := func(orders []toss.Order, open bool) {
+		for _, o := range orders {
+			if !o.OrderedAt.IsZero() && o.OrderedAt.Before(since) {
+				continue
+			}
+			st := tossStatus(o)
+			if open {
+				st.State = OrderOpen
+			} else if st.State == OrderOpen {
+				st.State = OrderCanceled
+			}
+			if i := slices.IndexFunc(out, func(x OrderStatus) bool { return x.ID == st.ID }); i >= 0 {
+				out[i] = st
+			} else {
+				out = append(out, st)
+			}
+		}
+	}
 	open, err := b.t.Orders(ctx, toss.OrderQuery{Status: "OPEN", Symbol: symbol})
 	if err != nil {
 		return nil, err
 	}
-	orders := open.Orders
+	add(open.Orders, true)
 	q := toss.OrderQuery{Status: "CLOSED", Symbol: symbol, From: since.In(shared.Seoul).Format(shared.DateLayout), Limit: 100}
 	for n := 0; ; n++ {
 		if n == stopPages {
@@ -340,19 +360,12 @@ func (b *TossBroker) SellsSince(ctx context.Context, symbol string, since time.T
 		if err != nil {
 			return nil, err
 		}
-		orders = append(orders, page.Orders...)
+		add(page.Orders, false)
 		if !page.More || page.Cursor == "" {
-			break
+			return out, nil
 		}
 		q.Cursor = page.Cursor
 	}
-	var out []OrderStatus
-	for _, o := range orders {
-		if o.Side == "SELL" && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(since)) {
-			out = append(out, tossStatus(o))
-		}
-	}
-	return out, nil
 }
 
 // Events hands the engine the account's personal:order events until ctx ends: changed with each order

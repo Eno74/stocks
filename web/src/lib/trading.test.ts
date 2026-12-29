@@ -10,6 +10,7 @@ import {
   modeLabel,
   modeShort,
   reasonLabel,
+  releaseOrder,
   resumeTrading,
   sp500Label,
   tradingFailure,
@@ -25,7 +26,7 @@ const status: TradingStatus = {
   ...state, engineMode: 'paper', running: true, reconciled: true, tradingDay: '2026-12-21', quotesAt: null, usdKrw: null,
   account: { capital: null, cash: null, invested: 0, value: null, realized: 0, dividends: 0, unrealized: null, dayPnl: null, drawdown: null,
     ordersToday: 0 },
-  sleeves: [], recentIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
+  sleeves: [], recentIntents: [], stuckIntents: [], alerts: { on: false, haltFailures: 0 }, sp500: { weight: null, value: null, parts: [] },
   outlook: null, trialOutlook: null,
 };
 
@@ -125,6 +126,25 @@ describe('trading requests', () => {
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ reason: '점검 끝', confirm: true });
   });
 
+  it('releases a stuck order with the outcome, the reason and the confirmation', async () => {
+    const calls = server(() => Response.json({ intent: { id: 3, state: 'canceled' } }));
+    await releaseOrder(3, { filledQuantity: 8, avgPrice: 10.25, fx: 1_390 }, '앱에서 확인');
+    expect(calls[0]?.path).toBe('/api/trading/release');
+    expect(calls[0]?.init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]?.init?.body)))
+      .toEqual({ intentId: 3, filledQuantity: 8, avgPrice: 10.25, fx: 1_390, reason: '앱에서 확인', confirm: true });
+  });
+
+  it('shows the server’s own words for a release it refused', async () => {
+    const refusal = (code: number, text: string) => () =>
+      new Response(`${text}\n`, { status: code, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    const failed = async () => tradingFailure(await releaseOrder(3, { filledQuantity: 0 }, '확인').catch((err: unknown) => err), 'release');
+    server(refusal(409, '이 종목의 주문이 증권사에 아직 서 있습니다.'));
+    expect(await failed()).toEqual({ message: '이 종목의 주문이 증권사에 아직 서 있습니다.', reason: null });
+    server(refusal(503, 'auto-trading is off'));
+    expect((await failed()).message).toContain('꺼져 있습니다');
+  });
+
   it('sends a write again once with a fresh CSRF token after the server refused the token', async () => {
     let tokens = 0;
     const sent: (string | undefined)[] = [];
@@ -193,5 +213,9 @@ describe('trading words', () => {
   it('checks the status fields the page reads', () => {
     expect(isTradingStatus(status)).toBe(true);
     expect(isTradingStatus({ ...status, running: 'yes' })).toBe(false);
+    const stuck = { id: 3, symbol: '0DTF03', sleeve: 'momentum', side: 'buy', currency: 'KRW', quantity: 4, limitPrice: 36_850,
+      createdAt: '2026-12-21T01:00:00Z' };
+    expect(isTradingStatus({ ...status, stuckIntents: [stuck] })).toBe(true);
+    expect(isTradingStatus({ ...status, stuckIntents: [{ ...stuck, quantity: '4' }] })).toBe(false);
   });
 });

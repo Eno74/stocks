@@ -200,6 +200,19 @@ func (p *PaperBroker) OpenOrders(ctx context.Context) ([]OrderStatus, error) {
 	return out, nil
 }
 
+// OrdersSince reads the paper orders of symbol placed since since, in any state.
+func (p *PaperBroker) OrdersSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error) {
+	placed, err := p.orders(ctx, `symbol = ? AND created_at >= ?`, symbol, since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrderStatus, len(placed))
+	for i, po := range placed {
+		out[i] = po.status()
+	}
+	return out, nil
+}
+
 // Holdings are the filled paper orders replayed in fill order, by symbol, with the booked splits: the
 // paper account's shares split as a broker's do.
 func (p *PaperBroker) Holdings(ctx context.Context) ([]Holding, error) {

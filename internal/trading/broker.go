@@ -23,6 +23,9 @@ type Adapter interface {
 	Order(ctx context.Context, id string) (OrderStatus, error)
 	// OpenOrders reads the orders still open.
 	OpenOrders(ctx context.Context) ([]OrderStatus, error)
+	// OrdersSince reads the account's orders of symbol ordered since since, by whomever: the ones still
+	// open (OrderOpen) and the ended ones.
+	OrdersSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error)
 	// Holdings reads what the account holds, by symbol.
 	Holdings(ctx context.Context) ([]Holding, error)
 }
@@ -35,6 +38,10 @@ const (
 	OrderFilled   OrderState = "filled"
 	OrderCanceled OrderState = "canceled" // by the owner, the executor or the end of the session
 	OrderRejected OrderState = "rejected" // refused after the broker took it
+
+	// orderReplaced is Toss's REPLACED (tossStatus): changed in the app, the order went on under another
+	// id. The ledger cannot follow it; only a release looks for it.
+	orderReplaced OrderState = "replaced"
 )
 
 // OrderStatus is one order as the broker reports it. FilledQuantity and AvgPrice are its cumulative
@@ -78,14 +85,13 @@ type Stopper interface {
 	// CancelStop cancels a stop: nil when the broker canceled it, ErrNoStop when it has none with this
 	// id (canceled before, by whomever), a *Rejection when it refused (the stop is triggering), and any
 	// other error when the outcome is unknown. A stop that had placed its order already is canceled
-	// like any other and its order stays: after a cancel the caller looks for that order (SellsSince).
+	// like any other and its order stays: after a cancel the caller looks for that order
+	// (Adapter.OrdersSince).
 	CancelStop(ctx context.Context, id string) error
 	// Stop reads one stop; ErrNoStop when the broker shows none with this id (a canceled one).
 	Stop(ctx context.Context, id string) (StopStatus, error)
 	// OpenStops reads every stop of the account that has not ended, the owner's own among them.
 	OpenStops(ctx context.Context) ([]StopStatus, error)
-	// SellsSince reads the account's sell orders of symbol ordered since since, open or ended.
-	SellsSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error)
 }
 
 // StopOrder is a stop to place: once Symbol trades at Trigger the broker sells Quantity shares, at the

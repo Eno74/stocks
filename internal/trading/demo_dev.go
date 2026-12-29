@@ -35,7 +35,7 @@ type demoOrder struct {
 	sleeve, symbol string
 	side           string
 	qty, price     float64
-	end            EventKind // filled, canceled, accepted (still open) or rejected (by the price band check)
+	end            EventKind // filled, canceled, accepted (still open), rejected (by the price band check) or stuck (filled, its answer lost)
 	fx             float64   // won per dollar of a dollar fill
 	// book is how its quote book went: "" one tick wide, "held" wide for a few checks before it was
 	// sent, "skip" wide to the window's end, the buy skipped for the day (spread.go).
@@ -70,6 +70,9 @@ var demoOrders = []demoOrder{
 		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 1, "price_krw": 18_350}},
 	{ago: 26 * time.Hour, sleeve: "dca", symbol: "0DTF01", side: SideBuy, qty: 3, price: 21_900, end: EventRejected,
 		evidence: map[string]float64{"installment": 1, "months": 12, "goal_krw": 229_166, "price_krw": 21_900}},
+	// Its answer was lost: the panel releases it with the 4 shares at 36,850 won the paper broker filled.
+	{ago: 25*time.Hour + 30*time.Minute, sleeve: "momentum", symbol: "0DTF03", side: SideBuy, qty: 4, price: 36_850, end: EventStuck,
+		evidence: map[string]float64{"return_0DTF03": 0.081, "return_0DTF04": 0.124, "cash_return": 0.031, "picks": 2, "price_krw": 36_850}},
 	{ago: 3 * time.Hour, sleeve: "cash", symbol: "0DTF02", side: SideSell, qty: 1, price: 105_600, end: EventFilled,
 		evidence: map[string]float64{"capital_krw": 1_100_000, "budget_krw": 640_000, "cost_krw": 734_300, "price_krw": 105_600},
 		note:     &SignalNote{Held: 7, Want: 6, Shares: 6, Order: 1}},
@@ -453,8 +456,15 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 	if q.Currency == "USD" {
 		fx = o.fx
 	}
+	if l.book == BookA {
+		if err := seedDemoPaper(ctx, l.db, in, o.end, brokerID); err != nil {
+			return err
+		}
+	}
 	events := []OrderEvent{{Kind: EventSent}, {Kind: EventAccepted, BrokerOrderID: brokerID}}
 	switch o.end {
+	case EventStuck:
+		events = []OrderEvent{{Kind: EventSent}, {Kind: EventUnknown}, {Kind: EventStuck}}
 	case EventFilled:
 		events = append(events, OrderEvent{Kind: EventFilled, FilledQuantity: o.qty, AvgPrice: o.price, FX: fx, BrokerOrderID: brokerID})
 	case EventCanceled:
@@ -467,6 +477,21 @@ func seedDemoOrder(ctx context.Context, l *Ledger, s Strategy, o demoOrder, at t
 		}
 	}
 	return nil
+}
+
+// seedDemoPaper writes in's order, that ended as end, to the paper broker's account as its order id: a
+// release of the stuck one is compared with it.
+func seedDemoPaper(ctx context.Context, db *sql.DB, in Intent, end EventKind, id string) error {
+	state := map[EventKind]OrderState{EventFilled: OrderFilled, EventStuck: OrderFilled, EventCanceled: OrderCanceled, EventAccepted: OrderOpen}[end]
+	var avg, filledAt any
+	if state == OrderFilled {
+		avg, filledAt = in.LimitPrice, in.CreatedAt.Add(time.Minute).UnixMilli()
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO paper_orders (id, client_order_id, symbol, market, currency, side, order_type, quantity,
+			limit_price, state, avg_price, filled_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, in.ClientOrderID, in.Symbol, in.Market, in.Currency, in.Side, in.OrderType,
+		in.Quantity, in.LimitPrice, state, avg, filledAt, in.CreatedAt.UnixMilli())
+	return err
 }
 
 // demoPositions are the made-up holdings of the demo's real account: four of the demo market's made-up

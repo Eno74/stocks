@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -57,12 +58,13 @@ func TestDemoTrading(t *testing.T) {
 		}
 		Account       struct{ Value *float64 }
 		RecentIntents []struct{ State string }
+		StuckIntents  []struct{ ID int64 }
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
 	if st.Mode != "paper" || st.Halt != "active" || !st.Reconciled || len(st.Sleeves) != 5 || len(st.Sleeves[0].Holdings) != 1 ||
-		st.Account.Value == nil || len(st.RecentIntents) != 12 || st.RecentIntents[0].State != "accepted" {
+		st.Account.Value == nil || len(st.RecentIntents) != 13 || st.RecentIntents[0].State != "accepted" || len(st.StuckIntents) != 1 {
 		t.Fatalf("demo status = %s", rec.Body.String())
 	}
 	for _, path := range []string{"/api/trading/intents", "/api/trading/signals", "/api/trading/pnl", "/api/trading/audit", "/api/trading/limits",
@@ -117,4 +119,11 @@ func TestDemoTrading(t *testing.T) {
 	}
 	expect(t, do(h, "POST", "/api/trading/halt", `{"reason":"demo"}`, token, csrf), http.StatusOK)
 	expect(t, do(h, "POST", "/api/trading/resume", `{"reason":"demo","confirm":true}`, token, csrf), http.StatusOK)
+	// The stuck order is released with what the paper broker filled, and with nothing else.
+	release := func(outcome string) string {
+		return fmt.Sprintf(`{"intentId":%d,%s,"reason":"demo","confirm":true}`, st.StuckIntents[0].ID, outcome)
+	}
+	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":0`), token, csrf), http.StatusConflict)
+	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":4,"avgPrice":36850`), token, csrf), http.StatusOK)
+	expect(t, do(h, "POST", "/api/trading/release", release(`"filledQuantity":4,"avgPrice":36850`), token, csrf), http.StatusConflict)
 }

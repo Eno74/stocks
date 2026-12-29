@@ -529,7 +529,7 @@ export function timeline(intent: TradingIntent): Step[] {
 }
 
 const AUDIT_LABEL: Record<TradingAuditEntry['action'], string> = {
-  mode: '모드', limit: '한도', halt: '정지', reduce: '신규 매수 정지', resume: '재개', release: '종목 막힘 풀기',
+  mode: '모드', limit: '한도', halt: '정지', reduce: '신규 매수 정지', resume: '재개', release: '결과 모르는 주문 풀기',
 };
 const HALT_WORD: Record<string, string> = { active: '정상', reducing: '신규 매수 정지', halted: '정지' };
 const MODE_WORD: Record<string, string> = { off: '꺼짐', paper: '페이퍼', mock: '모의', live: '실주문' };
@@ -546,6 +546,13 @@ export function auditText(e: TradingAuditEntry): { title: string; change: string
     const word = e.action === 'mode' ? (s: Record<string, unknown>) => `${MODE_WORD[String(s.mode)] ?? s.mode} · ${HALT_WORD[String(s.halt)] ?? s.halt}`
       : (s: Record<string, unknown>) => HALT_WORD[String(s.halt)] ?? String(s.halt);
     change = `${word(from)} → ${word(to)}`;
+  }
+  if (e.action === 'release') {
+    const filled = Number(d.filled);
+    const outcome = filled > 0
+      ? `${formatFixed(filled, 0)}주 체결 @ ${priceText(Number(d.avgPrice), d.currency === 'USD' ? 'USD' : 'KRW')}` : '체결 없음';
+    change = `${String(d.symbol)} ${d.side === 'sell' ? '매도' : '매수'} ${formatFixed(Number(d.quantity), 0)}주 → ${outcome}`;
+    return { title: AUDIT_LABEL.release, change, reason: typeof d.reason === 'string' ? d.reason : '' };
   }
   const reason = typeof to === 'object' && typeof to.reason === 'string' ? to.reason : '';
   return { title: AUDIT_LABEL[e.action] ?? e.action, change, reason };
