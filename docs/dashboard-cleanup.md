@@ -44,7 +44,7 @@ dashboard #107이 더한 것(`internal/stockslink`, `web/src/stockslink`, `/api/
 
 문서·설정:
 
-- `README.md`의 주식 관련 데이터·기술 스택·배치 행, `docs/architecture.md`의 주식 절·API 행·환경변수 행·'주식 계정 설정'·시세 약관 검토, `docs/data-model.md`의 주식 표·캐시 키·타입, `docs/grade-backtest-analysis.md`(이 저장소로 옮겨 옴), `AGENTS.md`의 `stocks` 언급.
+- `README.md`의 주식 관련 데이터·기술 스택·배치 행, `docs/architecture.md`의 주식 절·API 행·환경변수 행·'주식 계정 설정'·시세 약관 검토, `docs/data-model.md`의 주식 표·캐시 키·타입, 등급 백테스트 분석 문서, `AGENTS.md`의 `stocks` 언급.
 - `.env.example`에서 아래 환경변수.
 - 대시보드 이슈 #104를 이 PR로 닫는다.
 

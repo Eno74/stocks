@@ -91,7 +91,7 @@ function missingWhy(factor: GradeFactor, grade: StockGrade): string {
 /**
  * Why a factor the grade does not average is shown only as reference: value and quality (both
  * markets) and the US short share did not separate returns over ten years; earnings revision and
- * domestic flows have too short a record to test (docs/grade-backtest-analysis.md).
+ * domestic flows have too short a record to test (docs/architecture.md 2).
  */
 const REFERENCE_NO_SIGNAL = '참고만: 10년 백테스트에서 수익률을 가르지 못해 등급에 넣지 않습니다';
 const REFERENCE_UNTESTED = '참고만: 검증할 만큼 기록이 쌓이지 않아 등급에 넣지 않습니다';

@@ -27,11 +27,11 @@ import (
 // weight ("hold", the buy-and-hold of the list over the same window). The US symbols marked strong
 // (gradeStrong) are measured the same way as a group of their own, a part of the best grade.
 //
-// The verdict is statistical (docs/grade-backtest-analysis.md): per rebalance date, the rank
+// The verdict is statistical (docs/architecture.md 2): per rebalance date, the rank
 // correlation of grade and forward return (IC) and the best grade's mean return minus the worst's
 // (spread), each averaged over the dates with a Newey-West t-statistic and a block-bootstrap interval.
-// A strict "every grade beats the one below" check is not used: with a true slope it passed 12 to 37%
-// of the time on ten years of 122 stocks, so its failure said nothing.
+// A strict "every grade beats the one below" check is not used: even with a true slope it
+// mostly fails on this much history, so its failure says nothing.
 //
 // Only momentum has a past: consensus, fundamentals and flows begin with their collection
 // (fundamentals are kept 213 days, flows 223), so the backtest grades on momentum alone. That is the

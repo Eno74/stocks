@@ -16,7 +16,7 @@
 | `internal/stocks/` (수집기, `/api/stocks/*`, `backtest` 명령) | `internal/stocks/` | 기록과 함께 옮김. 환경변수 이름 둘과 SEC User-Agent 접두어만 바꿈 |
 | `internal/economy/` (ECOS) | `internal/economy/` | 기록과 함께 옮김. 홈 탭의 경제 지표 카드와 보조 심리 지표가 쓴다 |
 | `web/src/stocks/`, `web/src/widgets/StockChange.tsx` | `web/src/stocks/` | 기록과 함께 옮김. import 경로와 탭 해시만 바꿈 |
-| `docs/grade-backtest-analysis.md`, `LICENSE` | 같은 경로 | 기록과 함께 옮김 |
+| 등급 백테스트 분석 문서, `LICENSE` | 같은 경로 | 기록과 함께 옮김. 분석 문서는 실제 시세로 낸 결과라 뒤에 뺌 |
 | `internal/shared`, `internal/ratelimit` | 같은 경로 | 복제. `ratelimit`은 터널이 붙이는 `CF-Connecting-IP`를 루프백 연결에서만 믿게 바꿈(사설망 주소 상수 제거) |
 | `internal/store` | `internal/store` | 새로 씀. 스키마는 `users`·`sessions`와 주식 테이블만. 대시보드의 옛 DB용 마이그레이션은 뺌(새 DB에서 시작) |
 | `internal/auth` + `internal/oauth` + `cmd/server/origin.go` | `internal/auth` | 새로 씀(4절). 캘린더·메일용 refresh token 봉인은 필요 없어 없음 |
@@ -34,7 +34,7 @@
 ## 3. 기록 이전
 
 - 대시보드 `main`의 `e2e91c8`(#105 수익률 표, #106 공시 타임라인 포함)을 GitHub에서 새로 복제해 복제본에서만 `git filter-repo`를 돌렸다. 대시보드 저장소와 원격은 건드리지 않았다.
-- 남긴 경로: `internal/stocks/`, `internal/economy/`, `web/src/stocks/`, `docs/grade-backtest-analysis.md`, `LICENSE`, `web/src/widgets/StockChange.tsx`, 그리고 패키지로 옮기기 전 위치인 `cmd/server/stock*`·`market_*`·`economy*`, `web/src/lib/{consensus,flows,fundamentals,grades,marketSchedule,marketWeather,markets,sentiment,stockCandles,stockEvents,stockIndicators,stocks}*.ts`.
+- 남긴 경로: `internal/stocks/`, `internal/economy/`, `web/src/stocks/`, 등급 백테스트 분석 문서, `LICENSE`, `web/src/widgets/StockChange.tsx`, 그리고 패키지로 옮기기 전 위치인 `cmd/server/stock*`·`market_*`·`economy*`, `web/src/lib/{consensus,flows,fundamentals,grades,marketSchedule,marketWeather,markets,sentiment,stockCandles,stockEvents,stockIndicators,stocks}*.ts`.
 - 172개 커밋 중 이 경로를 건드린 56개가 남았다(2026-11-18 ~ 2026-11-29). 해시는 모두 새로 매겨졌다.
 - 커밋 작성자 메일 주소는 개인 주소 대신 GitHub의 noreply 주소로 통일했다(`--mailmap`). 공개 저장소의 기록에 개인 메일을 새로 싣지 않기 위해서다.
 - 올리기 전에 남은 기록 전체(커밋 56개, blob 542개)를 검사했다: gitleaks 8.21.2는 0건. 따로 돌린 검사에서 이메일은 `a@example.com` 같은 예시뿐, 계좌번호 모양은 테스트 자리표시자(`12345678-01`)뿐, 사설·tailnet IP와 호스트 이름은 없었고(`ser8`이라는 낱말만 분석 문서에 있음), 키·토큰 모양의 문자열은 API 경로와 XBRL 태그 이름뿐이었다. 지금은 없는 보유·매매 기록 기능의 옛 테스트도 지어낸 값(수량 1, 가격 100)만 쓴다.

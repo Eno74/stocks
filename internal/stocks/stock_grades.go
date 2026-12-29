@@ -45,7 +45,7 @@ import (
 // in the factor study (#53), and grades a symbol on a single factor (momentum alone); 4 grades an
 // account under gradeMinPeers symbols among the grade universe instead of each symbol's own past; 5
 // gives US stocks a flow factor (FINRA short volume share, ranked within the US only) and a revision
-// from Alpha Vantage estimates; 6 follows docs/grade-backtest-analysis.md: five steps instead of seven
+// from Alpha Vantage estimates; 6 follows the analysis of 2026-11-25: five steps instead of seven
 // (±3 were 3 to 9 stocks a day, too few to tell apart) and a grade made of the factors with a
 // ten-year record only (gradedFactors); 7 takes value and quality out of the domestic grade, which
 // is momentum alone as the US one (owner decision 2026-12-21).
@@ -97,10 +97,10 @@ const (
 var gradeFactorIDs = [gradeFactorCount]string{"momentum", "revision", "value", "quality", "flow"}
 
 // gradedFactors are the factors a market's grade averages, in equal weights: momentum alone in both
-// markets, the one tested factor that separated the top (docs/grade-backtest-analysis.md). US value
+// markets, the one tested factor that separated the top (docs/architecture.md 2). US value
 // and quality ran the other way in the ten-year reconstruction and the short volume share had no
 // rank correlation. Domestic value and quality were graded in model 6 on a reconstruction that the
-// second look of 2026-12-21 (the same document's last section) did not find again from statements
+// second look of 2026-12-21 did not find again from statements
 // used only after their filing deadline: their rank correlation was about zero and the three-factor
 // score separated the top and bottom fifths less than momentum alone, so the owner took them out
 // (model 7). Earnings revision and the domestic investor flows have no record long enough to test.
