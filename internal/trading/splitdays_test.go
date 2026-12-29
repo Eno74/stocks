@@ -375,6 +375,62 @@ func TestUSSplitWithoutDataIsNoLoss(t *testing.T) {
 	}
 }
 
+// The days before a split whose data ends the doubt of an earlier day: a fall is a loss of its own day on the
+// shares it had, and no loss of the split's day halts; a split the data dates a day late counts from the day of
+// its price.
+func TestDaysBeforeASplitThatEndsADoubt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last float64 // the price on 12-22 and 12-23
+		want        []string
+	}{
+		{"a fall whose bar is late", 6, 3, []string{"15 at 6: -84000", "30 at 3: -84000"}},
+		{"a split dated a day late", 5, 5.1, []string{"30 at 5: 0", "30 at 5.1: 4200"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSplitRig(t)
+			r.keep(weigh("ZZZZ", 0.084)) // 15 shares at $10
+			step := func(s string, price float64) {
+				t.Helper()
+				r.at(s)
+				r.quote("ZZZZ", price, time.Second)
+				r.tick()
+			}
+			step("2026-12-21 23:40:00", 10)
+			r.resume()
+			step("2026-12-21 23:41:00", 10)
+			step("2026-12-21 23:42:00", 9.99)
+			step("2026-12-22 05:50:00", 10)
+			step("2026-12-22 23:36:00", tc.first)
+			step("2026-12-23 05:55:00", tc.first)
+			step("2026-12-23 07:00:00", tc.first)
+			step("2026-12-23 23:36:00", tc.last)
+			r.store.splits = []Split{{"ZZZZ", "2026-12-23", 2, 1}}
+			r.store.toss = []Close{{"2026-12-21", 5}, {"2026-12-22", tc.first / 2}}
+			if tc.first == 5 {
+				r.store.toss[1].Close = 5
+			}
+			r.store.yahoo = r.store.toss
+			step("2026-12-23 23:46:00", tc.last)
+			step("2026-12-24 05:55:00", tc.last)
+			step("2026-12-24 07:00:00", tc.last)
+			for i, date := range []string{"2026-12-22", "2026-12-23"} {
+				ps, err := r.ledger.Positions(context.Background(), date, BrokerPaper)
+				rows, err2 := r.ledger.PnL(context.Background(), BrokerPaper, date, date)
+				if err != nil || err2 != nil || len(ps) != 1 || len(rows) != 1 {
+					t.Fatalf("%s: %+v, %+v (%v, %v)", date, ps, rows, err, err2)
+				}
+				if got := fmt.Sprintf("%g at %g: %.0f", ps[0].Quantity, ps[0].Close, rows[0].Unrealized); got != tc.want[i] {
+					t.Errorf("%s = %s, want %s", date, got, tc.want[i])
+				}
+			}
+			if st := r.state(); st.Halt != HaltActive {
+				t.Errorf("state = %+v", st)
+			}
+		})
+	}
+}
+
 // Both books keep the days of a split whose data comes late, each for its own shares.
 func TestBooksMeasureTheDaysOfALateSplit(t *testing.T) {
 	core := []Sleeve{{ID: "core", Weight: 0.5, PositionWeight: 1, Strategy: weigh("A000001", 0.08)}}

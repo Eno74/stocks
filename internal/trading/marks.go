@@ -78,14 +78,19 @@ func (e *Engine) marks(ctx context.Context, c *splitCheck, before string, booked
 		slices.SortFunc(out, func(a, b splitMark) int { return strings.Compare(b.day, a.day) })
 		out = out[:min(n, len(out))]
 	}
-	for i := range out {
+	latestShares(out, booked)
+	return out, nil
+}
+
+// latestShares turns the prices of list, each as it was read on its day, into ones of the shares after booked.
+func latestShares(list []splitMark, booked []BookedSplit) {
+	for i := range list {
 		for _, s := range booked {
-			if s.Effective > out[i].day {
-				out[i].price /= s.ratio()
+			if s.Effective > list[i].day {
+				list[i].price /= s.ratio()
 			}
 		}
 	}
-	return out, nil
 }
 
 // marks reads the newest n marks of symbol before the day before, newest first.
@@ -190,8 +195,8 @@ type priceVerdict struct {
 // splitGap or more away and nothing tells that trades took it there. Two trades of one live day
 // (openedDay) are such trades, however far apart: a fall within a session is a fall when the trading day
 // has changed or the server started anew since. So is a price the sources' closes lead to (collected). A
-// doubt lasts until then, or until the price is back nearer to the known one than to that of the split. A
-// symbol that is not held is judged only while its price is in doubt already: a stop may have sold it since.
+// doubt lasts until then, or until the price is back within splitGap of the known one and nearer to it than
+// to that of the split. A symbol that is not held is judged only while its price is in doubt already: a stop may have sold it since.
 // It writes nothing (keepPrice does).
 func (e *Engine) weighPrice(ctx context.Context, c *splitCheck) (v priceVerdict, err error) {
 	if !c.quoted || c.quote.At.IsZero() {
@@ -205,10 +210,11 @@ func (e *Engine) weighPrice(ctx context.Context, c *splitCheck) (v priceVerdict,
 	day, live := openedDay(c.market, c.quote.At)
 	price := c.quote.Price
 	jumps := func() bool {
+		away := off(price, 1, v.ref.price)
 		if v.ref.jump != 0 {
-			return off(price, 1, v.ref.price) > off(price, v.ref.jump, v.ref.price)
+			return away > math.Log(splitGap) || away > off(price, v.ref.jump, v.ref.price)
 		}
-		if live && v.ref.day == day || v.ref.day < addDays(c.today, -splitStale) || off(price, 1, v.ref.price) <= math.Log(splitGap) {
+		if live && v.ref.day == day || v.ref.day < addDays(c.today, -splitStale) || away <= math.Log(splitGap) {
 			return false
 		}
 		v.ref.jump = nearestRatio(v.ref.price / price)
@@ -234,10 +240,9 @@ func (e *Engine) keepPrice(ctx context.Context, c *splitCheck, v priceVerdict) e
 		}
 	}
 	if v.doubt {
-		if len(v.closes) > 0 {
-			if err := e.settleDays(ctx, c.symbol, v.ref.day, c.now); err != nil {
-				return err
-			}
+		// The days up to the known price are told, also when it was the other book that found it.
+		if err := e.settleDays(ctx, c.symbol, v.ref.day, c.now); err != nil {
+			return err
 		}
 		// The known price is kept as it was read: on the shares of its day.
 		m := v.ref
@@ -321,12 +326,10 @@ func (e *Engine) settleDays(ctx context.Context, symbol, through string, now tim
 }
 
 // measureDays writes the snapshots of the trading days from from on anew for symbol: its shares and cost as
-// the ledger counts them now at the close read that day, and each sleeve's profit with them. A split
-// booked since counts from from on when it was dated later: from is the first day its price was seen.
-// The closes of the days, the other symbols and the days before stay as they are, and a fill the owner
+// the ledger counts them now at the close read that day, and each sleeve's profit with them. A split whose
+// data dates it late counts from the day its price was first read (sharesFrom), whatever from is. The closes of the days, the other symbols and the days before stay as they are, and a fill the owner
 // released counts from the day it was booked on. symbol's days in doubt up to told count their close, the
-// others the price they are held at; "" tells none of a price, and every split then counts from its own day
-// (a sale booked late, hands.go). It may run again.
+// others the price they are held at; "" tells none (a sale booked late, hands.go). It may run again.
 func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) error {
 	l := e.ledger
 	rows, err := l.PnL(ctx, e.name, from, allDays)
@@ -349,14 +352,16 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 	if err != nil {
 		return err
 	}
-	seen, err := exCutoff(from)
-	if err != nil {
-		return err
-	}
+	effective := make([]string, len(splits))
 	for i, s := range splits {
-		if told != "" && s.Symbol == symbol && s.Effective > from && !s.PricedAt.Before(seen) && s.Date <= addDays(from, splitTwin) {
-			splits[i].Effective = from
+		if effective[i] = s.Effective; s.Symbol == symbol && s.Effective > from {
+			if effective[i], err = l.sharesFrom(ctx, s, splits); err != nil {
+				return err
+			}
 		}
+	}
+	for i := range splits {
+		splits[i].Effective = effective[i]
 	}
 	doubts, err := l.dayDoubts(ctx, e.name)
 	if err != nil {
@@ -406,6 +411,63 @@ func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) err
 	}
 	log.Printf("trading: book %s: the days from %s on are measured anew: a price in doubt is told", l.book, from)
 	return nil
+}
+
+// sharesFrom is the trading day whose price was the first one of s's new shares: s.Effective, unless the
+// prices read of the days in doubt right before it say an earlier one (splitDay). A day before the last known
+// price is none: that price was told to be one of its shares.
+func (l *Ledger) sharesFrom(ctx context.Context, s BookedSplit, booked []BookedSplit) (string, error) {
+	ends, err := l.marks(ctx, s.Symbol, s.Effective, 1)
+	if err != nil || len(ends) == 0 {
+		return s.Effective, err
+	}
+	var from string
+	if err := l.db.QueryRowContext(ctx, `SELECT coalesce(min(date), '') FROM trade_day_doubts WHERE symbol = ? AND date > ? AND date >= ? AND date < ?`,
+		s.Symbol, ends[0].day, addDays(s.Effective, -splitTwin), s.Effective).Scan(&from); err != nil || from == "" {
+		return s.Effective, err
+	}
+	others := slices.DeleteFunc(slices.Clone(booked), func(o BookedSplit) bool { return o.Symbol != s.Symbol || o.ID == s.ID })
+	ends = append(ends, splitMark{day: s.Effective, price: s.Price})
+	latestShares(ends, others)
+	return l.splitDay(ctx, s.Symbol, s.ratio(), others, from, s.Effective, ends[0], ends[1])
+}
+
+// splitDay is the first of the days from from on whose price was one of the shares after a split of ratio:
+// day, unless the prices read say another. A real move may lie between any two of the days, so the split
+// goes where the rest of the way, from the price first before from to the price last, is the shortest, and
+// a day other than day has to make it shorter by splitSlack. first and last are of the shares after others,
+// the symbol's other booked splits.
+func (l *Ledger) splitDay(ctx context.Context, symbol string, ratio float64, others []BookedSplit, from, day string, first, last splitMark) (string, error) {
+	// What was read of each day, whichever book did: the close of its rows, in doubt or not, or a mark.
+	read, err := l.readMarks(ctx, `SELECT day, price, 0 FROM (
+			SELECT date AS day, close AS price, 0 AS source FROM trade_positions_daily WHERE symbol = ?1
+			UNION ALL SELECT date, read_price, 1 FROM trade_day_doubts WHERE symbol = ?1
+			UNION ALL SELECT day, price, 2 FROM trade_marks WHERE symbol = ?1)
+		WHERE day >= ?2 AND day <= ?3 ORDER BY day, source`, symbol, from, last.day)
+	if err != nil {
+		return "", err
+	}
+	read = slices.CompactFunc(read, func(a, b splitMark) bool { return a.day == b.day })
+	latestShares(read, others)
+	way := append([]splitMark{first}, read...)
+	if way[len(way)-1].day < last.day {
+		way = append(way, last)
+	}
+	// saved is how much shorter the way is with the split before way[i] than without one.
+	saved := func(i int) float64 {
+		return off(way[i].price, 1, way[i-1].price) - off(way[i].price, ratio, way[i-1].price)
+	}
+	dated := slices.IndexFunc(way, func(m splitMark) bool { return m.day >= day })
+	if dated < 1 {
+		return day, nil
+	}
+	most := saved(dated) + splitSlack
+	for i := 1; i < len(way); i++ {
+		if v := saved(i); i != dated && v > most {
+			day, most = way[i].day, v
+		}
+	}
+	return day, nil
 }
 
 // wereStuck are broker's intents whose outcome was unknown: their fills came with the owner's release.

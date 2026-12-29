@@ -66,12 +66,21 @@ func (e *Engine) joinRound(ctx context.Context) error {
 // nextRound ends the round in progress and starts the configured one at now: its orders in flight are
 // canceled and booked, and the new round starts from the capital limit, empty and active. Nothing of
 // the ended round is changed beyond those cancels. It waits for the KRX order window and while book A is
-// halted, so a round's first day is one it could trade on, and for every order in flight to settle.
+// halted, so a round's first day is one it could trade on, for every order in flight to settle, and while
+// the price of a holding, or a day of the ended round, is in doubt (marks.go).
 func (e *Engine) nextRound(ctx context.Context, now time.Time, usdkrw float64, account Limits) error {
 	if w, ok := OrderWindow("KR", now, account); !ok || !w.Contains(now) {
 		return nil
 	}
 	if a, err := e.lead.ledger.State(ctx); err != nil || a.Halt != HaltActive {
+		return err
+	}
+	if ds, err := e.ledger.dividends(ctx, e.name, `at = ?`, now.UnixMilli()); err != nil || len(ds) > 0 {
+		// The distributions booked at this check are the ended round's, as is every row before its end.
+		return err
+	}
+	if doubts, err := e.ledger.dayDoubts(ctx, e.name); err != nil || len(doubts) > 0 || len(e.splits.raw) > 0 {
+		// A day in doubt is measured anew once it is told, which no day of an ended round ever is.
 		return err
 	}
 	open, err := e.openIntents(ctx)

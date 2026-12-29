@@ -222,7 +222,7 @@ func (e *Engine) dividendsAgree(ctx context.Context, ents []entitlement) (bool, 
 
 // payDividends books, at most every inputsEvery, the distributions due by now (entitlements) that are
 // not booked yet: to each sleeve on the shares it held before the ex-date, net of the market's tax, in
-// won at usdkrw (a dollar distribution waits for a rate). The broker must have held those shares
+// won at usdkrw (a dollar distribution waits for a rate, and one of a symbol that waits for a split for it). The broker must have held those shares
 // (dividendsAgree); one that did not is a mismatch, which halts as a reconciliation does, and nothing
 // is booked. It reports false on a mismatch.
 func (e *Engine) payDividends(ctx context.Context, now time.Time, usdkrw float64) (bool, error) {
@@ -245,6 +245,10 @@ func (e *Engine) payDividends(ctx context.Context, now time.Time, usdkrw float64
 	}
 	var due []entitlement
 	for _, en := range ents {
+		if e.waitsOnSplit(en.d.Symbol) {
+			// The stored amount may be one of a split's new shares, which the ledger does not count yet.
+			continue
+		}
 		for sleeve := range en.shares {
 			if !done[key{sleeve, en.d.Symbol, en.d.Date}] {
 				due = append(due, en)

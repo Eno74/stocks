@@ -429,21 +429,25 @@ func (e *Engine) judge(ctx context.Context, c *splitCheck) (hold string, err err
 	return splitMismatch, nil
 }
 
-// effective is the trading day s counts from: its ex-date, or the day after the last one from it on whose
-// price was still that of the shares before it, when the data dates the split early or KRX halted the
-// symbol past the date. A fill since at a price of the new shares keeps the ex-date.
+// effective is the trading day s counts from: its ex-date, or a later one the prices read since tell
+// (splitDay), when the data dates the split early or KRX halted the symbol past the date. A fill since at a
+// price of the new shares keeps the ex-date.
 func (e *Engine) effective(ctx context.Context, c *splitCheck, s Split, ref splitMark) (string, error) {
-	last, ok, err := e.mark(ctx, c, c.today, c.booked)
-	old := func(price float64) bool { return off(price, 1, ref.price) < off(price, s.ratio(), ref.price) }
-	if err != nil || !ok || s.small() || last.day < s.Date || !old(last.price) {
-		return s.Date, err
+	if s.small() || !c.quoted {
+		return s.Date, nil
+	}
+	opened, _ := openedDay(c.market, c.quote.At)
+	day, err := e.ledger.splitDay(ctx, c.symbol, s.ratio(), c.booked, s.Date, s.Date, ref,
+		splitMark{day: max(opened, s.Date), price: c.quote.Price})
+	if err != nil {
+		return "", err
 	}
 	for _, f := range c.fills {
-		if f.day >= s.Date && !old(f.price) {
+		if f.day >= s.Date && f.day < day && off(f.price, s.ratio(), ref.price) <= off(f.price, 1, ref.price) {
 			return s.Date, nil
 		}
 	}
-	return dayAfter(last.day), nil
+	return day, nil
 }
 
 // candlesAgree reports whether the broker's stored closes, which it adjusts for splits, have the close of
@@ -556,12 +560,14 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 				// The broker's shares may show the split the price does.
 				c.awaits = v.ref.jump
 			}
-			if w.raw == nil {
-				w.raw = map[string]Quote{}
-			}
-			w.raw[symbol] = c.quote
-			c.quote.Price = v.ref.price
-			mkt.quotes[symbol] = c.quote
+			if c.held <= 0 || c.heldBefore(dayAfter(v.ref.day)) > 0 {
+				if w.raw == nil {
+					w.raw = map[string]Quote{}
+				}
+				w.raw[symbol] = c.quote
+				c.quote.Price = v.ref.price
+				mkt.quotes[symbol] = c.quote
+			} // else the known price is the other book's: this one bought all it holds since the jump
 		}
 		if hold != "" {
 			holds[symbol] = hold
