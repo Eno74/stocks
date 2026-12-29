@@ -324,7 +324,7 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
 		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{},
 		cashShort: map[sleeveSymbol]string{},
-		splits:    splitWatch{settled: map[string]string{}, asked: map[string]time.Time{}, rounds: map[string]string{}}}
+		splits:    splitWatch{asked: map[string]time.Time{}, rounds: map[string]string{}}}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -1457,12 +1457,33 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 				if !ok || q.Price <= 0 || fx <= 0 {
 					return nil
 				}
+				// The close is a price read. One in doubt is noted as such, as the profit counts the known price
+				// in its place. A trade of a session after the day is not the day's close when that is known.
+				closing := q.Price
+				if opened, _ := openedDay(marketOf(l.currency), q.At); opened > day {
+					known, err := e.ledger.marks(ctx, symbol, dayAfter(day), 1)
+					if err != nil {
+						return err
+					}
+					if len(known) == 1 && known[0].day == day {
+						closing, q.Price = known[0].price, known[0].price
+					}
+				} else if raw, ok := e.splits.raw[symbol]; ok {
+					closing = raw.Price
+				}
 				d.ps = append(d.ps, Position{Date: day, Broker: broker, Sleeve: sleeve, Symbol: symbol, Currency: l.currency,
-					Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost, Close: q.Price, FX: fx})
+					Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost, Close: closing, FX: fx})
 				d.unrealized += l.qty*q.Price*fx - l.cost
 			}
 		}
 		days[sleeve] = d
+	}
+	for symbol, raw := range e.splits.raw {
+		if opened, _ := openedDay(raw.Market, raw.At); opened <= day {
+			if err := e.ledger.doubtDay(ctx, broker, day, symbol, mkt.quotes[symbol].Price, raw.Price); err != nil {
+				return err
+			}
+		}
 	}
 	for _, sleeve := range sleeves {
 		if err := e.ledger.RecordPositions(ctx, day, broker, sleeve, days[sleeve].ps); err != nil {

@@ -309,8 +309,7 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 	c := &splitCheck{now: now, today: today, symbol: in.Symbol, market: in.Market, fx: wonPer(in.Currency, usdkrw), fills: fills,
 		booked: booked, held: heldBy(count(booked), in.Symbol)}
 	c.quote, c.quoted = quotes[in.Symbol]
-	raw, doubted := e.splits.raw[in.Symbol]
-	if doubted {
+	if raw, doubted := e.splits.raw[in.Symbol]; doubted {
 		c.quote = raw
 	}
 	c.quoted = c.quoted && c.quote.Price > 0
@@ -328,13 +327,12 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 		return err
 	}
 	if len(c.accepts) == 0 && hold == "" {
-		_, jumped, err := e.jumped(ctx, c, doubted)
-		// What it found out holds with r's fill only.
-		delete(e.splits.settled, in.Symbol)
+		// Nothing of it is written: it holds with r's fill only.
+		v, err := e.weighPrice(ctx, c)
 		if err != nil {
 			return err
 		}
-		if jumped {
+		if v.doubt {
 			hold = splitMissing
 		}
 	}

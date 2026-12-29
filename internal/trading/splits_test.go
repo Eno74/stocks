@@ -860,10 +860,10 @@ func TestSplitThatLeavesTooFewSharesIsRefused(t *testing.T) {
 	}
 }
 
-func TestNearRatio(t *testing.T) {
-	for f, want := range map[float64]float64{2: 2, 1.9: 2, 0.5: 0.5, 0.098: 0.1, 1.5: 1.5, 1.2: 0, 1.72: 0, 50: 50} {
-		if r, ok := nearRatio(f, splitNear); ok != (want != 0) || ok && math.Abs(r-want) > 1e-9 {
-			t.Errorf("nearRatio(%v) = %v, %v", f, r, ok)
+func TestNearestRatio(t *testing.T) {
+	for f, want := range map[float64]float64{2: 2, 1.9: 2, 0.5: 0.5, 0.098: 0.1, 1.5: 1.5, 1.72: 1.5, 1.75: 2, 0.57: 0.5, 50: 50, 400: 100} {
+		if r := nearestRatio(f); math.Abs(r-want) > 1e-9 {
+			t.Errorf("nearestRatio(%v) = %v, want %v", f, r, want)
 		}
 	}
 }

@@ -1029,6 +1029,36 @@ BEGIN
   SELECT RAISE(ABORT, 'booked splits are append-only');
 END;
 
+-- The known prices of the symbols the trading ledger holds (internal/trading/marks.go): the last one read
+-- on the shares of day, the market-local date of the last session opened before the trade. A split without
+-- data is told from them. at: Unix ms of the trade, or of the reading of a collected close. jump: while the
+-- price is in doubt, the split ratio it has been away from this known price; NULL otherwise. A price in
+-- doubt, or one counted in its place, is never written.
+CREATE TABLE IF NOT EXISTS trade_marks (
+  symbol TEXT    NOT NULL CHECK (symbol <> ''),
+  day    TEXT    NOT NULL,
+  price  REAL    NOT NULL CHECK (price > 0),
+  at     INTEGER NOT NULL,
+  jump   REAL    CHECK (jump > 0),
+  PRIMARY KEY (symbol, day)
+) STRICT, WITHOUT ROWID;
+
+-- The days that ended with a symbol's price in doubt (internal/trading/marks.go): the row of
+-- trade_positions_daily has read_price, the price read, as its close, and trade_pnl_daily counts held_price,
+-- the known price before the jump, in its place. A symbol a stop sold during the doubt has a row too.
+-- settled_at: Unix ms when the doubt ended and the day's rows were measured anew at the close, with the
+-- shares of the split if it was one; NULL before.
+CREATE TABLE IF NOT EXISTS trade_day_doubts (
+  book       TEXT    NOT NULL CHECK (book IN ('A', 'B')),
+  broker     TEXT    NOT NULL CHECK (broker IN ('paper', 'kis-mock', 'toss')),
+  date       TEXT    NOT NULL,
+  symbol     TEXT    NOT NULL,
+  held_price REAL    NOT NULL CHECK (held_price > 0),
+  read_price REAL    NOT NULL CHECK (read_price > 0),
+  settled_at INTEGER,
+  PRIMARY KEY (book, broker, date, symbol)
+) STRICT, WITHOUT ROWID;
+
 -- The rounds of a paper book (internal/trading/rounds.go, docs/trading.md 14 '회차'), from its second on:
 -- the book started anew, empty, at started_at (Unix ms). A running book reads the rows of the tables
 -- above from its latest round's start on; the rows before it are the ended rounds' record and stay as

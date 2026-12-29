@@ -20,13 +20,14 @@ import (
 // a split alone moves no profit, weight or loss limit. The engine books a stored split (stock_splits) of a
 // symbol it held once the prices agree with it. While a holding looks split and the data is missing,
 // disagrees with the prices, or the broker counts other shares, no order of the symbol goes out, and a
-// holding whose price jumped by a split's ratio is valued at its price before the jump.
+// holding whose price jumped between two sessions is valued at its price before the jump (marks.go).
 
 const (
-	// splitGap is the smallest move between two trading days taken for a split without data: KRX moves a
+	// splitGap is the smallest move between two sessions taken for a split without data: KRX moves a
 	// listing at most 30% a day, so 1/0.7 is still a trade.
 	splitGap = 1.43
-	// splitNear is how far, in log terms, such a move may be off a split's ratio.
+	// splitNear is how far, in log terms, two prices of one day's shares may be apart: a close the sources
+	// have and one the ledger saw.
 	splitNear = 0.1
 	// splitSlack is how far, in log terms, the price may have moved beside a split's ratio for the price
 	// alone to confirm it. A ratio within it (a stock dividend) cannot be told from a day's move: it is
@@ -37,9 +38,14 @@ const (
 	// splitCost is how far, in log terms, the broker's average price may be off the ledger's divided by a
 	// split's ratio: a part of a share paid in cash moves it.
 	splitCost = 0.25
-	// splitStale is how many days old the latest price of an earlier trading day may be for a jump from it
-	// to be one overnight. After a longer gap (the server was down) only the data tells.
+	// splitStale is how many days old the latest known price may be for a jump from it to be one between two
+	// sessions. After a longer gap (the server was down) only the data tells.
 	splitStale = 7
+	// marksRead is how many known prices the sources' adjusted closes are held against.
+	marksRead = 5
+	// dayEnd is the hour, local to each market, its last trades of a date's shares end: NXT and the US
+	// after-hours close, and overnight trading of the next date begins.
+	dayEnd = 20
 	// splitTail is how long after its last fill a symbol no longer held is still collected: a broker stop
 	// may have sold it on the day of its split.
 	splitTail = 7 * 24 * time.Hour
@@ -52,7 +58,8 @@ const (
 	splitAfter = 10 * time.Minute
 )
 
-// splitRatios are the ratios a jump of the price is taken for; their inverses are reverse splits.
+// splitRatios are the ratios a jump of the price or of the broker's shares is taken for; their inverses
+// are reverse splits.
 var splitRatios = []float64{1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100}
 
 // FlagSplit is no market flag: the status names with it a symbol whose orders wait for a split to be
@@ -209,23 +216,23 @@ func sameRatio(a, b Split) bool { return math.Abs(math.Log(a.ratio()/b.ratio()))
 // off is how far, in log terms, price is from ref once a split of ratio lies between them.
 func off(price, ratio, ref float64) float64 { return math.Abs(math.Log(price * ratio / ref)) }
 
-// nearRatio is the split ratio (of splitRatios or their inverses) within of the factor f in log terms.
-func nearRatio(f, within float64) (float64, bool) {
+// nearestRatio is the split ratio (of splitRatios or their inverses) nearest to the factor f in log terms.
+func nearestRatio(f float64) float64 {
+	best := splitRatios[0]
 	for _, r := range splitRatios {
-		if math.Abs(math.Log(f/r)) <= within {
-			return r, true
-		}
-		if math.Abs(math.Log(f*r)) <= within {
-			return 1 / r, true
+		for _, x := range []float64{r, 1 / r} {
+			if math.Abs(math.Log(f/x)) < math.Abs(math.Log(f/best)) {
+				best = x
+			}
 		}
 	}
-	return 1, false
+	return best
 }
 
 // Why a symbol's orders wait for a split.
 const (
 	splitWaits    = "waiting"  // the data is there, the symbol has not traded on its new shares yet
-	splitMissing  = "missing"  // the price jumped by a split's ratio without data
+	splitMissing  = "missing"  // the price jumped between two sessions, as by a split, without data
 	splitMismatch = "mismatch" // the data disagrees with the prices or the ledger
 	splitBroker   = "broker"   // the broker counts other shares than the ledger
 )
@@ -234,7 +241,6 @@ const (
 type splitWatch struct {
 	holds    map[string]string    // symbols whose orders wait, and why
 	raw      map[string]Quote     // the quotes of the holdings valued at an earlier price
-	settled  map[string]string    // the trading day a symbol's price was last found to be no split's
 	cut      map[string]time.Time // when a symbol's newest split began: a stop placed before it is stale
 	booked   int64                // the newest booked split this engine has counted
 	started  bool                 // booked was read since the start
@@ -242,7 +248,7 @@ type splitWatch struct {
 	rounds   map[string]string    // the market's fetch around its open that was last asked for
 	broker   map[string]bool      // the symbols of splitBroker, as the holdings were last compared
 	brokerAt time.Time            // when they were compared; zero asks for a comparison
-	awaited  map[string]float64   // the ratio of a symbol's stored splits that are not booked yet
+	awaited  map[string]float64   // the ratio of a symbol's stored splits not booked yet, or of its price's jump
 	followed atomic.Pointer[[]string]
 }
 
@@ -259,66 +265,8 @@ type splitCheck struct {
 	stored  []Split
 	quote   Quote
 	quoted  bool
-	awaits  float64       // the ratio of the stored splits not taken yet, 0 for none
+	awaits  float64       // the ratio of the stored splits not taken yet, or of the price's jump, 0 for none
 	accepts []BookedSplit // the stored splits the prices agree with, to be booked
-}
-
-// splitMark is a price of a symbol the ledger knows and the trading day it is of.
-type splitMark struct {
-	day   string
-	price float64
-}
-
-// mark is the symbol's latest price before the trading day before on the shares of booked: the close
-// of a day's snapshot, a fill, or the trade its newest split was booked at. ok is false without any.
-func (e *Engine) mark(ctx context.Context, c *splitCheck, before string, booked []BookedSplit) (m splitMark, ok bool, err error) {
-	var newest BookedSplit
-	for _, s := range booked {
-		if tradingDay(s.PricedAt) <= before && !s.PricedAt.Before(newest.PricedAt) {
-			newest = s
-		}
-	}
-	// A snapshot written before the split was booked is of either count of the shares: only later ones tell.
-	from := e.ledger.firstDay()
-	if newest.Price > 0 {
-		m, ok = splitMark{tradingDay(newest.PricedAt), newest.Price}, true
-		from = max(from, m.day)
-	}
-	for _, f := range c.fills {
-		if f.day < before && f.day >= from {
-			m, ok = splitMark{f.day, f.price}, true
-		}
-	}
-	day, price, found, err := e.ledger.closeBefore(ctx, e.name, c.symbol, from, before)
-	if err != nil {
-		return m, false, err
-	}
-	if found && day >= m.day {
-		m, ok = splitMark{day, price}, true
-	}
-	for _, s := range booked {
-		if s.Effective > m.day && s.ID != newest.ID {
-			m.price /= s.ratio()
-		}
-	}
-	return m, ok, nil
-}
-
-// closeBefore is broker's newest snapshot close of symbol from the trading day from to the one before
-// before, and its day.
-func (l *Ledger) closeBefore(ctx context.Context, broker Broker, symbol, from, before string) (day string, price float64, ok bool, err error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT date, close FROM trade_positions_daily
-		WHERE book = ? AND broker = ? AND symbol = ? AND date >= ? AND date < ? ORDER BY date DESC LIMIT 1`,
-		l.book, broker, symbol, from, before)
-	if err != nil {
-		return "", 0, false, err
-	}
-	defer rows.Close()
-	if rows.Next() {
-		ok = true
-		err = rows.Scan(&day, &price)
-	}
-	return day, price, ok, errors.Join(err, rows.Err())
 }
 
 // traded reports whether the symbol has traded since its market opened on date.
@@ -516,65 +464,14 @@ func (e *Engine) candlesAgree(ctx context.Context, symbol string, ref splitMark,
 	return d <= splitNear && d < off(toss[i-1].Close, 1, ref.price), nil
 }
 
-// moved reports whether a jump of the symbol's price from ref was a trade's and no split: both sources
-// have closes since, and still have the jump in the series they adjust for splits.
-func (e *Engine) moved(ctx context.Context, symbol string, ref splitMark, price float64) (bool, error) {
-	if e.cfg.Adjusted == nil {
-		return false, nil
-	}
-	toss, yahoo, err := e.cfg.Adjusted(ctx, symbol, addDays(ref.day, -2*splitTwin))
-	if err != nil {
-		return false, err
-	}
-	jumps := func(closes []Close) bool {
-		for i := 1; i < len(closes); i++ {
-			a, b := closes[i-1].Close, closes[i].Close
-			if a > 0 && b > 0 && off(a, 1, ref.price) <= splitNear && off(b, 1, a) >= math.Log(splitGap) && (b > a) == (price > ref.price) {
-				return true
-			}
-		}
-		return false
-	}
-	return jumps(toss) && jumps(yahoo), nil
-}
-
-// jumped reports whether c's holding trades a split's ratio away from its latest price of an earlier
-// trading day, which it returns, and nothing tells that it was a trade. A price seen in today's session
-// short of such a jump settles the day: a split shows at the open, a fall within a session is a fall.
-func (e *Engine) jumped(ctx context.Context, c *splitCheck, latched bool) (splitMark, bool, error) {
-	w := &e.splits
-	if !c.quoted || c.held <= 0 || w.settled[c.symbol] == c.today {
-		return splitMark{}, false, nil
-	}
-	ref, ok, err := e.mark(ctx, c, c.today, c.booked)
-	if err != nil || !ok || ref.day < addDays(c.today, -splitStale) {
-		return ref, false, err
-	}
-	if off(c.quote.Price, 1, ref.price) <= math.Log(splitGap) {
-		if s, ok := OrderSession(c.market, c.now); ok && !c.now.Before(s.Open) && !c.quote.At.Before(s.Open) {
-			w.settled[c.symbol] = c.today
-		}
-		return ref, false, nil
-	}
-	if _, like := nearRatio(ref.price/c.quote.Price, splitNear); !like && !latched {
-		return ref, false, nil
-	}
-	real, err := e.moved(ctx, c.symbol, ref, c.quote.Price)
-	if real {
-		w.settled[c.symbol] = c.today
-	}
-	return ref, !real && err == nil, err
-}
-
 // watchSplits keeps the ledger's shares in step with splits (docs/trading.md 8 '액면분할과 병합'), before
 // anything is filled, compared or decided on mkt: it books the stored splits the prices agree with, holds
 // the orders of a symbol whose split it cannot tell (splitWatch.holds) and values a holding whose price
 // jumped by a split's ratio at its price before the jump: the quote in mkt is replaced, the one read is
-// kept in raw. It asks for the data of the symbols held around their market's open, and of the ones in
+// kept in raw, and what the engine knows of the prices (trade_marks) holds read ones alone. It asks for the data of the symbols held around their market's open, and of the ones in
 // doubt every inputsEvery.
 func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) error {
 	w := &e.splits
-	doubted := w.raw
 	w.raw = nil
 	fills, err := e.ledger.fills(ctx, e.name)
 	if err != nil {
@@ -628,26 +525,42 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 				return err
 			default:
 				accepted = true
+				if c.quoted {
+					// The price is one of the new shares, whenever their session opens.
+					day, _ := openedDay(c.market, c.quote.At)
+					m := splitMark{day: max(day, c.accepts[len(c.accepts)-1].Effective), price: c.quote.Price}
+					if err := e.ledger.setMark(ctx, symbol, m, c.quote.At); err != nil {
+						return err
+					}
+				}
 				if hold != "" {
 					holds[symbol] = hold
 				}
 				continue
 			}
 		}
-		_, latched := doubted[symbol]
-		ref, jumped, err := e.jumped(ctx, c, latched)
+		v, err := e.weighPrice(ctx, c)
 		if err != nil {
 			return err
 		}
-		if jumped {
+		if c.quoted && !c.quote.At.IsZero() && (c.held > 0 || v.ref.jump != 0 || len(v.closes) > 0) {
+			if err := e.keepPrice(ctx, c, v); err != nil {
+				return err
+			}
+		}
+		if v.doubt {
 			if hold == "" {
 				hold = splitMissing
+			}
+			if c.awaits == 0 {
+				// The broker's shares may show the split the price does.
+				c.awaits = v.ref.jump
 			}
 			if w.raw == nil {
 				w.raw = map[string]Quote{}
 			}
 			w.raw[symbol] = c.quote
-			c.quote.Price = ref.price
+			c.quote.Price = v.ref.price
 			mkt.quotes[symbol] = c.quote
 		}
 		if hold != "" {
@@ -698,7 +611,18 @@ func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []Booked
 	latest := w.booked
 	for _, s := range booked {
 		latest = max(latest, s.ID)
-		if !w.started || s.ID <= w.booked {
+		counted := w.started && s.ID <= w.booked
+		if !counted && now.Sub(s.PricedAt) < splitTail {
+			// The days since the split were measured without it. After a start too: it may have ended between
+			// the booking and this.
+			if err := e.settleDays(ctx, s.Symbol, allDays, now); err != nil {
+				return err
+			}
+			if err := e.measureDays(ctx, s.Symbol, s.Effective, allDays); err != nil {
+				return err
+			}
+		}
+		if counted || !w.started {
 			continue
 		}
 		for key, pin := range e.pins {
@@ -745,7 +669,7 @@ func withoutSplit(booked []BookedSplit, s BookedSplit) []BookedSplit {
 
 // splitApart are the symbols the broker counts other shares of than the ledger as a split explains, which
 // holds their orders (splitBroker): the shares before a booked split, not credited yet, or a split's ratio
-// times the shares, by data not booked yet or at an average price about as many times lower. A symbol that
+// times the shares, by data not booked yet, by the price's jump or at an average price about as many times lower. A symbol that
 // is no longer apart has the day's comparison of the holdings made anew (compareDaily).
 func (e *Engine) splitApart(ctx context.Context, now time.Time, holdings []Holding) (map[string]bool, error) {
 	fills, err := e.ledger.fills(ctx, e.name)

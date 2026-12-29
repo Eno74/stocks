@@ -301,7 +301,7 @@ func (a *Alerts) symbolFlagged(symbol string, flags []string, now time.Time) {
 
 // splitHeldText is why a symbol's orders wait for a split, for the alert.
 var splitHeldText = map[string]string{
-	splitMissing:  "가격이 분할·병합 비율만큼 뛰었는데 분할 자료가 없습니다. 자료가 들어오거나 실제 가격 변동으로 확인될 때까지 평가에는 뛰기 전 가격을 씁니다.",
+	splitMissing:  "가격이 앞 장에서 분할·병합만큼 크게 뛰었는데 분할 자료가 없습니다. 자료가 들어오거나 실제 가격 변동으로 확인될 때까지 평가에는 뛰기 전 가격을 씁니다.",
 	splitMismatch: "들어온 분할·병합 자료가 가격이나 원장과 맞지 않습니다.",
 	splitBroker:   "분할·병합으로 보이는 만큼 증권사의 보유 수량이 원장과 다릅니다. 수량이 맞으면 풀립니다.",
 }
