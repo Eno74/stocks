@@ -43,15 +43,19 @@ type fill struct {
 	at               time.Time
 	day              string    // the trading day its order went out: what its shares count as (splits.go)
 	placed           time.Time // when it takes its place among the fills booked before it (inOrder)
+	order            string    // the broker's id of its order, "" when the ledger never learned it
+	ordered          time.Time // when its order went out: it filled between then and at
 	hand             bool      // a sale the owner made in the app, booked later than it happened (hands.go)
 }
 
-// lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, and how many
-// of the symbol's booked splits its shares count.
+// lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, how many
+// of the symbol's booked splits its shares count, and how many the owner sold in the app that no sale of the bot's
+// sold again yet (spill).
 type lot struct {
 	currency         string
 	qty, cost, local float64
 	splits           int
+	hand             float64
 }
 
 // avg is the average price in the symbol's currency.
@@ -72,6 +76,9 @@ type positions struct {
 	dividends float64            // the won of the distributions booked, net of their tax
 	splits    map[string][]BookedSplit
 	oversold  map[string]bool // symbols sold beyond the shares held: the fills and splits contradict each other
+	// spilled are the shares the bot's orders of this sleeve sold out of the others', beyond the ones no sleeve
+	// held (spill).
+	spilled, beyond float64
 }
 
 // replay is the positions of each sleeve of fills, with the distributions ds booked to them, by sleeve:
@@ -88,6 +95,9 @@ func replay(fills []fill, ds []BookedDividend, splits map[string][]BookedSplit) 
 		return p
 	}
 	for _, f := range fills {
+		if f.side == SideSell && !f.hand {
+			f.quantity -= spill(out, f)
+		}
 		of(f.sleeve).apply(f)
 	}
 	for _, p := range out {
@@ -101,6 +111,43 @@ func replay(fills []fill, ds []BookedDividend, splits map[string][]BookedSplit) 
 		p.dividends += d.Net
 	}
 	return out
+}
+
+// spill takes what f, a sale of the bot's, sold beyond its sleeve's shares out of the other sleeves of books,
+// the one that holds the most first and by name among equals, and returns how much that was. The bot, or a
+// broker stop, sells what the ledger counts for the sleeve: when the owner had sold some of that in the app
+// and the ledger did not know yet, the rest were shares of another sleeve, or of the owner's own.
+func spill(books map[string]*positions, f fill) float64 {
+	own := books[f.sleeve]
+	if own == nil || own.lots[f.symbol] == nil {
+		return 0
+	}
+	l := own.lots[f.symbol]
+	own.split(f.symbol, l, f.day)
+	over := f.quantity - l.qty
+	if over <= 0 || over > l.hand {
+		return 0
+	}
+	own.filled[f.intentID] += over
+	l.hand -= over
+	var others []HandPart
+	for sleeve, p := range books {
+		if x := p.lots[f.symbol]; sleeve != f.sleeve && x != nil {
+			if p.split(f.symbol, x, f.day); x.qty > 0 {
+				others = append(others, HandPart{sleeve, x.qty})
+			}
+		}
+	}
+	mostFirst(others)
+	left := over
+	for _, o := range others {
+		q := min(left, o.Quantity)
+		if left -= q; q > 0 {
+			books[o.Sleeve].sell(f.symbol, books[o.Sleeve].lots[f.symbol], q, f.price*f.fx, tradingDay(f.at))
+		}
+	}
+	own.spilled, own.beyond = own.spilled+over, own.beyond+left
+	return over
 }
 
 func newPositions() *positions {
@@ -121,6 +168,12 @@ func (p *positions) apply(f fill) {
 		l.cost += f.quantity * f.price * f.fx
 		l.local += f.quantity * f.price
 		return
+	}
+	if f.quantity <= 0 {
+		return
+	}
+	if f.hand {
+		l.hand += f.quantity
 	}
 	p.sell(f.symbol, l, f.quantity, f.price*f.fx, tradingDay(f.at))
 }

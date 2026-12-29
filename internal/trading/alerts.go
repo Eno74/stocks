@@ -196,8 +196,14 @@ func (a *Alerts) bookSkipped(in Intent, failed string, now time.Time) {
 		colorReject, now, false)
 }
 
-// stuck alerts an intent whose sending did not settle within the resend window or before a halt.
-func (a *Alerts) stuck(in Intent, now time.Time) {
+// stuck alerts an intent whose sending did not settle within the resend window or before a halt, or whose
+// order the owner changed in the app (replaced).
+func (a *Alerts) stuck(in Intent, replaced bool, now time.Time) {
+	if replaced {
+		a.send("앱에서 정정한 봇의 주문", orderLine(in, in.Quantity)+"\n앱에서 정정해 다른 주문으로 이어졌습니다. 어느 주문인지 서버가 알 수 없어 이 종목의 "+
+			"주문을 막았습니다. 이어진 주문이 끝나거나 앱에서 취소한 뒤, 웹의 거래 패널 '결과 모르는 주문'에 체결을 모두 합쳐 적으면 풀립니다.", colorHalt, now, false)
+		return
+	}
 	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n증권사의 답을 받지 못했고, 정지 중이거나 다시 보낼 수 있는 시간이 지나 더 보내지 않습니다. "+
 		"이 종목의 주문을 막았습니다. 증권사 앱에서 주문 내역을 확인하고, 주문이 서 있으면 직접 취소하세요. "+
 		"그다음 웹의 거래 패널 '결과 모르는 주문'에 확인한 결과를 적으면 풀립니다.", colorHalt, now, false)

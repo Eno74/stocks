@@ -57,6 +57,7 @@ type OrderStatus struct {
 	AvgPrice       float64
 	OrderedAt      time.Time
 	FilledAt       time.Time
+	part           bool // a release counts some of its shares already, FilledQuantity are the others (Engine.ordersSince)
 }
 
 // Holding is one symbol an account holds: shares and their average cost.

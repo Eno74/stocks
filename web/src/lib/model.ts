@@ -373,7 +373,7 @@ export interface TradingRelease {
   ownOrders?: string[];
 }
 
-/** An ended order at the broker the ledger does not know; `at` is when it filled, or was ordered. */
+/** An ended order at the broker; `at` is when it filled, or was ordered. */
 export interface TradingBrokerOrder {
   id: string;
   at: string | null;
@@ -383,12 +383,13 @@ export interface TradingBrokerOrder {
 }
 
 /**
- * GET /api/trading/release?intentId=: an order of a stuck one's symbol and side. `maybe`: it may be the stuck one;
- * otherwise `why` it cannot be, its share count or a price the limit rules out.
+ * GET /api/trading/release?intentId=: an order of a stuck one's symbol and side. `maybe`: it may be the stuck one, or
+ * be the owner's own; otherwise `why`: its share count or a price the limit rules out, or 'bot', the stuck one itself
+ * before the owner changed it in the app.
  */
 export interface TradingReleaseOrder extends TradingBrokerOrder {
   maybe: boolean;
-  why: '' | 'quantity' | 'price';
+  why: '' | 'quantity' | 'price' | 'bot';
 }
 
 /** What a sale takes from one sleeve, or a sleeve holds. */

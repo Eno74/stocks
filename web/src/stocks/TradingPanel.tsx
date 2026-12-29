@@ -255,7 +255,7 @@ function StuckOrders({ status, onDone }: { status: TradingStatus; onDone(text: s
     <section className="trading-action" aria-label="결과 모르는 주문">
       <h3>결과 모르는 주문</h3>
       <p className="trading-note">
-        증권사의 답을 받지 못해 이 종목의 주문을 막아 두었습니다. 증권사 앱의 주문 내역에서 이 주문을 찾아 나온 그대로 결과를 적으면 풀립니다.
+        증권사의 답을 받지 못했거나 앱에서 정정해 이 종목의 주문을 막아 두었습니다. 증권사 앱의 주문 내역에서 이 주문을 찾아 나온 그대로 결과를 적으면 풀립니다.
         아직 서 있으면 앱에서 먼저 취소하세요.
       </p>
       <p className="trading-note">
@@ -383,6 +383,13 @@ function ReleaseForm({ intent, label, usdKrw, blocked, onDone }: {
   );
 }
 
+const NOT_OWN: Record<TradingReleaseOrder['why'], string> = {
+  '': '',
+  price: '봇의 주문이 아님(지정가로는 체결될 수 없는 가격)',
+  quantity: '봇의 주문이 아님(수량이 다름)',
+  bot: '정정하기 전의 봇의 주문',
+};
+
 /** An order at the broker in one line: when, the shares and the average price. */
 function orderText(order: TradingBrokerOrder, currency: 'KRW' | 'USD'): string {
   const filled = order.filledQuantity === order.quantity ? `${order.quantity}주 체결` : `${order.quantity}주 중 ${order.filledQuantity}주 체결`;
@@ -390,8 +397,8 @@ function orderText(order: TradingBrokerOrder, currency: 'KRW' | 'USD'): string {
 }
 
 /**
- * The broker's orders of a stuck one's symbol and side the ledger does not know: the owner checks the ones he
- * placed in the app himself. Nothing is shown when there are none.
+ * The broker's orders of a stuck one's symbol and side the ledger does not know, and the stuck one itself when it
+ * was changed in the app: the owner checks the ones he placed there himself. Nothing is shown when there are none.
  */
 function OwnOrders({ intent, own, disabled, onChange }: {
   intent: TradingIntent;
@@ -418,7 +425,10 @@ function OwnOrders({ intent, own, disabled, onChange }: {
   if (orders.length === 0) return null;
   return (
     <fieldset className="trading-orders" disabled={disabled}>
-      <legend>증권사에 있는 같은 방향의 주문입니다. 이 가운데 내가 앱에서 따로 낸 주문을 고르세요.</legend>
+      <legend>
+        증권사에 있는 같은 방향의 주문입니다. 이 가운데 내가 앱에서 따로 낸 주문을 고르세요.
+        {orders.some((o) => o.why === 'bot') && ' 앱에서 정정한 주문이라 고르지 않은 주문의 체결을 봇의 주문 수량까지 합쳐 적습니다.'}
+      </legend>
       <ul>
         {orders.map((order) => (
           <li key={order.id}>
@@ -430,7 +440,7 @@ function OwnOrders({ intent, own, disabled, onChange }: {
               </label>
             ) : (
               <span className="trading-note">
-                {orderText(order, intent.currency)} · 봇의 주문이 아님({order.why === 'price' ? '지정가로는 체결될 수 없는 가격' : '수량이 다름'})
+                {orderText(order, intent.currency)} · {NOT_OWN[order.why]}
               </span>
             )}
           </li>

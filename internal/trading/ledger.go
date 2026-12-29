@@ -834,7 +834,8 @@ func (l *Ledger) fills(ctx context.Context, broker Broker) ([]fill, error) {
 
 func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.intent_id, e.sleeve, e.at, e.filled_quantity, e.avg_price, e.fx, i.symbol,
-			i.currency, i.side, i.created_at, json_extract(i.risk, '$.hand') IS NOT NULL,
+			i.currency, i.side, i.created_at, coalesce(i.broker_order_id, ''), json_extract(i.risk, '$.hand') IS NOT NULL,
+			json_extract(i.risk, '$.hand.placed'),
 			EXISTS (SELECT 1 FROM trade_order_events s WHERE s.intent_id = i.id AND s.kind = 'stuck')
 		FROM trade_order_events e JOIN trade_intents i ON i.id = e.intent_id
 		WHERE i.book = ? AND i.broker = ? AND i.created_at >= ? AND e.filled_quantity > 0 ORDER BY e.id`, l.book, broker, l.since.Load())
@@ -849,8 +850,10 @@ func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill,
 		var f fill
 		var at, created int64
 		var stuck bool
+		var placed sql.NullInt64
 		var now cumulative
-		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side, &created, &f.hand, &stuck); err != nil {
+		if err := rows.Scan(&f.intentID, &f.sleeve, &at, &now.qty, &now.avg, &f.fx, &f.symbol, &f.currency, &f.side, &created, &f.order,
+			&f.hand, &placed, &stuck); err != nil {
 			return nil, err
 		}
 		before := prev[f.intentID]
@@ -859,10 +862,14 @@ func (l *Ledger) fillsOf(ctx context.Context, q queryer, broker Broker) ([]fill,
 		}
 		f.quantity = now.qty - before.qty
 		f.price = (now.qty*now.avg - before.qty*before.avg) / f.quantity
-		f.at, f.day = time.UnixMilli(at), tradingDay(time.UnixMilli(created))
-		if f.placed = f.at; stuck {
+		f.at, f.ordered = time.UnixMilli(at), time.UnixMilli(created)
+		f.day = tradingDay(f.ordered)
+		switch f.placed = f.at; {
+		case stuck:
 			// Booked when the owner released it, long after it filled.
-			f.placed = time.UnixMilli(created)
+			f.placed = afterRead(f.ordered)
+		case placed.Valid:
+			f.placed = time.UnixMilli(placed.Int64)
 		}
 		prev[f.intentID] = now
 		out = append(out, f)

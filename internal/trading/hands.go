@@ -29,10 +29,13 @@ const (
 )
 
 // HandRecord marks, in the risk verdict kept with an intent, a sale the owner made in the app: OrderID is
-// the broker's order and Filled what all of it sold; the intent has the part of one sleeve.
+// the broker's order and Filled what all of it sold; the intent has the part of one sleeve. Placed is when
+// it takes its place among the ledger's fills (Unix ms), 0 for the time of the sale: the bot's fill it sold
+// may have been booked after it (shareBook.places).
 type HandRecord struct {
 	OrderID string  `json:"orderId"`
 	Filled  float64 `json:"filled"`
+	Placed  int64   `json:"placed,omitempty"`
 }
 
 // HandPart is what a sale takes from one sleeve, in the shares of the day of the sale.
@@ -48,7 +51,7 @@ func handSold(in Intent) bool {
 }
 
 // inOrder is fills, in the order they were booked, with the owner's own sales, which were booked later, at
-// the time they were made: before the fills of the symbol after it.
+// the time they were placed at: before the fills of the symbol after it.
 func inOrder(fills []fill) []fill {
 	if !slices.ContainsFunc(fills, func(f fill) bool { return f.hand }) {
 		return fills
@@ -93,13 +96,13 @@ func handSales(orders []OrderStatus, known map[string]bool) []OrderStatus {
 	return out
 }
 
-// handFrom is since when the sales of symbol matter: from its first fill in the ledger on, within
-// handReach. ok is false for a symbol the ledger never held.
+// handFrom is since when the sales of symbol matter: from the order of its first fill in the ledger on (the
+// fill may have been booked long after), within handReach. ok is false for a symbol the ledger never held.
 func handFrom(fills []fill, symbol string, now time.Time) (from time.Time, ok bool) {
 	from = now
 	for _, f := range fills {
-		if f.symbol == symbol && f.placed.Before(from) {
-			from, ok = f.placed, true
+		if f.symbol == symbol && f.ordered.Before(from) {
+			from, ok = f.ordered, true
 		}
 	}
 	if reach := now.Add(-handReach); from.Before(reach) {
@@ -109,11 +112,12 @@ func handFrom(fills []fill, symbol string, now time.Time) (from time.Time, ok bo
 }
 
 // shareBook is what the ledger counts of one symbol: its fills, with ones not booked yet, and its splits,
-// with the ones the next check will book for them.
+// with the ones the next check will book for them. filledAt is when the broker says its orders filled last.
 type shareBook struct {
 	symbol, currency string
 	fills            []fill
 	booked, splits   []BookedSplit
+	filledAt         map[string]time.Time
 }
 
 // replay is the sleeves' positions once more is booked too.
@@ -141,31 +145,109 @@ func (b shareBook) holders() []HandPart {
 			out = append(out, HandPart{sleeve, q})
 		}
 	}
-	slices.SortFunc(out, func(x, y HandPart) int {
-		return cmp.Or(cmp.Compare(y.Quantity, x.Quantity), strings.Compare(x.Sleeve, y.Sleeve))
-	})
+	mostFirst(out)
 	return out
 }
 
-// handFill is part, a part of the owner's sale o, as the ledger counts it.
-func (b shareBook) handFill(o OrderStatus, part HandPart, fx float64) fill {
-	at := soldAt(o)
-	return fill{sleeve: part.Sleeve, symbol: b.symbol, currency: b.currency, side: SideSell, quantity: part.Quantity, price: o.AvgPrice,
-		fx: fx, at: at, day: tradingDay(at), placed: at, hand: true}
+// mostFirst sorts what sleeves hold of a symbol: the one with the most first, by name among equals.
+func mostFirst(parts []HandPart) {
+	slices.SortFunc(parts, func(x, y HandPart) int {
+		return cmp.Or(cmp.Compare(y.Quantity, x.Quantity), strings.Compare(x.Sleeve, y.Sleeve))
+	})
 }
 
-// take is what the owner's sale o takes from each sleeve (holders' order): as much of it as leaves the
-// ledger with no fewer shares than held, the broker's, and no sleeve with more sold than it held at any
-// time since. b has no sleeve oversold.
-func (b shareBook) take(o OrderStatus, held float64) []HandPart {
+// handFill is part, a part of the owner's sale o placed at placed, as the ledger counts it.
+func (b shareBook) handFill(o OrderStatus, part HandPart, placed time.Time) fill {
+	at := soldAt(o)
+	return fill{sleeve: part.Sleeve, symbol: b.symbol, currency: b.currency, side: SideSell, quantity: part.Quantity, price: o.AvgPrice,
+		fx: 1, at: at, day: tradingDay(at), placed: placed, order: o.ID, ordered: at, hand: true}
+}
+
+// places are the times the owner's sale o may take its place at among the ledger's fills. The ledger has
+// those of the bot when it read them, after the sale when the server was down or read them late, so a sale
+// goes after the ones that filled before it: as far as the broker times them, and orders end with their
+// trading day. The second time is for an order that filled in parts, or that the broker does not time: after
+// every fill of an order that was out when the owner sold.
+func (b shareBook) places(o OrderStatus) []time.Time {
+	at := soldAt(o)
+	day := tradingDay(at)
+	bots := slices.DeleteFunc(slices.Clone(b.fills), func(f fill) bool { return f.hand })
+	filled, out := 0, 0
+	for i, f := range bots {
+		when := f.placed
+		if t := b.filledAt[f.order]; !t.IsZero() && t.Before(f.at) {
+			when = t
+		}
+		if !when.After(at) || f.day < day {
+			filled = i + 1
+		}
+		if !f.ordered.After(at) {
+			out = i + 1
+		}
+	}
+	// after is the time nearest to the sale that inOrder puts behind the first n fills.
+	after := func(n int) time.Time {
+		t := at
+		if n < len(bots) && !bots[n].placed.After(t) {
+			t = bots[n].placed.Add(-time.Millisecond)
+		}
+		if n > 0 && bots[n-1].placed.After(t) {
+			t = bots[n-1].placed
+		}
+		return t
+	}
+	if out <= filled {
+		return []time.Time{after(filled)}
+	}
+	return []time.Time{after(filled), after(out)}
+}
+
+// take is what the owner's sale o takes from each sleeve and the time it is placed at (places): the later
+// one, and shares the bot sold after them (spill), only when more of it is explained so.
+func (b shareBook) take(o OrderStatus, held float64) (parts []HandPart, placed time.Time) {
+	most := 0.0
+	for _, resold := range []bool{false, true} {
+		for _, at := range b.places(o) {
+			sum := 0.0
+			got := b.takeAt(o, at, held, resold)
+			for _, p := range got {
+				sum += p.Quantity
+			}
+			if placed.IsZero() || sum > most+1e-9 {
+				parts, placed, most = got, at, sum
+			}
+		}
+	}
+	return parts, placed
+}
+
+// takeAt is what the owner's sale o placed at at takes from each sleeve (holders' order): as much of it as
+// leaves the ledger with no fewer shares than held, the broker's, and no sale of the bot's since with more
+// shares than its sleeve held, or with resold than all held. b has no sleeve oversold.
+func (b shareBook) takeAt(o OrderStatus, at time.Time, held float64, resold bool) []HandPart {
 	const near = 1e-9
 	var parts []HandPart
 	var taken []fill
 	left := o.FilledQuantity
-	for _, h := range b.holders() {
+	before := b.replay()
+	from := b.holders()
+	if resold {
+		// A sleeve that holds nothing now held them when the owner sold: the bot sold them again since.
+		for _, sleeve := range allSleeves(before) {
+			if before[sleeve].held(b.symbol) <= 0 {
+				from = append(from, HandPart{Sleeve: sleeve})
+			}
+		}
+	}
+	for _, h := range from {
 		counts := func(q float64) (float64, bool) {
-			books := b.replay(append(slices.Clone(taken), b.handFill(o, HandPart{h.Sleeve, q}, 1))...)
-			return heldBy(books, b.symbol), !books[h.Sleeve].oversold[b.symbol]
+			books := b.replay(append(slices.Clone(taken), b.handFill(o, HandPart{h.Sleeve, q}, at))...)
+			for sleeve, p := range books {
+				if p.oversold[b.symbol] || p.beyond > before[sleeve].beyond || !resold && p.spilled > before[sleeve].spilled {
+					return 0, false
+				}
+			}
+			return heldBy(books, b.symbol), true
 		}
 		fits := func(q float64) bool {
 			shares, ok := counts(q)
@@ -182,7 +264,7 @@ func (b shareBook) take(o OrderStatus, held float64) []HandPart {
 			continue
 		}
 		parts = append(parts, HandPart{h.Sleeve, most})
-		taken = append(taken, b.handFill(o, HandPart{h.Sleeve, most}, 1))
+		taken = append(taken, b.handFill(o, HandPart{h.Sleeve, most}, at))
 		if left -= most; left <= near {
 			break
 		}
@@ -193,8 +275,9 @@ func (b shareBook) take(o OrderStatus, held float64) []HandPart {
 // sold is b with each of sales booked as far as take lets it, the oldest first.
 func (b shareBook) sold(sales []OrderStatus, held float64) shareBook {
 	for _, o := range sales {
-		for _, part := range b.take(o, held) {
-			b.fills = append(slices.Clip(b.fills), b.handFill(o, part, 1))
+		parts, at := b.take(o, held)
+		for _, part := range parts {
+			b.fills = append(slices.Clip(b.fills), b.handFill(o, part, at))
 		}
 	}
 	b.fills = inOrder(b.fills)
@@ -204,8 +287,9 @@ func (b shareBook) sold(sales []OrderStatus, held float64) shareBook {
 // HandSale is an ended sale of a symbol at the broker the ledger does not know, and what booking it now
 // would take from the sleeves (none: the broker is not short of its shares).
 type HandSale struct {
-	Order OrderStatus
-	Parts []HandPart
+	Order  OrderStatus
+	Parts  []HandPart
+	placed time.Time // shareBook.places
 }
 
 // HandSymbol is a symbol the broker holds fewer shares of than the ledger: Short of them, of which
@@ -301,7 +385,7 @@ func (e *Engine) handSymbols(ctx context.Context, only string, now time.Time) ([
 		s.Short = s.Ledger - s.Broker
 		s.Unexplained = s.Short
 		var refused *releaseRefusal
-		if err := e.weighHand(ctx, &s, fills, inFlight, open, held, now); errors.As(err, &refused) && refused.status == http.StatusConflict {
+		if err := e.weighHand(ctx, &s, fills, inFlight, open, now); errors.As(err, &refused) && refused.status == http.StatusConflict {
 			s.Blocked = refused.text
 		} else if err != nil {
 			return nil, err
@@ -314,8 +398,8 @@ func (e *Engine) handSymbols(ctx context.Context, only string, now time.Time) ([
 }
 
 // weighHand fills in what of s the broker's orders explain. What keeps its sales from being told, an order
-// in flight or a split in doubt, is a refusal.
-func (e *Engine) weighHand(ctx context.Context, s *HandSymbol, fills []fill, inFlight []Intent, open []OrderStatus, held Holding, now time.Time) error {
+// in flight, a stop that sold or a split in doubt, is a refusal.
+func (e *Engine) weighHand(ctx context.Context, s *HandSymbol, fills []fill, inFlight []Intent, open []OrderStatus, now time.Time) error {
 	for _, in := range inFlight {
 		if in.Symbol != s.Symbol {
 			continue
@@ -326,7 +410,7 @@ func (e *Engine) weighHand(ctx context.Context, s *HandSymbol, fills []fill, inF
 		return refuse(http.StatusConflict, "이 종목에 진행 중인 봇의 주문이 있습니다. 끝난 뒤 다시 하세요.")
 	}
 	from, _ := handFrom(fills, s.Symbol, now)
-	orders, err := e.broker.OrdersSince(ctx, s.Symbol, from)
+	orders, err := e.ordersSince(ctx, s.Symbol, from)
 	if err != nil {
 		return unread("orders", err)
 	}
@@ -337,6 +421,17 @@ func (e *Engine) weighHand(ctx context.Context, s *HandSymbol, fills []fill, inF
 	if standing(s.Symbol, open, orders, known) {
 		return refuse(http.StatusConflict, "이 종목의 주문이 증권사에 아직 서 있습니다. 끝나거나 취소된 뒤 다시 하세요.")
 	}
+	if sold, err := e.stopSold(ctx, s.Symbol, orders, known, false); err != nil {
+		return err
+	} else if sold {
+		return refuse(http.StatusConflict, stopSoldText)
+	}
+	// Read after the orders: a sale that ended between the two would be booked for less than it sold, once.
+	held, err := e.heldNow(ctx, s.Symbol)
+	if err != nil {
+		return unread("holdings", err)
+	}
+	s.Broker = held.Quantity
 	sales := handSales(orders, known)
 	day := tradingDay(now)
 	if len(sales) > 0 {
@@ -356,9 +451,89 @@ func (e *Engine) weighHand(ctx context.Context, s *HandSymbol, fills []fill, inF
 	}
 	s.Sleeves = b.holders()
 	for _, o := range sales {
-		s.Sales = append(s.Sales, HandSale{Order: o, Parts: b.take(o, held.Quantity)})
+		parts, placed := b.take(o, held.Quantity)
+		s.Sales = append(s.Sales, HandSale{o, parts, placed})
 	}
 	return nil
+}
+
+// heldNow is the account's holding of symbol, none when it has none.
+func (e *Engine) heldNow(ctx context.Context, symbol string) (Holding, error) {
+	holdings, err := e.broker.Holdings(ctx)
+	if err != nil {
+		return Holding{}, err
+	}
+	for _, h := range holdings {
+		if h.Symbol == symbol {
+			return h, nil
+		}
+	}
+	return Holding{Symbol: symbol}, nil
+}
+
+// stopSoldText refuses while a stop's sale is not booked yet: the owner's own are not told from it.
+const stopSoldText = "이 종목의 증권사 손절이 나갔는지 확인하는 중입니다. 다음 확인(1분 안)이 손절을 원장에 적은 뒤 다시 하세요."
+
+// stopSold reports whether one of orders, the broker's of symbol, may be the sale of a broker stop the ledger
+// has not read yet (followStops, which the next check runs): the sale is none of the owner's then. It is
+// called after orders was read, so a stop that still watches placed none of them. A stop the broker shows no
+// more sold what the next check will take for its order (stopLeft), and an order that waits to be booked may
+// have been changed in the app. certain leaves both out, for a release: they wait for its stuck intent.
+func (e *Engine) stopSold(ctx context.Context, symbol string, orders []OrderStatus, known map[string]bool, certain bool) (bool, error) {
+	sp := e.stopper()
+	if sp == nil {
+		return false, nil
+	}
+	rows, err := e.ledger.openStops(ctx, e.name)
+	if err != nil {
+		return false, err
+	}
+	books, err := e.books(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if r.Symbol != symbol || r.OrderID != "" && certain {
+			continue
+		}
+		if r.Stage == StagePlacing || r.OrderID != "" {
+			return true, nil
+		}
+		st, err := sp.Stop(ctx, r.BrokerID)
+		switch {
+		case err == nil && (st.State == StopOrdering || st.State == StopOrdered):
+			return true, nil
+		case errors.Is(err, ErrNoStop) || err == nil && st.State == StopEnded:
+			if o, _ := stopOrder(r, orders, known, books); o != "" && !certain {
+				return true, nil
+			}
+		case err != nil:
+			return false, unread("a stop", err)
+		}
+	}
+	return false, nil
+}
+
+// ordersSince are the broker's orders of symbol since since, each without the shares a release counts of it
+// (releaseDetail.Rest).
+func (e *Engine) ordersSince(ctx context.Context, symbol string, since time.Time) ([]OrderStatus, error) {
+	orders, err := e.broker.OrdersSince(ctx, symbol, since)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := e.ledger.changedOrders(ctx, e.name)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range changed {
+		for i := range orders {
+			if d.Rest != nil && orders[i].ID == d.Rest.ID {
+				orders[i].FilledQuantity -= d.Rest.Quantity
+				orders[i].part = true
+			}
+		}
+	}
+	return orders, nil
 }
 
 // knownOrders is which of the orders of the lists the ledger knows.
@@ -382,7 +557,22 @@ func standing(symbol string, open, since []OrderStatus, known map[string]bool) b
 // While a split of the symbol is in doubt, judged with extra as the checks after its booking would
 // (watchSplits), the shares tell nothing: a refusal.
 func (e *Engine) shareBook(ctx context.Context, now time.Time, symbol, market, currency, from string, extra []fill, orders []OrderStatus) (shareBook, error) {
-	b := shareBook{symbol: symbol, currency: currency}
+	b := shareBook{symbol: symbol, currency: currency, filledAt: map[string]time.Time{}}
+	for _, o := range orders {
+		b.filledAt[o.ID] = o.FilledAt
+	}
+	changed, err := e.ledger.changedOrders(ctx, e.name)
+	if err != nil {
+		return b, err
+	}
+	for _, d := range changed {
+		// The intent has the id of the order before the change, and the ones it went on as filled.
+		for _, id := range d.wentOn() {
+			if t := b.filledAt[id]; t.After(b.filledAt[d.BrokerOrderID]) {
+				b.filledAt[d.BrokerOrderID] = t
+			}
+		}
+	}
 	all, err := e.ledger.fills(ctx, e.name)
 	if err != nil {
 		return b, err
@@ -410,7 +600,7 @@ func (e *Engine) shareBook(ctx context.Context, now time.Time, symbol, market, c
 				day = tradingDay(o.OrderedAt)
 			}
 			b.fills = append(b.fills, fill{sleeve: s.Sleeve, symbol: symbol, currency: currency, side: SideSell, quantity: o.FilledQuantity,
-				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: day, placed: now})
+				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: day, placed: now, order: o.ID, ordered: now})
 		}
 	}
 	b.fills = inOrder(b.fills)
@@ -500,8 +690,9 @@ type handDetail struct {
 }
 
 // BookHandSale books a sale the owner made in the app, as HandSales shows it. The parts of the sleeves and
-// the audit row are one transaction; the days since the sale are then measured anew. The halt state stays and nothing is sent. Unless the broker then agrees with the
-// ledger as a whole, the engine reconciles again before anything resumes. A refusal is a *releaseRefusal.
+// the audit row are one transaction; the days since the sale are then measured anew. The halt state stays
+// and nothing is sent. Unless the broker then agrees with the ledger as a whole, the engine reconciles again
+// before anything resumes. A refusal is a *releaseRefusal.
 func (e *Engine) BookHandSale(ctx context.Context, r HandSaleRequest, at time.Time) error {
 	if r.Actor.Kind != ActorWeb || !r.Confirmed {
 		return refuse(http.StatusBadRequest, "소유자가 웹에서 사유를 적고 확인해야 적을 수 있습니다.")
@@ -549,8 +740,12 @@ func (e *Engine) BookHandSale(ctx context.Context, r HandSaleRequest, at time.Ti
 	}
 
 	o, sold := sale.Order, soldAt(sale.Order)
+	hand := &HandRecord{OrderID: o.ID, Filled: o.FilledQuantity}
+	if !sale.placed.Equal(sold) {
+		hand.Placed = sale.placed.UnixMilli()
+	}
 	risk, err := json.Marshal(RiskVerdict{Outcome: RiskPass, Sleeve: RiskResult{Outcome: RiskPass, Checks: []RiskCheck{}},
-		Account: RiskResult{Outcome: RiskPass, Checks: []RiskCheck{}}, Hand: &HandRecord{OrderID: o.ID, Filled: o.FilledQuantity}})
+		Account: RiskResult{Outcome: RiskPass, Checks: []RiskCheck{}}, Hand: hand})
 	if err != nil {
 		return err
 	}

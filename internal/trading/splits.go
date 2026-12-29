@@ -163,6 +163,10 @@ func (l *Ledger) bookSplits(ctx context.Context, rows []BookedSplit, released bo
 	if err != nil {
 		return err
 	}
+	before, err := readSplits(ctx, tx)
+	if err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
 	for _, s := range rows {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO trade_splits (symbol, ex_date, effective, numerator, denominator, price, fx,
 				priced_at, at)
@@ -182,9 +186,11 @@ func (l *Ledger) bookSplits(ctx context.Context, rows []BookedSplit, released bo
 			if err != nil {
 				return errors.Join(err, tx.Rollback())
 			}
-			for _, p := range replay(fills, nil, splits) {
+			without := replay(fills, nil, splitsBySymbol(before, allDays))
+			for sleeve, p := range replay(fills, nil, splits) {
 				for _, s := range rows {
-					if p.oversold[s.Symbol] && !released {
+					// A sale beyond the shares that only the split makes is none of another sleeve's (spill).
+					if (p.oversold[s.Symbol] || p.spilled > without[sleeve].spilled) && !released {
 						return errors.Join(errOversold, tx.Rollback())
 					}
 				}

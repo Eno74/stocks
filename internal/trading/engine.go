@@ -718,7 +718,7 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 	}
 	if st.Halt == HaltHalted {
 		// A halt leaves the stops standing at the broker: only one that guards nothing is taken down.
-		if err := e.keepStops(ctx, now, books, mkt, account); err != nil {
+		if err := e.keepStops(ctx, now, mkt, account); err != nil {
 			return e.stopsDisagree(ctx, now, err)
 		}
 		return e.liftDaily(ctx, now, st, mkt, books)
@@ -739,7 +739,7 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 	if err := e.decide(ctx, now, st.Halt, open, books, mkt, account, saved); err != nil {
 		return e.stopsDisagree(ctx, now, err)
 	}
-	return e.stopsDisagree(ctx, now, e.keepStops(ctx, now, books, mkt, account))
+	return e.stopsDisagree(ctx, now, e.keepStops(ctx, now, mkt, account))
 }
 
 // inputs reads, at most every inputsEvery, the daily closes, earnings, stored grades and notices of the
@@ -1204,7 +1204,7 @@ func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkr
 // followOne settles in with the broker: one whose sending did not settle is sent again with its client
 // order id within resubmitWindow and is stuck after it (which halts: unknown_order); an accepted one
 // gets what the broker reports since, its fills booked at the won rate of usdkrw (a dollar fill waits
-// for a rate). It reports false when the broker does not know the order or reports one the ledger
+// for a rate), and one the owner changed in the app is stuck. It reports false when the broker does not know the order or reports one the ledger
 // cannot follow. With checked (after a start) an intent the broker confirms unchanged gets a reconciled
 // event.
 func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw float64, checked bool) (bool, error) {
@@ -1213,7 +1213,7 @@ func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw
 		if now.Sub(in.CreatedAt) <= resubmitWindow {
 			return true, e.send(ctx, now, in)
 		}
-		return true, e.stick(ctx, now, in)
+		return true, e.stick(ctx, now, in, "")
 	case StateAccepted, StatePartiallyFilled:
 		st, err := e.broker.Order(ctx, in.BrokerOrderID)
 		if errors.Is(err, ErrNoOrder) {
@@ -1222,6 +1222,10 @@ func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw
 		}
 		if err != nil {
 			return false, err
+		}
+		if st.State == orderReplaced && st.Symbol == in.Symbol && st.Side == in.Side {
+			// The owner changed it in the app: it went on as another order, which only he can name.
+			return true, e.stick(ctx, now, in, stuckReplaced)
 		}
 		changed, ok, err := e.settle(ctx, now, in, st, wonPer(in.Currency, usdkrw))
 		if err != nil {
@@ -1238,10 +1242,15 @@ func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw
 	return true, nil
 }
 
+// stuckReplaced is the error code of the stuck event of an order changed in the app.
+const stuckReplaced = "replaced"
+
 // stick leaves in stuck: its outcome cannot be settled and it is never sent again, whatever the halt
-// state becomes. The owner looks for its order at the broker (Alerts.stuck) and releases it (Release).
-func (e *Engine) stick(ctx context.Context, now time.Time, in Intent) error {
-	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck}, now); err != nil {
+// state becomes. The owner looks for its order at the broker (Alerts.stuck) and releases it (Release). code
+// is why when the broker took the order ("": its answer was lost). Its symbol takes no other order until then,
+// also while the order a changed one went on as still stands.
+func (e *Engine) stick(ctx context.Context, now time.Time, in Intent, code string) error {
+	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck, ErrorCode: code}, now); err != nil {
 		return err
 	}
 	return e.autoHalt(ctx, now, TriggerUnknownOrder)
@@ -1316,7 +1325,7 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 	case EventRejected:
 		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, now)
 	case EventStuck:
-		e.cfg.Alerts.stuck(in, now)
+		e.cfg.Alerts.stuck(in, ev.ErrorCode == stuckReplaced, now)
 	}
 	return nil
 }
@@ -1339,7 +1348,7 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 		if len(events) == 0 {
 			return e.event(ctx, in, OrderEvent{Kind: EventCanceled}, now)
 		}
-		return e.stick(ctx, now, in)
+		return e.stick(ctx, now, in, "")
 	}
 	if err := e.event(ctx, in, OrderEvent{Kind: EventSent}, now); err != nil {
 		return err

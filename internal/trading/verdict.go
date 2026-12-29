@@ -451,7 +451,7 @@ func (e *Engine) sharesAgree(ctx context.Context, c *splitCheck, d splitDoubt) e
 	own := c.held
 	if have < own {
 		from, _ := handFrom(c.fills, c.symbol, c.now)
-		orders, err := e.broker.OrdersSince(ctx, c.symbol, from)
+		orders, err := e.ordersSince(ctx, c.symbol, from)
 		if err != nil {
 			return unread("orders", err)
 		}

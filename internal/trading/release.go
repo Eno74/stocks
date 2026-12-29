@@ -1,6 +1,7 @@
 package trading
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -111,7 +112,7 @@ func (e *Engine) Release(ctx context.Context, r ReleaseRequest, at time.Time) (o
 		ev.FX = 1
 	}
 	detail, err := json.Marshal(releaseDetail{Intent: in.ID, Sleeve: in.Sleeve, Symbol: in.Symbol, Side: in.Side, Currency: in.Currency,
-		Quantity: in.Quantity, Filled: ev.FilledQuantity, AvgPrice: ev.AvgPrice, FX: ev.FX, Broker: e.name, BrokerOrderID: found.id, Parts: found.parts,
+		Quantity: in.Quantity, Filled: ev.FilledQuantity, AvgPrice: ev.AvgPrice, FX: ev.FX, Broker: e.name, BrokerOrderID: found.id, Parts: found.parts, Rest: found.rest,
 		Own: found.own, Reason: r.Reason})
 	if err != nil {
 		return Intent{}, false, err
@@ -158,10 +159,18 @@ type releaseDetail struct {
 	Broker        Broker  `json:"broker"`
 	BrokerOrderID string  `json:"brokerOrderId,omitempty"`
 	// Parts are the orders the broker's went on as after a change in the app, as far as Filled counts them
-	// whole (Ledger.ordersKnown), Own the ones the owner said to be none of the bot's.
+	// whole (Ledger.ordersKnown), and Rest the one it counts in part, made larger than the bot's: what else it
+	// sold is the owner's own sale (Engine.ordersSince). Own are the ones the owner said to be none of the bot's.
 	Parts  []string   `json:"parts,omitempty"`
+	Rest   *OrderPart `json:"rest,omitempty"`
 	Own    []OwnOrder `json:"ownOrders,omitempty"`
 	Reason string     `json:"reason"`
+}
+
+// OrderPart is Quantity of the shares the order ID at the broker filled.
+type OrderPart struct {
+	ID       string  `json:"id"`
+	Quantity float64 `json:"quantity"`
 }
 
 // OwnOrder is an order at the broker the owner placed in the app, as the broker showed it.
@@ -220,7 +229,8 @@ func (e *Engine) checkRate(ctx context.Context, fx float64) error {
 }
 
 // brokerSide is what the broker says around a stuck intent: strays, its ended orders of the intent's symbol
-// and side since it was written that the ledger does not know, and of the symbol the orders since the bot
+// and side since it was written that the ledger does not know, with the intent's own when the ledger does (it
+// was changed in the app then), the oldest first, and of the symbol the orders since the bot
 // first held it, the ones the ledger knows, and the shares held.
 type brokerSide struct {
 	strays, orders []OrderStatus
@@ -244,38 +254,52 @@ func (e *Engine) askBroker(ctx context.Context, in Intent, now time.Time) (s bro
 	if err != nil {
 		return s, unread("open orders", err)
 	}
-	if s.orders, err = e.broker.OrdersSince(ctx, in.Symbol, from); err != nil {
+	if s.orders, err = e.ordersSince(ctx, in.Symbol, from); err != nil {
 		return s, unread("orders", err)
 	}
-	holdings, err := e.broker.Holdings(ctx)
-	if err != nil {
-		return s, unread("holdings", err)
-	}
-	for _, h := range holdings {
-		if h.Symbol == in.Symbol {
-			s.held = h
+	if head := in.BrokerOrderID; head != "" && !slices.ContainsFunc(s.orders, func(o OrderStatus) bool { return o.ID == head }) {
+		// The list may leave out an order that was replaced.
+		o, err := e.broker.Order(ctx, head)
+		if err == nil {
+			s.orders = append(s.orders, o)
+		} else if !errors.Is(err, ErrNoOrder) {
+			return s, unread("an order", err)
 		}
 	}
 	if s.known, err = e.knownOrders(ctx, open, s.orders); err != nil {
 		return s, err
 	}
+	if sold, err := e.stopSold(ctx, in.Symbol, s.orders, s.known, true); err != nil {
+		return s, err
+	} else if sold {
+		return s, refuse(http.StatusConflict, stopSoldText)
+	}
+	if s.held, err = e.heldNow(ctx, in.Symbol); err != nil {
+		return s, unread("holdings", err)
+	}
 	if standing(in.Symbol, open, s.orders, s.known) {
 		return s, refuse(http.StatusConflict, "이 종목의 주문이 증권사에 아직 서 있습니다. 증권사 앱에서 취소한 뒤 다시 하세요.")
 	}
+	if i := slices.IndexFunc(s.orders, func(o OrderStatus) bool { return o.ID == in.BrokerOrderID }); i >= 0 && !s.orders[i].OrderedAt.IsZero() {
+		// What a changed order went on as came after it, and a stop's intent is written long after its order.
+		written = s.orders[i].OrderedAt
+	}
 	for _, o := range s.orders {
-		if !s.known[o.ID] && o.Side == in.Side && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(written)) {
+		if (!s.known[o.ID] || o.ID == in.BrokerOrderID) && o.Side == in.Side && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(written)) {
 			s.strays = append(s.strays, o)
 		}
 	}
+	slices.SortStableFunc(s.strays, func(a, b OrderStatus) int { return a.OrderedAt.Compare(b.OrderedAt) })
 	return s, nil
 }
 
 // releaseMatch is what the broker says of a released intent's order: its id ("" when the broker shows
-// none), the other orders it went on as (releaseDetail.Parts), the orders the owner took out, and whether
+// none), the other orders it went on as (releaseDetail.Parts and Rest), the orders the owner took out, and whether
 // the broker is short of shares the owner sold in the app.
 type releaseMatch struct {
 	id    string
 	parts []string
+	rest  *OrderPart
 	own   []OwnOrder
 	short bool
 }
@@ -295,7 +319,7 @@ func (e *Engine) checkRelease(ctx context.Context, in Intent, r ReleaseRequest, 
 	}
 	strays := slices.Clone(s.strays)
 	for _, id := range r.Own {
-		i := slices.IndexFunc(strays, func(o OrderStatus) bool { return o.ID == id })
+		i := slices.IndexFunc(strays, func(o OrderStatus) bool { return o.ID == id && !s.known[id] })
 		switch {
 		case i >= 0:
 			o := strays[i]
@@ -325,27 +349,30 @@ func (e *Engine) checkRelease(ctx context.Context, in Intent, r ReleaseRequest, 
 		return m, err
 	}
 	if changed {
-		m.parts = chainParts(strays, m.id, r.Filled)
+		m.parts, m.rest = chainParts(strays, m.id, r.Filled)
 	}
 	m.short, err = e.checkReleaseShares(ctx, in, r, now, s, m)
 	return m, err
 }
 
-// chainParts are the ids of the orders of a changed one, but its own id, that filled shares count whole: the
-// oldest first, until they are filled. What an order made larger in the app sold beyond the intent's
-// shares is left to be booked as the owner's own sale.
-func chainParts(chain []OrderStatus, id string, filled float64) []string {
-	var out []string
-	slices.SortStableFunc(chain, func(a, b OrderStatus) int { return a.OrderedAt.Compare(b.OrderedAt) })
+// chainParts are the ids of the orders of a changed one, the oldest first, but its own id, that filled shares
+// count whole, until they are filled, and the part of the next one they still count.
+func chainParts(chain []OrderStatus, id string, filled float64) (whole []string, rest *OrderPart) {
 	for _, o := range chain {
-		if filled -= o.FilledQuantity; filled < 0 {
+		if o.part {
+			continue
+		}
+		if o.FilledQuantity > filled {
+			if filled > 0 && o.ID != id {
+				rest = &OrderPart{o.ID, filled}
+			}
 			break
 		}
-		if o.ID != id {
-			out = append(out, o.ID)
+		if filled -= o.FilledQuantity; o.ID != id {
+			whole = append(whole, o.ID)
 		}
 	}
-	return out
+	return whole, rest
 }
 
 // checkReleaseShares compares what the account holds of in's symbol with the shares the ledger will count
@@ -354,11 +381,26 @@ func chainParts(chain []OrderStatus, id string, filled float64) []string {
 // them after. A difference a split explains is refused. The one let through is a split the release itself
 // brings in: the ledger held none of the symbol before, so nothing would ever book it.
 func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseRequest, now time.Time, s brokerSide, m releaseMatch) (short bool, err error) {
+	fills, err := e.ledger.fills(ctx, e.name)
+	if err != nil {
+		return false, err
+	}
+	// Some of it may be booked: what filled before the owner changed the order.
+	more, amount := r.Filled, r.Filled*r.AvgPrice
+	for _, f := range fills {
+		if f.intentID == in.ID {
+			more, amount = more-f.quantity, amount-f.quantity*f.price
+		}
+	}
+	if more < 0 {
+		return false, refuse(http.StatusConflict, "체결 수량이 이미 원장에 적힌 이 주문의 체결보다 적습니다. 정정하기 전에 체결된 것까지 합쳐 적으세요.")
+	}
 	var filled []fill
-	if r.Filled > 0 {
+	if more > 0 {
 		_, usdkrw, _ := e.Seen()
-		filled = append(filled, fill{sleeve: in.Sleeve, symbol: in.Symbol, currency: in.Currency, side: in.Side, quantity: r.Filled,
-			price: r.AvgPrice, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: in.CreatedAt})
+		filled = append(filled, fill{sleeve: in.Sleeve, symbol: in.Symbol, currency: in.Currency, side: in.Side, quantity: more,
+			price: amount / more, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: afterRead(in.CreatedAt),
+			order: m.id, ordered: in.CreatedAt})
 	}
 	b, err := e.shareBook(ctx, now, in.Symbol, in.Market, in.Currency, tradingDay(in.CreatedAt), filled, s.orders)
 	if err != nil || len(b.fills) == 0 {
@@ -373,9 +415,15 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 	}
 	need, local := b.count()
 	if short = s.held.Quantity < need; short {
-		b = b.sold(slices.DeleteFunc(handSales(s.orders, s.known), func(o OrderStatus) bool {
+		sales := slices.DeleteFunc(handSales(s.orders, s.known), func(o OrderStatus) bool {
 			return o.ID == m.id || slices.Contains(m.parts, o.ID)
-		}), s.held.Quantity)
+		})
+		for i := range sales {
+			if m.rest != nil && sales[i].ID == m.rest.ID {
+				sales[i].FilledQuantity -= m.rest.Quantity
+			}
+		}
+		b = b.sold(sales, s.held.Quantity)
 		need, local = b.count()
 	}
 	switch {
@@ -389,21 +437,27 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 	return short, nil
 }
 
-// releaseOutcomes are the ended orders of strays, the broker's orders of in's symbol and side the ledger
-// does not know, that may be in's: those of its shares whose fills its limit allows (worse). One of its
-// shares that was replaced in the app went on as another order, maybe of other shares at another price, so
-// the strays then count together as one, in the state replaced and up to in's shares.
+// releaseOutcomes are the ended orders of strays (brokerSide) that may be in's: those of its shares whose
+// fills its limit allows (worse). One of its shares that was replaced in the app, or the one the ledger knows
+// to be in's, went on as another order, maybe of other shares at another price, so the strays then count
+// together as one, in the state replaced and up to in's shares.
+//
+// Its price is of those shares: the ones that filled first.
 func releaseOutcomes(in Intent, strays []OrderStatus) []OrderStatus {
 	var out []OrderStatus
-	whole := OrderStatus{Quantity: in.Quantity, State: orderReplaced}
+	whole := OrderStatus{ID: in.BrokerOrderID, Quantity: in.Quantity, State: orderReplaced}
 	amount := 0.0
 	for _, o := range strays {
-		whole.FilledQuantity += o.FilledQuantity
-		amount += o.FilledQuantity * o.AvgPrice
+		if o.part {
+			continue // the rest of another released one is the owner's own
+		}
+		q := min(o.FilledQuantity, in.Quantity-whole.FilledQuantity)
+		whole.FilledQuantity += q
+		amount += q * o.AvgPrice
 		switch {
 		case o.Quantity != in.Quantity:
 		case o.State == orderReplaced:
-			whole.ID = o.ID
+			whole.ID = cmp.Or(whole.ID, o.ID)
 		case o.FilledQuantity == 0 || !worse(in, o.AvgPrice):
 			out = append(out, o)
 		}
@@ -414,7 +468,6 @@ func releaseOutcomes(in Intent, strays []OrderStatus) []OrderStatus {
 	if whole.FilledQuantity > 0 {
 		whole.AvgPrice = amount / whole.FilledQuantity
 	}
-	whole.FilledQuantity = min(whole.FilledQuantity, in.Quantity)
 	return []OrderStatus{whole}
 }
 
@@ -446,8 +499,9 @@ func matchRelease(in Intent, r ReleaseRequest, outcomes []OrderStatus) (string, 
 	return "", nil
 }
 
-// ReleaseOrder is an order at the broker of a stuck intent's symbol and side that the ledger does not know.
-// Maybe reports that it may be the intent's; Why is why it cannot be otherwise.
+// ReleaseOrder is an order at the broker of a stuck intent's symbol and side that the ledger does not know, or
+// the intent's own before the owner changed it. Maybe reports that the owner may name it his own; Why is why
+// not otherwise: bot is the intent's.
 type ReleaseOrder struct {
 	Order OrderStatus
 	Maybe bool
@@ -478,6 +532,10 @@ func (e *Engine) ReleaseOrders(ctx context.Context, id int64, at time.Time) ([]R
 	for _, o := range s.strays {
 		v := ReleaseOrder{Order: o}
 		switch {
+		case o.ID == in.BrokerOrderID:
+			v.Why = "bot"
+		case o.part:
+			v.Why = "quantity"
 		case changed || slices.ContainsFunc(outcomes, func(x OrderStatus) bool { return x.ID == o.ID }):
 			v.Maybe = true
 		case o.Quantity != in.Quantity:
@@ -490,6 +548,42 @@ func (e *Engine) ReleaseOrders(ctx context.Context, id int64, at time.Time) ([]R
 	slices.SortStableFunc(out, func(a, b ReleaseOrder) int { return soldAt(a.Order).Compare(soldAt(b.Order)) })
 	return out, nil
 }
+
+// wentOn are the orders a released one that was changed in the app went on as.
+func (d releaseDetail) wentOn() []string {
+	if d.Rest == nil {
+		return d.Parts
+	}
+	return append(slices.Clip(d.Parts), d.Rest.ID)
+}
+
+// changedOrders reads the releases of broker's orders that were changed in the app (releaseDetail.wentOn).
+func (l *Ledger) changedOrders(ctx context.Context, broker Broker) ([]releaseDetail, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT detail FROM trading_audit WHERE book = ? AND action = 'release'
+		AND json_extract(detail, '$.broker') = ? AND (json_extract(detail, '$.parts') IS NOT NULL OR json_extract(detail, '$.rest') IS NOT NULL)`,
+		l.book, broker)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []releaseDetail
+	for rows.Next() {
+		var detail []byte
+		var d releaseDetail
+		if err := rows.Scan(&detail); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(detail, &d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// afterRead is when the fills of a released order written at ordered take their place among the ledger's:
+// right after the fills the check that wrote it had read, which are of the same millisecond.
+func afterRead(ordered time.Time) time.Time { return ordered.Add(time.Millisecond) }
 
 // release books ev, the outcome of a stuck intent, with its audit row in one transaction. An intent that
 // is not stuck is ErrTransition.

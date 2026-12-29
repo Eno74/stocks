@@ -143,6 +143,8 @@ describe('trading requests', () => {
     const calls = server(() => Response.json({ orders: [{ ...order, maybe: false, why: 'price' }] }));
     expect((await getReleaseOrders(3))[0]?.why).toBe('price');
     expect(calls[0]?.path).toBe('/api/trading/release?intentId=3');
+    server(() => Response.json({ orders: [{ ...order, maybe: false, why: 'bot' }] }));
+    expect((await getReleaseOrders(3))[0]?.why).toBe('bot');
     server(() => Response.json({ orders: [order] }));
     await expect(getReleaseOrders(3)).rejects.toThrow('서버 응답의 형식이 올바르지 않습니다.');
     const sleeves = [{ sleeve: 'core', quantity: 20 }];
