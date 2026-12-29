@@ -26,9 +26,9 @@
 
 ## 검증
 
-ser8에서는 운영 서비스와 기계를 같이 쓴다. 빌드·테스트는 `guard [-t 초] [-m MB] [-p 프로세스] -- 명령`으로 감싸고 `go test`에는 `-timeout`을 준다.
+ser8에서는 운영 서비스와 기계를 같이 쓴다. 빌드·테스트는 `guard [-t 초] [-m MB] [-p 프로세스] -- 명령`으로 감싸고 `go test`에는 `-timeout`을 준다. `go test`는 `scripts/go-test.sh`로 돌린다: 시험의 임시 폴더를 `/dev/shm`에 두고 끝나면 지우며, 안에서 `guard`를 부르므로 밖에서 다시 감싸지 않는다.
 
-- Go를 바꾸면: `gofmt -l .`(빈 출력), `go vet ./...`, `go vet -tags dev ./...`, `go test -timeout 10m ./...`, `go test -timeout 10m -tags dev ./cmd/... ./internal/auth/... ./internal/stocks/...`.
+- Go를 바꾸면: `gofmt -l .`(빈 출력), `go vet ./...`, `go vet -tags dev ./...`, `scripts/go-test.sh -timeout 10m ./...`, `scripts/go-test.sh -timeout 10m -tags dev ./cmd/... ./internal/auth/... ./internal/stocks/...`.
 - 웹을 바꾸면: `npm --prefix web run compile`, `npm --prefix web test`, `npm --prefix web run lint`, `npm --prefix web run build`.
 - 의존성(`go.mod`, `web/package-lock.json`)을 바꾸면 `node scripts/third-party-notices.mjs`로 `THIRD_PARTY_NOTICES.txt`를 다시 만든다.
 - 화면을 바꾸면 예시 데이터로 띄워 브라우저에서 본다(README '로컬에서 돌리기'). dev 빌드는 같은 기계의 브라우저에 tailnet 로그인을 붙여 준다.
