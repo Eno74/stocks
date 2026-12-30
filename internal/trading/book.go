@@ -49,13 +49,14 @@ type fill struct {
 }
 
 // lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, how many
-// of the symbol's booked splits its shares count, and how many the owner sold in the app that no sale of the bot's
-// sold again yet (spill).
+// of the symbol's booked splits its shares count, how many the owner sold in the app that no sale of the bot's
+// sold again yet (spill), and the trading day of the last buy.
 type lot struct {
 	currency         string
 	qty, cost, local float64
 	splits           int
 	hand             float64
+	bought           string
 }
 
 // avg is the average price in the symbol's currency.
@@ -167,6 +168,7 @@ func (p *positions) apply(f fill) {
 		l.qty += f.quantity
 		l.cost += f.quantity * f.price * f.fx
 		l.local += f.quantity * f.price
+		l.bought = f.day
 		return
 	}
 	if f.quantity <= 0 {

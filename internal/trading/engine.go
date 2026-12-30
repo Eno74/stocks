@@ -1479,6 +1479,10 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 			}
 		}
 	}
+	doubted, err := e.doubtedOn(ctx, day)
+	if err != nil {
+		return err
+	}
 	type sleeveDay struct {
 		ps         []Position
 		unrealized float64
@@ -1499,7 +1503,9 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 				// The close is a price read. One in doubt is noted as such, as the profit counts the known price
 				// in its place. A trade of a session after the day is not the day's close when that is known.
 				closing := q.Price
-				if opened, _ := openedDay(marketOf(l.currency), q.At); opened > day {
+				if read, ok := doubted[symbol]; ok {
+					closing = read
+				} else if opened, _ := openedDay(marketOf(l.currency), q.At); opened > day {
 					known, err := e.ledger.marks(ctx, symbol, dayAfter(day), 1)
 					if err != nil {
 						return err
@@ -1507,8 +1513,6 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 					if len(known) == 1 && known[0].day == day {
 						closing, q.Price = known[0].price, known[0].price
 					}
-				} else if raw, ok := e.splits.raw[symbol]; ok {
-					closing = raw.Price
 				}
 				d.ps = append(d.ps, Position{Date: day, Broker: broker, Sleeve: sleeve, Symbol: symbol, Currency: l.currency,
 					Quantity: l.qty, AvgPrice: l.avg(), Cost: l.cost, Close: closing, FX: fx})
@@ -1517,11 +1521,9 @@ func (e *Engine) snapshot(ctx context.Context, now time.Time, books map[string]*
 		}
 		days[sleeve] = d
 	}
-	for symbol, raw := range e.splits.raw {
-		if opened, _ := openedDay(raw.Market, raw.At); opened <= day {
-			if err := e.ledger.doubtDay(ctx, broker, day, symbol, mkt.quotes[symbol].Price, raw.Price); err != nil {
-				return err
-			}
+	for symbol, read := range doubted {
+		if err := e.ledger.doubtDay(ctx, broker, day, symbol, mkt.quotes[symbol].Price, read); err != nil {
+			return err
 		}
 	}
 	for _, sleeve := range sleeves {

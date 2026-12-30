@@ -117,6 +117,27 @@ func (e *Engine) keepDoubts(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// doubtedOn are the prices read of the symbols that were in doubt at the end of the trading day day. When the
+// server was off then, the latest price is of a day after it, and the one the doubt began with counts.
+func (e *Engine) doubtedOn(ctx context.Context, day string) (map[string]float64, error) {
+	if len(e.splits.raw) == 0 {
+		return nil, nil
+	}
+	open, err := e.ledger.openDoubts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]float64{}
+	for symbol, raw := range e.splits.raw {
+		if opened, _ := openedDay(raw.Market, raw.At); opened <= day {
+			out[symbol] = raw.Price
+		} else if d := open[symbol]; d.why == splitMissing && tradingDay(d.opened) <= day {
+			out[symbol] = d.price
+		}
+	}
+	return out, nil
+}
+
 // priceRead is the price of symbol the latest check read, not the one it is valued at while in doubt.
 func (e *Engine) priceRead(symbol string) float64 {
 	if q, ok := e.splits.raw[symbol]; ok {

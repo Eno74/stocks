@@ -285,6 +285,52 @@ func (r *lateRig) fxOf() float64 {
 	return 0
 }
 
+// The server is off from the noon of a split's day, in doubt since its open, over the day's end: the row written
+// the next day closes at the price the doubt began with, not at the known one that stands in for it. So the
+// split counts from its own day, and what the owner sold in the app that day are new shares.
+func TestDayInDoubtWrittenLateKeepsThePriceRead(t *testing.T) {
+	for _, market := range []string{"KR", "US"} {
+		t.Run(market, func(t *testing.T) {
+			r := newLateRig(t, lateSale{market: market, num: 2, den: 1})
+			r.check("2026-12-21 15:10:00", 10_000)
+			r.fake.Hold(r.symbol, 20) // the new shares
+			r.fake.CancelStopInTheApp(r.fake.Standing()[0].ID)
+			r.want.targets[0].Value = 30
+			r.check("2026-12-22 09:40:00", 4_900)
+			r.check("2026-12-22 09:41:00", 4_900)
+			sale := r.ownTrade(SideSell, 10, 5_100*r.unit)
+			r.restart()
+			r.check("2026-12-23 09:40:00", 5_000)
+			row := func() Position {
+				t.Helper()
+				ps, err := r.ledger.Positions(r.ctx, "2026-12-22", BrokerToss)
+				if err != nil || len(ps) != 1 {
+					t.Fatalf("the day in doubt = %+v, %v", ps, err)
+				}
+				return ps[0]
+			}
+			if p := row(); p.Quantity != 20 || !near(p.Close, 4_900*r.unit) ||
+				r.count(`trade_day_doubts WHERE date = '2026-12-22' AND settled_at IS NULL`) != 1 {
+				t.Fatalf("the day in doubt = %+v", p)
+			}
+			r.tell()
+			r.check("2026-12-23 09:51:00", 5_000)
+			r.check("2026-12-23 09:52:00", 5_000)
+			r.bookShown(sale, r.fxOf())
+			r.check("2026-12-23 09:53:00", 5_000)
+			books, err := r.e.books(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			won := r.unit * r.fx
+			if p := row(); r.count(`trade_splits WHERE effective = '2026-12-22'`) != 1 || r.held() != 30 || p.Quantity != 30 ||
+				!near(p.Close, 4_900*r.unit) || !near(books["core"].realized["2026-12-22"], 10*100*won) {
+				t.Fatalf("held %g, the day %+v, realized %v, want %g", r.held(), p, books["core"].realized, 10*100*won)
+			}
+		})
+	}
+}
+
 // The end of a doubt by the split of shares sold before it is told once, as an end: no share is counted anew.
 func TestDoubtOfAHoldingSoldBeforeTheSplitEndsAlerted(t *testing.T) {
 	r := newLateRig(t, lateSale{market: "KR", num: 2, den: 1, sold: 20})

@@ -2,6 +2,8 @@ package trading
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log"
 	"maps"
 	"math"
@@ -526,7 +528,9 @@ func (l *Ledger) wereStuck(ctx context.Context, broker Broker) (map[int64]bool, 
 }
 
 // countAnew is ps, the positions of a sleeve on r's day, with symbol's shares and cost as lot has them. Shares
-// the day's snapshot did not know (a stop sold the ones before a split) are at the price read that day.
+// the day's snapshot did not know (a stop sold the ones before a split, or a buy was released later) are at
+// the price read that day and its rate: the one the day's snapshots of other dollar holdings have, whichever
+// book's, else the one they were bought at or, after a split since, the split's.
 func (e *Engine) countAnew(ctx context.Context, ps []Position, r DailyPnL, symbol string, l *lot, splits []BookedSplit) ([]Position, error) {
 	i := slices.IndexFunc(ps, func(p Position) bool { return p.Symbol == symbol })
 	switch {
@@ -541,9 +545,18 @@ func (e *Engine) countAnew(ctx context.Context, ps []Position, r DailyPnL, symbo
 	}
 	p := Position{Date: r.Date, Broker: r.Broker, Sleeve: r.Sleeve, Symbol: symbol, Currency: l.currency, Quantity: l.qty,
 		AvgPrice: l.avg(), Cost: l.cost, FX: 1}
+	if l.currency == "USD" {
+		p.FX = l.cost / l.local
+	}
 	for _, s := range splits {
-		if s.Symbol == symbol && s.Effective <= r.Date {
+		if s.Symbol == symbol && s.Effective <= r.Date && s.Effective >= l.bought {
 			p.Close, p.FX = s.Price, s.FX
+		}
+	}
+	if l.currency == "USD" {
+		err := e.ledger.db.QueryRowContext(ctx, `SELECT fx FROM trade_positions_daily WHERE date = ? AND currency = 'USD' LIMIT 1`, r.Date).Scan(&p.FX)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
 		}
 	}
 	read, err := e.ledger.readMarks(ctx, `SELECT date, read_price, 0 FROM trade_day_doubts
