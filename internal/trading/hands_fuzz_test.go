@@ -67,6 +67,8 @@ func TestRandomDaysOfTheBotAlone(t *testing.T) {
 	fuzzDays(t, "FUZZ_BOTS", 60, map[int]string{
 		70000112: "late stops that sold before a split was known",
 		70000601: "a late stop that sold beside an order without an answer",
+		80000033: "three late stops of two sleeves",
+		80000814: "late stops of two sleeves placed minutes apart",
 	})
 }
 

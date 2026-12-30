@@ -146,6 +146,36 @@ func TestABrokersStopIsOneRows(t *testing.T) {
 	}
 }
 
+// Stops of the same terms sent minutes apart are told by their age: the older row does not take the younger one's and
+// leave its own to nobody, whatever the order the broker lists them in.
+func TestStopsOfTheSameTermsGoByAge(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 12, 21, 1, m, 0, 0, time.UTC) }
+	row := func(id int64, m int) Stop {
+		return Stop{ID: id, Symbol: "X", Quantity: 20, Trigger: 9_500, Expire: "2027-06-19", CreatedAt: at(m)}
+	}
+	stop := func(id string, m int) StopStatus {
+		return StopStatus{ID: id, Symbol: "X", Single: true, Quantity: 20, Trigger: 9_500, Expire: "2027-06-19", CreatedAt: at(m)}
+	}
+	for _, tc := range []struct {
+		rows []Stop
+		list []StopStatus
+		want string
+	}{
+		{[]Stop{row(1, 0), row(2, 8)}, []StopStatus{stop("b", 8), stop("a", 0)}, "map[1:a 2:b]"},
+		{[]Stop{row(2, 8), row(1, 0)}, []StopStatus{stop("b", 8)}, "map[1:b]"},
+		{[]Stop{row(1, 0), row(2, 8)}, []StopStatus{stop("c", 12)}, "map[2:c]"},
+		{[]Stop{row(1, 0), row(2, 0), row(3, 5)}, []StopStatus{stop("c", 13), stop("b", 1), stop("a", 0)}, "map[1:a 2:b 3:c]"},
+	} {
+		got := map[int64]string{}
+		for id, s := range pairStops(tc.rows, tc.list) {
+			got[id] = s.ID
+		}
+		if fmt.Sprint(got) != tc.want {
+			t.Errorf("%v: %v, want %s", tc.list, got, tc.want)
+		}
+	}
+}
+
 // lateRigOf is a rig that holds 20 shares, with own of the owner's beside them, and gave up the stop under them; it is
 // kept back.
 func lateRigOf(t *testing.T, own float64) (*releaseRig, *stopRig) {

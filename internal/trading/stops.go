@@ -533,18 +533,45 @@ func placedAs(s StopStatus, r Stop) bool {
 		!s.CreatedAt.After(r.CreatedAt.Add(resubmitWindow+releaseSlack))
 }
 
-// unknownStop is the stop among listed, the broker's, that r was placed as (placedAs) and no row of the ledger
-// has yet.
-func (e *Engine) unknownStop(ctx context.Context, listed []StopStatus, r Stop) (StopStatus, bool, error) {
-	for _, s := range listed {
-		if !placedAs(s, r) {
-			continue
-		}
-		if known, err := e.ledger.stopsKnown(ctx, e.name, []string{s.ID}); err != nil || !known[s.ID] {
-			return s, err == nil, err
+// pairStops are the broker's stops of list that are the ones rows were sent as (placedAs), by row: each is one
+// row's. Rows and stops go oldest to oldest, so when several have the same terms no row takes one that only another
+// may have been sent as and leaves its own to nobody.
+func pairStops(rows []Stop, list []StopStatus) map[int64]StopStatus {
+	rows, list = slices.Clone(rows), slices.Clone(list)
+	slices.SortStableFunc(rows, func(a, b Stop) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) })
+	slices.SortStableFunc(list, func(a, b StopStatus) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	out := map[int64]StopStatus{}
+	for _, r := range rows {
+		if i := slices.IndexFunc(list, func(s StopStatus) bool { return placedAs(s, r) }); i >= 0 {
+			out[r.ID] = list[i]
+			list = slices.Delete(list, i, i+1)
 		}
 	}
-	return StopStatus{}, false, nil
+	return out
+}
+
+// pairs is pairStops of the stops whose placing is not settled, open ones or given up, with the ones of list, the
+// broker's, that no row has.
+func (e *Engine) pairs(ctx context.Context, list []StopStatus) (map[int64]StopStatus, error) {
+	open, err := e.ledger.openStops(ctx, e.name)
+	if err != nil {
+		return nil, err
+	}
+	given, err := e.ledger.givenUp(ctx, e.name, "")
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(list))
+	for i, s := range list {
+		ids[i] = s.ID
+	}
+	known, err := e.ledger.stopsKnown(ctx, e.name, ids)
+	if err != nil {
+		return nil, err
+	}
+	open = slices.DeleteFunc(open, func(r Stop) bool { return r.Stage != StagePlacing })
+	list = slices.DeleteFunc(slices.Clone(list), func(s StopStatus) bool { return known[s.ID] })
+	return pairStops(append(given, open...), list), nil
 }
 
 // followStops settles the ledger's open stops with the broker (docs/trading.md 15), before anything
@@ -570,9 +597,10 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 	if err != nil {
 		return err
 	}
-	var late []string // the symbols one given up may have arrived for
-	for _, r := range given {
-		if now.Sub(r.CreatedAt) <= lateReach && !slices.Contains(late, r.Symbol) {
+	var late []string // the symbols one may have arrived and ended for unseen
+	for _, r := range slices.Concat(given, rows) {
+		if (r.Stage == StagePlacing && !keyed(r, now) || r.Stage == StageRejected && now.Sub(r.CreatedAt) <= lateReach) &&
+			!slices.Contains(late, r.Symbol) {
 			late = append(late, r.Symbol)
 		}
 	}
@@ -595,7 +623,11 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 	for _, s := range listed {
 		at[s.ID] = s
 	}
-	for _, s := range slices.Concat(listed, ended) {
+	// One that ended between the two reads is in both: the later one tells.
+	all := append(slices.DeleteFunc(slices.Clone(listed), func(s StopStatus) bool {
+		return slices.ContainsFunc(ended, func(x StopStatus) bool { return x.ID == s.ID })
+	}), ended...)
+	for _, s := range all {
 		if s.OrderID != "" {
 			e.named[s.OrderID] = s.ID
 		}
@@ -606,7 +638,7 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 		err = nil
 		switch {
 		case row.Stage == StagePlacing:
-			err = e.settlePlacing(ctx, now, sp, row, rows, given, listed, usdkrw)
+			err = e.settlePlacing(ctx, now, sp, row, rows, given, all, usdkrw)
 		case row.Stage == StageTriggered && row.OrderID != "":
 			err = e.bookStop(ctx, now, row, usdkrw)
 		default:
@@ -631,7 +663,7 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 	// An open stop at the broker that is no stop of the ledger's is the owner's, or one the ledger gave up.
 	// A triggered stop whose order is booked stays open at the broker until that order ends.
 	var ids []string
-	for _, s := range slices.Concat(listed, ended) {
+	for _, s := range all {
 		ids = append(ids, s.ID)
 	}
 	known, err := e.ledger.stopsKnown(ctx, e.name, ids)
@@ -644,7 +676,7 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 		}
 		e.firing[symbol] = true
 	}
-	for i, s := range slices.Concat(listed, ended) {
+	for i, s := range all {
 		if known[s.ID] {
 			continue
 		}
@@ -652,8 +684,8 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 			fire(s.Symbol) // one of those: a later check tells which (settlePlacing)
 			continue
 		}
-		late, ours, err := e.lateStop(ctx, now, sp, s, usdkrw)
-		if i >= len(listed) && err == nil && !ours {
+		late, ours, err := e.lateStop(ctx, now, sp, s, all, usdkrw)
+		if i >= len(all)-len(ended) && err == nil && !ours {
 			continue // the owner's, and over
 		}
 		if errors.Is(err, errStopMismatch) || err == nil && !ours {
@@ -677,21 +709,24 @@ func (e *Engine) followStops(ctx context.Context, now time.Time, usdkrw float64)
 	return apart
 }
 
+// keyed reports whether the broker still answers r's key with the stop it was first sent as.
+func keyed(r Stop, now time.Time) bool { return now.Sub(r.CreatedAt) <= resubmitWindow }
+
 // settlePlacing settles row, one of rows, the open stops, whose placing got no answer. The broker's own stops tell
 // first: the one row was placed as is row's, whatever became of it since, and is followed at once. Without one row
 // is sent again with its key within resubmitWindow, and also when the one there may as well be another row's, of a
 // sleeve that holds the same at the same price: the broker shows no key, but it answers row's with row's own stop.
-// After it the key no longer answers for the first request, and a stop in neither the open nor the ended ones was
-// never placed. One that may be another row's then waits until that one's key told; what is left after that is the
-// oldest row's, as stops of the same terms are the same to the sleeves.
-func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, row *Stop, rows, given []Stop, listed []StopStatus, usdkrw float64) error {
-	st, found, err := e.unknownStop(ctx, listed, *row)
+// After it the key no longer answers for the first request, and a stop in all, the open and the ended ones, for no
+// row was never placed. One that may be another row's then waits until that one's key told; what is left after that
+// goes by age (pairStops), as stops of the same terms are the same to the sleeves.
+func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, row *Stop, rows, given []Stop, all []StopStatus, usdkrw float64) error {
+	pairs, err := e.pairs(ctx, all)
 	if err != nil {
 		return err
 	}
-	keyed := func(r Stop) bool { return now.Sub(r.CreatedAt) <= resubmitWindow }
+	st, found := pairs[row.ID]
 	twin := func(r Stop) bool { return r.ID != row.ID && r.Stage == StagePlacing && placedAs(st, r) }
-	if keyed(*row) && (!found || slices.ContainsFunc(rows, twin) || slices.ContainsFunc(given, func(r Stop) bool { return placedAs(st, r) })) {
+	if keyed(*row, now) && (!found || slices.ContainsFunc(rows, twin) || slices.ContainsFunc(given, func(r Stop) bool { return placedAs(st, r) })) {
 		if err := e.placeStop(ctx, now, sp, row); err != nil || row.Stage != StageWatching {
 			return err
 		}
@@ -704,15 +739,6 @@ func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, r
 		return e.stopSeen(ctx, now, sp, row, st, usdkrw)
 	}
 	if !found {
-		ended, err := sp.EndedStops(ctx, row.Symbol)
-		if err != nil {
-			return err
-		}
-		if st, found, err = e.unknownStop(ctx, ended, *row); err != nil {
-			return err
-		}
-	}
-	if !found {
 		log.Printf("trading: stop %d was never placed", row.ID)
 		if err := e.moveStop(ctx, row, stopChange{stage: StageRejected, code: rejectUnplaced}, now); err != nil {
 			return err
@@ -720,7 +746,7 @@ func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, r
 		e.cfg.Alerts.stopUnplaced(*row, now)
 		return nil
 	}
-	if slices.ContainsFunc(rows, func(r Stop) bool { return twin(r) && keyed(r) }) {
+	if slices.ContainsFunc(rows, func(r Stop) bool { return twin(r) && keyed(r, now) }) {
 		return nil
 	}
 	log.Printf("trading: stop %d is at the broker, its answer lost", row.ID)
@@ -730,17 +756,21 @@ func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, r
 	return e.stopSeen(ctx, now, sp, row, st, usdkrw)
 }
 
-// lateStop takes st, a stop at the broker the ledger does not know, back when it is one the ledger gave
+// lateStop takes st, one of all, the broker's, that the ledger does not know, back when it is one the ledger gave
 // up as never placed (givenUp): ours reports so, and late is its new row, followed at once. The
 // stop its sleeve has by now is taken down first, as the two could sell more than it holds: until that has
 // settled there is no row (late.ID 0) and the next check goes on. One that has placed its order gets its row at
 // once, so that order is known. What both sold the ledger counts (fill.late), and tellOversold tells.
-func (e *Engine) lateStop(ctx context.Context, now time.Time, sp Stopper, st StopStatus, usdkrw float64) (late Stop, ours bool, err error) {
+func (e *Engine) lateStop(ctx context.Context, now time.Time, sp Stopper, st StopStatus, all []StopStatus, usdkrw float64) (late Stop, ours bool, err error) {
 	given, err := e.ledger.givenUp(ctx, e.name, st.Symbol)
 	if err != nil {
 		return late, false, err
 	}
-	i := slices.IndexFunc(given, func(r Stop) bool { return placedAs(st, r) })
+	pairs, err := e.pairs(ctx, all)
+	if err != nil {
+		return late, false, err
+	}
+	i := slices.IndexFunc(given, func(r Stop) bool { return pairs[r.ID].ID == st.ID })
 	if i < 0 {
 		return late, false, nil
 	}
