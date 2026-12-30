@@ -30,13 +30,18 @@ func TestRandomDaysLeadBackToAResume(t *testing.T) { fuzzDays(t, "FUZZ_HANDS", 4
 // seeds, from FUZZ_SPLITS_FROM on.
 func TestRandomDaysWithASplit(t *testing.T) {
 	fuzzDays(t, "FUZZ_SPLITS", 60, map[int]string{
-		595:    "a doubt of what was sold before the split",
-		51075:  "a split booked without a quote",
-		50692:  "a release after the split",
-		50807:  "a release of shares no day had",
-		50879:  "a release after a day in doubt",
-		51372:  "a release after the split's day",
-		100194: "a buy of the day before read on the split's",
+		595:     "a doubt of what was sold before the split",
+		51075:   "a split booked without a quote",
+		50692:   "a release after the split",
+		50807:   "a release of shares no day had",
+		50879:   "a release after a day in doubt",
+		51372:   "a release after the split's day",
+		100194:  "a buy of the day before read on the split's",
+		910002:  "a day's rate of a sleeve that held none at its end",
+		910207:  "a day's rate of dollar shares booked later",
+		910747:  "a day's rate after a split",
+		3001484: "a day in doubt written late",
+		3001223: "a release refused by chance",
 	})
 }
 
@@ -91,6 +96,8 @@ type fuzz struct {
 	loc    *time.Location
 	unit   float64    // the symbol's price is about 10,000 of it, over the split's ratio after one
 	split  *fuzzSplit // nil without one
+	prices []fuzzPrice
+	alike  bool // a release was refused as the broker's shares may be the ones of the split
 }
 
 // fuzzSplit is the split of a run: num shares for den on the local date on, in the data from known on. done is
@@ -129,9 +136,16 @@ func (f *fuzz) ticks(price float64) float64 {
 	return math.Round(price)
 }
 
+// fuzzPrice is a price there was for the engine to read, of the trading day it was traded on.
+type fuzzPrice struct {
+	day   string
+	price float64
+}
+
 type fuzzTrade struct {
 	order, side string
 	q, price    float64
+	day         string
 }
 
 func newFuzz(t *testing.T, seed uint64, did map[string]int, split bool) *fuzz {
@@ -221,7 +235,7 @@ func (f *fuzz) splits() {
 	after := math.Floor(before*s.ratio() + 1e-9)
 	s.done, s.part = true, before*s.ratio()-after
 	f.fake.Hold(f.symbol, after-before)
-	f.trades = append(f.trades, fuzzTrade{side: "split"})
+	f.trades = append(f.trades, fuzzTrade{side: "split", day: s.on})
 	f.price = f.base()
 	f.tell("SPLIT %g for %g: %g shares are %g, in the data from %s", s.num, s.den, before, after, s.known.In(f.loc).Format("01-02 15:04"))
 	if f.rnd.IntN(2) == 0 {
@@ -290,7 +304,7 @@ func (f *fuzz) fill(o tosstest.Order, q float64) {
 	}
 	f.fake.At(f.clock)
 	f.fake.Fill(o.ID, q, price)
-	f.trades = append(f.trades, fuzzTrade{o.ID, side(o), q, price})
+	f.trades = append(f.trades, fuzzTrade{o.ID, side(o), q, price, tradingDay(f.clock)})
 	f.tell("%s %s fills %g of %s at %g", o.ID, side(o), q, o.Quantity, price)
 	f.did1("fill")
 }
@@ -352,6 +366,7 @@ func (f *fuzz) checkAt(ago time.Duration) {
 		return
 	}
 	f.quote(f.symbol, f.price, ago)
+	f.prices = append(f.prices, fuzzPrice{tradingDay(f.clock.Add(-ago)), f.price})
 	if err := f.e.step(f.ctx); err != nil && !f.flaky {
 		f.tell("check: %v", err)
 	}
@@ -529,7 +544,7 @@ func (f *fuzz) app(side string, q float64) {
 	price := f.ticks(f.price * (0.99 + 0.02*f.rnd.Float64()))
 	id := f.fake.PlaceInTheApp(f.symbol, strings.ToUpper(side), num(q), num(price))
 	f.fake.Fill(id, q, price)
-	f.trades = append(f.trades, fuzzTrade{id, side, q, price})
+	f.trades = append(f.trades, fuzzTrade{id, side, q, price, tradingDay(f.clock)})
 	f.tell("%s: the owner's %s of %g at %g", id, side, q, price)
 }
 
@@ -546,6 +561,7 @@ func (f *fuzz) chain(id string) []tosstest.Order {
 // owner is what the owner does on the page: he releases the stuck orders as the app shows them and books the
 // sales listed.
 func (f *fuzz) owner() {
+	f.alike = false
 	for _, in := range f.intents() {
 		if in.State != StateStuck {
 			continue
@@ -585,6 +601,7 @@ func (f *fuzz) owner() {
 		b, _ := json.Marshal(body)
 		code, text = f.send(string(b))
 		if code != http.StatusOK {
+			f.alike = f.alike || strings.Contains(text, "액면분할·병합만큼 다릅니다")
 			text = " " + text
 		} else {
 			f.did1("release")
@@ -650,6 +667,19 @@ func (f *fuzz) settle() {
 			}
 		}
 		f.owner()
+	}
+	// The known way out of a release refused by chance (docs/trading.md 8): the owner trades a share in the app.
+	for n := 0; f.alike && n < int(max(f.split.num, f.split.den)); n++ {
+		f.did1("share traded to release an order of before the split")
+		if f.own > 0 {
+			f.app(SideBuy, 1)
+		} else {
+			f.app(SideSell, 1)
+		}
+		for range 3 {
+			f.stepped(time.Minute)
+			f.owner()
+		}
 	}
 	if err := f.resumes(); err != nil {
 		f.bad = fmt.Sprintf("no resume: %v, broker %g (own %g)", err, f.have(), f.own)
@@ -721,6 +751,60 @@ func (f *fuzz) fx() float64 {
 	return 0
 }
 
+// wrongDay compares each day's rows with the broker's trades up to its end: what came in less what went out and
+// the shares then at the day's close are the ledger's profit to date and the unrealized one of the rows. The close
+// is a price of the day, or the first after it when the server was off at its end.
+// A day whose rows have other shares, or a sale booked later (read is the day by order), ended before a trade of
+// it was read, which counts from when it is.
+func (f *fuzz) wrongDay(rows []DailyPnL, positions map[string][]Position, realized map[string]float64, read map[string]string) string {
+	unrealized := map[string]float64{}
+	for _, r := range rows {
+		unrealized[r.Date] += r.Unrealized
+	}
+	var paid float64 // the price a split was counted at, which a day without one read has too
+	if err := f.db.QueryRow(`SELECT coalesce(max(price), 0) FROM trade_splits`).Scan(&paid); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, day := range slices.Sorted(maps.Keys(unrealized)) {
+		cash, have, shares, last, late := 0.0, 0.0, 0.0, 0.0, false
+		for _, x := range f.trades {
+			switch {
+			case x.day > day:
+			case x.side == SideBuy:
+				cash, have = cash-x.q*x.price, have+x.q
+			case x.side == SideSell:
+				cash, have = cash+x.q*x.price, have-x.q
+				late = late || read[x.order] > day
+			default:
+				cash, have = cash+f.split.part*paid, have*f.split.ratio()-f.split.part
+			}
+		}
+		for _, p := range positions[day] {
+			shares, last = shares+p.Quantity, p.Close
+		}
+		if late || !near(shares, have) {
+			f.did1("day ended before its trades were read")
+			continue
+		}
+		after := slices.IndexFunc(f.prices, func(x fuzzPrice) bool { return x.day > day })
+		if last > 0 && !near(last, paid) && !slices.ContainsFunc(f.prices, func(x fuzzPrice) bool { return x.day == day && near(x.price, last) }) &&
+			(after < 0 || !near(f.prices[after].price, last)) {
+			return fmt.Sprintf("rows: %s closes at %g, no price of it", day, last)
+		}
+		got := unrealized[day]
+		for key, v := range realized {
+			if key[:len(day)] <= day {
+				got += v
+			}
+		}
+		f.did1("day's rows compared")
+		if want := (cash + have*last) * max(1, f.fx()); math.Abs(got-want) > 1 {
+			return fmt.Sprintf("rows: %s say %.0f to date, the broker %.0f (%g shares at %g)", day, got, want, have, last)
+		}
+	}
+	return ""
+}
+
 // verify compares the ledger with the broker's fills.
 func (f *fuzz) verify() {
 	books, err := f.e.books(f.ctx)
@@ -785,6 +869,22 @@ func (f *fuzz) verify() {
 			return
 		}
 	}
+	positions := map[string][]Position{}
+	for _, r := range rows {
+		if positions[r.Date] == nil {
+			if positions[r.Date], err = f.ledger.Positions(f.ctx, r.Date, BrokerToss); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+	}
+	for day, ps := range positions {
+		for _, p := range ps {
+			if !near(p.FX, max(1, f.fx())) {
+				f.bad = fmt.Sprintf("rate: %s %s counted at %g won", day, p.Sleeve, p.FX)
+				return
+			}
+		}
+	}
 	if f.own > 0 || f.den() > 1 && len(f.wants) > 1 {
 		return
 	}
@@ -818,6 +918,17 @@ func (f *fuzz) verify() {
 	if missed > 0 && missed < f.den() {
 		// The owner sold less than one share after the reverse split: the ledger was paid for them as a part of one.
 		f.did1("sold less than a share of a reverse split")
+		return
+	}
+	read := map[string]string{}
+	for _, x := range f.trades {
+		for _, y := range fills {
+			if y.side == SideSell && root[y.order] == root[x.order] {
+				read[x.order] = max(read[x.order], tradingDay(y.at))
+			}
+		}
+	}
+	if f.bad = f.wrongDay(rows, positions, byDay, read); f.bad != "" {
 		return
 	}
 	won := max(1, f.fx())

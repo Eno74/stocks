@@ -639,6 +639,94 @@ func TestHandSaleTakesItsPlaceInTime(t *testing.T) {
 	}
 }
 
+// A dollar buy without an answer on a day that ended without the symbol, some of it sold in the app the same
+// day: released and booked the next day, the day has the shares at its rate, and a fall after it is a loss the
+// day's limit counts. The rate is the one of another dollar holding's row that day, else the one they were
+// bought at; an old split's is neither.
+func TestSaleBookedLateCountsTheDayAtItsRate(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other bool // a dollar holding of the other book the day ended with
+		split bool // of the symbol, long before the buy
+		rate  float64
+	}{{"bought at", false, false, 1_400}, {"another holding's", true, false, 1_450}, {"an old split", false, true, 1_400}} {
+		t.Run(c.name, func(t *testing.T) {
+			want := hold("ZZZZ", 20)
+			r := &releaseRig{liveRig: newLiveRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: want}), want: want, symbol: "ZZZZ", price: 10,
+				alerts: NewAlerts(nil, "")}
+			r.cfg.Alerts = r.alerts
+			r.cfg.Caps[LimitDailyLoss] = 0.004 // of 5,000,000 won
+			r.restart()
+			if c.split {
+				if err := r.ledger.bookSplits(r.ctx, []BookedSplit{{Split: Split{"ZZZZ", "2026-06-01", 2, 1}, Effective: "2026-06-01",
+					Price: 30, FX: 1_200, PricedAt: r.clock}}, false, at(t, shared.NewYork, "2026-06-01 10:00:00")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.atNY("2026-12-21 10:00:00")
+			r.allow()
+			r.next(0)
+			r.resume()
+			fill := func() {
+				r.next(time.Minute)
+				r.fake.Fill(r.last().BrokerOrderID, 20, 10)
+				r.next(time.Minute)
+			}
+			fill()
+			want.targets[0].Value = 0
+			r.next(39 * time.Minute)
+			fill()
+			want.targets[0].Value = 20
+			r.fake.LoseAnswers(1)
+			r.next(40 * time.Minute)
+			r.fake.Answer(nil)
+			if _, _, err := r.e.ApplyHalt(r.ctx, ownersHalt, r.clock); err != nil {
+				t.Fatal(err)
+			}
+			r.next(time.Minute)
+			r.stuck = r.last()
+			if r.stuck.State != StateStuck || r.held() != 0 {
+				t.Fatalf("held %v, the order without an answer = %+v", r.held(), r.stuck)
+			}
+			r.fake.Fill(r.lost(), 20, 10)
+			id := r.ownTrade(SideSell, 5, 10)
+
+			const day = "2026-12-21"
+			r.at("2026-12-22 07:05:00")
+			r.next(0)
+			if c.other {
+				if err := NewBookLedger(r.db, BookB).RecordPositions(r.ctx, day, BrokerPaper, "core", []Position{{Date: day, Broker: BrokerPaper,
+					Sleeve: "core", Symbol: "YYYY", Currency: "USD", Quantity: 1, AvgPrice: 50, Cost: 70_000, Close: 50, FX: c.rate}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.board.usdkrw = c.rate
+			r.atNY("2026-12-22 09:40:00")
+			r.next(0)
+			if code, text := r.send(r.outcome(20, 10, 1_400)); code != http.StatusOK {
+				t.Fatalf("release = %d %s", code, text)
+			}
+			r.bookShown(id, 1_400)
+			r.next(time.Minute)
+			rows, err := r.ledger.PnL(r.ctx, BrokerToss, day, day)
+			ps, err2 := r.ledger.Positions(r.ctx, day, BrokerToss)
+			if err != nil || err2 != nil || len(rows) != 1 || !near(rows[0].Unrealized, 150*(c.rate-1_400)) || len(ps) != 1 || ps[0].Quantity != 15 ||
+				ps[0].Close != 10 || !near(ps[0].FX, c.rate) {
+				t.Fatalf("the day = %+v, %+v, %v, %v", rows, ps, err, err2)
+			}
+
+			if err := r.resumes(); err != nil {
+				t.Fatal(err)
+			}
+			r.price = 9 // the strategy wants 5 more
+			r.next(time.Minute)
+			if st := r.state(); st.Halt != HaltReducing || st.Reason != string(TriggerDailyLoss) {
+				t.Fatalf("after a loss of %g won on the day: %+v", 15*c.rate, st)
+			}
+		})
+	}
+}
+
 // The part of a share a sale in the app leaves is not ordered: the bot sells the whole ones.
 func TestABotOrderIsWholeSharesAfterAPartSale(t *testing.T) {
 	r := newHandRig(t, "ZZZZ")
