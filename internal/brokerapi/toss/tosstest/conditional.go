@@ -259,14 +259,21 @@ func (s *Server) Standing() []Stop {
 // Trigger fires the watching conditional order id as its price being touched does: Toss places its
 // sell order, open until a test fills or expires it, and the conditional order is ORDERED. It returns
 // the order's id.
-func (s *Server) Trigger(id string) string {
+func (s *Server) Trigger(id string) string { return s.TriggerFor(id, "") }
+
+// TriggerFor is Trigger with an order of quantity shares, fewer than the conditional order's ("": as many): a
+// broker that sells what the account has.
+func (s *Server) TriggerFor(id, quantity string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.findStop(id)
 	if c == nil || c.status != "WATCHING" && c.status != "ORDERING" {
 		s.t.Fatalf("tosstest: no watching conditional order %s to trigger", id)
 	}
-	o := &order{id: s.nextID("ord"), symbol: c.symbol, side: "SELL", typ: c.orderType, status: "PENDING", quantity: c.quantity,
+	if quantity == "" {
+		quantity = c.quantity
+	}
+	o := &order{id: s.nextID("ord"), symbol: c.symbol, side: "SELL", typ: c.orderType, status: "PENDING", quantity: quantity,
 		price: c.price, open: true, at: s.now()}
 	s.orders = append(s.orders, o)
 	c.status, c.orderID = "ORDERED", o.id

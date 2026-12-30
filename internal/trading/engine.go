@@ -275,6 +275,8 @@ type Engine struct {
 	// The broker stops (stops.go).
 	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
+	named     map[string]string       // the orders the broker's stops named at the last read, by the stop
+	oversold  map[string]float64      // the shares of a symbol sold beyond the bot's that were told (tellOversold)
 	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
 
 	// The account's dollars (cash.go).
@@ -329,8 +331,8 @@ func newEngine(db *sql.DB, book BookID, broker Adapter, match func(context.Conte
 		prev: map[string]Quote{}, flagged: map[string]flagged{}, held: map[string]string{}, slow: map[string]*sleeveInputs{},
 		pins: map[sleeveSymbol]adjustPin{}, pinned: map[string]bool{}, fallbacks: map[string]string{},
 		awaiting: map[string]bool{}, pooled: pooled, allowed: cfg.Universe, stopNotes: map[sleeveSymbol]string{},
-		cashShort: map[sleeveSymbol]string{},
-		splits:    splitWatch{asked: map[string]time.Time{}, rounds: map[string]string{}}}
+		cashShort: map[sleeveSymbol]string{}, oversold: map[string]float64{},
+		splits: splitWatch{asked: map[string]time.Time{}, rounds: map[string]string{}}}
 	sleeves := cfg.Sleeves
 	e.sleeves.Store(&sleeves)
 	return e
@@ -1129,7 +1131,7 @@ func (e *Engine) compareDaily(ctx context.Context, now time.Time) (bool, error) 
 // stopsAgree settles the stops with the broker (followStops) and reports whether the broker's agree
 // with the ledger's.
 func (e *Engine) stopsAgree(ctx context.Context, now time.Time, usdkrw float64) (bool, error) {
-	err := e.followStops(ctx, now, usdkrw)
+	err := errors.Join(e.followStops(ctx, now, usdkrw), e.tellOversold(ctx, now))
 	if errors.Is(err, errStopMismatch) {
 		return false, nil
 	}

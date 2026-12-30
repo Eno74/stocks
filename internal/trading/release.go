@@ -403,7 +403,7 @@ func (e *Engine) checkReleaseShares(ctx context.Context, in Intent, r ReleaseReq
 		_, usdkrw, _ := e.Seen()
 		filled = append(filled, fill{sleeve: in.Sleeve, symbol: in.Symbol, currency: in.Currency, side: in.Side, quantity: more,
 			price: amount / more, fx: wonPer(in.Currency, usdkrw), at: now, day: tradingDay(in.CreatedAt), placed: afterRead(in.CreatedAt),
-			order: m.id, ordered: in.CreatedAt})
+			order: m.id, ordered: in.CreatedAt, late: soldLate(in)})
 	}
 	b, err := e.shareBook(ctx, now, in.Symbol, in.Market, in.Currency, tradingDay(in.CreatedAt), filled, s.orders)
 	if err != nil || len(b.fills) == 0 {

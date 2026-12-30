@@ -327,7 +327,7 @@ export const ACTOR_LABEL: Record<TradingActor, string> = { web: '웹', discord: 
 
 const TRIGGER_LABEL: Record<string, string> = {
   daily_loss: '일 손실 한도', daily_orders: '일 주문 수 상한', stale_quotes: '시세 오래됨', drawdown: '기간 손실 한도',
-  reconcile_mismatch: '대사 불일치', unknown_order: '결과 모르는 주문', broker_errors: '증권사 오류 연속',
+  reconcile_mismatch: '대사 불일치', oversold: '봇 보유보다 많이 팔림', unknown_order: '결과 모르는 주문', broker_errors: '증권사 오류 연속',
   token_revoked: '토큰 폐기 반복', clock_skew: '시계 어긋남', feed_down: '시세 연결 끊김', quote_stall: '시세 멈춤',
   price_jump: '가격 급변', price_invalid: '가격 이상(0원 이하)', fx_missing: '환율 누락', daily_stale: '일봉 수집 밀림',
   kr_circuit_breaker: '국내 서킷브레이커(지수 급락 추정)', us_circuit_breaker: '미국 서킷브레이커(SPY 급락 추정)',
