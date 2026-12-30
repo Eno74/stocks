@@ -492,6 +492,10 @@ func (e *Engine) stopSold(ctx context.Context, symbol string, orders []OrderStat
 	if err != nil {
 		return false, err
 	}
+	splits, err := readSplits(ctx, e.ledger.db)
+	if err != nil {
+		return false, err
+	}
 	for _, r := range rows {
 		if r.Symbol != symbol || r.OrderID != "" && certain {
 			continue
@@ -504,7 +508,7 @@ func (e *Engine) stopSold(ctx context.Context, symbol string, orders []OrderStat
 		case err == nil && (st.State == StopOrdering || st.State == StopOrdered):
 			return true, nil
 		case errors.Is(err, ErrNoStop) || err == nil && st.State == StopEnded:
-			if o, _ := stopOrder(r, orders, known, books); o != "" && !certain {
+			if o, _ := stopOrder(r, orders, known, books, splits); o != "" && !certain {
 				return true, nil
 			}
 		case err != nil:
@@ -595,12 +599,12 @@ func (e *Engine) shareBook(ctx context.Context, now time.Time, symbol, market, c
 			if s.OrderID == "" || s.OrderID != o.ID || o.FilledQuantity == 0 {
 				continue
 			}
-			day := today
+			ordered := now
 			if !o.OrderedAt.IsZero() {
-				day = tradingDay(o.OrderedAt)
+				ordered = o.OrderedAt
 			}
 			b.fills = append(b.fills, fill{sleeve: s.Sleeve, symbol: symbol, currency: currency, side: SideSell, quantity: o.FilledQuantity,
-				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: day, placed: now, order: o.ID, ordered: now})
+				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: tradingDay(ordered), placed: now, order: o.ID, ordered: ordered})
 		}
 	}
 	b.fills = inOrder(b.fills)
@@ -806,6 +810,19 @@ func (l *Ledger) bookHandSale(ctx context.Context, parts []Intent, price, fx flo
 
 // handDay is a trading day a sale made in the app was on: the ended days from it on counted its shares.
 type handDay struct{ symbol, day string }
+
+// measureSplit has the days from symbol's first split after ordered on measured anew: the fill of an order that
+// went out then, booked after the split, changes the part of a share the split paid.
+func (e *Engine) measureSplit(ctx context.Context, symbol string, ordered time.Time) error {
+	splits, err := readSplits(ctx, e.ledger.db)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(splits, func(s BookedSplit) bool { return s.Symbol == symbol && s.Effective > tradingDay(ordered) }); i >= 0 {
+		e.unmeasured = append(e.unmeasured, handDay{symbol, splits[i].Effective})
+	}
+	return nil
+}
 
 // measureHands measures the days since the sales booked late anew (measureDays): the ones of this process
 // not measured yet, and once after a start the ones booked within handAgain.

@@ -136,10 +136,12 @@ func splitsBySymbol(splits []BookedSplit, to string) map[string][]BookedSplit {
 func (p *positions) split(symbol string, l *lot, day string) {
 	list := p.splits[symbol]
 	for ; l.splits < len(list) && list[l.splits].Effective <= day; l.splits++ {
+		s := list[l.splits]
+		// At most this many of the shares there would be are the ones the owner sold.
+		l.hand = math.Ceil(l.hand*s.Numerator/s.Denominator - 1e-9)
 		if l.qty <= 0 {
 			continue
 		}
-		s := list[l.splits]
 		shares := l.qty * s.Numerator / s.Denominator
 		whole := math.Floor(shares + 1e-9)
 		if l.qty = whole; shares-whole > 1e-9 {
@@ -309,9 +311,10 @@ func heldBy(books map[string]*positions, symbol string) float64 {
 }
 
 // uncounted are the stored splits in effect by today that the ledger should count and does not, oldest
-// first: ones of shares it held. One of the ratio and about the date of another is that split again (its
-// date moved, or it came twice). mismatch is set when a booked split's ratio is
-// corrected and the prices do not tell for it.
+// first: ones of shares it held, or ones after a known price in doubt, which they may tell though nothing was
+// held any more when they came (a sale of the day before was read late). One of the ratio and about the date
+// of another is that split again (its date moved, or it came twice). mismatch is set when a booked split's
+// ratio is corrected and the prices do not tell for it.
 func (e *Engine) uncounted(ctx context.Context, c *splitCheck) (out []Split, mismatch bool, err error) {
 next:
 	for _, s := range c.stored {
@@ -339,7 +342,15 @@ next:
 				continue next
 			}
 		}
-		if c.heldBefore(s.Date) > 0 {
+		told := c.heldBefore(s.Date) > 0
+		if !told {
+			ref, ok, err := e.mark(ctx, c, allDays, c.booked)
+			if err != nil {
+				return nil, false, err
+			}
+			told = ok && ref.jump != 0 && s.Date > ref.day
+		}
+		if told {
 			out = append(out, s)
 		}
 	}
@@ -550,7 +561,7 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 				c.stored = append(c.stored, s)
 			}
 		}
-		if c.held > 0 || now.Sub(own[len(own)-1].at) < splitTail {
+		if c.held > 0 || w.holds[symbol] != "" || now.Sub(own[len(own)-1].at) < splitTail {
 			follow = append(follow, symbol)
 		}
 		hold, err := e.judge(ctx, c)
@@ -578,6 +589,9 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 				return err
 			default:
 				accepted = true
+				if err := endDoubt(ctx, e.ledger.db, symbol); err != nil {
+					return err
+				}
 				if c.quoted {
 					// The price is one of the new shares, whenever their session opens.
 					day, _ := openedDay(c.market, c.quote.At)
@@ -645,7 +659,8 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 		}
 	}
 	w.cut = cut
-	if err := e.countSplits(ctx, now, booked, fills); err != nil {
+	alerted, err := e.countSplits(ctx, now, booked, fills)
+	if err != nil {
 		return err
 	}
 	for symbol := range w.broker {
@@ -653,7 +668,7 @@ func (e *Engine) watchSplits(ctx context.Context, now time.Time, mkt market) err
 			holds[symbol] = splitBroker
 		}
 	}
-	e.holdSplits(now, holds, booked)
+	e.holdSplits(now, holds, alerted)
 	e.askSplits(now, follow, bySymbol)
 	return nil
 }
@@ -685,8 +700,10 @@ func (e *Engine) clearOrders(ctx context.Context, symbol string) (standing bool,
 // countSplits takes the booked splits this engine has not counted yet into what it keeps in shares (the
 // pins of adjust.go) and in prices (the strategies' inputs are read again), alerts them, and compares the
 // broker's shares of split symbols: at once after a new split and every inputsEvery while they differ.
-func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []BookedSplit, fills []fill) error {
+// alerted are the symbols of the alerts it sent: a split of shares sold before it has none.
+func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []BookedSplit, fills []fill) (alerted map[string]bool, err error) {
 	w := &e.splits
+	alerted = map[string]bool{}
 	latest := w.booked
 	for _, s := range booked {
 		latest = max(latest, s.ID)
@@ -695,10 +712,10 @@ func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []Booked
 			// The days since the split were measured without it. After a start too: it may have ended between
 			// the booking and this.
 			if err := e.settleDays(ctx, s.Symbol, allDays, now); err != nil {
-				return err
+				return nil, err
 			}
 			if err := e.measureDays(ctx, s.Symbol, s.Effective, allDays); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if counted || !w.started {
@@ -722,9 +739,10 @@ func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []Booked
 		if before != 0 || after != 0 {
 			_, _, told, err := e.releasedAt(ctx, &splitCheck{symbol: s.Symbol, booked: withoutSplit(booked, s)}, s.Date)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			e.cfg.Alerts.splitBooked(s, before, after, told, now)
+			alerted[s.Symbol] = true
 			if w.broker == nil {
 				w.broker = map[string]bool{}
 			}
@@ -733,17 +751,17 @@ func (e *Engine) countSplits(ctx context.Context, now time.Time, booked []Booked
 	}
 	w.booked, w.started = latest, true
 	if len(w.broker) == 0 || e.broker == nil || !w.brokerAt.IsZero() && now.Sub(w.brokerAt) < inputsEvery && !now.Before(w.brokerAt) {
-		return nil
+		return alerted, nil
 	}
 	w.brokerAt = now
 	holdings, err := e.broker.Holdings(ctx)
 	if err != nil {
 		// The orders of the symbols stay held until the broker answers.
 		log.Printf("trading: comparing the shares of a split with the %s broker: %v", e.name, err)
-		return nil
+		return alerted, nil
 	}
 	_, err = e.splitApart(ctx, now, holdings)
-	return err
+	return alerted, err
 }
 
 func withoutSplit(booked []BookedSplit, s BookedSplit) []BookedSplit {
@@ -822,8 +840,8 @@ func splitExplains(now time.Time, symbol string, own, local float64, h Holding, 
 
 // holdSplits makes holds the symbols whose orders wait for a split, logging and alerting what changed. A
 // split that only waits for the symbol's first trade is not alerted, nor the end of a hold a booked split
-// ended.
-func (e *Engine) holdSplits(now time.Time, holds map[string]string, booked []BookedSplit) {
+// ended: that one was alerted itself (alerted).
+func (e *Engine) holdSplits(now time.Time, holds map[string]string, alerted map[string]bool) {
 	w := &e.splits
 	symbols := map[string]bool{}
 	for s := range holds {
@@ -841,8 +859,7 @@ func (e *Engine) holdSplits(now time.Time, holds map[string]string, booked []Boo
 		switch {
 		case why != "" && why != splitWaits:
 			e.cfg.Alerts.splitHeld(s, why, now)
-		case why == "" && before != splitWaits &&
-			!slices.ContainsFunc(booked, func(b BookedSplit) bool { return b.Symbol == s && b.PricedAt.Equal(now) }):
+		case why == "" && before != splitWaits && !alerted[s]:
 			e.cfg.Alerts.splitCleared(s, now)
 		}
 	}

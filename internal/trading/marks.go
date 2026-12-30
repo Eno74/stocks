@@ -130,8 +130,14 @@ func (l *Ledger) setMark(ctx context.Context, symbol string, m splitMark, at tim
 	return setMark(ctx, l.db, symbol, m, at)
 }
 
+// endDoubt ends the doubt of symbol's known prices without a new one: a split booked without a quote tells it.
+func endDoubt(ctx context.Context, db execer, symbol string) error {
+	_, err := db.ExecContext(ctx, `UPDATE trade_marks SET jump = NULL WHERE symbol = ? AND jump IS NOT NULL`, symbol)
+	return err
+}
+
 func setMark(ctx context.Context, db execer, symbol string, m splitMark, at time.Time) error {
-	if _, err := db.ExecContext(ctx, `UPDATE trade_marks SET jump = NULL WHERE symbol = ? AND jump IS NOT NULL`, symbol); err != nil {
+	if err := endDoubt(ctx, db, symbol); err != nil {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `INSERT INTO trade_marks (symbol, day, price, at) VALUES (?, ?, ?, ?)
@@ -328,9 +334,10 @@ func (e *Engine) settleDays(ctx context.Context, symbol, through string, now tim
 // measureDays writes the snapshots of the trading days from from on anew for symbol: its shares and cost as
 // the ledger counts them now at the close read that day, and each sleeve's profit with them. A split whose
 // data dates it late counts from the day its price was first read (sharesFrom), whatever from is. The closes of
-// the days, the other symbols and the days before stay as they are, and a fill the owner released counts from
-// the day it was booked on, or from its own when he sold its shares in the app before. symbol's days in doubt up to told count their close, the others the price they are
-// held at; "" tells none (a sale booked late, hands.go). It may run again.
+// the days, the other symbols and the days before stay as they are, and a sale booked after its day (a stop's
+// order, read late) or a fill the owner released counts from the day it was booked on, a buy he released from
+// its own when he sold its shares in the app before. symbol's days in doubt up to told count their close, the
+// others the price they are held at; "" tells none (a sale booked late, hands.go). It may run again.
 func (e *Engine) measureDays(ctx context.Context, symbol, from, told string) error {
 	days, err := e.measured(ctx, symbol, from, told)
 	if err != nil || len(days) == 0 {
@@ -392,6 +399,7 @@ func (e *Engine) measured(ctx context.Context, symbol, from, told string) (out [
 	if err != nil {
 		return nil, err
 	}
+	all := replay(fills, ds, splitsBySymbol(splits, allDays))
 	byDay := map[string][]DailyPnL{}
 	for _, r := range rows {
 		byDay[r.Date] = append(byDay[r.Date], r)
@@ -402,7 +410,11 @@ func (e *Engine) measured(ctx context.Context, symbol, from, told string) (out [
 			return nil, err
 		}
 		since := slices.DeleteFunc(slices.Clone(fills), func(f fill) bool {
-			return f.day > day || released[f.intentID] && tradingDay(f.at) > day && !slices.ContainsFunc(fills, func(h fill) bool {
+			if f.day > day || tradingDay(f.at) <= day {
+				return f.day > day
+			}
+			// Booked after the day. A sale's profit is of the day it was booked on, and its shares are held until then.
+			return f.side == SideSell || released[f.intentID] && !slices.ContainsFunc(fills, func(h fill) bool {
 				return h.hand && h.sleeve == f.sleeve && h.symbol == f.symbol && h.day <= day && !h.placed.Before(f.placed)
 			})
 		})
@@ -414,8 +426,11 @@ func (e *Engine) measured(ctx context.Context, symbol, from, told string) (out [
 					ps = append(ps, p)
 				}
 			}
-			if p := books[r.Sleeve]; p != nil {
+			if p := all[r.Sleeve]; p != nil {
+				// Of every fill: one booked after the day may have been paid a part of a share on it.
 				r.Realized = p.realized[day]
+			}
+			if p := books[r.Sleeve]; p != nil {
 				if ps, err = e.countAnew(ctx, ps, r, symbol, p.lots[symbol], splits); err != nil {
 					return nil, err
 				}

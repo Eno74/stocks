@@ -125,6 +125,9 @@ func (e *Engine) Release(ctx context.Context, r ReleaseRequest, at time.Time) (o
 	if found.short {
 		e.reconciled.Store(false)
 	}
+	if err := e.measureSplit(ctx, in.Symbol, in.CreatedAt); err != nil {
+		log.Printf("trading: the days since a split before a release: %v", err)
+	}
 	log.Printf("trading: intent %d released by the owner: %s", in.ID, ev.Kind)
 	e.cfg.Alerts.released(in, ev, at)
 	out, err = e.ledger.Intent(ctx, in.ID)

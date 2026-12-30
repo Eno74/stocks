@@ -660,6 +660,9 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 	var stalled []string
 	anomaly := false
 	if mkt.quotes != nil {
+		if open, err = e.followLate(ctx, now, open, mkt.usdkrw); err != nil {
+			return err
+		}
 		if stalled, anomaly, err = e.watchQuotes(ctx, now, mkt.quotes); err != nil {
 			return err
 		}
@@ -740,6 +743,23 @@ func (e *Engine) work(ctx context.Context, now time.Time) error {
 		return e.stopsDisagree(ctx, now, err)
 	}
 	return e.stopsDisagree(ctx, now, e.keepStops(ctx, now, mkt, account))
+}
+
+// followLate reads the orders of open that went out on an earlier trading day, which are followed first after
+// the server was down, and returns the intents in flight after it. What they filled are shares of their day:
+// the splits since are told on them, before the holdings are compared or a loss is counted. One that does not
+// agree with the broker is found again when all are followed.
+func (e *Engine) followLate(ctx context.Context, now time.Time, open []Intent, usdkrw float64) ([]Intent, error) {
+	late := slices.DeleteFunc(slices.Clone(open), func(in Intent) bool {
+		return tradingDay(in.CreatedAt) >= tradingDay(now) || in.State != StateAccepted && in.State != StatePartiallyFilled
+	})
+	if len(late) == 0 {
+		return open, nil
+	}
+	if _, err := e.follow(ctx, now, late, usdkrw, false); err != nil {
+		return nil, err
+	}
+	return e.openIntents(ctx)
 }
 
 // inputs reads, at most every inputsEvery, the daily closes, earnings, stored grades and notices of the

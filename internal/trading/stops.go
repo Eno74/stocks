@@ -642,15 +642,14 @@ func (e *Engine) bookStop(ctx context.Context, now time.Time, row *Stop, usdkrw 
 	if row.LimitPrice > 0 {
 		in.OrderType, in.LimitPrice = OrderLimit, row.LimitPrice
 	}
-	if row.CreatedAt.Before(e.splits.cut[row.Symbol]) {
-		// The symbol split since the stop was placed: the day its order went out tells which shares it sold.
-		st, err := e.broker.Order(ctx, row.OrderID)
-		if err != nil && !errors.Is(err, ErrNoOrder) {
-			return err
-		}
-		if err == nil && !st.OrderedAt.IsZero() && st.OrderedAt.Before(now) {
-			in.CreatedAt = st.OrderedAt
-		}
+	// The day the order went out tells which shares it sold, and it may be read days later: a split between
+	// the two need not be known yet.
+	st, err := e.broker.Order(ctx, row.OrderID)
+	if err != nil && !errors.Is(err, ErrNoOrder) {
+		return err
+	}
+	if err == nil && !st.OrderedAt.IsZero() && st.OrderedAt.Before(now) {
+		in.CreatedAt = st.OrderedAt
 	}
 	in.ID, err = e.ledger.bookStopOrder(ctx, *row, in, now)
 	if errors.Is(err, errStopBooked) {
@@ -681,6 +680,9 @@ func (e *Engine) bookStop(ctx context.Context, now time.Time, row *Stop, usdkrw 
 	}
 	row.IntentID = in.ID
 	log.Printf("trading: stop %d: its order is intent %d", row.ID, in.ID)
+	if err := e.measureSplit(ctx, row.Symbol, in.CreatedAt); err != nil {
+		return err
+	}
 	agree, err := e.follow(ctx, now, []Intent{in}, usdkrw, false)
 	if err == nil && !agree {
 		err = errStopMismatch
@@ -724,7 +726,11 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, row *Stop, usdkrw 
 	if err != nil {
 		return false, err
 	}
-	id, strays := stopOrder(*row, orders, known, books)
+	splits, err := readSplits(ctx, e.ledger.db)
+	if err != nil {
+		return false, err
+	}
+	id, strays := stopOrder(*row, orders, known, books, splits)
 	if id != "" {
 		return false, e.stopFired(ctx, now, row, id, usdkrw)
 	}
@@ -756,10 +762,10 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, row *Stop, usdkrw 
 
 // stopOrder is the order the stop s, which the broker shows no more, is taken to have placed: the one sell
 // order of its shares among orders, its symbol's, since s was written that known does not have, "" when its
-// sleeve holds fewer by books: the owner booked a sale of those since. strays are all sell orders known does
-// not have, whatever their shares.
-func stopOrder(s Stop, orders []OrderStatus, known map[string]bool, books map[string]*positions) (id string, strays []OrderStatus) {
-	alike := 0
+// sleeve holds fewer by books: the owner booked a sale of those since. The shares are those of the order's day,
+// and books count the ones after splits. strays are all sell orders known does not have, whatever their shares.
+func stopOrder(s Stop, orders []OrderStatus, known map[string]bool, books map[string]*positions, splits []BookedSplit) (id string, strays []OrderStatus) {
+	alike, shares := 0, s.Quantity
 	for _, o := range orders {
 		if o.Side != SideSell || known[o.ID] || !o.OrderedAt.IsZero() && o.OrderedAt.Before(s.CreatedAt) {
 			continue
@@ -768,9 +774,14 @@ func stopOrder(s Stop, orders []OrderStatus, known map[string]bool, books map[st
 		if o.Quantity == s.Quantity && !o.part {
 			id = o.ID
 			alike++
+			for _, x := range splits {
+				if x.Symbol == s.Symbol && !o.OrderedAt.IsZero() && x.Effective > tradingDay(o.OrderedAt) {
+					shares = math.Floor(shares*x.ratio() + 1e-9)
+				}
+			}
 		}
 	}
-	if alike != 1 || books[s.Sleeve].held(s.Symbol) < s.Quantity {
+	if alike != 1 || books[s.Sleeve].held(s.Symbol) < shares {
 		id = ""
 	}
 	return id, strays
