@@ -611,6 +611,26 @@ func TestTheOwnersStopIsNotTheBots(t *testing.T) {
 	}
 }
 
+// The order of a stop of the owner's own is not taken for the one of the bot's stop of as many shares, which was
+// still waiting after it went out: the bot takes that down as it would without it.
+func TestTheOrderOfTheOwnersStopIsNotTheBots(t *testing.T) {
+	r, s, stop := newStopHandRig(t)
+	r.fake.Hold(r.symbol, 20)
+	id := r.fake.PlaceStopLikeInTheApp(stop, "2027-03-31")
+	r.fake.Fill(r.fake.Trigger(id), 20, 9_490)
+	r.fake.CancelStopInTheApp(id)
+	r.next(5 * time.Minute)
+	if s.stages() != "watching" || r.state().Halt != HaltActive {
+		t.Fatalf("beside the owner's stop: %s, %+v", s.stages(), r.state())
+	}
+	r.want.targets[0].Value = 0
+	r.next(40 * time.Minute)
+	if in := r.last(); s.stages() != "canceled" || r.held() != 20 || in.Side != SideSell || in.State != StateAccepted || in.BrokerOrderID == "" ||
+		r.state().Halt != HaltActive {
+		t.Fatalf("the bot's own sale: %s, held %v, %+v, %+v", s.stages(), r.held(), in, r.state())
+	}
+}
+
 // The shares a stop of one sleeve sold for another's, which the owner had sold in the app, are missing from that
 // other sleeve when its own stop sells in turn: both sales are the bot's, and the owner's is found and booked,
 // beside a stuck order and without one.

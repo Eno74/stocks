@@ -159,7 +159,8 @@ func TestSaleBeforeASplitReadAfterIt(t *testing.T) {
 				r.again()
 				r.check(clock, base)
 			}
-			if c.owner && c.sold < 20 {
+			// After a restart nobody saw the stop still wait beside his sale of as many shares: it counts as the stop's.
+			if c.owner && (c.sold < 20 || !c.restarts) {
 				r.bookShown(r.lost(), r.fxOf())
 				r.check("2026-12-22 11:12:00", base)
 			}

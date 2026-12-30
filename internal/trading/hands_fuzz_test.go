@@ -30,26 +30,29 @@ func TestRandomDaysLeadBackToAResume(t *testing.T) { fuzzDays(t, "FUZZ_HANDS", 4
 // seeds, from FUZZ_SPLITS_FROM on.
 func TestRandomDaysWithASplit(t *testing.T) {
 	fuzzDays(t, "FUZZ_SPLITS", 60, map[int]string{
-		595:     "a doubt of what was sold before the split",
-		51075:   "a split booked without a quote",
-		50692:   "a release after the split",
-		50807:   "a release of shares no day had",
-		50879:   "a release after a day in doubt",
-		51372:   "a release after the split's day",
-		100194:  "a buy of the day before read on the split's",
-		910002:  "a day's rate of a sleeve that held none at its end",
-		910207:  "a day's rate of dollar shares booked later",
-		910747:  "a day's rate after a split",
-		3001484: "a day in doubt written late",
-		3001223: "a release refused by chance",
-		7001050: "a stop that fired before its placing was settled",
-		7000468: "a sleeve whose shares another's stop sold",
+		595:      "a doubt of what was sold before the split",
+		51075:    "a split booked without a quote",
+		50692:    "a release after the split",
+		50807:    "a release of shares no day had",
+		50879:    "a release after a day in doubt",
+		51372:    "a release after the split's day",
+		100194:   "a buy of the day before read on the split's",
+		910002:   "a day's rate of a sleeve that held none at its end",
+		910207:   "a day's rate of dollar shares booked later",
+		910747:   "a day's rate after a split",
+		3001484:  "a day in doubt written late",
+		3001223:  "a release refused by chance",
+		20000312: "a day whose close was read after the split",
+		7001050:  "a stop that fired before its placing was settled",
+		7000468:  "a sleeve whose shares another's stop sold",
 	})
 }
 
 // The same days with stops whose placing reaches the broker only after the engine gave it up, and with stops of
 // the owner's own that look like the bot's: FUZZ_STOPS runs that many seeds, from FUZZ_STOPS_FROM on.
-func TestRandomDaysWithLateStops(t *testing.T) { fuzzDays(t, "FUZZ_STOPS", 40, nil) }
+func TestRandomDaysWithLateStops(t *testing.T) {
+	fuzzDays(t, "FUZZ_STOPS", 40, map[int]string{20000208: "an order of the owner's stop beside the bot's"})
+}
 
 // fuzzDays runs n seeds, and the ones found wrong once by what was (nil: days without a split).
 func fuzzDays(t *testing.T, env string, n int, once map[int]string) {
@@ -805,7 +808,7 @@ func (f *fuzz) fx() float64 {
 
 // wrongDay compares each day's rows with the broker's trades up to its end: what came in less what went out and
 // the shares then at the day's close are the ledger's profit to date and the unrealized one of the rows. The close
-// is a price of the day, or the first after it when the server was off at its end.
+// is a price of the day, or the first after it, in the day's shares, when the server was off at its end.
 // A day whose rows have other shares, or a sale booked later (read is the day by order), ended before a trade of
 // it was read, which counts from when it is.
 func (f *fuzz) wrongDay(rows []DailyPnL, positions map[string][]Position, realized map[string]float64, read map[string]string) string {
@@ -840,7 +843,8 @@ func (f *fuzz) wrongDay(rows []DailyPnL, positions map[string][]Position, realiz
 		}
 		after := slices.IndexFunc(f.prices, func(x fuzzPrice) bool { return x.day > day })
 		if last > 0 && !near(last, paid) && !slices.ContainsFunc(f.prices, func(x fuzzPrice) bool { return x.day == day && near(x.price, last) }) &&
-			(after < 0 || !near(f.prices[after].price, last)) {
+			(after < 0 || !near(f.prices[after].price, last) &&
+				(f.split == nil || day >= f.split.on || f.prices[after].day < f.split.on || !near(f.prices[after].price*f.split.ratio(), last))) {
 			return fmt.Sprintf("rows: %s closes at %g, no price of it", day, last)
 		}
 		got := unrealized[day]
