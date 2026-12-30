@@ -275,7 +275,6 @@ type Engine struct {
 	// The broker stops (stops.go).
 	cooling   map[string]bool         // symbols a stop sold within Config.Stop.Reentry: their buys are held
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
-	standing  map[int64]time.Time     // by stop, the last check the broker had it still waiting for its trigger
 	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
 
 	// The account's dollars (cash.go).

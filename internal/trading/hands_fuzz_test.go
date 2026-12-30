@@ -51,7 +51,10 @@ func TestRandomDaysWithASplit(t *testing.T) {
 // The same days with stops whose placing reaches the broker only after the engine gave it up, and with stops of
 // the owner's own that look like the bot's: FUZZ_STOPS runs that many seeds, from FUZZ_STOPS_FROM on.
 func TestRandomDaysWithLateStops(t *testing.T) {
-	fuzzDays(t, "FUZZ_STOPS", 40, map[int]string{20000208: "an order of the owner's stop beside the bot's"})
+	fuzzDays(t, "FUZZ_STOPS", 40, map[int]string{
+		20000208: "an order of the owner's stop beside the bot's",
+		30000381: "a sale of the owner's beside a stop taken down before a restart",
+	})
 }
 
 // fuzzDays runs n seeds, and the ones found wrong once by what was (nil: days without a split).

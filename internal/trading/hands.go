@@ -508,7 +508,7 @@ func (e *Engine) stopSold(ctx context.Context, symbol string, orders []OrderStat
 		case err == nil && (st.State == StopOrdering || st.State == StopOrdered):
 			return true, nil
 		case errors.Is(err, ErrNoStop) || err == nil && st.State == StopEnded:
-			if o, _ := stopOrder(r, e.standing[r.ID], orders, known, books, splits); o != "" && !certain {
+			if o, _ := stopOrder(r, orders, known, books, splits); o != "" && !certain {
 				return true, nil
 			}
 		case err != nil:

@@ -85,7 +85,8 @@ const (
 )
 
 // Stop is one stop of the ledger (trade_stops): the sale of Quantity shares of a sleeve's Symbol once it
-// trades at Trigger, AvgPrice less Width, at LimitPrice (0: at the market), until Expire. BrokerID is
+// trades at Trigger, AvgPrice less Width, at LimitPrice (0: at the market), until Expire. While it is watching or
+// canceling UpdatedAt is the last check the broker is known to have had it waiting for its trigger. BrokerID is
 // the broker's id of it, OrderID the order its trigger placed and IntentID the intent that books that
 // order ("" and 0 before).
 type Stop struct {
@@ -615,7 +616,7 @@ func (e *Engine) settlePlacing(ctx context.Context, now time.Time, sp Stopper, r
 		return e.moveStop(ctx, row, stopChange{stage: StageRejected, code: rejectUnplaced}, now)
 	}
 	log.Printf("trading: stop %d is at the broker, its answer lost", row.ID)
-	if err := e.moveStop(ctx, row, stopChange{stage: StageWatching, brokerID: st.ID}, now); err != nil {
+	if err := e.moveStop(ctx, row, stopChange{stage: StageWatching, brokerID: st.ID}, row.CreatedAt); err != nil {
 		return err
 	}
 	return e.stopSeen(ctx, now, sp, row, st, usdkrw)
@@ -658,7 +659,7 @@ func (e *Engine) lateStop(ctx context.Context, now time.Time, sp Stopper, st Sto
 	}
 	next.Stage, next.ErrorCode = StagePlacing, ""
 	log.Printf("trading: stop %d was given up as never placed and is at the broker: it is stop %d", given[i].ID, next.ID)
-	if err := e.moveStop(ctx, &next, stopChange{stage: StageWatching, brokerID: st.ID}, now); err != nil {
+	if err := e.moveStop(ctx, &next, stopChange{stage: StageWatching, brokerID: st.ID}, next.CreatedAt); err != nil {
 		return late, true, err
 	}
 	err = e.stopSeen(ctx, now, sp, &next, st, usdkrw)
@@ -668,11 +669,10 @@ func (e *Engine) lateStop(ctx context.Context, now time.Time, sp Stopper, st Sto
 // stopSeen takes row to what the broker reports of it, st.
 func (e *Engine) stopSeen(ctx context.Context, now time.Time, sp Stopper, row *Stop, st StopStatus, usdkrw float64) error {
 	fired := row.Stage == StageTriggered
-	if st.State == StopWatching {
-		if e.standing == nil {
-			e.standing = map[int64]time.Time{}
+	if st.State == StopWatching && !fired {
+		if err := e.moveStop(ctx, row, stopChange{stage: row.Stage}, now); err != nil {
+			return err
 		}
-		e.standing[row.ID] = now
 	}
 	if st.Symbol != row.Symbol || st.Quantity != row.Quantity || !st.Single {
 		log.Printf("trading: stop %d: the broker reports a stop the ledger cannot follow", row.ID)
@@ -824,7 +824,7 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, row *Stop, usdkrw 
 	if err != nil {
 		return false, err
 	}
-	id, strays := stopOrder(*row, e.standing[row.ID], orders, known, books, splits)
+	id, strays := stopOrder(*row, orders, known, books, splits)
 	if id != "" {
 		return false, e.stopFired(ctx, now, row, id, usdkrw)
 	}
@@ -856,17 +856,17 @@ func (e *Engine) stopLeft(ctx context.Context, now time.Time, row *Stop, usdkrw 
 
 // stopOrder is the order the stop s, which the broker shows no more, is taken to have placed: the one sell
 // order of its shares among orders, its symbol's, since s was written that known does not have, "" when its
-// sleeve holds fewer by books: the owner booked a sale of those since. An order that went out before watched, when
-// the broker last had s waiting for its trigger (zero: not known), is none of s's. The shares are those of the order's day,
+// sleeve holds fewer by books: the owner booked a sale of those since. An order that went out before
+// the broker last had s waiting for its trigger (Stop.UpdatedAt) is none of s's. The shares are those of the order's day,
 // and books count the ones after splits. strays are all sell orders known does not have, whatever their shares.
-func stopOrder(s Stop, watched time.Time, orders []OrderStatus, known map[string]bool, books map[string]*positions, splits []BookedSplit) (id string, strays []OrderStatus) {
+func stopOrder(s Stop, orders []OrderStatus, known map[string]bool, books map[string]*positions, splits []BookedSplit) (id string, strays []OrderStatus) {
 	alike, shares := 0, s.Quantity
 	for _, o := range orders {
 		if o.Side != SideSell || known[o.ID] || !o.OrderedAt.IsZero() && o.OrderedAt.Before(s.CreatedAt) {
 			continue
 		}
 		strays = append(strays, o)
-		if o.Quantity == s.Quantity && !o.part && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(watched.Add(-releaseSlack))) {
+		if o.Quantity == s.Quantity && !o.part && (o.OrderedAt.IsZero() || !o.OrderedAt.Before(s.UpdatedAt.Add(-releaseSlack))) {
 			id = o.ID
 			alike++
 			for _, x := range splits {

@@ -614,6 +614,13 @@ func TestTheOwnersStopIsNotTheBots(t *testing.T) {
 // The order of a stop of the owner's own is not taken for the one of the bot's stop of as many shares, which was
 // still waiting after it went out: the bot takes that down as it would without it.
 func TestTheOrderOfTheOwnersStopIsNotTheBots(t *testing.T) {
+	for _, restarts := range []bool{false, true} {
+		theOrderOfTheOwnersStop(t, restarts)
+	}
+}
+
+func theOrderOfTheOwnersStop(t *testing.T, restarts bool) {
+	t.Helper()
 	r, s, stop := newStopHandRig(t)
 	r.fake.Hold(r.symbol, 20)
 	id := r.fake.PlaceStopLikeInTheApp(stop, "2027-03-31")
@@ -624,6 +631,16 @@ func TestTheOrderOfTheOwnersStopIsNotTheBots(t *testing.T) {
 		t.Fatalf("beside the owner's stop: %s, %+v", s.stages(), r.state())
 	}
 	r.want.targets[0].Value = 0
+	if restarts {
+		// The bot's stop is gone when the engine asks again.
+		r.fake.CancelStopInTheApp(stop.ID)
+		r.restart()
+		r.next(time.Minute)
+		if s.stages() != "gone,watching" || r.held() != 20 || len(r.intents()) != 1 {
+			t.Fatalf("after a restart: %s, held %v, %+v", s.stages(), r.held(), r.intents())
+		}
+		return
+	}
 	r.next(40 * time.Minute)
 	if in := r.last(); s.stages() != "canceled" || r.held() != 20 || in.Side != SideSell || in.State != StateAccepted || in.BrokerOrderID == "" ||
 		r.state().Halt != HaltActive {
