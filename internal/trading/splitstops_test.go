@@ -159,7 +159,7 @@ func TestSaleBeforeASplitReadAfterIt(t *testing.T) {
 				r.again()
 				r.check(clock, base)
 			}
-			if c.owner && c.sold < 20 {
+			if c.owner { // the stop still waited beside his sale
 				r.bookShown(r.lost(), r.fxOf())
 				r.check("2026-12-22 11:12:00", base)
 			}

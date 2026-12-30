@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"stocks/internal/brokerapi"
 	"stocks/internal/brokerapi/toss/tosstest"
@@ -153,7 +154,8 @@ func TestTraderReadsAndCancelsConditionalOrders(t *testing.T) {
 	o, err := tr.Conditional(ctx, id)
 	want := ConditionalOrder{ID: id, Type: "SINGLE", Status: ConditionWatching, Symbol: "A000001", Quantity: 3, OrderType: "LIMIT",
 		Expire: "2027-06-19", First: Condition{Status: ConditionWatching, Side: "SELL", Trigger: 8_500, Price: 8_330}}
-	if err != nil || !reflect.DeepEqual(o, want) {
+	placed := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	if want.CreatedAt = o.CreatedAt; err != nil || !o.CreatedAt.Equal(placed) || !reflect.DeepEqual(o, want) {
 		t.Fatalf("conditional order = %+v, %v", o, err)
 	}
 

@@ -266,7 +266,7 @@ func (b *TossBroker) CancelStop(ctx context.Context, id string) error {
 // not know is passed on in lower case: the engine cannot follow such a stop and halts.
 func stopStatus(o toss.ConditionalOrder) StopStatus {
 	st := StopStatus{ID: o.ID, Symbol: o.Symbol, Quantity: o.Quantity, Trigger: o.First.Trigger, LimitPrice: o.First.Price,
-		OrderID: o.First.OrderID, Single: o.Type == "SINGLE" && o.Second == nil && o.First.Side == "SELL"}
+		OrderID: o.First.OrderID, Expire: o.Expire, CreatedAt: o.CreatedAt, Single: o.Type == "SINGLE" && o.Second == nil && o.First.Side == "SELL"}
 	switch o.Status {
 	case toss.ConditionWatching, toss.ConditionPaused:
 		st.State = StopWatching
@@ -305,8 +305,17 @@ const stopPages = 20
 
 // OpenStops reads every open conditional order of the account, the owner's own among them.
 func (b *TossBroker) OpenStops(ctx context.Context) ([]StopStatus, error) {
+	return b.stops(ctx, toss.ConditionalQuery{Status: "OPEN", Limit: 100})
+}
+
+// EndedStops reads the completed and expired conditional orders of symbol.
+func (b *TossBroker) EndedStops(ctx context.Context, symbol string) ([]StopStatus, error) {
+	return b.stops(ctx, toss.ConditionalQuery{Status: "CLOSED", Symbol: symbol, Limit: 100})
+}
+
+// stops reads every page of the conditional orders q selects.
+func (b *TossBroker) stops(ctx context.Context, q toss.ConditionalQuery) ([]StopStatus, error) {
 	var out []StopStatus
-	q := toss.ConditionalQuery{Status: "OPEN", Limit: 100}
 	for range stopPages {
 		page, err := b.t.Conditionals(ctx, q)
 		if err != nil {
@@ -320,7 +329,7 @@ func (b *TossBroker) OpenStops(ctx context.Context) ([]StopStatus, error) {
 		}
 		q.Cursor = page.Cursor
 	}
-	return nil, errors.New("trading: the open conditional orders do not end")
+	return nil, errors.New("trading: the conditional orders do not end")
 }
 
 // OrdersSince reads the account's orders of symbol ordered since since: the open ones and the closed

@@ -67,6 +67,9 @@ type Server struct {
 	// placing, last the latest trade of a symbol when a test set one.
 	stops     []*stop
 	loseStops int
+	// holdStops answers new placements with a 500 and keeps them in held back until ReleaseStops.
+	holdStops bool
+	heldBack  []*stop
 	last      map[string]float64
 	cash      map[string]string // the buying power by currency, when a test set one
 	streams   map[*websocket.Conn]bool
