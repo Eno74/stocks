@@ -3,6 +3,7 @@ package tosstest
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 )
 
@@ -16,6 +17,7 @@ type stop struct {
 	status                string
 	orderID               string
 	gone                  bool
+	at                    string // when it was placed
 }
 
 // Stop is one conditional order as a test sees it.
@@ -48,7 +50,7 @@ func (c *stop) json() map[string]any {
 		"market": market(c.symbol), "quantity": c.quantity, "orderType": c.orderType, "expireDate": c.expire,
 		"first": map[string]any{"type": "STOP", "status": c.status, "orderSide": "SELL", "triggerPrice": c.trigger,
 			"targetProfitRate": nil, "orderPrice": price, "triggeredOrderId": orderID},
-		"second": nil, "createdAt": "2026-12-21T10:00:00+09:00"}
+		"second": nil, "createdAt": c.at}
 }
 
 func (s *Server) findStop(id string) *stop {
@@ -160,9 +162,16 @@ func (s *Server) placeStop(w http.ResponseWriter, req Request, requestID string)
 		return
 	}
 	c := &stop{id: s.nextID("cond"), key: in.ClientOrderID, body: req.Body, typ: in.Type, symbol: in.Symbol, quantity: in.Quantity,
-		orderType: in.OrderType, expire: in.ExpireDate, trigger: in.First.TriggerPrice, status: "WATCHING"}
+		orderType: in.OrderType, expire: in.ExpireDate, trigger: in.First.TriggerPrice, status: "WATCHING", at: s.now()}
 	if in.First.OrderPrice != nil {
 		c.price = *in.First.OrderPrice
+	}
+	if s.holdStops {
+		if !slices.ContainsFunc(s.heldBack, func(x *stop) bool { return x.key == c.key }) {
+			s.heldBack = append(s.heldBack, c)
+		}
+		fail(w, http.StatusInternalServerError, "internal-error", requestID)
+		return
 	}
 	s.stops = append(s.stops, c)
 	if s.loseStops > 0 {
@@ -193,6 +202,24 @@ func (s *Server) LoseStopAnswers(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loseStops = n
+}
+
+// HoldStops says whether new conditional orders are answered with a 500 and kept back until ReleaseStops:
+// requests that arrive after the client gave them up.
+func (s *Server) HoldStops(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdStops = on
+}
+
+// ReleaseStops places the conditional orders kept back, as of when they were sent, and returns how many.
+func (s *Server) ReleaseStops() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.heldBack)
+	s.stops = append(s.stops, s.heldBack...)
+	s.heldBack = nil
+	return n
 }
 
 // SetLast sets the latest trade of symbol: a stop whose trigger is not below it is refused as already met.
@@ -269,12 +296,22 @@ func (s *Server) CancelStopInTheApp(id string) {
 	c.gone = true
 }
 
+// PlaceStopLikeInTheApp opens one of the terms of like that lapses after expire, as the owner may in the app.
+func (s *Server) PlaceStopLikeInTheApp(like Stop, expire string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &stop{id: s.nextID("appcond"), typ: like.Type, symbol: like.Symbol, quantity: like.Quantity, orderType: like.OrderType,
+		expire: expire, trigger: like.Trigger, price: like.Price, status: "WATCHING", at: s.now()}
+	s.stops = append(s.stops, c)
+	return c.id
+}
+
 // PlaceStopInTheApp opens a conditional order the API client did not place, as the owner does in the app.
 func (s *Server) PlaceStopInTheApp(typ, symbol, quantity, trigger string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := &stop{id: s.nextID("appcond"), typ: typ, symbol: symbol, quantity: quantity, orderType: "MARKET", expire: "2027-06-30",
-		trigger: trigger, status: "WATCHING"}
+		trigger: trigger, status: "WATCHING", at: s.now()}
 	s.stops = append(s.stops, c)
 	return c.id
 }

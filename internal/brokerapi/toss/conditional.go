@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"time"
 
 	"stocks/internal/brokerapi"
 )
@@ -46,7 +47,8 @@ type Condition struct {
 
 // ConditionalOrder is one conditional order of the account as Toss reports it, the owner's own in the
 // app among them: Type "SINGLE" (First only), "OCO" or "OTO" (Second too), Quantity shares and the
-// Expire date (YYYY-MM-DD) it lapses after. A canceled one is gone from every read.
+// Expire date (YYYY-MM-DD) it lapses after. CreatedAt is when it was placed, zero when Toss gives no time
+// that reads. A canceled one is gone from every read.
 type ConditionalOrder struct {
 	ID        string
 	Type      string
@@ -55,6 +57,7 @@ type ConditionalOrder struct {
 	Quantity  float64
 	OrderType string // "LIMIT" or "MARKET"
 	Expire    string
+	CreatedAt time.Time
 	First     Condition
 	Second    *Condition
 }
@@ -96,6 +99,7 @@ type conditionalJSON struct {
 	Quantity  string         `json:"quantity"`
 	OrderType string         `json:"orderType"`
 	Expire    string         `json:"expireDate"`
+	CreatedAt string         `json:"createdAt"`
 	First     *conditionJSON `json:"first"`
 	Second    *conditionJSON `json:"second"`
 }
@@ -104,6 +108,9 @@ func (j conditionalJSON) order() (ConditionalOrder, error) {
 	o := ConditionalOrder{ID: j.ID, Type: j.Type, Status: j.Status, Symbol: j.Symbol, OrderType: j.OrderType, Expire: j.Expire}
 	if !orderIDRe.MatchString(o.ID) || o.Symbol == "" || o.Status == "" || o.Type == "" || j.First == nil {
 		return ConditionalOrder{}, errMalformed
+	}
+	if t, err := time.Parse(time.RFC3339, j.CreatedAt); err == nil {
+		o.CreatedAt = t
 	}
 	var err error
 	if o.Quantity, err = decimal(&j.Quantity); err != nil {

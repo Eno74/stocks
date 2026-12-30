@@ -470,3 +470,257 @@ func TestPlacesOfASale(t *testing.T) {
 		}
 	}
 }
+
+// A stop whose placing got no answer is followed as what the broker made of it, also when it has fired by the time
+// the engine asks: its sale is the bot's, once, and the owner can resume.
+func TestAStopThatFiredBeforeItsPlacingSettled(t *testing.T) {
+	for _, tc := range []string{"stands", "ended", "changed"} {
+		t.Run(tc, func(t *testing.T) {
+			s := newStopRig(t, true)
+			r := &releaseRig{liveRig: s.liveRig, want: s.want, symbol: "A000001", price: 9_600, alerts: NewAlerts(nil, "")}
+			s.bought()
+			r.fake.LoseStopAnswers(1)
+			s.next("2026-12-21 10:01:00", 10_000)
+			if s.stages() != "placing" {
+				t.Fatalf("after the lost answer: %s", s.stages())
+			}
+			r.after(30 * time.Second)
+			stop := r.fake.Standing()[0]
+			id := r.fake.Trigger(stop.ID)
+			switch tc {
+			case "ended":
+				r.fake.Fill(id, 20, 9_490)
+			case "changed":
+				id = r.fake.ChangeInTheApp(id, "20", "9400")
+				r.fake.Fill(id, 20, 9_400)
+			}
+			r.next(40 * time.Minute) // past resubmitWindow
+			row := s.rows()[0]
+			if row.Stage != StageTriggered || row.BrokerID != stop.ID || row.IntentID == 0 || len(s.rows()) != 1 || len(r.fake.Stops()) != 1 {
+				t.Fatalf("the stop = %+v, broker %+v", row, r.fake.Stops())
+			}
+			switch tc {
+			case "stands":
+				if in := r.last(); in.ID != row.IntentID || in.State != StateAccepted || in.BrokerOrderID != id {
+					t.Fatalf("its order = %+v", in)
+				}
+				r.fake.Fill(id, 20, 9_490)
+				r.next(time.Minute)
+			case "changed":
+				if in := r.last(); in.State != StateStuck {
+					t.Fatalf("its changed order = %+v", in)
+				}
+				r.stuck = r.last()
+				if code, text := r.send(r.outcome(20, 9_400, 0)); code != http.StatusOK {
+					t.Fatalf("the release = %d %s", code, text)
+				}
+				r.next(time.Minute)
+				if err := r.resumes(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r.held() != 0 || r.last().State != StateFilled || len(r.intents()) != 2 || len(r.hands().Symbols) != 0 || r.state().Halt != HaltActive {
+				t.Fatalf("held %v, intents %+v, short %+v, %+v", r.held(), r.intents(), r.hands(), r.state())
+			}
+		})
+	}
+}
+
+// A stop that reaches the broker after the engine gave it up is taken back, and the one placed since is taken
+// down: the two never stay side by side.
+func TestAStopThatArrivesLate(t *testing.T) {
+	for _, fired := range []bool{false, true} {
+		s := newStopRig(t, true)
+		s.bought()
+		s.fake.HoldStops(true)
+		s.next("2026-12-21 10:01:00", 10_000)
+		s.next("2026-12-21 10:12:00", 10_000)
+		if s.stages() != "rejected" || s.rows()[0].ErrorCode != rejectUnplaced {
+			t.Fatalf("given up: %s", s.stages())
+		}
+		s.fake.HoldStops(false)
+		if fired {
+			s.fake.ReleaseStops()
+			id := s.fake.Trigger(s.fake.Standing()[0].ID)
+			s.next("2026-12-21 10:13:00", 9_600)
+			if in := s.last(); s.stages() != "rejected,triggered" || in.BrokerOrderID != id || in.Side != SideSell || s.state().Halt != HaltActive {
+				t.Fatalf("a late stop that fired: %s, %+v, %+v", s.stages(), in, s.state())
+			}
+			s.fake.Fill(id, 20, 9_490)
+			s.next("2026-12-21 10:14:00", 9_600)
+			if s.last().State != StateFilled || s.state().Halt != HaltActive {
+				t.Fatalf("its order = %+v, %+v", s.last(), s.state())
+			}
+			continue
+		}
+		// Another request gets through half an hour later; the first arrives after it.
+		first := s.rows()[0]
+		s.next("2026-12-21 10:45:00", 10_000)
+		if s.stages() != "rejected,watching" {
+			t.Fatalf("the next one: %s", s.stages())
+		}
+		s.fake.ReleaseStops()
+		s.next("2026-12-21 10:46:00", 10_000)
+		standing := s.fake.Standing()
+		if len(standing) != 1 || standing[0].Key != first.ClientOrderID || s.stages() != "rejected,canceled,watching" || s.state().Halt != HaltActive ||
+			!s.e.Reconciled() {
+			t.Fatalf("after it arrived: %+v, ledger %s, %+v", s.fake.Stops(), s.stages(), s.state())
+		}
+		s.next("2026-12-21 10:47:00", 10_000)
+		if again := s.fake.Standing(); len(again) != 1 || again[0].ID != standing[0].ID || len(s.rows()) != 3 {
+			t.Fatalf("a check later: %+v, ledger %s", s.fake.Stops(), s.stages())
+		}
+	}
+}
+
+// A stop of the owner's own is never taken for the bot's, however much it looks like one whose placing did not
+// settle: the engine halts and leaves it alone.
+func TestTheOwnersStopIsNotTheBots(t *testing.T) {
+	for _, tc := range []string{"another last day", "placed later", "while it is placed"} {
+		t.Run(tc, func(t *testing.T) {
+			s := newStopRig(t, true)
+			s.bought()
+			s.refuse(http.MethodPost, http.StatusInternalServerError, "internal-error") // no stop of the bot's arrives
+			s.next("2026-12-21 10:01:00", 10_000)
+			row := s.rows()[0]
+			like := tosstest.Stop{Type: "SINGLE", Symbol: "A000001", Quantity: "20", Trigger: "9500", OrderType: "MARKET"}
+			expire := row.Expire
+			switch tc {
+			case "another last day":
+				expire = "2027-03-31"
+				s.next("2026-12-21 10:12:00", 10_000)
+			case "placed later":
+				s.next("2026-12-21 10:12:00", 10_000)
+			case "while it is placed":
+				expire = "2027-03-31"
+			}
+			id := s.fake.PlaceStopLikeInTheApp(like, expire)
+			s.next("2026-12-21 10:13:00", 10_000)
+			rows := s.rows()
+			if last := rows[len(rows)-1]; last.BrokerID != "" || len(rows) != 1 || s.state().Halt != HaltHalted || s.calls("DELETE") != 0 ||
+				len(s.fake.Standing()) != 1 {
+				t.Fatalf("the ledger = %+v, state %+v, broker %+v", rows, s.state(), s.fake.Stops())
+			}
+			s.fake.Answer(nil)
+			s.fake.CancelStopInTheApp(id)
+			s.next("2026-12-21 10:14:00", 10_000)
+			if _, _, err := s.e.ApplyHalt(s.ctx, resume, s.clock); err != nil {
+				t.Fatalf("after the owner canceled his: %v", err)
+			}
+		})
+	}
+}
+
+// The shares a stop of one sleeve sold for another's, which the owner had sold in the app, are missing from that
+// other sleeve when its own stop sells in turn: both sales are the bot's, and the owner's is found and booked,
+// beside a stuck order and without one.
+func TestHandSaleBehindTheStopsOfTwoSleeves(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a lost buy %v", lost), func(t *testing.T) {
+			core, side := hold("A000001", 20), hold("A000001", 0)
+			l := newLiveRig(t, Sleeve{ID: "core", Weight: 0.4, Strategy: core}, Sleeve{ID: "side", Weight: 0.4, Strategy: side})
+			l.cfg.Stop = BrokerStop{On: true, Width: 0.05, Reentry: 30 * time.Minute}
+			l.cfg.Caps[LimitMarketOrders] = 1
+			r := &releaseRig{liveRig: l, want: core, symbol: "A000001", price: 10_000, alerts: NewAlerts(nil, "")}
+			r.restart()
+			r.at("2026-12-21 10:00:00")
+			r.allow()
+			r.next(0)
+			r.resume()
+			buy := func(q float64) {
+				r.next(time.Minute)
+				r.fake.Fill(r.last().BrokerOrderID, q, 10_000)
+				r.next(time.Minute)
+			}
+			fire := func(q float64) {
+				for _, x := range r.fake.Standing() {
+					if x.Quantity == num(q) {
+						r.after(20 * time.Second)
+						r.fake.Fill(r.fake.Trigger(x.ID), q, 9_490)
+						return
+					}
+				}
+				t.Fatalf("no stop of %v: %+v", q, r.fake.Stops())
+			}
+			buy(20)
+			r.after(20 * time.Second)
+			sale := r.ownTrade(SideSell, 10, 10_100) // of core's, which the ledger does not know
+			side.targets[0].Value = 10
+			r.next(40 * time.Minute)
+			buy(10)
+			core.targets = nil
+			fire(20) // 10 of core's and side's 10
+			r.next(time.Minute)
+			core.targets = []Target{{Symbol: "A000001", Kind: TargetQuantity, Value: 10}}
+			if lost {
+				r.fake.LoseAnswers(1)
+				r.next(40 * time.Minute)
+				r.fail(http.MethodPost, "")
+				r.next(10 * time.Minute)
+				r.fake.Answer(nil)
+				r.stuck = r.last()
+				for _, o := range r.fake.Orders() {
+					if o.Open {
+						r.fake.Fill(o.ID, 10, 10_000)
+					}
+				}
+			} else {
+				r.next(40 * time.Minute)
+				buy(10)
+			}
+			core.targets, side.targets = nil, nil
+			for _, x := range r.fake.Standing() {
+				if n := len(r.fake.Standing()); n == 2 && x.Key != "" && r.sleeveOf(x.Key) == "core" {
+					r.fake.CancelStopInTheApp(x.ID)
+				}
+			}
+			fire(10) // side's, of the 10 core bought
+			if lost {
+				r.next(time.Minute)
+				if r.stuck.State != StateStuck {
+					t.Fatalf("the lost buy = %+v", r.stuck)
+				}
+				if code, text := r.send(r.outcome(10, 10_000, 0)); code != http.StatusOK {
+					t.Fatalf("the release = %d %s", code, text)
+				}
+			}
+			r.next(time.Minute)
+			if s := r.hands().Symbols; len(s) != 1 || s[0].Ledger != 10 || s[0].Broker != 0 || s[0].Unexplained != 0 || len(s[0].Orders) != 1 ||
+				!slices.Equal(s[0].Orders[0].Sleeves, []HandPart{{"core", 10}}) {
+				t.Fatalf("lost %v: the sale beside the stops: %+v", lost, s)
+			}
+			r.bookShown(sale, 0)
+			r.next(time.Minute)
+			if err := r.resumes(); err != nil || r.held() != 0 {
+				t.Fatalf("lost %v: resume: %v, held %v", lost, err, r.held())
+			}
+			books, err := r.e.books(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := 0.0
+			for sleeve, p := range books {
+				if p.oversold["A000001"] {
+					t.Errorf("%s is oversold", sleeve)
+				}
+				for _, v := range p.realized {
+					sum += v
+				}
+			}
+			// 40 bought at 10,000; 10 sold at 10,100 and 30 at 9,490.
+			if !near(sum, 1_000-15_300) {
+				t.Errorf("lost %v: realized %v", lost, sum)
+			}
+		})
+	}
+}
+
+// sleeveOf is the sleeve of the ledger's stop of the key.
+func (r *releaseRig) sleeveOf(key string) string {
+	r.t.Helper()
+	rows, err := r.ledger.stops(r.ctx, `client_order_id = ?`, key)
+	if err != nil || len(rows) != 1 {
+		r.t.Fatalf("the stop of %s: %+v, %v", key, rows, err)
+	}
+	return rows[0].Sleeve
+}

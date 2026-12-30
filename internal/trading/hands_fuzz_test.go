@@ -42,8 +42,14 @@ func TestRandomDaysWithASplit(t *testing.T) {
 		910747:  "a day's rate after a split",
 		3001484: "a day in doubt written late",
 		3001223: "a release refused by chance",
+		7001050: "a stop that fired before its placing was settled",
+		7000468: "a sleeve whose shares another's stop sold",
 	})
 }
+
+// The same days with stops whose placing reaches the broker only after the engine gave it up, and with stops of
+// the owner's own that look like the bot's: FUZZ_STOPS runs that many seeds, from FUZZ_STOPS_FROM on.
+func TestRandomDaysWithLateStops(t *testing.T) { fuzzDays(t, "FUZZ_STOPS", 40, nil) }
 
 // fuzzDays runs n seeds, and the ones found wrong once by what was (nil: days without a split).
 func fuzzDays(t *testing.T, env string, n int, once map[int]string) {
@@ -63,6 +69,7 @@ func fuzzDays(t *testing.T, env string, n int, once map[int]string) {
 	for _, seed := range seeds {
 		t.Run(strings.TrimSpace(strconv.Itoa(seed)+" "+once[seed]), func(t *testing.T) {
 			f := newFuzz(t, uint64(seed), did, strings.Contains(env, "SPLITS"))
+			f.late = strings.Contains(env, "STOPS")
 			f.live()
 			if f.bad == "" {
 				f.settle()
@@ -97,7 +104,9 @@ type fuzz struct {
 	unit   float64    // the symbol's price is about 10,000 of it, over the split's ratio after one
 	split  *fuzzSplit // nil without one
 	prices []fuzzPrice
-	alike  bool // a release was refused as the broker's shares may be the ones of the split
+	alike  bool   // a release was refused as the broker's shares may be the ones of the split
+	late   bool   // stops arrive late, and the owner places his own
+	mine   string // the owner's own stop, "" for none
 }
 
 // fuzzSplit is the split of a run: num shares for den on the local date on, in the data from known on. done is
@@ -433,7 +442,48 @@ func (f *fuzz) up() {
 	f.tell("the server starts")
 }
 
+// lateStops is an event about stops that arrive late or are the owner's.
+func (f *fuzz) lateStops() {
+	switch f.rnd.IntN(4) {
+	case 0:
+		f.fake.HoldStops(true)
+		f.tell("stops do not arrive")
+	case 1:
+		f.arrive()
+	case 2:
+		if s := f.fake.Standing(); f.mine == "" && len(s) > 0 {
+			f.mine = f.fake.PlaceStopLikeInTheApp(s[0], "2027-03-31")
+			f.tell("the owner's stop %s like %s", f.mine, s[0].ID)
+			f.did1("stop of the owner's own")
+		}
+	case 3:
+		f.cancelMine()
+	}
+}
+
+// arrive places the stops held back.
+func (f *fuzz) arrive() {
+	f.fake.HoldStops(false)
+	if n := f.fake.ReleaseStops(); n > 0 {
+		f.tell("%d stops arrive late", n)
+		f.did1("stop arrives late")
+	}
+}
+
+// cancelMine takes the owner's own stop down in the app.
+func (f *fuzz) cancelMine() {
+	if slices.ContainsFunc(f.fake.Stops(), func(s tosstest.Stop) bool { return s.ID == f.mine && !s.Gone && s.Status != "COMPLETED" }) {
+		f.fake.CancelStopInTheApp(f.mine)
+		f.tell("the owner cancels his stop %s", f.mine)
+	}
+	f.mine = ""
+}
+
 func (f *fuzz) event() {
+	if f.late && f.rnd.IntN(5) == 0 {
+		f.lateStops()
+		return
+	}
 	open := f.open()
 	switch k := f.rnd.IntN(20); k {
 	case 0, 1, 2:
@@ -645,6 +695,8 @@ func (f *fuzz) settle() {
 	f.fake.LoseStopAnswers(0)
 	f.fake.Answer(nil)
 	f.flaky = false
+	f.arrive()
+	f.cancelMine()
 	if f.down {
 		f.up()
 	}
@@ -832,6 +884,15 @@ func (f *fuzz) verify() {
 	}
 	if held > f.have() || f.own == 0 && held < least {
 		f.bad = fmt.Sprintf("shares: ledger %g, broker %g", held, f.have())
+		return
+	}
+	guarded := 0.0
+	for _, s := range f.fake.Standing() {
+		q, _ := strconv.ParseFloat(s.Quantity, 64)
+		guarded += q
+	}
+	if guarded > held {
+		f.bad = fmt.Sprintf("stops: they sell %g of the %g shares", guarded, held)
 		return
 	}
 	// Each order of the broker's is counted at most for what it filled, a changed one with those after it.

@@ -288,26 +288,9 @@ func TestBrokerStopSurvivesRefusalsAndLostAnswers(t *testing.T) {
 		t.Fatalf("after the lost answer: ledger %s, broker %+v", m.stages(), m.fake.Stops())
 	}
 	m.next("2026-12-21 10:02:00", 10_000)
-	if row := m.rows()[0]; row.Stage != StageWatching || row.BrokerID != m.fake.Stops()[0].ID || len(m.fake.Stops()) != 1 || m.calls("POST") != 2 ||
+	if row := m.rows()[0]; row.Stage != StageWatching || row.BrokerID != m.fake.Stops()[0].ID || len(m.fake.Stops()) != 1 || m.calls("POST") != 1 ||
 		m.state().Halt != HaltActive {
-		t.Fatalf("the stop sent again: %+v, broker %+v, state %+v", row, m.fake.Stops(), m.state())
-	}
-
-	// Every sending fails though Toss placed the first: past the resend window the stop is Toss's open
-	// stop of the same terms, and it was no mismatch meanwhile.
-	n := newStopRig(t, false)
-	n.bought()
-	n.fake.LoseStopAnswers(1)
-	n.next("2026-12-21 10:01:00", 10_000)
-	n.refuse(http.MethodPost, http.StatusInternalServerError, "internal-error")
-	n.next("2026-12-21 10:02:00", 10_000)
-	n.next("2026-12-21 10:05:00", 10_000)
-	if n.stages() != "placing" || n.calls("POST") != 3 || n.state().Halt != HaltActive || !n.e.Reconciled() {
-		t.Fatalf("while the stop does not settle: ledger %s, %d sent, state %+v", n.stages(), n.calls("POST"), n.state())
-	}
-	n.next("2026-12-21 10:10:00", 10_000)
-	if row := n.rows()[0]; row.Stage != StageWatching || row.BrokerID != n.fake.Stops()[0].ID || n.calls("POST") != 3 || len(n.fake.Stops()) != 1 {
-		t.Fatalf("past the resend window: %+v, %d sent, broker %+v", row, n.calls("POST"), n.fake.Stops())
+		t.Fatalf("the stop whose answer was lost: %+v, broker %+v, state %+v", row, m.fake.Stops(), m.state())
 	}
 
 	// A stop that never reached Toss ends unplaced; another follows after half an hour.

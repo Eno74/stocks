@@ -95,6 +95,8 @@ type Stopper interface {
 	Stop(ctx context.Context, id string) (StopStatus, error)
 	// OpenStops reads every stop of the account that has not ended, the owner's own among them.
 	OpenStops(ctx context.Context) ([]StopStatus, error)
+	// EndedStops reads the stops of symbol that lapsed or whose order ended; a canceled one is in no read.
+	EndedStops(ctx context.Context, symbol string) ([]StopStatus, error)
 }
 
 // StopOrder is a stop to place: once Symbol trades at Trigger the broker sells Quantity shares, at the
@@ -123,7 +125,8 @@ const (
 
 // StopStatus is one stop as the broker reports it. Single is false for anything but one condition that
 // sells (the owner's OCO in the app): the engine places no such stop. OrderID is the order its trigger
-// placed, "" before.
+// placed, "" before. Expire is the date it lapses after and CreatedAt when it was placed, zero when the broker
+// does not say.
 type StopStatus struct {
 	ID         string
 	Symbol     string
@@ -133,6 +136,8 @@ type StopStatus struct {
 	LimitPrice float64
 	State      StopState
 	OrderID    string
+	Expire     string
+	CreatedAt  time.Time
 }
 
 // ErrNoStop is a stop id the broker does not show.
