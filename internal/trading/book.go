@@ -46,6 +46,7 @@ type fill struct {
 	order            string    // the broker's id of its order, "" when the ledger never learned it
 	ordered          time.Time // when its order went out: it filled between then and at
 	hand             bool      // a sale the owner made in the app, booked later than it happened (hands.go)
+	late             bool      // a stop's sale beside another in its place, as one of them came late (Ledger.besideLate)
 }
 
 // lot is the holding of one symbol: shares, their cost in won and in the symbol's currency, how many
@@ -78,9 +79,11 @@ type positions struct {
 	dividends float64            // the won of the distributions booked, net of their tax
 	splits    map[string][]BookedSplit
 	oversold  map[string]bool // symbols sold beyond the shares held: the fills and splits contradict each other
-	// spilled are the shares the bot's orders of this sleeve sold out of the others', beyond the ones no sleeve
-	// held (spill).
-	spilled, beyond float64
+	// spilled are the shares the bot's orders of this sleeve sold beyond its own, and beyond, by symbol, the ones
+	// of them no sleeve held (spill), beyondAt when the latest of those were booked.
+	spilled  float64
+	beyond   map[string]float64
+	beyondAt map[string]time.Time
 }
 
 // replay is the positions of each sleeve of fills, with the distributions ds booked to them, by sleeve:
@@ -118,7 +121,8 @@ func replay(fills []fill, ds []BookedDividend, splits map[string][]BookedSplit) 
 // spill takes what f, a sale of the bot's, sold beyond its sleeve's shares out of the other sleeves of books,
 // the one that holds the most first and by name among equals, and returns how much that was. The bot, or a
 // broker stop, sells what the ledger counts for the sleeve: when the owner had sold some of that in the app
-// and the ledger did not know yet, the rest were shares of another sleeve, or of the owner's own.
+// and the ledger did not know yet, the rest were shares of another sleeve, or of the owner's own. So were the
+// ones of a stop that came late, beside the sale made in its place (fill.late).
 func spill(books map[string]*positions, f fill) float64 {
 	own := books[f.sleeve]
 	if own == nil || own.lots[f.symbol] == nil {
@@ -127,11 +131,11 @@ func spill(books map[string]*positions, f fill) float64 {
 	l := own.lots[f.symbol]
 	own.split(f.symbol, l, f.day)
 	over := f.quantity - l.qty
-	if over <= 0 || over > l.hand {
+	if over <= 0 || over > l.hand && !f.late {
 		return 0
 	}
 	own.filled[f.intentID] += over
-	l.hand -= over
+	l.hand -= min(l.hand, over)
 	var others []HandPart
 	for sleeve, p := range books {
 		if x := p.lots[f.symbol]; sleeve != f.sleeve && x != nil {
@@ -151,7 +155,14 @@ func spill(books map[string]*positions, f fill) float64 {
 			x.hand += q
 		}
 	}
-	own.spilled, own.beyond = own.spilled+over, own.beyond+left
+	own.spilled += over
+	if left > 0 {
+		if own.beyond == nil {
+			own.beyond, own.beyondAt = map[string]float64{}, map[string]time.Time{}
+		}
+		own.beyond[f.symbol] += left
+		own.beyondAt[f.symbol] = f.at
+	}
 	return over
 }
 

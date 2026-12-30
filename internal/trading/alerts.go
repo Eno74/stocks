@@ -136,7 +136,7 @@ var actorText = map[ActorKind]string{ActorWeb: "웹", ActorAuto: "자동", Actor
 
 var triggerText = map[string]string{
 	string(TriggerDailyLoss): "일 손실 한도", string(TriggerDailyOrders): "일 주문 수 상한", string(TriggerStaleQuotes): "시세 오래됨",
-	string(TriggerDrawdown): "기간 손실 한도", string(TriggerMismatch): "대사 불일치", string(TriggerUnknownOrder): "결과 모르는 주문",
+	string(TriggerDrawdown): "기간 손실 한도", string(TriggerMismatch): "대사 불일치", string(TriggerOversold): "봇 보유보다 많이 팔림", string(TriggerUnknownOrder): "결과 모르는 주문",
 	string(TriggerBrokerErrors): "증권사 오류 연속", string(TriggerTokenRevoked): "토큰 폐기 반복", string(TriggerClockSkew): "시계 어긋남",
 	string(TriggerFeedDown): "시세 연결 끊김", string(TriggerQuoteStall): "시세 멈춤", string(TriggerPriceJump): "가격 급변",
 	string(TriggerBadPrice): "가격 이상(0원 이하)", string(TriggerNoFX): "환율 누락", string(TriggerDailyStale): "일봉 수집 밀림",
@@ -387,6 +387,19 @@ func (a *Alerts) stopFired(s Stop, now time.Time) {
 func (a *Alerts) stopRefused(s Stop, code string, now time.Time) {
 	a.send("증권사 손절 등록 거절", stopLine(s)+" — "+code+"\n이 보유에는 증권사 손절이 걸려 있지 않습니다. 30분 뒤 다시 시도합니다.",
 		colorReject, now, false)
+}
+
+// stopUnplaced alerts that the stop s was given up: its placing got no answer and the broker shows none.
+func (a *Alerts) stopUnplaced(s Stop, now time.Time) {
+	a.send("증권사 손절 등록 확인 안 됨", stopLine(s)+"\n증권사의 답을 받지 못했고 증권사 목록에도 없어 걸리지 않은 것으로 봅니다. 지금 이 보유에는 손절이 없을 수 있습니다. "+
+		"처음 보낸 때부터 30분 뒤 다시 겁니다.", colorReject, now, false)
+}
+
+// oversold alerts that the bot sold shares more of symbol than it held: a stop that came late sold too.
+func (a *Alerts) oversold(symbol string, shares float64, now time.Time) {
+	a.send("봇이 가진 것보다 많이 팔림", fmt.Sprintf("**%s** %s\n뒤늦게 걸린 증권사 손절과 다른 매도가 함께 체결돼, 봇의 것이 아닌 주식까지 이만큼 팔렸습니다. "+
+		"원장에는 봇의 주식만 판 것으로 적었고 거래를 정지했습니다. 증권사 앱에서 이 종목의 매도 내역과 남은 수량을 확인한 뒤 웹에서 재개하세요. "+
+		"판 주식을 자동으로 다시 사지는 않습니다.", stockMark(symbol), sharesText(shares)), colorHalt, now, false)
 }
 
 // stopGone alerts that the broker no longer shows the stop s and it placed no order: canceled in the

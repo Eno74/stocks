@@ -19,6 +19,7 @@ const (
 	TriggerDrawdown     HaltTrigger = "drawdown"           // the loss from the peak reached LimitDrawdown
 	TriggerMismatch     HaltTrigger = "reconcile_mismatch" // the broker's orders or holdings differ from the ledger
 	TriggerUnknownOrder HaltTrigger = "unknown_order"      // an order's outcome could not be settled
+	TriggerOversold     HaltTrigger = "oversold"           // the bot's stops and orders sold more shares than it held
 	TriggerBrokerErrors HaltTrigger = "broker_errors"      // broker calls failed in a row
 	TriggerTokenRevoked HaltTrigger = "token_revoked"      // the broker token was revoked again and again
 	TriggerClockSkew    HaltTrigger = "clock_skew"         // the server clock is off the broker's

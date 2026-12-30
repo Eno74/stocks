@@ -57,6 +57,21 @@ func TestRandomDaysWithLateStops(t *testing.T) {
 	})
 }
 
+// Days of an account only the bot trades in: stops whose placing fails, arrives late or goes unanswered, falls in
+// which every stop fires, and hours without the server, often with two sleeves that hold the same at the same
+// price, and a split among some. The ledger must be right without a word of the owner's but the releases of stuck
+// orders: no stop of the broker's is two rows', each holding has its stop or was told to have none. In every fifth
+// run the account has shares of the owner's too, which he leaves alone: when the bot sold of them it halted and
+// said so. FUZZ_BOTS runs that many seeds, from FUZZ_BOTS_FROM on.
+func TestRandomDaysOfTheBotAlone(t *testing.T) {
+	fuzzDays(t, "FUZZ_BOTS", 60, map[int]string{
+		70000112: "late stops that sold before a split was known",
+		70000601: "a late stop that sold beside an order without an answer",
+		80000033: "three late stops of two sleeves",
+		80000814: "late stops of two sleeves placed minutes apart",
+	})
+}
+
 // fuzzDays runs n seeds, and the ones found wrong once by what was (nil: days without a split).
 func fuzzDays(t *testing.T, env string, n int, once map[int]string) {
 	from := 1
@@ -74,7 +89,13 @@ func fuzzDays(t *testing.T, env string, n int, once map[int]string) {
 	}
 	for _, seed := range seeds {
 		t.Run(strings.TrimSpace(strconv.Itoa(seed)+" "+once[seed]), func(t *testing.T) {
-			f := newFuzz(t, uint64(seed), did, strings.Contains(env, "SPLITS"))
+			alone := strings.Contains(env, "BOTS")
+			f := newFuzz(t, uint64(seed), did, strings.Contains(env, "SPLITS") || alone && seed%4 == 0, alone)
+			if alone && seed%5 == 0 {
+				f.own = []float64{5, 20, 40}[f.rnd.IntN(3)]
+				f.fake.Hold(f.symbol, f.own)
+				f.tell("own %g", f.own)
+			}
 			f.late = strings.Contains(env, "STOPS")
 			f.live()
 			if f.bad == "" {
@@ -113,6 +134,9 @@ type fuzz struct {
 	alike  bool   // a release was refused as the broker's shares may be the ones of the split
 	late   bool   // stops arrive late, and the owner places his own
 	mine   string // the owner's own stop, "" for none
+	alone  bool   // nobody but the bot trades
+	twins  bool   // its two sleeves want the same, at one price
+	told   []string
 }
 
 // fuzzSplit is the split of a run: num shares for den on the local date on, in the data from known on. done is
@@ -163,8 +187,8 @@ type fuzzTrade struct {
 	day         string
 }
 
-func newFuzz(t *testing.T, seed uint64, did map[string]int, split bool) *fuzz {
-	f := &fuzz{rnd: rand.New(rand.NewPCG(seed, 11)), did: did, next: map[string]string{}, market: "KR", loc: shared.Seoul, unit: 1}
+func newFuzz(t *testing.T, seed uint64, did map[string]int, split, alone bool) *fuzz {
+	f := &fuzz{alone: alone, rnd: rand.New(rand.NewPCG(seed, 11)), did: did, next: map[string]string{}, market: "KR", loc: shared.Seoul, unit: 1}
 	symbol := "A000001"
 	if split && f.rnd.IntN(2) == 0 {
 		symbol, f.market, f.loc, f.unit = "ZZZZ", "US", shared.NewYork, 0.001
@@ -175,8 +199,17 @@ func newFuzz(t *testing.T, seed uint64, did map[string]int, split bool) *fuzz {
 		f.wants = append(f.wants, hold(symbol, 10))
 		sleeves = append(sleeves, Sleeve{ID: "side", Weight: 0.4, Strategy: f.wants[1]})
 	}
+	if alone && len(sleeves) == 2 {
+		f.wants, sleeves = f.wants[:1], sleeves[:1]
+	}
+	if alone && f.rnd.IntN(4) != 0 {
+		f.twins = f.rnd.IntN(4) != 0
+		f.wants = append(f.wants, hold(symbol, 20))
+		sleeves = append(sleeves, Sleeve{ID: "side", Weight: 0.4, Strategy: f.wants[1]})
+	}
 	l := newLiveRig(t, sleeves...)
-	l.cfg.Stop = BrokerStop{On: f.rnd.IntN(4) != 0, Width: 0.05, Reentry: 30 * time.Minute}
+	l.cfg.Alerts = NewAlerts(nil, "")
+	l.cfg.Stop = BrokerStop{On: alone || f.rnd.IntN(4) != 0, Width: 0.05, Reentry: 30 * time.Minute}
 	l.cfg.Caps[LimitMarketOrders] = 1
 	f.releaseRig = &releaseRig{liveRig: l, want: f.wants[0], symbol: symbol, price: 10_000 * f.unit, alerts: NewAlerts(nil, "")}
 	if split {
@@ -187,7 +220,7 @@ func newFuzz(t *testing.T, seed uint64, did map[string]int, split bool) *fuzz {
 	f.allow()
 	f.next1(0)
 	f.resume()
-	if f.rnd.IntN(3) == 0 {
+	if !alone && f.rnd.IntN(3) == 0 {
 		f.own = 10
 		f.fake.Hold(symbol, f.own)
 	}
@@ -386,13 +419,28 @@ func (f *fuzz) checkAt(ago time.Duration) {
 		f.tell("check: %v", err)
 	}
 	f.watch()
-	if f.split != nil {
+	for _, x := range drain(f.cfg.Alerts) {
+		if title, _, _ := strings.Cut(x, ":"); strings.Contains(title, "손절") || title == toldOversold {
+			f.told = append(f.told, title)
+			f.tell("told: %s", title)
+		}
+	}
+	if f.split != nil || f.alone {
 		f.tell("[ledger %g, broker %g, %s, waits %v]", f.ledgerHeld(), f.have(), f.state().Halt, f.e.splits.holds)
 	}
 }
 
 // watch checks that the bot sent nothing while an order changed in the app stands.
 func (f *fuzz) watch() {
+	var shared int
+	if err := f.db.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM trade_stops WHERE broker_stop_id IS NOT NULL
+		GROUP BY broker_stop_id HAVING count(*) > 1)`).Scan(&shared); err != nil {
+		f.t.Fatal(err)
+	}
+	if shared > 0 {
+		f.bad = fmt.Sprintf("shared: %d stops of the broker's are two rows' each", shared)
+		return
+	}
 	sent, changed := 0, false
 	went := slices.Collect(maps.Values(f.next))
 	for _, o := range f.fake.Orders() {
@@ -424,7 +472,14 @@ func (f *fuzz) live() {
 	}
 	for i := 0; i < events && f.bad == ""; i++ {
 		f.price = f.ticks(math.Round(f.base()/f.unit*(0.99+0.02*f.rnd.Float64())/10) * 10 * f.unit)
-		f.event()
+		if f.twins {
+			f.price = f.ticks(f.base())
+		}
+		if f.alone {
+			f.botsEvent()
+		} else {
+			f.event()
+		}
 		if f.flaky && f.rnd.IntN(2) == 0 {
 			f.fake.LoseAnswers(0)
 			f.fake.LoseStopAnswers(0)
@@ -446,6 +501,124 @@ func (f *fuzz) up() {
 	f.down = false
 	f.restart()
 	f.tell("the server starts")
+}
+
+// botsEvent is an event of an account only the bot trades in.
+func (f *fuzz) botsEvent() {
+	switch k := f.rnd.IntN(20); k {
+	case 0, 1:
+		q := float64(f.rnd.IntN(4) * 10)
+		if f.rnd.IntN(2) == 0 {
+			q = 20
+		}
+		if f.twins {
+			for _, w := range f.wants {
+				w.targets[0].Value = q
+			}
+		} else {
+			f.wants[f.rnd.IntN(len(f.wants))].targets[0].Value = q
+		}
+		f.tell("target %g", q)
+	case 2, 3, 4:
+		f.flaky = true
+		f.did1("answers fail")
+		switch f.rnd.IntN(5) {
+		case 0:
+			f.fail(http.MethodPost, "/api/v1/orders")
+			f.tell("sending fails")
+		case 1:
+			f.fail(http.MethodGet, "conditional")
+			f.tell("the stops do not read")
+		case 2:
+			f.fake.LoseAnswers(1)
+			f.tell("an answer will be lost")
+		default:
+			// Some placings do not arrive, and the answers of the next ones that do are lost.
+			f.fake.LoseStopAnswers(1 + f.rnd.IntN(2))
+			f.fake.Answer(func(q tosstest.Request) (int, string) {
+				if q.Method == http.MethodPost && strings.HasPrefix(q.Path, stopsPath) && f.rnd.IntN(2) == 0 {
+					return http.StatusInternalServerError, "internal-error"
+				}
+				return 0, ""
+			})
+			f.tell("stops fail and lose their answers")
+		}
+	case 5, 6, 7, 8, 9:
+		for _, o := range f.open() {
+			q := left(o)
+			if f.rnd.IntN(4) == 0 {
+				q = float64(1 + f.rnd.IntN(int(q)))
+			}
+			f.fill(o, q)
+		}
+	case 10, 11:
+		f.fake.HoldStops(true)
+		f.tell("stops do not arrive")
+	case 12, 13:
+		f.arrive()
+	case 14, 15, 16:
+		if f.rnd.IntN(2) == 0 {
+			f.arrive()
+		}
+		f.price = f.ticks(f.base() * 0.949)
+		f.fall()
+	case 17:
+		if !f.down {
+			f.down = true
+			f.tell("the server stops")
+			f.did1("server down")
+		}
+	default:
+		if !f.down && !f.flaky {
+			f.owner()
+			f.tell("resume: %v", f.resumes())
+		}
+	}
+}
+
+// fall is a fall to f.price: every stop whose trigger it is under fires, in any order, and the bot's own sales
+// fill among them. The broker sells no more than the account has: it refuses the rest, or the whole order.
+func (f *fuzz) fall() {
+	var sales []func()
+	for _, o := range f.open() {
+		if side(o) == SideSell && f.rnd.IntN(2) == 0 {
+			sales = append(sales, func() { f.fill(o, left(o)) })
+		}
+	}
+	fired := 0
+	for _, x := range f.fake.Standing() {
+		trigger, _ := strconv.ParseFloat(x.Trigger, 64)
+		if trigger < f.price || f.den() > 1 && trigger > f.price*1.5 {
+			continue
+		}
+		fired++
+		sales = append(sales, func() {
+			id := f.fake.Trigger(x.ID)
+			f.tell("stop %s sends %s for %s of %g", x.ID, id, x.Quantity, f.have())
+			f.did1("stop fires")
+			if f.rnd.IntN(8) == 0 {
+				return // its order stands
+			}
+			all := f.fake.Orders()
+			q, _ := strconv.ParseFloat(x.Quantity, 64)
+			if have := f.have(); have < q {
+				if f.did1("a stop sells more than there is"); f.rnd.IntN(2) == 0 {
+					f.fill(all[len(all)-1], have)
+				}
+				f.fake.Expire(id)
+				f.tell("the rest of %s is refused", id)
+				return
+			}
+			f.fill(all[len(all)-1], q)
+		})
+	}
+	if fired > 1 {
+		f.did1("stops fire together")
+	}
+	f.rnd.Shuffle(len(sales), func(i, j int) { sales[i], sales[j] = sales[j], sales[i] })
+	for _, sell := range sales {
+		sell()
+	}
 }
 
 // lateStops is an event about stops that arrive late or are the owner's.
@@ -684,7 +857,10 @@ func (f *fuzz) owner() {
 				code, text := f.bookHand(f.handBody(o.ID, o.Sleeves, f.fx()))
 				f.tell("book %s %v: %d %s", o.ID, o.Sleeves, code, text)
 				if booked = code == http.StatusOK; booked {
-					f.did1("sale booked")
+					if f.did1("sale booked"); f.alone {
+						f.bad = "by hand: a sale of the bot's was booked as the owner's"
+						return
+					}
 				}
 			}
 		}
@@ -756,7 +932,26 @@ func (f *fuzz) settle() {
 			return
 		}
 	}
+	if f.alone {
+		// The stops of what is held are placed in the next session.
+		for day := f.clock; ; {
+			day = day.AddDate(0, 0, 1)
+			if f.clock = f.opens(day.In(f.loc).Format(shared.DateLayout)); f.isOpen() {
+				break
+			}
+		}
+		f.price = f.ticks(f.base())
+		for range 3 {
+			f.stepped(time.Minute)
+		}
+	}
 	f.verify()
+}
+
+// isOpen reports whether the symbol's market is open at the clock.
+func (f *fuzz) isOpen() bool {
+	s, ok := OrderSession(f.market, f.clock)
+	return ok && s.Contains(f.clock)
 }
 
 // splitEnds is the time the shares of a split are compared again, after which nothing may wait for it. One
@@ -902,6 +1097,14 @@ func (f *fuzz) verify() {
 		f.bad = fmt.Sprintf("stops: they sell %g of the %g shares", guarded, held)
 		return
 	}
+	if f.alone {
+		if f.unguarded(books); f.bad == "" {
+			f.sold(books)
+		}
+		if f.bad != "" {
+			return
+		}
+	}
 	// Each order of the broker's is counted at most for what it filled, a changed one with those after it.
 	booked := map[string]float64{}
 	root := map[string]string{}
@@ -1009,5 +1212,51 @@ func (f *fuzz) verify() {
 		f.did1("profit apart by the order of fills")
 		f.tell("profit %g, by the order of the fills %g", realized, truth)
 		f.t.Logf("apart\n%s", strings.Join(f.story, "\n"))
+	}
+}
+
+// toldOversold is the title of the alert of a sale of more than the bot held.
+const toldOversold = "봇이 가진 것보다 많이 팔림"
+
+// unguarded looks for a sleeve whose holding has no stop of its own, or not of its shares, without a word on why.
+func (f *fuzz) unguarded(books map[string]*positions) {
+	rows, err := f.ledger.openStops(f.ctx, BrokerToss)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for sleeve, p := range books {
+		if p.held(f.symbol) < 1 || f.e.stopNotes[sleeveSymbol{sleeve, f.symbol}] != "" {
+			continue
+		}
+		i := slices.IndexFunc(rows, func(r Stop) bool {
+			return r.Sleeve == sleeve && r.Stage == StageWatching && r.Quantity == p.held(f.symbol)
+		})
+		if i < 0 || !slices.ContainsFunc(f.fake.Standing(), func(s tosstest.Stop) bool { return s.ID == rows[i].BrokerID }) {
+			f.bad = fmt.Sprintf("unguarded: %s holds %g, stops %+v", sleeve, p.held(f.symbol), rows)
+			return
+		}
+		f.did1("holding with its stop")
+	}
+}
+
+// sold compares the shares the bot bought and sold at the broker with the ledger's: what it sold beyond its own was
+// told, and nothing else is missing.
+func (f *fuzz) sold(books map[string]*positions) {
+	over := 0.0
+	for _, p := range books {
+		over += p.beyond[f.symbol]
+	}
+	told := slices.Contains(f.told, toldOversold)
+	if over > 0 {
+		f.did1("the owner's shares sold")
+	}
+	if told != (over > 0) || over > 0 && f.own == 0 {
+		f.bad = fmt.Sprintf("oversold: %g, told %v", over, told)
+	}
+	if f.split != nil {
+		return
+	}
+	if held := heldBy(books, f.symbol); held-over != f.have()-f.own {
+		f.bad = fmt.Sprintf("unseen: the ledger holds %g with %g sold beyond, the bot's trades leave %g", held, over, f.have()-f.own)
 	}
 }

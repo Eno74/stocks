@@ -243,7 +243,7 @@ func (b shareBook) takeAt(o OrderStatus, at time.Time, held float64, resold bool
 		counts := func(q float64) (float64, bool) {
 			books := b.replay(append(slices.Clone(taken), b.handFill(o, HandPart{h.Sleeve, q}, at))...)
 			for sleeve, p := range books {
-				if p.oversold[b.symbol] || p.beyond > before[sleeve].beyond || !resold && p.spilled > before[sleeve].spilled {
+				if p.oversold[b.symbol] || p.beyond[b.symbol] > before[sleeve].beyond[b.symbol] || !resold && p.spilled > before[sleeve].spilled {
 					return 0, false
 				}
 			}
@@ -515,6 +515,27 @@ func (e *Engine) stopSold(ctx context.Context, symbol string, orders []OrderStat
 			return false, unread("a stop", err)
 		}
 	}
+	// One the ledger had given up may have come after all and sold (Engine.lateStop).
+	given, err := e.ledger.givenUp(ctx, e.name, symbol)
+	if err != nil || len(given) == 0 {
+		return false, err
+	}
+	open, err := sp.OpenStops(ctx)
+	if err != nil {
+		return false, unread("the stops", err)
+	}
+	ended, err := sp.EndedStops(ctx, symbol)
+	if err != nil {
+		return false, unread("the ended stops", err)
+	}
+	for _, s := range slices.Concat(open, ended) {
+		if s.OrderID == "" || !slices.ContainsFunc(given, func(r Stop) bool { return placedAs(s, r) }) {
+			continue
+		}
+		if known, err := e.ledger.stopsKnown(ctx, e.name, []string{s.ID}); err != nil || !known[s.ID] {
+			return err == nil, err
+		}
+	}
 	return false, nil
 }
 
@@ -599,12 +620,17 @@ func (e *Engine) shareBook(ctx context.Context, now time.Time, symbol, market, c
 			if s.OrderID == "" || s.OrderID != o.ID || o.FilledQuantity == 0 {
 				continue
 			}
+			late, err := e.ledger.besideLate(ctx, s)
+			if err != nil {
+				return b, err
+			}
 			ordered := now
 			if !o.OrderedAt.IsZero() {
 				ordered = o.OrderedAt
 			}
 			b.fills = append(b.fills, fill{sleeve: s.Sleeve, symbol: symbol, currency: currency, side: SideSell, quantity: o.FilledQuantity,
-				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: tradingDay(ordered), placed: now, order: o.ID, ordered: ordered})
+				price: o.AvgPrice, fx: wonPer(currency, usdkrw), at: now, day: tradingDay(ordered), placed: now, order: o.ID, ordered: ordered,
+				late: late})
 		}
 	}
 	b.fills = inOrder(b.fills)
