@@ -47,6 +47,10 @@ import type {
   MarketPoint,
   MarketSentiment,
   MarketSignalId,
+  LevelPath,
+  LevelSample,
+  MarketLevel,
+  MarketLevels,
   MarketWeather,
   MarketWeatherSignal,
   MorningSummaryStatus,
@@ -415,6 +419,32 @@ export async function getMarketWeather(): Promise<MarketWeather> {
     signals: body.signals.map(({ id, series, value, date, change, threshold, risk, history }) =>
       ({ id, series, value, date, change, threshold, risk, history: history.map(({ date, value }) => ({ date, value })) })),
   };
+}
+
+function isLevelSample(v: unknown): v is LevelSample {
+  return isRecord(v) && isNum(v.months) && isNum(v.periods) && isNumOrNull(v.mean) && isNumOrNull(v.up);
+}
+
+function isLevelPath(v: unknown): v is LevelPath {
+  return isRecord(v) && isNumOrNull(v.yearly) && isNumOrNull(v.drawdown);
+}
+
+function isMarketLevel(v: unknown): v is MarketLevel {
+  return isRecord(v) && (v.code === 'SPX' || v.code === 'KOSPI') && isStrOrNull(v.date) &&
+    (v.state === null || v.state === 'hot' || v.state === 'normal' || v.state === 'below') &&
+    isNumOrNull(v.gap) && isNumOrNull(v.yearReturn) && isNum(v.days) &&
+    (v.pastStatus === 'ok' || v.pastStatus === 'pending' || v.pastStatus === 'failed') &&
+    (v.past === null || (isRecord(v.past) && typeof v.past.from === 'string' && typeof v.past.through === 'string' &&
+      typeof v.past.dividends === 'boolean' && isLevelSample(v.past.same) && isLevelSample(v.past.all) &&
+      isLevelPath(v.past.sold) && isLevelPath(v.past.held)));
+}
+
+/** GET /api/stocks/market-level: where the S&P 500 and the KOSPI stand, and what followed such month ends. */
+export async function getMarketLevels(): Promise<MarketLevels> {
+  const body = await readStocks('/market-level');
+  if (!isRecord(body) || !isNum(body.averageDays) || !isNum(body.overheat) || !Array.isArray(body.indices) ||
+    !body.indices.every(isMarketLevel)) throw new Error(BAD_SHAPE);
+  return { averageDays: body.averageDays, overheat: body.overheat, indices: body.indices };
 }
 
 const SENTIMENT_SOURCES: readonly SentimentSourceId[] = ['datagokr-options', 'datagokr-index', 'kis', 'fred', 'ecos'];

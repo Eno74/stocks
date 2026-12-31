@@ -142,7 +142,7 @@ func (s *Server) seedDemo(ctx context.Context, up *demoUpstream, now time.Time) 
 		s.seedDemoWeather, s.seedDemoSentiment, s.seedDemoEvents, s.seedDemoDisclosures, s.seedDemoDigests, s.seedDemoInsiders,
 		s.seedDemoSurprises, s.seedDemoInstitutions, s.seedDemoValuations,
 		s.seedDemoConsensus, s.seedDemoFundamentals, s.seedDemoFlows, s.seedDemoNews, s.seedDemoMorning, s.seedDemoMarketEvents,
-		s.seedDemoMarketFlows,
+		s.seedDemoMarketFlows, s.seedDemoLevels,
 	} {
 		if err := seed(ctx, seoul); err != nil {
 			return err
@@ -1010,6 +1010,32 @@ func (s *Server) seedDemoMarketFlows(ctx context.Context, now time.Time) error {
 		}
 	}
 	return s.marketFlows.store(ctx, points, now)
+}
+
+// seedDemoLevels stores made-up long index histories as the Yahoo collector would (market_level.go): thirty
+// years of one walk per index, and for the S&P 500 the same walk with a steady dividend on top.
+func (s *Server) seedDemoLevels(ctx context.Context, now time.Time) error {
+	c := newYahooCollector(s)
+	days := weekdays(now.AddDate(0, 0, -1), 30*261)
+	for _, x := range levelIndexes {
+		r := demoSeed("level:" + x.code)
+		price, total := 500.0, 500.0
+		bars := map[string][]yahooBar{}
+		for _, d := range days {
+			growth := math.Exp(0.05/261 + r.NormFloat64()*0.011)
+			price *= growth
+			total *= growth * (1 + 0.02/261)
+			for symbol, v := range map[string]float64{x.value: total, x.state: price} {
+				bars[symbol] = append(bars[symbol], yahooBar{date: d, open: v, high: v, low: v, close: v, adjClose: v})
+			}
+		}
+		for _, symbol := range x.symbols() {
+			if err := c.store(ctx, symbol, yahooHistory{bars: bars[symbol]}, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) seedDemoNews(ctx context.Context, now time.Time) error {

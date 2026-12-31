@@ -43,6 +43,8 @@ import {
   useTradingStatus,
 } from '../lib/trading.ts';
 import { Card, CardState } from '../ui/Card.tsx';
+import { getMarketLevels } from './api.ts';
+import { MarketLevelCard } from './MarketLevelCard.tsx';
 import { type AccountRow, accountGroups, accountTotal, sharesText } from './realAccount.ts';
 import { AnalysisLink, StockLink } from './StockLink.tsx';
 import { symbolText, useStockNames } from './stockNames.ts';
@@ -466,11 +468,14 @@ export function useRead<T>(key: string, read: () => Promise<T>, failed: string):
 function StrategyView({ status }: { status: TradingStatus }) {
   // The latest quotes move the curves' last point: read again with each status.
   const loaded = useRead(status.quotesAt ?? status.tradingDay, getTradingPerformance, '성과를 읽지 못했습니다.');
+  // Its history grows once a day; an hourly read picks the evening's up on a page left open.
+  const levels = useRead((status.quotesAt ?? status.tradingDay).slice(0, 13), getMarketLevels, '지수 상태를 읽지 못했습니다.');
   const perf = loaded !== null && 'value' in loaded ? loaded.value : null;
   const names = useStockNames(perf?.benchmark ? [perf.benchmark.symbol] : []);
   const held = perf?.benchmark ? <><StockLink symbol={perf.benchmark.symbol} names={names} /> 보유</> : 'S&P 500 ETF 보유';
   return (
     <Grid rows={[
+      [{ size: 'F', cards: { level: <MarketLevelCard read={levels} /> } }],
       [{ size: 'F', cards: {
         performance: (
           <Card title="성과 비교" meta={perf?.start ? `${perf.start} 시작 · 같은 날 같은 금액의 S&P 500 ETF 보유와 비교` : undefined}>

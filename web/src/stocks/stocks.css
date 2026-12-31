@@ -223,6 +223,11 @@
 .stocks-table th:first-child, .stocks-table td:first-child { padding-left: 0; text-align: left; }
 .stocks-table th:last-child, .stocks-table td:last-child { padding-right: 0; }
 .stocks-table .is-left { text-align: left; }
+.level-table { table-layout: fixed; }
+.level-table :is(th, td) { white-space: normal; }
+.level-table th:first-child { width: 36%; }
+.level-table small { display: block; color: var(--ink2); }
+.level-table + .level-table { margin-top: var(--space-12); }
 .stocks-table thead th { padding-top: 0; border-bottom-color: var(--rule); color: var(--ink2); font-weight: var(--weight-medium); font-size: var(--size-aux); }
 .stocks-table tbody tr { cursor: pointer; }
 .stocks-table tbody tr:hover { background: var(--well); }
@@ -234,6 +239,9 @@
 .stocks-table.stocks-reaction-table tbody tr { cursor: default; }
 .stocks-table.stocks-reaction-table tbody tr:hover { background: none; }
 .stocks-table.stocks-reaction-table tbody th { font-weight: 400; }
+.stocks-table.level-table tbody tr { cursor: default; }
+.stocks-table.level-table tbody tr:hover { background: none; }
+.stocks-table.level-table tbody th { font-weight: 400; }
 .stocks-reaction-body { display: grid; gap: 10px; }
 .stocks-reaction-note { display: block; color: var(--ink2); font-size: 11px; }
 .stocks-options-body { display: grid; gap: 10px; }
@@ -1758,6 +1766,16 @@ textarea.stocks-thesis-input { resize: vertical; line-height: 1.4; }
 .trading-stats { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .trading-stats dd { font-variant-numeric: tabular-nums; }
 .trading-foot { margin: var(--space-10) 0 0; }
+
+/* 지금 지수 상태: each index's state now and, right under it, what followed the same state in the past. */
+.level-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--space-24) var(--space-36); }
+.level-index { min-width: 0; }
+.level-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-10); }
+.level-head h3 { margin: 0; font-size: var(--size-body); font-weight: var(--weight-semibold); }
+.level-state { font-size: 20px; font-weight: var(--weight-bold); }
+.level-now { margin: var(--space-4) 0 var(--space-12); color: var(--ink2); font-size: var(--size-table); font-variant-numeric: tabular-nums; }
+.level-rules { padding-inline-start: var(--space-16); }
+.level-verdict { margin: var(--space-10) 0 0; font-size: var(--size-table); }
 .stocks-table.trading-table tbody tr, .stocks-table.trading-table tbody tr:hover { cursor: default; background: none; }
 .stocks-table.trading-table tbody th { font-weight: var(--weight-medium); white-space: nowrap; }
 

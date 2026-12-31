@@ -471,8 +471,13 @@ func TestYahooRefusalIsSkipped(t *testing.T) {
 	now := time.Date(2026, 11, 17, 21, 0, 0, 0, newYork)
 	c.collect(ctx, "US", now)
 	c.collect(ctx, "US", now.Add(time.Hour))
-	if calls := f.takeCalls(); len(calls) != 2 {
-		t.Fatalf("calls = %+v, want one per run", calls)
+	// One stock per run, and after the theses the first index history of the market level.
+	var asked []string
+	for _, call := range f.takeCalls() {
+		asked = append(asked, call.symbol)
+	}
+	if got := strings.Join(asked, " "); got != "Z9KP ^GSPC Z9KP ^GSPC" {
+		t.Fatalf("calls = %s, want one stock and one index per run", got)
 	}
 	if n := strings.Count(logs.String(), "skipped until Yahoo answers again"); n != 1 || !strings.Contains(logs.String(), "status 429") {
 		t.Fatalf("refusal logged %d times:\n%s", n, logs)

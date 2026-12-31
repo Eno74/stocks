@@ -101,7 +101,9 @@ CREATE TABLE IF NOT EXISTS stock_daily_candles (
 -- theses and those the paper trading sleeves read (their total returns), in our (Toss) form. date:
 -- market-local 'YYYY-MM-DD', back to 20 years. close is adjusted for splits, adj_close for splits and
 -- dividends; a symbol whose newest stored bar stops matching Yahoo is
--- replaced whole, with its splits and dividends. Rows of symbols no longer collected are pruned.
+-- replaced whole, with its splits and dividends. Rows of symbols no longer collected are pruned. The indices
+-- behind the market level card (market_level.go) are here too, under Yahoo's symbols: '^GSPC', '^SP500TR'
+-- and '^KS11', back to 1987 where Yahoo has them.
 CREATE TABLE IF NOT EXISTS stock_yahoo_candles (
   symbol    TEXT NOT NULL,
   date      TEXT NOT NULL,
