@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,8 +38,13 @@ func newReviewServer(t *testing.T, key string) *server {
 		t.Fatal(err)
 	}
 	j := trading.Stocks{Max: 5, MinGrade: 1, VetoDays: 30, Pool: &trading.UniverseRule{Size: 1}}
-	s.trading.Universe = trading.NewSelector(db, j, trading.PoolSource{}, nil, nil)
-	s.trading.Questions = trading.NewQuestions(db, nil, nil)
+	if _, err := db.Exec(`INSERT INTO trading_review_requests (week, candidates, due)
+		SELECT week, '[{"symbol":"A000001"}]', review_due FROM trading_universe_runs`); err != nil {
+		t.Fatal(err)
+	}
+	hook := &trading.ReviewHook{URL: "https://example.com", Key: key}
+	s.trading.Universe = trading.NewSelector(db, j, trading.PoolSource{}, hook, nil)
+	s.trading.Questions = trading.NewQuestions(db, hook, nil)
 	return s
 }
 
@@ -55,6 +61,61 @@ func reviewPost(h http.Handler, path, body, authorization string, tunnel bool) *
 	return rec
 }
 
+func TestReviewHookProtocol(t *testing.T) {
+	t.Setenv("STOCKS_TRADING_REVIEW_KEY", testReviewKey)
+	const target = "https://example.com/notify"
+	for _, prefix := range []string{"", "lookup+"} {
+		t.Setenv("STOCKS_TRADING_REVIEW_WEBHOOK", prefix+target)
+		hook := reviewHook(testOrigin)
+		if hook == nil || hook.URL != target || hook.Lookup != (prefix != "") {
+			t.Fatalf("wrong protocol for prefix %q", prefix)
+		}
+	}
+	for _, bad := range []string{"lookup+http://example.com", "invalid+" + target, "lookup+"} {
+		t.Setenv("STOCKS_TRADING_REVIEW_WEBHOOK", bad)
+		if reviewHook(testOrigin) != nil {
+			t.Fatal("invalid setting fell back to inline")
+		}
+	}
+}
+
+func TestReviewLookupBearer(t *testing.T) {
+	s, db := newTestServer(t, "")
+	var err error
+	s.auth, err = auth.New(db, auth.Config{PublicURL: testOrigin, Login: testLogin, Account: "a@example.com",
+		SummaryToken: testSummaryToken, ReviewKey: testReviewKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan string, 1)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sent <- string(body)
+	}))
+	defer webhook.Close()
+	hook := &trading.ReviewHook{URL: webhook.URL, Key: testReviewKey, Lookup: true}
+	s.trading.Questions = trading.NewQuestions(db, hook, nil)
+	if got := s.trading.Questions.Ask(context.Background(), "ABC first question"); !strings.Contains(got, "거래 채널") {
+		t.Fatal(got)
+	}
+	notice := <-sent
+	h := s.routes()
+	for _, key := range []string{"", "Bearer " + testSummaryToken} {
+		expect(t, reviewPost(h, auth.ReviewRequestPath, notice, key, false), 401)
+	}
+	expect(t, do(h, "POST", auth.ReviewRequestPath, notice, testLogin, csrfOf(t, h)), 401)
+	token := "Bearer " + testReviewKey
+	got := reviewPost(h, auth.ReviewRequestPath, notice, token, false)
+	if got.Code != 200 || got.Header().Get("Cache-Control") != "no-store" || !strings.Contains(got.Body.String(), `"question":"first question"`) {
+		t.Fatalf("lookup: %d %s", got.Code, got.Body)
+	}
+	answer := strings.TrimSuffix(notice, "}") + `,"id":1,"answer":"ok"}`
+	expect(t, reviewPost(h, auth.AnswerPath, answer, "", false), 401)
+	expect(t, reviewPost(h, auth.AnswerPath, answer, token, false), 204)
+	expect(t, reviewPost(h, auth.ReviewRequestPath, notice, token, false), 404)
+	expect(t, reviewPost(h, auth.AnswerPath, answer, token, false), 409)
+}
+
 // The reviewer's routes open with the review key alone on the tailnet socket, from a client that is no
 // page; the local port does not serve them, and nothing else opens with the key.
 func TestReviewRoutesNeedTheReviewKey(t *testing.T) {
@@ -64,17 +125,21 @@ func TestReviewRoutesNeedTheReviewKey(t *testing.T) {
 	h := s.routes()
 	for name, authorization := range map[string]string{"no key": "", "wrong key": "Bearer " + strings.Repeat("x", 40),
 		"summary token": "Bearer " + testSummaryToken, "login": "Bearer " + testLogin} {
-		if rec := reviewPost(h, auth.ReviewPath, body, authorization, false); rec.Code != http.StatusUnauthorized ||
-			rec.Header().Get("Cache-Control") != "no-store" {
-			t.Errorf("%s = %d", name, rec.Code)
+		for _, path := range []string{auth.ReviewRequestPath, auth.ReviewPath, auth.AnswerPath} {
+			if rec := reviewPost(h, path, body, authorization, false); rec.Code != http.StatusUnauthorized ||
+				rec.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s %s = %d", name, path, rec.Code)
+			}
 		}
 	}
 	if rec := reviewPost(h, auth.AnswerPath, `{"id":7,"answer":"x"}`, "Bearer "+testReviewKey, false); rec.Code != http.StatusBadRequest {
 		t.Errorf("an answer to no question = %d %s", rec.Code, rec.Body.String())
 	}
 	for _, tunnel := range []bool{false, true} {
-		if rec := reviewPost(s.localRoutes(), auth.ReviewPath, body, "Bearer "+testReviewKey, tunnel); rec.Code != http.StatusNotFound {
-			t.Fatalf("on the local port (tunnel %v) = %d", tunnel, rec.Code)
+		for _, path := range []string{auth.ReviewRequestPath, auth.ReviewPath, auth.AnswerPath} {
+			if rec := reviewPost(s.localRoutes(), path, body, "Bearer "+testReviewKey, tunnel); rec.Code != http.StatusNotFound {
+				t.Fatalf("%s on the local port (tunnel %v) = %d", path, tunnel, rec.Code)
+			}
 		}
 	}
 	rec := reviewPost(h, auth.ReviewPath, body, "Bearer "+testReviewKey, false)

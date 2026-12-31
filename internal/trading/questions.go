@@ -3,7 +3,6 @@ package trading
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -57,9 +56,10 @@ func (q *Questions) Ask(ctx context.Context, text string) string {
 	if q == nil || !q.hook.on() {
 		return "평가자(STOCKS_TRADING_REVIEW_WEBHOOK, STOCKS_TRADING_REVIEW_KEY)가 설정되지 않아 질문을 넘기지 못했습니다."
 	}
+	now := q.now()
 	var id int64
 	if err := q.db.QueryRowContext(ctx, `INSERT INTO trading_questions (symbol, question, asked_at) VALUES (?, ?, ?) RETURNING id`,
-		symbol, question, q.now().UnixMilli()).Scan(&id); err != nil {
+		symbol, question, now.UnixMilli()).Scan(&id); err != nil {
 		log.Printf("trading: question: %v", err)
 		return "질문을 저장하지 못했습니다."
 	}
@@ -67,11 +67,7 @@ func (q *Questions) Ask(ctx context.Context, text string) string {
 	if q.hook.Link != "" {
 		req.AnswerURL = strings.TrimSuffix(q.hook.Link, "/") + AnswerRoute
 	}
-	body, err := json.Marshal(req)
-	if err == nil {
-		err = q.hook.post(ctx, body)
-	}
-	if err != nil {
+	if err := q.hook.issue(ctx, q.db, req, now); err != nil {
 		log.Printf("trading: question %d: %v", id, err)
 		return fmt.Sprintf("질문 #%d을 평가자에게 넘기지 못했습니다.", id)
 	}
@@ -96,32 +92,43 @@ func cleanAnswer(text string) (string, bool) {
 	return text, text != ""
 }
 
-// Answer records the reviewer's answer to question id at at and posts it with the question to the
-// trading channel. An unknown question or an empty answer is ErrUniverse, a second answer ErrAnswered.
-func (q *Questions) Answer(ctx context.Context, id int64, answer string, at time.Time) error {
+// Answer records and posts the first answer to the issued question only.
+func (q *Questions) Answer(ctx context.Context, requestID string, id int64, answer string) error {
+	if !q.hook.accepts(requestID) {
+		return ErrUniverse
+	}
 	answer, ok := cleanAnswer(answer)
 	if !ok {
 		return fmt.Errorf("%w: an answer is required", ErrUniverse)
 	}
+	q.hook.waitForIssue()
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	at := q.now()
 	var symbol, question string
 	var answered sql.NullInt64
-	err := q.db.QueryRowContext(ctx, `SELECT symbol, question, answered_at FROM trading_questions WHERE id = ?`, id).
+	err = tx.QueryRowContext(ctx, `SELECT q.symbol, q.question, q.answered_at FROM trading_questions q
+		JOIN trading_review_requests r ON r.question_id = q.id
+		WHERE q.id = ? AND r.request_id IS NULLIF(?, '') AND r.due > ?`, id, requestID, at.UnixMilli()).
 		Scan(&symbol, &question, &answered)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: no question %d", ErrUniverse, id)
+		return ErrUniverse
 	}
 	if err != nil {
 		return err
 	}
-	res, err := q.db.ExecContext(ctx, `UPDATE trading_questions SET answer = ?, answered_at = ? WHERE id = ? AND answered_at IS NULL`,
-		answer, at.UnixMilli(), id)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 || answered.Valid {
+	if answered.Valid {
 		return ErrAnswered
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE trading_questions SET answer = ?, answered_at = ? WHERE id = ?`,
+		answer, at.UnixMilli(), id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	q.alerts.send(fmt.Sprintf("질문 #%d %s", id, stockMark(symbol)), "**질문** "+question+"\n**답** "+answer, colorResume, at, false)
 	return nil

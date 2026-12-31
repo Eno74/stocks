@@ -55,7 +55,7 @@ type Config struct {
 	// SummaryToken is the bearer token of GET /api/summary, shared with the dashboard server.
 	// Empty or shorter than summaryTokenMin: that route is off.
 	SummaryToken string
-	// ReviewKey is the bearer key of the outside reviewer's routes (ReviewPath, AnswerPath), which also
+	// ReviewKey is the bearer key of the outside reviewer's lookup and reply routes, which also
 	// signs the review webhook's posts. Empty or shorter than summaryTokenMin: those routes are off.
 	ReviewKey string
 	// DiscordPublicKey is the public key (hex) of the stocks bot's Discord application, which signs the

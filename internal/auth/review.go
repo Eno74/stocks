@@ -10,14 +10,15 @@ const (
 	// ReviewPath is where the outside reviewer posts its verdicts on a week's candidates of the
 	// auto-trading stocks sleeve, AnswerPath its answers to the owner's Discord questions
 	// (docs/trading.md 9 '평가 거부권').
-	ReviewPath = "/api/trading/universe/reviews"
-	AnswerPath = "/api/trading/answers"
+	ReviewPath        = "/api/trading/universe/reviews"
+	AnswerPath        = "/api/trading/answers"
+	ReviewRequestPath = "/api/trading/review-request"
 )
 
 // ReviewEnabled reports whether a usable review key is configured.
 func (s *Server) ReviewEnabled() bool { return s.review != nil }
 
-// Reviewer guards the outside reviewer's routes (ReviewPath, AnswerPath) with the review key instead of
+// Reviewer guards the outside reviewer's lookup and reply routes with the review key instead of
 // a tailnet login, as Summary guards the summary with its token: `Authorization: Bearer <key>`,
 // compared by SHA-256 in constant time, 503 without a usable key (shorter than summaryTokenMin or
 // unset), limit requests per window (429 beyond, counted before the key check) and 401 for a missing or
@@ -29,4 +30,6 @@ func (s *Server) Reviewer(limit *ratelimit.Limiter, h http.HandlerFunc) http.Han
 }
 
 // isReviewPath reports whether path is one of the outside reviewer's routes.
-func isReviewPath(path string) bool { return path == ReviewPath || path == AnswerPath }
+func isReviewPath(path string) bool {
+	return path == ReviewPath || path == AnswerPath || path == ReviewRequestPath
+}

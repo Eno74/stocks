@@ -208,24 +208,24 @@ func TestSelectorReview(t *testing.T) {
 		t.Fatalf("view while the review is open = %+v", v)
 	}
 	ctx := context.Background()
-	if _, _, err := r.s.Review(ctx, "2026-12-21", []ReviewInput{{"A000003", verdictHold, "no"}}, r.clock); !errors.Is(err, ErrUniverse) {
+	if _, _, err := r.s.Review(ctx, "", "2026-12-21", []ReviewInput{{"A000003", verdictHold, "no"}}); !errors.Is(err, ErrUniverse) {
 		t.Fatalf("a stock out of the week: %v", err)
 	}
-	if _, _, err := r.s.Review(ctx, "2026-12-21", []ReviewInput{{"A000001", "veto", "no"}}, r.clock); !errors.Is(err, ErrUniverse) {
+	if _, _, err := r.s.Review(ctx, "", "2026-12-21", []ReviewInput{{"A000001", "veto", "no"}}); !errors.Is(err, ErrUniverse) {
 		t.Fatalf("a verdict that is not pass or hold: %v", err)
 	}
-	n, closed, err := r.s.Review(ctx, "2026-12-21", []ReviewInput{{"A000002", verdictHold, " 유상증자\n검토 "}}, r.clock)
+	n, closed, err := r.s.Review(ctx, "", "2026-12-21", []ReviewInput{{"A000002", verdictHold, " 유상증자\n검토 "}})
 	if err != nil || n != 1 || closed {
 		t.Fatalf("first verdict: %d %v %v", n, closed, err)
 	}
-	if n, closed, err = r.s.Review(ctx, "2026-12-21", []ReviewInput{{"A000001", verdictPass, "ok"}}, r.clock); err != nil || n != 1 || !closed {
+	if n, closed, err = r.s.Review(ctx, "", "2026-12-21", []ReviewInput{{"A000001", verdictPass, "ok"}}); err != nil || n != 1 || !closed {
 		t.Fatalf("last verdict: %d %v %v", n, closed, err)
 	}
 	v := r.view()
 	if v.Week != "2026-12-21" || !reflect.DeepEqual(v.Picks, []string{"A000001", "A000002"}) || v.Holds["A000002"] != "유상증자 검토" {
 		t.Fatalf("view after the review = %+v", v)
 	}
-	if _, _, err := r.s.Review(ctx, "2026-12-21", []ReviewInput{{"A000001", verdictHold, "late"}}, r.clock); !errors.Is(err, ErrReviewClosed) {
+	if _, _, err := r.s.Review(ctx, "", "2026-12-21", []ReviewInput{{"A000001", verdictHold, "late"}}); !errors.Is(err, ErrReviewClosed) {
 		t.Fatalf("a verdict after the close: %v", err)
 	}
 	// The next week is asked again; without verdicts its pick takes effect an hour later.
@@ -260,7 +260,7 @@ func TestSelectorWithoutReview(t *testing.T) {
 	if v := r.view(); v.Week != "2026-12-21" || len(v.Picks) != 2 || len(r.sent) != 1 {
 		t.Fatalf("a failed webhook: %+v, %d calls", v, len(r.sent))
 	}
-	if _, _, err := r.s.Review(context.Background(), "2026-12-21", []ReviewInput{{"A000001", verdictHold, "x"}}, r.clock); !errors.Is(err, ErrReviewClosed) {
+	if _, _, err := r.s.Review(context.Background(), "", "2026-12-21", []ReviewInput{{"A000001", verdictHold, "x"}}); !errors.Is(err, ErrReviewClosed) {
 		t.Fatalf("a review nobody asked for: %v", err)
 	}
 	// The same week is picked once.
@@ -363,16 +363,16 @@ func TestQuestions(t *testing.T) {
 		req.Question != "다음 분기 실적에서 볼 것은?" || req.AnswerURL != "https://stocks.example.ts.net"+AnswerRoute {
 		t.Fatalf("webhook body = %s (%v)", r.sent[len(r.sent)-1], err)
 	}
-	if err := q.Answer(ctx, 2, "x", r.clock); !errors.Is(err, ErrUniverse) {
+	if err := q.Answer(ctx, "", 2, "x"); !errors.Is(err, ErrUniverse) {
 		t.Fatalf("an unknown question: %v", err)
 	}
-	if err := q.Answer(ctx, 1, " \n", r.clock); !errors.Is(err, ErrUniverse) {
+	if err := q.Answer(ctx, "", 1, " \n"); !errors.Is(err, ErrUniverse) {
 		t.Fatalf("an empty answer: %v", err)
 	}
-	if err := q.Answer(ctx, 1, "매출 총이익률", r.clock); err != nil {
+	if err := q.Answer(ctx, "", 1, "매출 총이익률"); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Answer(ctx, 1, "again", r.clock); !errors.Is(err, ErrAnswered) {
+	if err := q.Answer(ctx, "", 1, "again"); !errors.Is(err, ErrAnswered) {
 		t.Fatalf("a second answer: %v", err)
 	}
 	if got := NewQuestions(r.db, nil, nil).Ask(ctx, "NVDA 질문"); !strings.Contains(got, "STOCKS_TRADING_REVIEW_WEBHOOK") {
