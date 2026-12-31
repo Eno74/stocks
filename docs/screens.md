@@ -163,6 +163,9 @@
     <td align="center" valign="top"><a href="images/trading-books.png"><img src="images/trading-books.png" width="400" alt="장부 A·B 비교: 두 장부와 S&P 500 ETF 보유의 수익률 곡선, 비율 표와 표본 부족 판정, 장부 B의 규칙"></a><br>장부 A·B 비교</td>
     <td align="center" valign="top"><a href="images/trading-orders.webp"><img src="images/trading-orders.webp" width="400" alt="자동투자 주문 내역·로그: 거르기, 판단부터 체결까지의 주문 타임라인, 정지·재개 기록"></a><br>주문 내역·로그</td>
   </tr>
+  <tr>
+    <td align="center" valign="top" colspan="2"><a href="images/market-level.png"><img src="images/market-level.png" width="800" alt="지금 지수 상태: S&P 500과 코스피의 상태, 과거 같은 상태 뒤 1년과 전체 평균, 그때마다 팔고 현금으로 있은 경우와 계속 보유의 비교"></a><br>전략 맨 위의 지금 지수 상태(지어낸 지수)</td>
+  </tr>
 </table>
 
 ## 주간 회고
