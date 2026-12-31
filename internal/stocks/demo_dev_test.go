@@ -118,6 +118,13 @@ func TestDemoFillsEveryCard(t *testing.T) {
 	if get("/api/stocks/market-weather", &weather); weather.Status != "ok" || len(weather.Signals) != 4 || weather.Signals[0].Value == nil {
 		t.Errorf("weather = %+v", weather)
 	}
+	var levels MarketLevels
+	get("/api/stocks/market-level", &levels)
+	for _, l := range levels.Indices {
+		if l.State == nil || l.PastStatus != "ok" || l.Past == nil || l.Past.Same.Months == 0 {
+			t.Errorf("market level %+v", l)
+		}
+	}
 	var sentiment MarketSentiment
 	if get("/api/stocks/sentiment", &sentiment); len(sentiment.Indicators) < 7 {
 		t.Errorf("sentiment indicators = %d", len(sentiment.Indicators))

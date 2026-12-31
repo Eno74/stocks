@@ -224,6 +224,7 @@ func (s *Server) Register(mux *http.ServeMux, authed func(func(http.ResponseWrit
 	mux.HandleFunc("GET /api/stocks/flows", stocksAuthed(s.getStockFlows))
 	mux.HandleFunc("GET /api/stocks/etf-premium", stocksAuthed(s.getETFPremium))
 	mux.HandleFunc("GET /api/stocks/market-weather", stocksAuthed(s.getMarketWeather))
+	mux.HandleFunc("GET /api/stocks/market-level", stocksAuthed(s.getMarketLevel))
 	mux.HandleFunc("GET /api/stocks/sentiment", stocksAuthed(s.getMarketSentiment))
 	mux.HandleFunc("GET /api/stocks/market-flows", stocksAuthed(s.getMarketFlows))
 	mux.HandleFunc("GET /api/stocks/news", stocksAuthed(s.getStockNews))

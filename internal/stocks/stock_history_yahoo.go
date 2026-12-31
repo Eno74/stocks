@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"stocks/internal/shared"
@@ -25,6 +26,9 @@ import (
 // open thesis of that market its long daily history with Yahoo's adjusted close, and its splits and
 // dividends (stock_yahoo_candles, stock_splits, stock_dividends). The theses read the splits to put a
 // first judgement's anchor on the start price's basis (stock_theses.go).
+//
+// The same collector keeps the long daily history of the indices behind the market level card
+// (market_level.go), under Yahoo's own symbols ("^GSPC"), after the theses are judged.
 //
 // Any failure but an unlisted symbol ends the run; it is logged once and not again until a run
 // succeeds. Nothing else waits on Yahoo or breaks with it: the theses are judged as before, without
@@ -80,6 +84,9 @@ type yahooCollector struct {
 	last time.Time // previous chart call
 	// failing is set when a run stopped on a failure, so the next ones stay quiet until one succeeds.
 	failing bool
+
+	levelMu      sync.Mutex      // guards levelFailing
+	levelFailing map[string]bool // market level index code → its last fetch failed
 }
 
 func newYahooCollector(s *Server) *yahooCollector {
@@ -175,13 +182,56 @@ func (c *yahooCollector) syncAll(ctx context.Context, market string, symbols []s
 	return rows, unlisted, nil
 }
 
+// collectLevels syncs the index histories of the market level card for market's indices. A failure is
+// logged once per index until it succeeds; the stored bars stay.
+func (c *yahooCollector) collectLevels(ctx context.Context, market string, now time.Time) {
+	for _, x := range levelIndexes {
+		if x.market != market {
+			continue
+		}
+		var err error
+		for _, symbol := range x.symbols() {
+			if _, err = c.syncFrom(ctx, symbol, symbol, x.loc, levelHistoryStart, now); err != nil {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		c.levelMu.Lock()
+		was := c.levelFailing[x.code]
+		if c.levelFailing == nil {
+			c.levelFailing = map[string]bool{}
+		}
+		c.levelFailing[x.code] = err != nil
+		c.levelMu.Unlock()
+		switch {
+		case err != nil && !was:
+			log.Printf("yahoo index %s: %v; the stored history stays", x.code, err)
+		case err == nil && was:
+			log.Printf("yahoo index %s: answering again", x.code)
+		}
+	}
+}
+
+// levelFailed reports whether the last fetch of code's index history failed.
+func (c *yahooCollector) levelFailed(code string) bool {
+	c.levelMu.Lock()
+	defer c.levelMu.Unlock()
+	return c.levelFailing[code]
+}
+
 // sync appends the settled bars newer than the stored ones and the events around them. A symbol with
 // no rows, whose newest stored bar no longer matches Yahoo (a split or dividend re-adjusted the
 // series, a vanished bar), or whose recent splits are not the stored ones (a split that came after the
 // bars of its day, one corrected or withdrawn), is fetched again whole and replaced. It returns the bars
 // written.
 func (c *yahooCollector) sync(ctx context.Context, symbol, ysym string, now time.Time) (int, error) {
-	loc := stockLocation(symbol)
+	return c.syncFrom(ctx, symbol, ysym, stockLocation(symbol), now.AddDate(-yahooHistoryYears, 0, 0), now)
+}
+
+// syncFrom is sync with the market's zone and the start of a whole fetch.
+func (c *yahooCollector) syncFrom(ctx context.Context, symbol, ysym string, loc *time.Location, start, now time.Time) (int, error) {
 	settled := settledDate(loc, now)
 	var last yahooBar
 	err := c.s.db.QueryRowContext(ctx, `SELECT date, close, adj_close FROM stock_yahoo_candles WHERE symbol = ?
@@ -208,7 +258,7 @@ func (c *yahooCollector) sync(ctx context.Context, symbol, ysym string, now time
 			return len(fresh), c.store(ctx, symbol, yahooHistory{fresh, h.splits, h.dividends}, false)
 		}
 	}
-	h, err := c.fetch(ctx, ysym, now.AddDate(-yahooHistoryYears, 0, 0), now, loc)
+	h, err := c.fetch(ctx, ysym, start, now, loc)
 	if err != nil {
 		return 0, err
 	}
@@ -435,9 +485,13 @@ func (c *yahooCollector) store(ctx context.Context, symbol string, h yahooHistor
 	return tx.Commit()
 }
 
-// prune deletes the rows of symbols that are no history symbol of either market any more.
+// prune deletes the rows of symbols that are no history symbol of either market any more; the index
+// histories of the market level stay.
 func (c *yahooCollector) prune(ctx context.Context) error {
 	var keep []string
+	for _, x := range levelIndexes {
+		keep = append(keep, x.symbols()...)
+	}
 	for _, m := range candleMarkets {
 		symbols, err := c.s.historySymbols(ctx, m.market)
 		if err != nil {

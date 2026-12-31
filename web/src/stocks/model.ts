@@ -251,6 +251,56 @@ export interface MarketWeather {
   signals: MarketWeatherSignal[];
 }
 
+/** An index against its 200-day average: 'hot' over 10% above, 'below' under it, 'normal' between, bounds included. */
+export type MarketLevelState = 'hot' | 'normal' | 'below';
+
+/** Past month ends whose next year is over: `periods` counts those a year or more apart; rates are fractions. */
+export interface LevelSample {
+  months: number;
+  periods: number;
+  mean: number | null;
+  up: number | null;
+}
+
+export interface LevelPath {
+  yearly: number | null;
+  drawdown: number | null;
+}
+
+/** After past month ends: in the state of now (`same`) and all; out of the index in cash after each such month end (`sold`), or always in it. */
+export interface LevelPast {
+  /** First judged month, YYYY-MM; `through` is the newest close of the history. */
+  from: string;
+  through: string;
+  dividends: boolean;
+  same: LevelSample;
+  all: LevelSample;
+  sold: LevelPath;
+  held: LevelPath;
+}
+
+export interface MarketLevel {
+  code: 'SPX' | 'KOSPI';
+  /** The newest stored close; null without one. */
+  date: string | null;
+  /** null while fewer than `averageDays` closes are stored (`days` are). */
+  state: MarketLevelState | null;
+  gap: number | null;
+  yearReturn: number | null;
+  days: number;
+  /** 'pending': no long history stored yet; 'failed': the last fetch failed, the stored one is still served. */
+  pastStatus: 'ok' | 'pending' | 'failed';
+  past: LevelPast | null;
+}
+
+/** GET /api/stocks/market-level: shown only, the trading engine does not read it. Rates are fractions. */
+export interface MarketLevels {
+  averageDays: number;
+  overheat: number;
+  /** S&P 500, then KOSPI. */
+  indices: MarketLevel[];
+}
+
 /** Sources of the auxiliary sentiment indicators (#24), each with its own key and status. */
 export type SentimentSourceId = 'datagokr-options' | 'datagokr-index' | 'kis' | 'fred' | 'ecos';
 
