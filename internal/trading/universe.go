@@ -493,7 +493,7 @@ func (s *Selector) ask(ctx context.Context, week string, now time.Time) error {
 	if !s.hook.on() {
 		return s.close(ctx, week, now)
 	}
-	cands, err := s.reviewCandidates(ctx, week)
+	cands, err := reviewCandidates(ctx, s.db, week)
 	if err != nil {
 		return err
 	}
@@ -513,8 +513,8 @@ func (s *Selector) ask(ctx context.Context, week string, now time.Time) error {
 }
 
 // reviewCandidates are week's picks and the owner's inclusions, by rank and then symbol.
-func (s *Selector) reviewCandidates(ctx context.Context, week string) ([]reviewCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.symbol, p.market, p.rank, p.grade, p.score, p.price_krw, p.turnover_krw, p.picked
+func reviewCandidates(ctx context.Context, db queryer, week string) ([]reviewCandidate, error) {
+	rows, err := db.QueryContext(ctx, `SELECT p.symbol, p.market, p.rank, p.grade, p.score, p.price_krw, p.turnover_krw, p.picked
 		FROM trading_universe_picks p WHERE p.week = ? AND (p.picked = 1 OR p.symbol IN
 		(SELECT symbol FROM trading_universe_overrides WHERE action = 'include'))
 		UNION ALL
@@ -569,7 +569,7 @@ func (s *Selector) announce(ctx context.Context, week string, now time.Time) err
 	if s.alerts == nil {
 		return nil
 	}
-	cands, err := s.reviewCandidates(ctx, week)
+	cands, err := reviewCandidates(ctx, s.db, week)
 	if err != nil {
 		return err
 	}
@@ -783,8 +783,8 @@ type ReviewInput struct {
 	Reason  string `json:"reason"`
 }
 
-// Review checks the immutable scope issued for week. A lookup request needs one complete batch;
-// only the inline recipient can split its verdicts or revise one before the week closes.
+// Review requires one complete batch for the issued lookup snapshot. The inline recipient can
+// split or revise its verdicts; each submission uses the rule's picks and the current inclusions.
 func (s *Selector) Review(ctx context.Context, requestID, week string, in []ReviewInput) (int, bool, error) {
 	if !s.hook.accepts(requestID) {
 		return 0, false, ErrReviewClosed
@@ -797,8 +797,8 @@ func (s *Selector) Review(ctx context.Context, requestID, week string, in []Revi
 	}
 	defer tx.Rollback()
 	at := s.now()
-	var snapshot string
-	err = tx.QueryRowContext(ctx, `SELECT r.candidates FROM trading_review_requests r
+	var snapshot []byte
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN r.request_id IS NOT NULL THEN r.candidates END FROM trading_review_requests r
 		JOIN trading_universe_runs u ON u.week = r.week AND u.review_due = r.due
 		WHERE r.week = ? AND r.request_id IS NULLIF(?, '') AND u.closed_at IS NULL AND r.due > ?`,
 		week, requestID, at.UnixMilli()).Scan(&snapshot)
@@ -809,10 +809,15 @@ func (s *Selector) Review(ctx context.Context, requestID, week string, in []Revi
 		return 0, false, err
 	}
 	var cands []reviewCandidate
-	if err := json.Unmarshal([]byte(snapshot), &cands); err != nil {
+	if s.hook.Lookup {
+		err = json.Unmarshal(snapshot, &cands)
+	} else {
+		cands, err = reviewCandidates(ctx, tx, week)
+	}
+	if err != nil {
 		return 0, false, err
 	}
-	known := map[string]bool{}
+	known := make(map[string]bool, len(cands))
 	for _, c := range cands {
 		known[c.Symbol] = true
 	}
@@ -823,7 +828,9 @@ func (s *Selector) Review(ctx context.Context, requestID, week string, in []Revi
 		if !known[r.Symbol] {
 			return 0, false, fmt.Errorf("%w: unknown or repeated candidate", ErrUniverse)
 		}
-		delete(known, r.Symbol)
+		if s.hook.Lookup {
+			delete(known, r.Symbol)
+		}
 		if r.Verdict != verdictPass && r.Verdict != verdictHold {
 			return 0, false, fmt.Errorf("%w: verdict must be pass or hold", ErrUniverse)
 		}
@@ -839,14 +846,26 @@ func (s *Selector) Review(ctx context.Context, requestID, week string, in []Revi
 			return 0, false, err
 		}
 	}
-	closed := len(known) == 0
-	if !closed {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM trading_universe_reviews WHERE week = ?`, week).Scan(&n); err != nil {
+	if !s.hook.Lookup {
+		// A prior verdict may be for a stock no longer included. Count coverage, not rows.
+		rows, err := tx.QueryContext(ctx, `SELECT symbol FROM trading_universe_reviews WHERE week = ?`, week)
+		if err != nil {
 			return 0, false, err
 		}
-		closed = n == len(cands)
+		for rows.Next() {
+			var symbol string
+			if err := rows.Scan(&symbol); err != nil {
+				rows.Close()
+				return 0, false, err
+			}
+			delete(known, symbol)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, false, err
+		}
 	}
+	closed := len(known) == 0
 	if closed {
 		if _, err := tx.ExecContext(ctx, `UPDATE trading_universe_runs SET closed_at = ? WHERE week = ?`, at.UnixMilli(), week); err != nil {
 			return 0, false, err

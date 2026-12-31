@@ -149,6 +149,82 @@ func TestReviewRequestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReviewRequestOverrideChanges(t *testing.T) {
+	for _, lookup := range []bool{false, true} {
+		for _, action := range []string{overrideInclude, overrideExclude} {
+			t.Run(fmt.Sprintf("lookup=%t/%s", lookup, action), func(t *testing.T) {
+				r, api := lookupRig(t)
+				r.s.hook.Lookup = lookup
+				ctx := context.Background()
+				const week = "2026-12-21"
+				override := func(action string) {
+					t.Helper()
+					if err := r.s.SetOverride(ctx, "A000003", action, "owner", webActor, r.clock); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if action == overrideExclude {
+					override(overrideInclude)
+				}
+				r.step()
+				prefix := `{"week":"` + week + `","reviews":[`
+				if lookup {
+					prefix = `{"requestId":"` + r.notice(0) + `",` + prefix[1:]
+				}
+				const first = `{"symbol":"A000001","verdict":"pass","reason":"first"}`
+				const second = `{"symbol":"A000002","verdict":"pass","reason":"second"}`
+				const extra = `{"symbol":"A000003","verdict":"hold","reason":"extra"}`
+				const changed = `{"symbol":"A000001","verdict":"hold","reason":"changed"}`
+				const picks = first + "," + second
+				const all = picks + "," + extra
+				submit := func(batch string, code int, closed bool) {
+					t.Helper()
+					body := expectReview(t, api.PostReviews, prefix+batch+`]}`, code)
+					if code == 200 && !strings.Contains(body, fmt.Sprintf(`"closed":%t`, closed)) {
+						t.Fatalf("submission: %s", body)
+					}
+					var applied bool
+					if err := r.db.QueryRow(`SELECT closed_at IS NOT NULL FROM trading_universe_runs WHERE week = ?`, week).Scan(&applied); err != nil || applied != closed {
+						t.Fatalf("applied = %t, want %t (%v)", applied, closed, err)
+					}
+				}
+				if !lookup && action == overrideExclude {
+					submit(extra, 200, false)
+				}
+				override(action)
+				switch {
+				case lookup && action == overrideInclude:
+					submit(all, 400, false)
+					submit(picks, 200, true)
+				case lookup && action == overrideExclude:
+					submit(picks, 400, false)
+					submit(all, 200, true)
+				case action == overrideInclude:
+					submit(picks, 200, false)
+					submit(changed, 200, false)
+					submit(extra, 200, true)
+				default:
+					submit(strings.Replace(extra, `"extra"`, `"rejected"`, 1), 400, false)
+					// The old verdict for A000003 cannot substitute for A000002.
+					submit(first, 200, false)
+					submit(changed+","+second, 200, true)
+				}
+				reviews, err := r.s.reviews(ctx, week)
+				if err != nil || reviews["A000002"].Reason != "second" {
+					t.Fatalf("stored reviews: %+v (%v)", reviews, err)
+				}
+				if lookup && reviews["A000001"].Reason != "first" || !lookup && reviews["A000001"].Reason != "changed" {
+					t.Fatalf("first verdict: %+v", reviews["A000001"])
+				}
+				wantExtra := !lookup || action == overrideExclude
+				if v, ok := reviews["A000003"]; ok != wantExtra || ok && v.Reason != "extra" {
+					t.Fatalf("extra verdict: %+v (present %t)", v, ok)
+				}
+			})
+		}
+	}
+}
+
 func TestReviewRequestDeadlineAndFailedDelivery(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed=%t", fail), func(t *testing.T) {
