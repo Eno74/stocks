@@ -34,6 +34,7 @@ func wonPer(currency string, usdkrw float64) float64 {
 
 // fill is one fill of an order: quantity shares at price in its currency, booked at fx won per unit.
 type fill struct {
+	eventID          int64 // the event that raised the cumulative fill, 0 outside the ledger
 	intentID         int64 // the ledger's intent, 0 for the paper broker's own record
 	sleeve           string
 	symbol, currency string
@@ -82,6 +83,7 @@ type positions struct {
 	// spilled are the shares the bot's orders of this sleeve sold beyond its own, and beyond, by symbol, the ones
 	// of them no sleeve held (spill), beyondAt when the latest of those were booked.
 	spilled  float64
+	covered  map[int64]float64 // event → spill covered entirely by other sleeves, not an oversale of the account
 	beyond   map[string]float64
 	beyondAt map[string]time.Time
 }
@@ -162,6 +164,11 @@ func spill(books map[string]*positions, f fill) float64 {
 		}
 		own.beyond[f.symbol] += left
 		own.beyondAt[f.symbol] = f.at
+	} else if f.eventID != 0 {
+		if own.covered == nil {
+			own.covered = map[int64]float64{}
+		}
+		own.covered[f.eventID] = over
 	}
 	return over
 }

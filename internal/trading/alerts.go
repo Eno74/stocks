@@ -395,6 +395,13 @@ func (a *Alerts) stopUnplaced(s Stop, now time.Time) {
 		"처음 보낸 때부터 30분 뒤 다시 겁니다.", colorReject, now, false)
 }
 
+// stopSpill alerts only the part of a stop fill taken from other sleeves of the bot.
+func (a *Alerts) stopSpill(key sleeveSymbol, shares float64, now time.Time) {
+	a.send("증권사 손절로 다른 묶음 주식까지 매도", fmt.Sprintf("**%s** · 묶음 %s\n이 묶음의 손절로 다른 묶음이 보유한 %s도 팔렸습니다. "+
+		"봇 전체 보유량을 넘지 않아 이 사유로는 거래를 정지하지 않았습니다. 매도 내역과 묶음별 잔여 수량을 확인하세요.",
+		stockMark(key.symbol), key.sleeve, sharesText(shares)), colorReject, now, false)
+}
+
 // oversold alerts that the bot sold shares more of symbol than it held: a stop that came late sold too.
 func (a *Alerts) oversold(symbol string, shares float64, now time.Time) {
 	a.send("봇이 가진 것보다 많이 팔림", fmt.Sprintf("**%s** %s\n뒤늦게 걸린 증권사 손절과 다른 매도가 함께 체결돼, 봇의 것이 아닌 주식까지 이만큼 팔렸습니다. "+

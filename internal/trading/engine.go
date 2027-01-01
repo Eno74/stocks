@@ -277,6 +277,7 @@ type Engine struct {
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
 	named     map[string]string       // the orders the broker's stops named at the last read, by the stop
 	oversold  map[string]float64      // the shares of a symbol sold beyond the bot's that were told (tellOversold)
+	stopFills map[int64]sleeveSymbol  // newly booked stop events awaiting the next spill check
 	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
 
 	// The account's dollars (cash.go).
@@ -1332,8 +1333,17 @@ func (e *Engine) settle(ctx context.Context, now time.Time, in Intent, st OrderS
 // event appends ev to in at now and logs the intent's id and the event's kind (and error code).
 func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.Time) error {
 	ev.IntentID, ev.At = in.ID, now
-	if _, err := e.ledger.AppendEvent(ctx, ev); err != nil {
+	id, err := e.ledger.AppendEvent(ctx, ev)
+	if err != nil {
 		return err
+	}
+	// A cancellation can report a last fill, or just repeat the previous cumulative quantity.
+	// Only the event that added shares will be in the replay, even across a restart.
+	if ev.FilledQuantity > 0 && in.Side == SideSell && in.SignalID == 0 && e.cfg.Alerts != nil && e.stopper() != nil && stopOf(in) != nil {
+		if e.stopFills == nil {
+			e.stopFills = map[int64]sleeveSymbol{}
+		}
+		e.stopFills[id] = sleeveSymbol{in.Sleeve, in.Symbol}
 	}
 	switch {
 	case ev.ErrorCode != "":
