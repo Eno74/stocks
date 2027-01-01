@@ -19,7 +19,7 @@ import (
 	"stocks/internal/trading"
 )
 
-// The bot's way to the doubts whether a symbol split (docs/trading.md 8 '봇의 분할 조사'): `server split` asks
+// The owner's way to the doubts whether a symbol split (docs/trading.md 8 '봇의 분할 조사'): `server split` asks
 // the running server over a Unix socket of its own (STOCKS_SPLIT_SOCKET), which only the account the server
 // runs as can open, on the same machine. The socket answers the two requests of trading.API.SplitRoutes and
 // nothing else; no other address of the server answers them.
@@ -31,13 +31,15 @@ const splitSocketEnv = "STOCKS_SPLIT_SOCKET"
 const splitCommandTimeout = 60 * time.Second
 
 const splitUsage = `usage: server split list
+       server split watch
        server split release -symbol S -doubt D -reason "..." -evidence URL [-evidence URL ...]
 
 list     the symbols whose orders wait because they may have split, as JSON
+watch    read-only changes as JSON lines; only this output may go to the bot
 release  says that the doubt D of S (the "doubt" of list) is no split; prints what was released
 
-The answer is JSON on stdout. It exits with 1, and prints {"error": ..., "status": ...}, when the
-server refuses or does not answer, and with 2 when the command line is wrong.`
+list and release exit with 1 and print {"error": ..., "status": ...} on failure. watch keeps polling
+after a failed query. All exit with 2 when the command line is wrong.`
 
 // listenSplits listens on the socket at path for SplitRoutes; page is the page's socket.
 func listenSplits(path, page string) (net.Listener, error) {
@@ -93,6 +95,29 @@ type links []string
 func (l *links) String() string     { return strings.Join(*l, " ") }
 func (l *links) Set(v string) error { *l = append(*l, v); return nil }
 
+// splitClient reaches only the configured Unix socket. Even a redirect to a
+// different path on that very socket is not part of the command.
+func splitClient(socket string) *http.Client {
+	return &http.Client{
+		Timeout:       splitCommandTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				c, err := d.DialContext(ctx, "unix", socket)
+				if err != nil {
+					return nil, err
+				}
+				if uid, err := peerUID(c); err != nil || uid != os.Getuid() {
+					_ = c.Close()
+					return nil, errors.New("not the server's account")
+				}
+				return c, nil
+			},
+		},
+	}
+}
+
 // runSplit is `server split`; it returns the exit code.
 func runSplit(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
@@ -105,7 +130,7 @@ func runSplit(args []string, stdout, stderr io.Writer) int {
 	method, path := http.MethodGet, "/splits"
 	var body io.Reader
 	switch args[0] {
-	case "list":
+	case "list", "watch":
 		if len(args) > 1 {
 			return usage()
 		}
@@ -134,13 +159,16 @@ func runSplit(args []string, stdout, stderr io.Writer) int {
 	}
 	socket := os.Getenv(splitSocketEnv)
 	if socket == "" {
+		if args[0] == "watch" {
+			return failSplit(stdout, 0, "unavailable")
+		}
 		return failSplit(stdout, 0, splitSocketEnv+" is empty: run it where the server runs, with its environment")
 	}
-	client := &http.Client{Timeout: splitCommandTimeout, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
-		}}}
+	client := splitClient(socket)
+	defer client.CloseIdleConnections()
+	if args[0] == "watch" {
+		return watchSplits(client, os.Stdin, stdout)
+	}
 	req, err := http.NewRequest(method, "http://splits"+path, body)
 	if err != nil {
 		return failSplit(stdout, 0, err.Error())

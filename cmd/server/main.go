@@ -176,7 +176,7 @@ func main() {
 		}
 		return
 	}
-	// `split` lists or ends the doubts of the running server and exits; it opens no database.
+	// `split` lists, watches or ends the doubts of the running server; it opens no database.
 	if len(os.Args) > 1 && os.Args[1] == "split" {
 		os.Exit(runSplit(os.Args[2:], os.Stdout, os.Stderr))
 	}

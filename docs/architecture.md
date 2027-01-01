@@ -332,7 +332,7 @@ flowchart LR
 | `STOCKS_PUBLIC_URL` | 필수. 브라우저가 접속하는 origin, `tailscale serve` 주소(운영 `https://ser8.<tailnet>.ts.net:10000`). 교차 출처 검사와 디스코드·알림의 링크가 여기서 나온다. `https`만 받고 `http`는 `localhost`·루프백에만 허용한다 |
 | `STOCKS_TAILNET_LOGIN` | 필수. 화면을 열 수 있는 tailnet 로그인 하나(소유자의 tailnet 계정, `Tailscale-User-Login`과 대소문자 무시 비교). 비우면 서버가 뜨지 않는다 |
 | `STOCKS_TAILNET_SOCKET` | 필수(배포 빌드). 화면과 API를 답할 Unix 소켓 경로. `tailscale serve --https=10000 unix:<호스트 경로>`가 여기로 프록시한다. 시작할 때 남은 소켓을 지우고 0600으로 만든다. 디렉터리는 서버 계정만 들어갈 수 있어야 한다(`container-cutover.md` 'tailnet'). 비우면 배포 빌드는 뜨지 않는다 |
-| `STOCKS_SPLIT_SOCKET` | 선택. 봇이 `split list`·`split release`로 도는 서버에 묻는 유닉스 소켓 경로(`trading.md` 8절 '봇의 분할 조사'). 서버와 명령이 같은 값을 읽는다. 시작할 때 0600으로 만들고 서버 계정의 접속만 받는다. 비우거나 자동투자가 꺼져 있으면 열지 않는다. 만들지 못하면 로그만 남기고 서버는 뜬다 |
+| `STOCKS_SPLIT_SOCKET` | 선택. 운영자가 `split list`·`split watch`·`split release`로 도는 서버에 묻는 유닉스 소켓 경로(`trading.md` 8절 '봇의 분할 조사'). 서버와 명령이 같은 값을 읽는다. 시작할 때 0600으로 만들고 서버 계정의 접속만 받는다. 봇에는 소켓이 아니라 `watch`의 출력만 준다. 비우거나 자동투자가 꺼져 있으면 열지 않는다. 만들지 못하면 로그만 남기고 서버는 뜬다 |
 | `STOCKS_OWNER_EMAIL` | 소유자 계정 이메일. tailnet 로그인이 쓰는 계정(`users.email`)이고 계정은 이것 하나다(5절). 앞뒤 공백·대소문자를 무시한다. 비우면 아무도 쓸 수 없고 수집기도 돌지 않는다. SEC EDGAR 요청의 연락처(User-Agent)로도 쓴다. 대시보드의 `DASHBOARD_STOCKS_EMAIL` |
 | `STOCKS_MEMBER_EMAILS` | 읽지 않는다. 구성원 계정을 없앤 뒤(5절) 남은 이름이다. 값이 있으면 서버는 그대로 시작하고 경고 한 줄을 남기며, 그 계정들은 쓰이지 않는다. 환경 파일에서 지워도 된다 |
 | `STOCKS_SUMMARY_TOKEN` | 선택. `GET /api/summary`의 Bearer 토큰(대시보드 `server.env`의 `DASHBOARD_STOCKS_SUMMARY_TOKEN`에 같은 값). 없거나 32자 미만이면 그 경로는 503으로 꺼져 있다. `openssl rand -base64 48`로 만든다(`deploy/switch-over.sh`가 양쪽에 넣는다). 서버는 SHA-256만 메모리에 둔다 |
