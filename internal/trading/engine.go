@@ -1028,11 +1028,15 @@ func (e *Engine) autoHalt(ctx context.Context, now time.Time, t HaltTrigger) err
 		// Only a loosening is refused to the server: the saved state is tighter already.
 		return nil
 	}
+	e.reportAutoHalt(st, action, now)
+	return err
+}
+
+func (e *Engine) reportAutoHalt(st State, action AuditAction, now time.Time) {
 	if action != "" {
-		log.Printf("trading: %s (%s)", t.Halt(), t)
+		log.Printf("trading: %s (%s)", st.Halt, st.Reason)
 		e.cfg.Alerts.haltChanged(st, ActorAuto, action, now)
 	}
-	return err
 }
 
 // mismatched logs and alerts, once until a reconciliation passes, that the broker does not match the
@@ -1244,6 +1248,18 @@ func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw
 			return true, e.send(ctx, now, in)
 		}
 		return true, e.stick(ctx, now, in, "")
+	case StateStuck:
+		// Older builds could persist an unanswered buy without the account halt. Repair it
+		// before reconciliation can admit new orders, never by releasing the symbol.
+		if checked && in.Mode == ModeLive && in.Side == SideBuy && in.BrokerOrderID == "" {
+			resumed, err := e.ledger.resumedAfterStuck(ctx, in.ID)
+			if err != nil {
+				return false, err
+			}
+			if !resumed {
+				return true, e.autoHalt(ctx, now, TriggerUnknownOrder)
+			}
+		}
 	case StateAccepted, StatePartiallyFilled:
 		st, err := e.broker.Order(ctx, in.BrokerOrderID)
 		if errors.Is(err, ErrNoOrder) {
@@ -1280,10 +1296,16 @@ const stuckReplaced = "replaced"
 // is why when the broker took the order ("": its answer was lost). Its symbol takes no other order until then,
 // also while the order a changed one went on as still stands.
 func (e *Engine) stick(ctx context.Context, now time.Time, in Intent, code string) error {
-	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck, ErrorCode: code}, now); err != nil {
+	ev := OrderEvent{IntentID: in.ID, Kind: EventStuck, ErrorCode: code, At: now}
+	st, action, err := e.ledger.stick(ctx, ev)
+	if err != nil {
+		// Abort this check and require another reconciliation before deciding again.
+		e.reconciled.Store(false)
 		return err
 	}
-	return e.autoHalt(ctx, now, TriggerUnknownOrder)
+	e.reportEvent(in, ev)
+	e.reportAutoHalt(st, action, now)
+	return nil
 }
 
 // haltNow reports whether no order may go out right now: the engine is halted, by this very check too,
@@ -1352,6 +1374,11 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 		}
 		e.stopFills[id] = sleeveSymbol{in.Sleeve, in.Symbol}
 	}
+	e.reportEvent(in, ev)
+	return nil
+}
+
+func (e *Engine) reportEvent(in Intent, ev OrderEvent) {
 	switch {
 	case ev.ErrorCode != "":
 		log.Printf("trading: intent %d %s (%s)", in.ID, ev.Kind, ev.ErrorCode)
@@ -1360,13 +1387,12 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 	}
 	switch ev.Kind {
 	case EventFilled, EventPartiallyFilled:
-		e.cfg.Alerts.fill(in, ev, now)
+		e.cfg.Alerts.fill(in, ev, ev.At)
 	case EventRejected:
-		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, now)
+		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, ev.At)
 	case EventStuck:
-		e.cfg.Alerts.stuck(in, ev.ErrorCode == stuckReplaced, now)
+		e.cfg.Alerts.stuck(in, ev.ErrorCode == stuckReplaced, ev.At)
 	}
-	return nil
 }
 
 // send sends in's order with its client order id and appends the answer: accepted with the broker's

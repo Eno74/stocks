@@ -518,7 +518,8 @@ export interface TradingAuditEntry {
   actor: TradingActor;
   action: 'mode' | 'limit' | 'halt' | 'reduce' | 'resume' | 'release';
   /**
-   * mode/halt/reduce/resume: { from, to } states; limit: { sleeve?, key, from, to }; release: { intent, sleeve, symbol, side,
+   * mode/halt/reduce/resume: { from, to } states and, on a live web resume, throughEvent (last order event id);
+   * limit: { sleeve?, key, from, to }; release: { intent, sleeve, symbol, side,
    * currency, quantity, filled, avgPrice?, fx?, brokerOrderId?, ownOrders?, reason }, or of a sale the owner made in the
    * app { handSale: true, symbol, currency, brokerOrderId, soldAt, filled, avgPrice, fx, sleeves, reason }, or
    * of a doubt whether a symbol split that the bot ended { by: 'bot', notSplit: true, doubt, symbol, currency, knownDay, known, price,

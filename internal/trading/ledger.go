@@ -418,10 +418,21 @@ func (l *Ledger) setMode(ctx context.Context, next func(State) (State, bool), ac
 
 // writeState saves book's state next over prev and appends the audit row of the change, inside tx.
 func writeState(ctx context.Context, tx *sql.Tx, book BookID, prev, next State, actor Actor, action AuditAction, at time.Time) error {
+	// A resume and a stuck event can share a millisecond. Record their order under the same
+	// transaction as the resume, so a restart can honor it without reviving an earlier resume.
+	var through *int64
+	if next.Mode == ModeLive && actor.Kind == ActorWeb && action == AuditResume {
+		var last int64
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(id), 0) FROM trade_order_events WHERE book = ?`, book).Scan(&last); err != nil {
+			return err
+		}
+		through = &last
+	}
 	detail, err := json.Marshal(struct {
-		From stateDetail `json:"from"`
-		To   stateDetail `json:"to"`
-	}{stateDetail{prev.Mode, prev.Halt, prev.Reason}, stateDetail{next.Mode, next.Halt, next.Reason}})
+		From         stateDetail `json:"from"`
+		To           stateDetail `json:"to"`
+		ThroughEvent *int64      `json:"throughEvent,omitempty"`
+	}{stateDetail{prev.Mode, prev.Halt, prev.Reason}, stateDetail{next.Mode, next.Halt, next.Reason}, through})
 	if err != nil {
 		return err
 	}

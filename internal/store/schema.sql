@@ -932,6 +932,7 @@ CREATE TABLE IF NOT EXISTS trade_pnl_daily (
 -- token_hash in rows from before the tailnet), 'discord' or 'auto'
 -- (the server, e.g. a loss limit or a reconciliation mismatch). action 'mode', 'limit', 'halt',
 -- 'reduce', 'resume' or 'release' (a stuck symbol cleared). detail: JSON of what changed. Append-only.
+-- A live web resume includes throughEvent, the book's last order event id at resume (0 for none).
 CREATE TABLE IF NOT EXISTS trading_audit (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   at      INTEGER NOT NULL,
