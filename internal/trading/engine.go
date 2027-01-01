@@ -22,8 +22,8 @@ import (
 const (
 	// tradeEvery is how often the engine checks its orders and its strategies.
 	tradeEvery = time.Minute
-	// resubmitWindow is how long an intent whose sending did not settle is sent again with its client
-	// order id. Toss answers a repeated clientOrderId with its first result for 10 minutes and takes one
+	// resubmitWindow bounds retries of eligible intents (never a live buy) and broker stops.
+	// Toss answers a repeated clientOrderId with its first result for 10 minutes and takes one
 	// after them as a new order, so the engine stops 2 minutes short. After it the intent is stuck.
 	resubmitWindow = 8 * time.Minute
 	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
@@ -1224,8 +1224,15 @@ func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkr
 	return agree && len(failed) == 0, errors.Join(failed...)
 }
 
-// followOne settles in with the broker: one whose sending did not settle is sent again with its client
-// order id within resubmitWindow and is stuck after it (which halts: unknown_order); an accepted one
+// mayResubmit excludes live buys even inside the idempotency window: if the first request never
+// reached Toss, repeating it opens a position without a fresh decision. A recovered submitting
+// intent is not a fresh decision either, even if the process stopped before writing the sent event.
+func (e *Engine) mayResubmit(in Intent) bool {
+	return e.mode != ModeLive || in.Side == SideSell
+}
+
+// followOne settles in with the broker: an unanswered order is stuck unless it may be sent again
+// with its client order id within resubmitWindow; an accepted one
 // gets what the broker reports since, its fills booked at the won rate of usdkrw (a dollar fill waits
 // for a rate), and one the owner changed in the app is stuck. It reports false when the broker does not know the order or reports one the ledger
 // cannot follow. With checked (after a start) an intent the broker confirms unchanged gets a reconciled
@@ -1233,7 +1240,7 @@ func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkr
 func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw float64, checked bool) (bool, error) {
 	switch in.State {
 	case StateSubmitting, StateUnknown:
-		if now.Sub(in.CreatedAt) <= resubmitWindow {
+		if e.mayResubmit(in) && now.Sub(in.CreatedAt) <= resubmitWindow {
 			return true, e.send(ctx, now, in)
 		}
 		return true, e.stick(ctx, now, in, "")
@@ -1395,10 +1402,15 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 		return e.event(ctx, in, OrderEvent{Kind: EventRejected, ErrorCode: rejection.Code, RequestID: rejection.RequestID}, now)
 	}
 	log.Printf("trading: intent %d: sending did not settle: %v", in.ID, err)
-	if in.State == StateUnknown {
-		return nil
+	if in.State != StateUnknown {
+		if err := e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now); err != nil {
+			return err
+		}
 	}
-	return e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now)
+	if !e.mayResubmit(in) {
+		return e.stick(ctx, now, in, "")
+	}
+	return nil
 }
 
 // cancelHalted asks the broker to cancel the accepted orders while the saved state is halted

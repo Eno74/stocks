@@ -255,29 +255,213 @@ func TestLiveEngineBooksWhatTossReports(t *testing.T) {
 	}
 }
 
-// An order whose answer is lost is sent again with the same key: Toss answers with the first order, and
-// there is one order. A definite refusal ends the intent with Toss's code and request id.
-func TestLiveEngineSendsAnUnansweredOrderAgainWithItsKey(t *testing.T) {
-	l := newLiveRig(t, core)
-	l.at("2026-12-21 10:00:00")
-	l.quote("A000001", 10_000, time.Second)
-	l.allow()
-	l.step()
-	l.resume()
-	l.fake.LoseAnswers(1)
-	l.step()
-	in := l.intents()[0]
-	if in.State != StateUnknown || l.kinds(in.ID) != "sent,unknown" || len(l.fake.OrderIDs()) != 1 {
-		t.Fatalf("intent = %+v, events %s, orders %v", in, l.kinds(in.ID), l.fake.OrderIDs())
-	}
-	l.at("2026-12-21 10:01:00")
-	l.quote("A000001", 10_000, time.Second)
-	l.step()
-	if in = l.intent(in.ID); in.State != StateAccepted || in.BrokerOrderID != l.fake.OrderIDs()[0] || len(l.fake.OrderIDs()) != 1 ||
-		l.fake.Count("POST", "/api/v1/orders") != 2 || l.state().Halt != HaltActive {
-		t.Fatalf("intent = %+v, orders %v, state %+v", in, l.fake.OrderIDs(), l.state())
-	}
+// Both a failure before placement and a lost answer after placement look like a 500. Neither may
+// cause another buy, even after a restart, a resume, a new trading day or a different sleeve's turn.
+func TestLiveBuyWithoutAnAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		placed bool
+	}{
+		{"not placed", false},
+		{"answer lost", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const symbol = "A000001"
+			l := newLiveRig(t, core, Sleeve{ID: "other", Weight: 0.5, Strategy: hold(symbol, 5)})
+			l.at("2026-12-21 10:00:00")
+			l.quote(symbol, 10_000, time.Second)
+			l.allow()
+			l.step()
+			l.resume()
+			if tc.placed {
+				l.fake.LoseAnswers(1)
+			} else {
+				l.fake.Answer(func(r tosstest.Request) (int, string) {
+					if r.Method == http.MethodPost && r.Path == "/api/v1/orders" {
+						return http.StatusInternalServerError, "internal-error"
+					}
+					return 0, ""
+				})
+			}
+			l.step()
+			l.fake.Answer(nil)
+			in := l.intents()[0]
+			if in.State != StateStuck || l.kinds(in.ID) != "sent,unknown,stuck" || l.state().Halt != HaltHalted ||
+				l.state().Reason != string(TriggerUnknownOrder) || (len(l.fake.OrderIDs()) == 1) != tc.placed {
+				t.Fatalf("intent = %+v, state %+v, events %s, orders %v", in, l.state(), l.kinds(in.ID), l.fake.OrderIDs())
+			}
 
+			l.at("2026-12-21 10:01:00")
+			l.board.fail = errors.New("no quotes")
+			l.step()
+			l.board.fail = nil
+			l.restart()
+			l.at("2026-12-21 10:02:00")
+			l.quote(symbol, 10_000, time.Second)
+			l.step()
+			if l.e.Reconciled() == tc.placed {
+				t.Fatalf("reconciled = %v, orders %v", l.e.Reconciled(), l.fake.OrderIDs())
+			}
+			if tc.placed {
+				id := l.fake.OrderIDs()[0]
+				if l.fake.Count("POST", "/api/v1/orders/"+id+"/cancel") != 0 {
+					t.Fatal("canceled an unidentified order")
+				}
+				l.fake.Expire(id)
+			}
+			l.at("2026-12-21 10:03:00")
+			l.quote(symbol, 10_000, time.Second)
+			l.step()
+			l.resume()
+			for _, at := range []string{"2026-12-21 10:45:00", "2026-12-22 10:00:00"} {
+				l.at(at)
+				l.quote(symbol, 10_000, time.Second)
+				l.step()
+			}
+			if n := l.fake.Count("POST", "/api/v1/orders"); n != 1 || len(l.intents()) != 1 ||
+				l.intent(in.ID).State != StateStuck || l.kinds(in.ID) != "sent,unknown,stuck" || l.state().Halt != HaltActive {
+				t.Fatalf("%d order requests, intents %+v, state %+v", n, l.intents(), l.state())
+			}
+		})
+	}
+}
+
+// The canceled first order must not make a replacement eligible again after its own answer is
+// lost. Even seeing the exact share count at the broker does not book it or release the symbol.
+func TestLiveReplacementBuyWithoutAnAnswer(t *testing.T) {
+	l := newLiveRig(t, core)
+	l.cfg.Orderbook = func(context.Context, string) (Orderbook, error) {
+		return Orderbook{At: l.clock, Bid: 10_000, Ask: 10_010, BidVolume: 5_000, AskVolume: 5_000}, nil
+	}
+	l.restart()
+	first := l.start()
+	next := func() {
+		l.fake.At(l.clock)
+		l.quote(first.Symbol, 10_000, time.Second)
+		l.step()
+	}
+	l.at("2026-12-21 10:40:00")
+	next()
+	l.fake.LoseAnswers(1)
+	l.at("2026-12-21 10:41:00")
+	next()
+	orders := l.fake.Orders()
+	if len(orders) != 2 || orders[1].Price != "10010" || l.intent(first.ID).State != StateCanceled ||
+		l.fake.Count("POST", "/api/v1/orders/"+first.BrokerOrderID+"/cancel") != 1 {
+		t.Fatalf("replacement orders = %+v", orders)
+	}
+	l.fake.Fill(orders[1].ID, 20, 10_010)
+	l.restart()
+	l.at("2026-12-21 10:42:00")
+	next()
+	l.resume()
+	l.at("2026-12-21 11:30:00")
+	next()
+	if got := l.intents(); len(got) != 2 || got[1].State != StateStuck || got[1].BrokerOrderID != "" ||
+		l.fake.Count("POST", "/api/v1/orders") != 2 || len(l.fake.Orders()) != 2 {
+		t.Fatalf("intents %+v, orders %+v", got, l.fake.Orders())
+	}
+}
+
+// Recover each durable boundary of a buy. Keeping an unrelated known order open tests the
+// first-reconciliation rule: read it even on mismatch, but cancel it only once the books agree.
+func TestLiveBuyInterruptedAtSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []EventKind
+		placed bool
+	}{
+		{"before sent", nil, false},
+		{"before POST", []EventKind{EventSent}, false},
+		{"before accepted", []EventKind{EventSent}, true},
+		{"before stuck", []EventKind{EventSent, EventUnknown}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLiveRig(t, core)
+			known := l.start()
+			const symbol = "A000002"
+			buy := Order{Symbol: symbol, Side: SideBuy, Market: "KR", Currency: "KRW", OrderType: OrderLimit, Quantity: 5, LimitPrice: 10_000}
+			id, err := l.ledger.RecordIntent(l.ctx, Intent{ClientOrderID: "interrupted", Sleeve: "core", Broker: BrokerToss, Mode: ModeLive,
+				Symbol: symbol, Side: buy.Side, Market: buy.Market, Currency: buy.Currency, OrderType: buy.OrderType, Quantity: buy.Quantity,
+				LimitPrice: buy.LimitPrice, ExpectedAmount: 50_000, RiskPassed: true, Risk: json.RawMessage(`{}`), CreatedAt: l.clock})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range tc.events {
+				mustEvent(t, l.ledger, OrderEvent{IntentID: id, At: l.clock, Kind: kind})
+			}
+			if tc.placed {
+				if _, err := l.e.broker.Submit(l.ctx, buy, "interrupted"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := l.fake.Count("POST", "/api/v1/orders")
+			l.restart()
+			l.at("2026-12-21 10:01:00")
+			l.quote("A000001", 10_000, time.Second)
+			l.quote(symbol, 10_000, time.Second)
+			l.step()
+			path := "/api/v1/orders/" + known.BrokerOrderID
+			if l.intent(id).State != StateStuck || l.state().Halt != HaltHalted || l.e.Reconciled() == tc.placed ||
+				l.fake.Count("GET", path) == 0 || l.fake.Count("GET", "/api/v1/holdings") != 2 || l.fake.Count("GET", "/api/v1/orders") != 2 {
+				t.Fatalf("intent %+v, state %+v, reconciled %v", l.intent(id), l.state(), l.e.Reconciled())
+			}
+			if tc.placed {
+				if _, _, err := l.e.ApplyHalt(l.ctx, resume, l.clock); !errors.Is(err, ErrHalt) || l.fake.Count("POST", path+"/cancel") != 0 {
+					t.Fatalf("resume before reconciliation: %v", err)
+				}
+				r := &releaseRig{liveRig: l, stuck: l.intent(id), symbol: symbol}
+				if code, _ := r.send(r.outcome(0, 0, 0)); code != http.StatusConflict {
+					t.Fatalf("release while open = %d", code)
+				}
+				l.fake.Expire(l.fake.OrderIDs()[1])
+				if code, text := r.send(r.outcome(0, 0, 0)); code != http.StatusOK || l.e.Reconciled() || l.state().Halt != HaltHalted {
+					t.Fatalf("owner release before reconciliation = %d %s", code, text)
+				}
+			}
+			for range 2 {
+				l.clock = l.clock.Add(time.Minute)
+				l.step()
+			}
+			if n := l.fake.Count("POST", "/api/v1/orders"); n != before || !l.e.Reconciled() || l.fake.Count("POST", path+"/cancel") != 1 ||
+				l.intent(known.ID).State != StateCanceled || !tc.placed && l.intent(id).State != StateStuck {
+				t.Fatalf("orders %d -> %d, intents %+v", before, n, l.intents())
+			}
+		})
+	}
+}
+
+// A reduction still retries the exact sell within the broker's idempotency window.
+func TestLiveSellRetriesWithItsKey(t *testing.T) {
+	want := hold("A000001", 20)
+	l := newLiveRig(t, Sleeve{ID: "core", Weight: 0.5, Strategy: want})
+	in := l.start()
+	l.fake.Fill(in.BrokerOrderID, 20, 10_000)
+	l.at("2026-12-21 10:01:00")
+	l.quote(in.Symbol, 10_000, time.Second)
+	l.step()
+	want.targets[0].Value = 10
+	if _, _, err := l.e.ApplyHalt(l.ctx, HaltRequest{Actor: webActor, To: HaltReducing, Reason: "reduce"}, l.clock); err != nil {
+		t.Fatal(err)
+	}
+	l.fake.LoseAnswers(1)
+	l.at("2026-12-21 10:40:00")
+	l.quote(in.Symbol, 10_000, time.Second)
+	l.step()
+	sell := l.intents()[1]
+	if sell.Side != SideSell || sell.State != StateUnknown {
+		t.Fatalf("unanswered sale = %+v", sell)
+	}
+	l.at("2026-12-21 10:41:00")
+	l.quote(in.Symbol, 10_000, time.Second)
+	l.step()
+	if got := l.intent(sell.ID); got.State != StateAccepted || len(l.fake.OrderIDs()) != 2 || got.BrokerOrderID != l.fake.OrderIDs()[1] ||
+		l.fake.Count("POST", "/api/v1/orders") != 3 || l.state().Halt != HaltReducing {
+		t.Fatalf("sale = %+v, orders %v, state %+v", got, l.fake.OrderIDs(), l.state())
+	}
+}
+
+func TestLiveEngineRecordsADefiniteRefusal(t *testing.T) {
 	m := newLiveRig(t, core)
 	m.at("2026-12-21 10:00:00")
 	m.quote("A000001", 10_000, time.Second)
@@ -291,7 +475,7 @@ func TestLiveEngineSendsAnUnansweredOrderAgainWithItsKey(t *testing.T) {
 		return 0, ""
 	})
 	m.step()
-	in = m.intents()[0]
+	in := m.intents()[0]
 	events, err := m.ledger.Events(context.Background(), in.ID)
 	if err != nil || in.State != StateRejected || len(events) != 2 || events[1].ErrorCode != "insufficient-buying-power" ||
 		events[1].RequestID == "" || len(m.fake.OrderIDs()) != 0 {
