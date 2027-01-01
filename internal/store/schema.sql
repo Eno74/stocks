@@ -1433,3 +1433,15 @@ CREATE TABLE IF NOT EXISTS trading_questions (
   answered_at INTEGER,
   CHECK ((answer IS NULL) = (answered_at IS NULL))
 ) STRICT;
+
+-- One successfully delivered request. NULL request_id denotes the old inline webhook only.
+-- A week freezes the candidate set including the owner's inclusions; a question already has a row.
+CREATE TABLE IF NOT EXISTS trading_review_requests (
+  request_id  TEXT UNIQUE CHECK (length(request_id) = 32),
+  week        TEXT UNIQUE REFERENCES trading_universe_runs (week),
+  candidates  TEXT CHECK (json_valid(candidates) OR candidates IS NULL),
+  question_id INTEGER UNIQUE REFERENCES trading_questions (id),
+  due         INTEGER NOT NULL,
+  CHECK ((week IS NULL) != (question_id IS NULL)),
+  CHECK ((week IS NULL) = (candidates IS NULL))
+) STRICT;

@@ -581,7 +581,8 @@ func TestSplitRoutes(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/", "/api/trading/status", "/api/trading/halt", "/api/trading/resume", "/api/trading/live", "/api/trading/release",
-		"/api/trading/limits", "/api/trading/universe/reviews", "/splits/hold", "/splits/release/x"} {
+		"/api/trading/limits", "/api/trading/universe/reviews", "/api/trading/answers", "/api/trading/review-request",
+		"/splits/hold", "/splits/release/x"} {
 		for _, method := range []string{"GET", "POST", "PUT"} {
 			if code, _ := ask(method, path, `{}`); code != http.StatusNotFound {
 				t.Errorf("%s %s = %d", method, path, code)

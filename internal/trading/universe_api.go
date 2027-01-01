@@ -67,8 +67,9 @@ func (a *API) putOverride(w http.ResponseWriter, r *http.Request, uid int64) {
 
 // reviewBody is the reviewer's verdicts on a week's candidates.
 type reviewBody struct {
-	Week    string        `json:"week"`
-	Reviews []ReviewInput `json:"reviews"`
+	RequestID string        `json:"requestId"`
+	Week      string        `json:"week"`
+	Reviews   []ReviewInput `json:"reviews"`
 }
 
 // PostReviews records the outside reviewer's verdicts (POST ReviewRoute, behind the review key): 400
@@ -85,7 +86,7 @@ func (a *API) PostReviews(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no stocks sleeve picks its candidates by rule", http.StatusServiceUnavailable)
 		return
 	}
-	n, closed, err := a.Universe.Review(r.Context(), in.Week, in.Reviews, a.now())
+	n, closed, err := a.Universe.Review(r.Context(), in.RequestID, in.Week, in.Reviews)
 	switch {
 	case errors.Is(err, ErrReviewClosed):
 		http.Error(w, "the week's review is not open", http.StatusConflict)
@@ -103,8 +104,9 @@ func (a *API) PostReviews(w http.ResponseWriter, r *http.Request) {
 
 // answerBody is the reviewer's answer to a Discord question.
 type answerBody struct {
-	ID     int64  `json:"id"`
-	Answer string `json:"answer"`
+	RequestID string `json:"requestId"`
+	ID        int64  `json:"id"`
+	Answer    string `json:"answer"`
 }
 
 // PostAnswer records the outside reviewer's answer to a question and posts it to the trading channel
@@ -120,7 +122,7 @@ func (a *API) PostAnswer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "questions not configured", http.StatusServiceUnavailable)
 		return
 	}
-	switch err := a.Questions.Answer(r.Context(), in.ID, in.Answer, a.now()); {
+	switch err := a.Questions.Answer(r.Context(), in.RequestID, in.ID, in.Answer); {
 	case errors.Is(err, ErrAnswered):
 		http.Error(w, "the question is answered", http.StatusConflict)
 	case errors.Is(err, ErrUniverse):

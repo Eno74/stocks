@@ -68,7 +68,7 @@ func (s *server) routes() http.Handler {
 		switch r.URL.Path {
 		case summaryPath:
 			summary.ServeHTTP(w, r)
-		case auth.ReviewPath, auth.AnswerPath:
+		case auth.ReviewPath, auth.AnswerPath, auth.ReviewRequestPath:
 			reviewer.ServeHTTP(w, r)
 		default:
 			page.ServeHTTP(w, r)
@@ -82,6 +82,7 @@ func (s *server) routes() http.Handler {
 func (s *server) reviewRoutes() http.Handler {
 	limit := ratelimit.New(60, time.Minute)
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+auth.ReviewRequestPath, s.auth.Reviewer(limit, s.trading.PostReviewRequest))
 	mux.HandleFunc("POST "+auth.ReviewPath, s.auth.Reviewer(limit, s.trading.PostReviews))
 	mux.HandleFunc("POST "+auth.AnswerPath, s.auth.Reviewer(limit, s.trading.PostAnswer))
 	mux.HandleFunc("/", http.NotFound)
@@ -228,6 +229,9 @@ func run() error {
 	}
 	discordLoops := discordJobs(market, os.Getenv("STOCKS_PUBLIC_URL"))
 	hook := reviewHook(os.Getenv("STOCKS_PUBLIC_URL"))
+	if err := trading.PrepareReviews(db, hook, time.Now()); err != nil {
+		return fmt.Errorf("prepare review requests: %w", err)
+	}
 	hookSplits := splitHook()
 	engine, alerts, selector, runEngine := newTrading(db, clients.toss, market, os.Getenv("STOCKS_PUBLIC_URL"), hook)
 	engine.TellSplits(hookSplits)

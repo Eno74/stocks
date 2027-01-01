@@ -101,7 +101,8 @@ func tradingEngine(db *sql.DB, tc *toss.Client, market *stocks.Server, publicURL
 	return engine, alerts, selector
 }
 
-// reviewHook is the outside reviewer of STOCKS_TRADING_REVIEW_WEBHOOK (an http or https URL) and
+// reviewHook is the outside reviewer of STOCKS_TRADING_REVIEW_WEBHOOK (http/https for the existing
+// inline recipient, lookup+https for ID-only notifications; one setting switches both directions) and
 // STOCKS_TRADING_REVIEW_KEY (at least 32 characters; the same key opens the reviewer's routes), with
 // the public origin its routes are named under; nil, why logged by variable name, without both.
 func reviewHook(publicURL string) *trading.ReviewHook {
@@ -110,15 +111,16 @@ func reviewHook(publicURL string) *trading.ReviewHook {
 		log.Print("STOCKS_TRADING_REVIEW_WEBHOOK is empty: the weekly candidates and the Discord questions go to no reviewer")
 		return nil
 	}
-	if u, err := url.Parse(raw); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		log.Print("STOCKS_TRADING_REVIEW_WEBHOOK is not an http or https URL: no reviewer is asked")
+	raw, lookup := strings.CutPrefix(raw, "lookup+")
+	if u, err := url.Parse(raw); err != nil || (u.Scheme != "https" && (lookup || u.Scheme != "http")) || u.Host == "" {
+		log.Print("STOCKS_TRADING_REVIEW_WEBHOOK is not an http, https or lookup+https URL: no reviewer is asked")
 		return nil
 	}
 	if len(key) < 32 {
 		log.Print("STOCKS_TRADING_REVIEW_KEY is empty or shorter than 32 characters: no reviewer is asked")
 		return nil
 	}
-	return &trading.ReviewHook{URL: raw, Key: key, Link: publicURL}
+	return &trading.ReviewHook{URL: raw, Key: key, Link: publicURL, Lookup: lookup}
 }
 
 // poolSource reads the rule selection's pool from market's store (the owner's watchlist and the grade

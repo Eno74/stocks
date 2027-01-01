@@ -263,6 +263,8 @@ type PoolSource struct {
 type ReviewHook struct {
 	URL, Key, Link string
 	Client         *http.Client
+	Lookup         bool // only a request ID goes to this recipient; both replies must echo it
+	sending        sync.RWMutex
 }
 
 // on reports whether the hook can ask and be answered.
@@ -360,7 +362,8 @@ func (s *Selector) step(ctx context.Context) error {
 			return err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT week FROM trading_universe_runs WHERE closed_at IS NULL AND review_due <= ?`,
+	// A crash between storing the pick and opening its review leaves no deadline. Never reissue it.
+	rows, err := s.db.QueryContext(ctx, `SELECT week FROM trading_universe_runs WHERE closed_at IS NULL AND (review_due IS NULL OR review_due <= ?)`,
 		now.UnixMilli())
 	if err != nil {
 		return err
@@ -490,7 +493,7 @@ func (s *Selector) ask(ctx context.Context, week string, now time.Time) error {
 	if !s.hook.on() {
 		return s.close(ctx, week, now)
 	}
-	cands, err := s.reviewCandidates(ctx, week)
+	cands, err := reviewCandidates(ctx, s.db, week)
 	if err != nil {
 		return err
 	}
@@ -499,24 +502,19 @@ func (s *Selector) ask(ctx context.Context, week string, now time.Time) error {
 	if s.hook.Link != "" {
 		req.ReviewURL = strings.TrimSuffix(s.hook.Link, "/") + ReviewRoute
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
 	if len(cands) == 0 {
 		return s.close(ctx, week, now)
 	}
-	if err := s.hook.post(ctx, body); err != nil {
+	if err := s.hook.issue(ctx, s.db, req, now); err != nil {
 		log.Printf("trading: universe: %v: week %s takes the rule's pick", err, week)
 		return s.close(ctx, week, now)
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE trading_universe_runs SET review_due = ? WHERE week = ?`, due.UnixMilli(), week)
-	return err
+	return nil
 }
 
 // reviewCandidates are week's picks and the owner's inclusions, by rank and then symbol.
-func (s *Selector) reviewCandidates(ctx context.Context, week string) ([]reviewCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.symbol, p.market, p.rank, p.grade, p.score, p.price_krw, p.turnover_krw, p.picked
+func reviewCandidates(ctx context.Context, db queryer, week string) ([]reviewCandidate, error) {
+	rows, err := db.QueryContext(ctx, `SELECT p.symbol, p.market, p.rank, p.grade, p.score, p.price_krw, p.turnover_krw, p.picked
 		FROM trading_universe_picks p WHERE p.week = ? AND (p.picked = 1 OR p.symbol IN
 		(SELECT symbol FROM trading_universe_overrides WHERE action = 'include'))
 		UNION ALL
@@ -564,10 +562,14 @@ func (s *Selector) close(ctx context.Context, week string, now time.Time) error 
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
+	return s.announce(ctx, week, now)
+}
+
+func (s *Selector) announce(ctx context.Context, week string, now time.Time) error {
 	if s.alerts == nil {
 		return nil
 	}
-	cands, err := s.reviewCandidates(ctx, week)
+	cands, err := reviewCandidates(ctx, s.db, week)
 	if err != nil {
 		return err
 	}
@@ -781,43 +783,53 @@ type ReviewInput struct {
 	Reason  string `json:"reason"`
 }
 
-// Review records the reviewer's verdicts on week's candidates at at: each a pass or a hold of a stock
-// the rule picked or the owner included, with a one-line reason. A verdict replaces the stock's earlier
-// one of the week. Nothing else is in the reviewer's reach: a hold only takes a stock out of the week's
-// candidates of the books that apply the review, and an inclusion of the owner stays a candidate. A
-// review of a week that is not open (none asked, closed, past due) is ErrReviewClosed; one that names a
-// stock out of the week's candidates or a verdict that is not pass or hold is ErrUniverse, and nothing
-// of the request is recorded. Once every candidate has a verdict the week's pick takes effect. It
-// reports how many verdicts it recorded and whether the review closed.
-func (s *Selector) Review(ctx context.Context, week string, in []ReviewInput, at time.Time) (int, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var due sql.NullInt64
-	var closed sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT review_due, closed_at FROM trading_universe_runs WHERE week = ?`, week).Scan(&due, &closed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, fmt.Errorf("%w: no week %q", ErrUniverse, week)
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	if !due.Valid || closed.Valid || at.UnixMilli() >= due.Int64 {
+// Review requires one complete batch for the issued lookup snapshot. The inline recipient can
+// split or revise its verdicts; each submission uses the rule's picks and the current inclusions.
+func (s *Selector) Review(ctx context.Context, requestID, week string, in []ReviewInput) (int, bool, error) {
+	if !s.hook.accepts(requestID) {
 		return 0, false, ErrReviewClosed
 	}
-	cands, err := s.reviewCandidates(ctx, week)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
-	known := map[string]bool{}
+	defer tx.Rollback()
+	at := s.now()
+	var snapshot []byte
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN r.request_id IS NOT NULL THEN r.candidates END FROM trading_review_requests r
+		JOIN trading_universe_runs u ON u.week = r.week AND u.review_due = r.due
+		WHERE r.week = ? AND r.request_id IS NULLIF(?, '') AND u.closed_at IS NULL AND r.due > ?`,
+		week, requestID, at.UnixMilli()).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, ErrReviewClosed
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	var cands []reviewCandidate
+	if s.hook.Lookup {
+		err = json.Unmarshal(snapshot, &cands)
+	} else {
+		cands, err = reviewCandidates(ctx, tx, week)
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	known := make(map[string]bool, len(cands))
 	for _, c := range cands {
 		known[c.Symbol] = true
 	}
-	if len(in) == 0 {
-		return 0, false, fmt.Errorf("%w: no reviews", ErrUniverse)
+	if len(in) == 0 || (s.hook.Lookup && len(in) != len(known)) {
+		return 0, false, fmt.Errorf("%w: wrong number of verdicts", ErrUniverse)
 	}
 	for i, r := range in {
 		if !known[r.Symbol] {
-			return 0, false, fmt.Errorf("%w: %q is no candidate of week %s", ErrUniverse, r.Symbol, week)
+			return 0, false, fmt.Errorf("%w: unknown or repeated candidate", ErrUniverse)
+		}
+		if s.hook.Lookup {
+			delete(known, r.Symbol)
 		}
 		if r.Verdict != verdictPass && r.Verdict != verdictHold {
 			return 0, false, fmt.Errorf("%w: verdict must be pass or hold", ErrUniverse)
@@ -827,11 +839,6 @@ func (s *Selector) Review(ctx context.Context, week string, in []ReviewInput, at
 			return 0, false, fmt.Errorf("%w: a reason is required", ErrUniverse)
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	defer tx.Rollback()
 	for _, r := range in {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO trading_universe_reviews (week, symbol, verdict, reason, at) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (week, symbol) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason, at = excluded.at`,
@@ -839,19 +846,38 @@ func (s *Selector) Review(ctx context.Context, week string, in []ReviewInput, at
 			return 0, false, err
 		}
 	}
+	if !s.hook.Lookup {
+		// A prior verdict may be for a stock no longer included. Count coverage, not rows.
+		rows, err := tx.QueryContext(ctx, `SELECT symbol FROM trading_universe_reviews WHERE week = ?`, week)
+		if err != nil {
+			return 0, false, err
+		}
+		for rows.Next() {
+			var symbol string
+			if err := rows.Scan(&symbol); err != nil {
+				rows.Close()
+				return 0, false, err
+			}
+			delete(known, symbol)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, false, err
+		}
+	}
+	closed := len(known) == 0
+	if closed {
+		if _, err := tx.ExecContext(ctx, `UPDATE trading_universe_runs SET closed_at = ? WHERE week = ?`, at.UnixMilli(), week); err != nil {
+			return 0, false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
-	reviews, err := s.reviews(ctx, week)
-	if err != nil {
-		return len(in), false, err
+	if closed {
+		err = s.announce(ctx, week, at)
 	}
-	for _, c := range cands {
-		if _, ok := reviews[c.Symbol]; !ok {
-			return len(in), false, nil
-		}
-	}
-	return len(in), true, s.close(ctx, week, at)
+	return len(in), closed, err
 }
 
 // UniverseChange is one override change of the audit.
