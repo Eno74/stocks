@@ -438,10 +438,19 @@ type StopRecord struct {
 	Late       bool    `json:"late,omitempty"` // Ledger.besideLate: it may have sold what another sale had sold already
 }
 
+// stopOf is the broker stop that placed in, nil for any other order.
+func stopOf(in Intent) *StopRecord {
+	var v struct{ Stop *StopRecord }
+	if json.Unmarshal(in.Risk, &v) != nil {
+		return nil
+	}
+	return v.Stop
+}
+
 // soldLate reports whether in is the order of a stop of a pair of which one came late (StopRecord.Late).
 func soldLate(in Intent) bool {
-	var v struct{ Stop *StopRecord }
-	return json.Unmarshal(in.Risk, &v) == nil && v.Stop != nil && v.Stop.Late
+	s := stopOf(in)
+	return s != nil && s.Late
 }
 
 // stopVerdict is the verdict kept with the intent of stop s's order: passed, with no check. late is besideLate.
@@ -1408,6 +1417,17 @@ func (e *Engine) tellOversold(ctx context.Context, now time.Time) error {
 			delete(e.oversold, symbol)
 			return err
 		}
+	}
+	// The same replay tells which fresh stop fills sold another sleeve's shares but no
+	// shares outside the bot. A split in doubt can still change that attribution.
+	for id, key := range e.stopFills {
+		if e.splits.holds[key.symbol] != "" {
+			continue
+		}
+		if q := books[key.sleeve].covered[id]; q > 0 {
+			e.cfg.Alerts.stopSpill(key, q, now)
+		}
+		delete(e.stopFills, id)
 	}
 	return nil
 }

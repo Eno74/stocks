@@ -196,15 +196,14 @@ func (a *Alerts) bookSkipped(in Intent, failed string, now time.Time) {
 		colorReject, now, false)
 }
 
-// stuck alerts an intent whose sending did not settle within the resend window or before a halt, or whose
-// order the owner changed in the app (replaced).
+// stuck alerts an intent the engine cannot settle, including an order changed in the app (replaced).
 func (a *Alerts) stuck(in Intent, replaced bool, now time.Time) {
 	if replaced {
 		a.send("앱에서 정정한 봇의 주문", orderLine(in, in.Quantity)+"\n앱에서 정정해 다른 주문으로 이어졌습니다. 어느 주문인지 서버가 알 수 없어 이 종목의 "+
 			"주문을 막았습니다. 이어진 주문이 끝나거나 앱에서 취소한 뒤, 웹의 거래 패널 '결과 모르는 주문'에 체결을 모두 합쳐 적으면 풀립니다.", colorHalt, now, false)
 		return
 	}
-	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n증권사의 답을 받지 못했고, 정지 중이거나 다시 보낼 수 있는 시간이 지나 더 보내지 않습니다. "+
+	a.send("주문 결과 모름", orderLine(in, in.Quantity)+"\n접수 여부를 확인할 수 없어 이 주문을 다시 보내지 않습니다. "+
 		"이 종목의 주문을 막았습니다. 증권사 앱에서 주문 내역을 확인하고, 주문이 서 있으면 직접 취소하세요. "+
 		"그다음 웹의 거래 패널 '결과 모르는 주문'에 확인한 결과를 적으면 풀립니다.", colorHalt, now, false)
 }
@@ -393,6 +392,13 @@ func (a *Alerts) stopRefused(s Stop, code string, now time.Time) {
 func (a *Alerts) stopUnplaced(s Stop, now time.Time) {
 	a.send("증권사 손절 등록 확인 안 됨", stopLine(s)+"\n증권사의 답을 받지 못했고 증권사 목록에도 없어 걸리지 않은 것으로 봅니다. 지금 이 보유에는 손절이 없을 수 있습니다. "+
 		"처음 보낸 때부터 30분 뒤 다시 겁니다.", colorReject, now, false)
+}
+
+// stopSpill alerts only the part of a stop fill taken from other sleeves of the bot.
+func (a *Alerts) stopSpill(key sleeveSymbol, shares float64, now time.Time) {
+	a.send("증권사 손절로 다른 묶음 주식까지 매도", fmt.Sprintf("**%s** · 묶음 %s\n이 묶음의 손절로 다른 묶음이 보유한 %s도 팔렸습니다. "+
+		"봇 전체 보유량을 넘지 않아 이 사유로는 거래를 정지하지 않았습니다. 매도 내역과 묶음별 잔여 수량을 확인하세요.",
+		stockMark(key.symbol), key.sleeve, sharesText(shares)), colorReject, now, false)
 }
 
 // oversold alerts that the bot sold shares more of symbol than it held: a stop that came late sold too.

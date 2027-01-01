@@ -228,6 +228,9 @@ func TestALateStopThatEndedUnseenIsBooked(t *testing.T) {
 					s.stages() != "rejected,triggered" {
 					t.Fatalf("the next check: %+v, held %v, stops %s, %+v", in, r.heldAll(), s.stages(), r.state())
 				}
+				if told := strings.Join(drain(r.alerts), "\n"); strings.Contains(told, toldStopSpill) {
+					t.Fatalf("the stop sold only its own sleeve: %s", told)
+				}
 				r.nextDay()
 				if len(r.intents()) != 2 || r.state().Halt != HaltActive || len(r.hands().Symbols) != 0 {
 					t.Fatalf("a day later: %+v, %+v", r.intents(), r.state())
@@ -301,7 +304,7 @@ func TestALateStopBesideTheSaleInItsPlace(t *testing.T) {
 							}
 							over := own - have
 							told := strings.Join(drain(r.alerts), "\n")
-							if h := r.heldAll(); h != 0 || strings.Contains(told, toldOversold) != (over > 0) {
+							if h := r.heldAll(); h != 0 || strings.Contains(told, toldOversold) != (over > 0) || strings.Contains(told, toldStopSpill) {
 								t.Fatalf("held %v, %v sold beyond, told %q", h, over, told)
 							}
 							if over == 0 {
@@ -328,6 +331,87 @@ func TestALateStopBesideTheSaleInItsPlace(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+const toldStopSpill = "증권사 손절로 다른 묶음 주식까지 매도"
+
+// Two stops of core, its replacement and its delayed one, both fire. When sideSold
+// is positive, side also sells that many shares and the owner holds as many.
+func twinStopsFired(t *testing.T, sideSold float64) (*releaseRig, string) {
+	t.Helper()
+	r, s := newTwinRig(t)
+	r.fake.HoldStops(true)
+	r.next(time.Minute)
+	r.next(11 * time.Minute)
+	r.fake.HoldStops(false)
+	r.next(21 * time.Minute)
+	if s.stages() != "rejected,rejected,watching,watching" || r.fake.ReleaseStops() != 2 {
+		t.Fatalf("stops before the fall: %+v", s.rows())
+	}
+	ids := map[string]string{}
+	for _, stop := range r.fake.Standing() {
+		ids[stop.Key] = stop.ID
+	}
+	var old, replacement, side string
+	for _, row := range s.rows() {
+		switch {
+		case row.Sleeve == "side":
+			side = row.BrokerID
+		case row.Stage == StageRejected:
+			old = ids[row.ClientOrderID]
+		default:
+			replacement = row.BrokerID
+		}
+	}
+	drain(r.alerts)
+	r.after(20 * time.Second)
+	if sideSold > 0 {
+		r.fake.Hold(r.symbol, sideSold)
+		r.fake.Fill(r.fake.TriggerFor(side, fmt.Sprint(sideSold)), sideSold, 9_490)
+	}
+	r.fake.Fill(r.fake.Trigger(replacement), 20, 9_490)
+	r.price = 9_400
+	return r, r.fake.Trigger(old)
+}
+
+// Each new fill takes shares from side, without halting or telling the same sale again.
+func TestStopSpillAlertsOnlyNewFills(t *testing.T) {
+	r, id := twinStopsFired(t, 0)
+	left := 20.0
+	for _, qty := range []float64{7, 13} {
+		left -= qty
+		r.fake.Fill(id, qty, 9_490)
+		r.next(time.Minute)
+		told := strings.Join(drain(r.alerts), "\n")
+		if strings.Count(told, toldStopSpill) != 1 || !strings.Contains(told, "묶음 core") ||
+			!strings.Contains(told, "다른 묶음이 보유한 "+sharesText(qty)) || strings.Contains(told, toldOversold) {
+			t.Fatalf("new spill of %g: %s", qty, told)
+		}
+		books, err := r.e.books(r.ctx)
+		if err != nil || books["core"].held(r.symbol) != 0 || books["side"].held(r.symbol) != left || r.state().Halt != HaltActive {
+			t.Fatalf("after %g: %+v, state %+v, err %v", qty, books, r.state(), err)
+		}
+		r.next(time.Minute)
+		r.restart()
+		r.next(time.Minute)
+		if told := strings.Join(drain(r.alerts), "\n"); strings.Contains(told, toldStopSpill) || strings.Contains(told, toldOversold) {
+			t.Fatalf("same fill repeated: %s", told)
+		}
+	}
+}
+
+// One fill took 15 shares from side and five from outside the bot. Only the
+// account oversale is told, with the original halt and its five shares.
+func TestStopSpillBeyondTheBotAlertsOnlyOversold(t *testing.T) {
+	r, id := twinStopsFired(t, 5)
+	r.fake.Fill(id, 20, 9_490)
+	r.next(time.Minute)
+	r.next(time.Minute)
+	told := strings.Join(drain(r.alerts), "\n")
+	if st := r.state(); st.Halt != HaltHalted || st.Reason != string(TriggerOversold) || r.heldAll() != 0 ||
+		strings.Count(told, toldOversold) != 1 || !strings.Contains(told, "** 5주") || strings.Contains(told, toldStopSpill) {
+		t.Fatalf("state %+v, told %s", st, told)
 	}
 }
 

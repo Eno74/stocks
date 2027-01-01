@@ -64,8 +64,7 @@ func definite(status int) bool {
 // Submit places o as a day order. A *Rejection is Toss's refusal by error code, or the adapter's own of
 // an order it does not support. Every other error leaves the outcome unknown, among them
 // request-in-progress (the first request with this key is still running) and idempotency-key-conflict
-// (the key already carries another order, which may stand): the engine sends the same order with the
-// same key again and, when that does not settle it, halts.
+// (the key already carries another order, which may stand). The engine never retries a live buy.
 func (b *TossBroker) Submit(ctx context.Context, o Order, clientOrderID string) (string, error) {
 	n := toss.NewOrder{ClientOrderID: clientOrderID, Symbol: o.Symbol, Side: tossSide[o.Side],
 		Quantity: strconv.FormatFloat(o.Quantity, 'f', 0, 64)}

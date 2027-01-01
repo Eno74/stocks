@@ -174,6 +174,39 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 		return State{}, "", err
 	}
 	defer tx.Rollback()
+	st, action, err := l.applyHaltTx(ctx, tx, r, at, way)
+	if err != nil || action == "" {
+		return st, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return State{}, "", err
+	}
+	return st, action, nil
+}
+
+// stick commits the stuck event even when the account was already halted, but never without
+// the halt and any audit row it needs. On failure the prior intent is still in flight.
+func (l *Ledger) stick(ctx context.Context, ev OrderEvent) (State, AuditAction, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return State{}, "", err
+	}
+	defer tx.Rollback()
+	if _, err := appendEvent(ctx, tx, l.book, ev); err != nil {
+		return State{}, "", err
+	}
+	r := HaltRequest{Actor: Actor{Kind: ActorAuto}, To: HaltHalted, Reason: string(TriggerUnknownOrder)}
+	st, action, err := l.applyHaltTx(ctx, tx, r, ev.At, tightenOnly)
+	if err != nil {
+		return State{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return State{}, "", err
+	}
+	return st, action, nil
+}
+
+func (l *Ledger) applyHaltTx(ctx context.Context, tx *sql.Tx, r HaltRequest, at time.Time, way haltWay) (State, AuditAction, error) {
 	prev, err := stateOf(ctx, tx, l.book)
 	if err != nil {
 		return State{}, "", err
@@ -192,10 +225,24 @@ func (l *Ledger) applyHalt(ctx context.Context, r HaltRequest, at time.Time, way
 	if err := writeState(ctx, tx, l.book, prev, next, r.Actor, action, at); err != nil {
 		return State{}, "", err
 	}
-	if err := tx.Commit(); err != nil {
-		return State{}, "", err
-	}
 	return next, action, nil
+}
+
+// resumedAfterStuck distinguishes an owner's resume from an older build stopping between its two
+// commits. Only a later web resume counts. Old audit rows have no event cursor: a tie is not proof.
+func (l *Ledger) resumedAfterStuck(ctx context.Context, id int64) (bool, error) {
+	var resumed bool
+	err := l.db.QueryRowContext(ctx, `SELECT coalesce(r.through_event >= e.id, r.at > e.at)
+		FROM trade_order_events e CROSS JOIN (
+			SELECT at, json_extract(detail, '$.throughEvent') AS through_event FROM trading_audit
+			WHERE book = ? AND actor = 'web' AND action = 'resume' AND json_extract(detail, '$.to.mode') = 'live'
+			ORDER BY id DESC LIMIT 1
+		) r WHERE e.intent_id = ? AND e.book = ? AND e.kind = 'stuck' ORDER BY e.id DESC LIMIT 1`,
+		l.book, id, l.book).Scan(&resumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return resumed, err
 }
 
 // tightened is the audit action of a tightening to h.

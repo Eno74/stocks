@@ -22,8 +22,8 @@ import (
 const (
 	// tradeEvery is how often the engine checks its orders and its strategies.
 	tradeEvery = time.Minute
-	// resubmitWindow is how long an intent whose sending did not settle is sent again with its client
-	// order id. Toss answers a repeated clientOrderId with its first result for 10 minutes and takes one
+	// resubmitWindow bounds retries of eligible intents (never a live buy) and broker stops.
+	// Toss answers a repeated clientOrderId with its first result for 10 minutes and takes one
 	// after them as a new order, so the engine stops 2 minutes short. After it the intent is stuck.
 	resubmitWindow = 8 * time.Minute
 	// retryRejected is how long a sleeve's symbol whose latest decision the risk check rejected waits
@@ -277,6 +277,7 @@ type Engine struct {
 	firing    map[string]bool         // symbols whose stop triggered and whose order is not booked yet
 	named     map[string]string       // the orders the broker's stops named at the last read, by the stop
 	oversold  map[string]float64      // the shares of a symbol sold beyond the bot's that were told (tellOversold)
+	stopFills map[int64]sleeveSymbol  // newly booked stop events awaiting the next spill check
 	stopNotes map[sleeveSymbol]string // why a holding's stop does not stand, as last logged and alerted
 
 	// The account's dollars (cash.go).
@@ -1027,11 +1028,15 @@ func (e *Engine) autoHalt(ctx context.Context, now time.Time, t HaltTrigger) err
 		// Only a loosening is refused to the server: the saved state is tighter already.
 		return nil
 	}
+	e.reportAutoHalt(st, action, now)
+	return err
+}
+
+func (e *Engine) reportAutoHalt(st State, action AuditAction, now time.Time) {
 	if action != "" {
-		log.Printf("trading: %s (%s)", t.Halt(), t)
+		log.Printf("trading: %s (%s)", st.Halt, st.Reason)
 		e.cfg.Alerts.haltChanged(st, ActorAuto, action, now)
 	}
-	return err
 }
 
 // mismatched logs and alerts, once until a reconciliation passes, that the broker does not match the
@@ -1223,8 +1228,15 @@ func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkr
 	return agree && len(failed) == 0, errors.Join(failed...)
 }
 
-// followOne settles in with the broker: one whose sending did not settle is sent again with its client
-// order id within resubmitWindow and is stuck after it (which halts: unknown_order); an accepted one
+// mayResubmit excludes live buys even inside the idempotency window: if the first request never
+// reached Toss, repeating it opens a position without a fresh decision. A recovered submitting
+// intent is not a fresh decision either, even if the process stopped before writing the sent event.
+func (e *Engine) mayResubmit(in Intent) bool {
+	return e.mode != ModeLive || in.Side == SideSell
+}
+
+// followOne settles in with the broker: an unanswered order is stuck unless it may be sent again
+// with its client order id within resubmitWindow; an accepted one
 // gets what the broker reports since, its fills booked at the won rate of usdkrw (a dollar fill waits
 // for a rate), and one the owner changed in the app is stuck. It reports false when the broker does not know the order or reports one the ledger
 // cannot follow. With checked (after a start) an intent the broker confirms unchanged gets a reconciled
@@ -1232,10 +1244,22 @@ func (e *Engine) follow(ctx context.Context, now time.Time, open []Intent, usdkr
 func (e *Engine) followOne(ctx context.Context, now time.Time, in Intent, usdkrw float64, checked bool) (bool, error) {
 	switch in.State {
 	case StateSubmitting, StateUnknown:
-		if now.Sub(in.CreatedAt) <= resubmitWindow {
+		if e.mayResubmit(in) && now.Sub(in.CreatedAt) <= resubmitWindow {
 			return true, e.send(ctx, now, in)
 		}
 		return true, e.stick(ctx, now, in, "")
+	case StateStuck:
+		// Older builds could persist an unanswered buy without the account halt. Repair it
+		// before reconciliation can admit new orders, never by releasing the symbol.
+		if checked && in.Mode == ModeLive && in.Side == SideBuy && in.BrokerOrderID == "" {
+			resumed, err := e.ledger.resumedAfterStuck(ctx, in.ID)
+			if err != nil {
+				return false, err
+			}
+			if !resumed {
+				return true, e.autoHalt(ctx, now, TriggerUnknownOrder)
+			}
+		}
 	case StateAccepted, StatePartiallyFilled:
 		st, err := e.broker.Order(ctx, in.BrokerOrderID)
 		if errors.Is(err, ErrNoOrder) {
@@ -1272,10 +1296,16 @@ const stuckReplaced = "replaced"
 // is why when the broker took the order ("": its answer was lost). Its symbol takes no other order until then,
 // also while the order a changed one went on as still stands.
 func (e *Engine) stick(ctx context.Context, now time.Time, in Intent, code string) error {
-	if err := e.event(ctx, in, OrderEvent{Kind: EventStuck, ErrorCode: code}, now); err != nil {
+	ev := OrderEvent{IntentID: in.ID, Kind: EventStuck, ErrorCode: code, At: now}
+	st, action, err := e.ledger.stick(ctx, ev)
+	if err != nil {
+		// Abort this check and require another reconciliation before deciding again.
+		e.reconciled.Store(false)
 		return err
 	}
-	return e.autoHalt(ctx, now, TriggerUnknownOrder)
+	e.reportEvent(in, ev)
+	e.reportAutoHalt(st, action, now)
+	return nil
 }
 
 // haltNow reports whether no order may go out right now: the engine is halted, by this very check too,
@@ -1332,9 +1362,23 @@ func (e *Engine) settle(ctx context.Context, now time.Time, in Intent, st OrderS
 // event appends ev to in at now and logs the intent's id and the event's kind (and error code).
 func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.Time) error {
 	ev.IntentID, ev.At = in.ID, now
-	if _, err := e.ledger.AppendEvent(ctx, ev); err != nil {
+	id, err := e.ledger.AppendEvent(ctx, ev)
+	if err != nil {
 		return err
 	}
+	// A cancellation can report a last fill, or just repeat the previous cumulative quantity.
+	// Only the event that added shares will be in the replay, even across a restart.
+	if ev.FilledQuantity > 0 && in.Side == SideSell && in.SignalID == 0 && e.cfg.Alerts != nil && e.stopper() != nil && stopOf(in) != nil {
+		if e.stopFills == nil {
+			e.stopFills = map[int64]sleeveSymbol{}
+		}
+		e.stopFills[id] = sleeveSymbol{in.Sleeve, in.Symbol}
+	}
+	e.reportEvent(in, ev)
+	return nil
+}
+
+func (e *Engine) reportEvent(in Intent, ev OrderEvent) {
 	switch {
 	case ev.ErrorCode != "":
 		log.Printf("trading: intent %d %s (%s)", in.ID, ev.Kind, ev.ErrorCode)
@@ -1343,13 +1387,12 @@ func (e *Engine) event(ctx context.Context, in Intent, ev OrderEvent, now time.T
 	}
 	switch ev.Kind {
 	case EventFilled, EventPartiallyFilled:
-		e.cfg.Alerts.fill(in, ev, now)
+		e.cfg.Alerts.fill(in, ev, ev.At)
 	case EventRejected:
-		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, now)
+		e.cfg.Alerts.brokerRejected(in, ev.ErrorCode, ev.At)
 	case EventStuck:
-		e.cfg.Alerts.stuck(in, ev.ErrorCode == stuckReplaced, now)
+		e.cfg.Alerts.stuck(in, ev.ErrorCode == stuckReplaced, ev.At)
 	}
-	return nil
 }
 
 // send sends in's order with its client order id and appends the answer: accepted with the broker's
@@ -1385,10 +1428,15 @@ func (e *Engine) send(ctx context.Context, now time.Time, in Intent) error {
 		return e.event(ctx, in, OrderEvent{Kind: EventRejected, ErrorCode: rejection.Code, RequestID: rejection.RequestID}, now)
 	}
 	log.Printf("trading: intent %d: sending did not settle: %v", in.ID, err)
-	if in.State == StateUnknown {
-		return nil
+	if in.State != StateUnknown {
+		if err := e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now); err != nil {
+			return err
+		}
 	}
-	return e.event(ctx, in, OrderEvent{Kind: EventUnknown}, now)
+	if !e.mayResubmit(in) {
+		return e.stick(ctx, now, in, "")
+	}
+	return nil
 }
 
 // cancelHalted asks the broker to cancel the accepted orders while the saved state is halted
